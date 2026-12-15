@@ -15,8 +15,8 @@ name: tests
 #               tested operating system.
 #   locked-core the wheels core.lock names, gathered and checked against its
 #               hashes, when the tree's core is that released core.
-#   relay       verify one standalone source archive on all three platforms,
-#               then exercise the resulting programs against the same contract.
+#   relay       build three platform wheels from one app source archive,
+#               test each installation and verify the assembled set.
 #   suite       the whole test suite on Linux, Windows and macOS, on
 #               Python 3.14, the Python the runtime uses (operator rulings,
 #               2026-11-04 and 2026-12-09). On each system

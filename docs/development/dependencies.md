@@ -135,6 +135,10 @@ The change reaches an installation only with a core release.
   the SHA-256 of its Linux x64 musl archive. Pin the manylinux 2.28 x64
   image by manifest digest. Recheck the dependency policy, imported glibc
   symbols and execution in the pinned image when either changes.
+  The app wheel rehearsal uses the release tools and the Hatchling packages
+  selected by `python scripts/ci_policy.py relay-tools` from the development
+  lock. When Hatchling's dependencies change, check that both lists install
+  together with the release version of `packaging`.
 
 ### A new Python minor
 

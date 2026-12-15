@@ -118,14 +118,19 @@ def locked_versions(text: str) -> dict[str, str]:
     return {normalized(name): version for name, version in _REQUIREMENT.findall(text)}
 
 
+def locked_subset(text: str, packages: tuple[str, ...], label: str) -> str:
+    """Keep complete entries, including hashes and environment markers."""
+    entries = re.split(r'\n(?=\S)', text.rstrip('\n'))
+    chosen = [entry for entry in entries if requirement_name(entry) in packages]
+    missing = set(packages) - {requirement_name(entry) for entry in chosen}
+    if missing:
+        raise LockError(f'the {label} list must carry {", ".join(sorted(missing))}')
+    return '\n'.join(chosen) + '\n'
+
+
 def handover_list(runtime: str) -> str:
     """``handover.lock``: the entries for its packages, exactly as ``runtime`` has them."""
-    entries = re.split(r'\n(?=\S)', runtime.rstrip('\n'))
-    chosen = [entry for entry in entries if requirement_name(entry) in HANDOVER_PACKAGES]
-    missing = set(HANDOVER_PACKAGES) - {requirement_name(entry) for entry in chosen}
-    if missing:
-        raise LockError(f'the runtime list must carry {", ".join(sorted(missing))}')
-    return '\n'.join(chosen) + '\n'
+    return locked_subset(runtime, HANDOVER_PACKAGES, 'runtime')
 
 
 def compile_list(inputs: list[str], *, python_version: str, previous: Path | None,

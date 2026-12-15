@@ -22,6 +22,23 @@ def _metadata(*dependencies: str) -> dict:
     return {'project': {'name': 'example', 'dependencies': list(dependencies)}}
 
 
+def test_relay_build_uses_locked_hatchling_and_only_one_packaging_pin():
+    command = [sys.executable, ROOT / 'scripts/ci_policy.py', 'relay-tools']
+    tools = subprocess.check_output(command, text=True, timeout=30)
+    dev = (ROOT / '.github/ci-dev.lock').read_text(encoding='utf-8')
+    release = (ROOT / '.github/release-tools.lock').read_text(encoding='utf-8')
+    assert lock_runtime.locked_versions(tools).keys() == set(ci_policy.RELAY_BUILD_TOOLS)
+    assert not lock_runtime.locked_versions(tools).keys() & lock_runtime.locked_versions(release).keys()
+    assert 'packaging' in lock_runtime.locked_versions(release)
+    assert all(line in dev.splitlines() for line in tools.splitlines())
+    assert tools.count('--hash=sha256:') >= len(ci_policy.RELAY_BUILD_TOOLS)
+    incomplete = dev.replace('hatchling==', 'other==')
+    with pytest.raises(lock_runtime.LockError, match='hatchling'):
+        lock_runtime.locked_subset(incomplete, ci_policy.RELAY_BUILD_TOOLS, 'CI development')
+    assert lock_runtime.handover_list(lock_runtime.RUNTIME_LOCK.read_text(encoding='utf-8')) == (
+        lock_runtime.HANDOVER_LOCK.read_text(encoding='utf-8'))
+
+
 @pytest.mark.parametrize(('before', 'after', 'expected'), [
     (_metadata('rich>=13'), _metadata('rich>=14'), {'rich'}),
     (_metadata('rich>=13'), _metadata('rich>=13'), set()),

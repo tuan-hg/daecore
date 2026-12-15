@@ -1,7 +1,7 @@
 name: native relay
 
-# Produce one source archive and carry its digest separately. Each runner
-# compares it with its own checkout before building in a private directory.
+# Rehearse a single app release. Carry the source and receipt digests
+# separately from the files they identify. Nothing here publishes packages.
 on:
   workflow_call:
     inputs:
@@ -37,22 +37,31 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
           export PATH="$RUNNER_TEMP/$tool:$PATH"
           cargo deny --locked check advisories licenses sources
-      - name: Export the standalone Relay crate
+      - name: Build one app source archive and a reference wheel
         id: source
+        shell: bash
         run: |
-          digest=$(python scripts/relay_source.py export "$RUNNER_TEMP/relay.tar")
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          python scripts/build_release.py --relay-source "$RUNNER_TEMP/control" | tee "$RUNNER_TEMP/control.log"
+          digest=$(awk '/Relay manifest SHA-256:/ {print $NF}' "$RUNNER_TEMP/control.log")
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Upload the verified Relay source archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: relay-source
-          path: ${{ runner.temp }}/relay.tar
+          path: ${{ runner.temp }}/control
           if-no-files-found: error
           retention-days: 1
 
   verify:
     needs: source
-    name: archive and connections (${{ matrix.os }})
+    name: installed app and connections (${{ matrix.os }})
+    outputs:
+      win32: ${{ steps.record.outputs.win32 }}
+      linux: ${{ steps.record.outputs.linux }}
+      darwin: ${{ steps.record.outputs.darwin }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +72,7 @@ jobs:
       run:
         shell: bash
     env:
+      DIGEST: ${{ needs.source.outputs.digest }}
       RELAY_LINUX_IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -75,10 +85,11 @@ jobs:
           name: relay-source
           path: ${{ runner.temp }}/incoming
       - name: Check every member against this commit before unpacking
-        env:
-          DIGEST: ${{ needs.source.outputs.digest }}
         run: |
-          crate=$(python scripts/relay_source.py unpack "$RUNNER_TEMP/incoming/relay.tar" "$DIGEST" "$RUNNER_TEMP/source" | tr -d '\r')
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          crate=$(python scripts/build_release.py --relay-from "$RUNNER_TEMP/incoming" \
+            --relay-manifest-sha256 "$DIGEST" --unpack-relay "$RUNNER_TEMP/source" | tr -d '\r')
           toolchain=$(python scripts/relay_build.py compiler | tr -d '\r')
           rustup toolchain install "$toolchain" --profile minimal --component rustfmt,clippy --no-self-update
           {
@@ -95,21 +106,40 @@ jobs:
         if: runner.os != 'Linux'
         env:
           CARGO_NET_OFFLINE: 'true'
-        run: python scripts/relay_artifact.py "$RELAY_CRATE" "$RUNNER_TEMP/native/result"
+        run: |
+          python "$RUNNER_TEMP/source/scripts/relay_artifact.py" "$RELAY_CRATE" "$RUNNER_TEMP/native/result" \
+            | tee "$RUNNER_TEMP/native.log"
       - name: Build in the glibc 2.28 image without the checkout
         if: runner.os == 'Linux'
         run: |
           docker run --rm --network=none --user "$(id -u):$(id -g)" \
             -v "$(rustc --print sysroot):/tool:ro" -v "$CARGO_HOME:/crates" \
-            -v "$RELAY_CRATE:/source:ro" -v "$PWD/scripts/relay_artifact.py:/builder.py:ro" \
+            -v "$RELAY_CRATE:/source:ro" -v "$RUNNER_TEMP/source/scripts/relay_artifact.py:/builder.py:ro" \
             -v "$RUNNER_TEMP/native:/work" -e HOME=/tmp -e CARGO_HOME=/crates -e CARGO_NET_OFFLINE=true \
-            "$RELAY_LINUX_IMAGE" bash -ec 'export PATH="/tool/bin:$PATH"; python3.14 /builder.py /source /work/result'
+            "$RELAY_LINUX_IMAGE" bash -ec 'export PATH="/tool/bin:$PATH"; python3.14 /builder.py /source /work/result' \
+            | tee "$RUNNER_TEMP/native.log"
       - name: Compare generated inputs with the checkout
         run: |
           python scripts/relay_source.py compare "$RUNNER_TEMP/native/result"
           program="$RUNNER_TEMP/native/result/daecore-relay"
           if [[ "$RUNNER_OS" == Windows ]]; then program="$program.exe"; fi
           echo "RELAY_PROGRAM=$program" >> "$GITHUB_ENV"
+      - name: Build the platform wheel from the same source
+        run: |
+          native=$(awk '/^Relay build SHA-256:/ {print $NF}' "$RUNNER_TEMP/native.log" | tr -d '\r')
+          python scripts/build_release.py --relay-from "$RUNNER_TEMP/incoming" --relay-manifest-sha256 "$DIGEST" \
+            --relay-wheel "$RUNNER_TEMP/package" --relay-build "$RUNNER_TEMP/native/result" --relay-sha256 "$native" \
+            | tee "$RUNNER_TEMP/package.log"
+          wheel=$(awk '/Local Relay wheel: / {print $NF}' "$RUNNER_TEMP/package.log" | tr -d '\r')
+          sha=$(awk '/Local Relay wheel SHA-256:/ {print $NF}' "$RUNNER_TEMP/package.log" | tr -d '\r')
+          [[ "$sha" =~ ^[0-9a-f]{64}$ && "$native" =~ ^[0-9a-f]{64}$ ]]
+          {
+            echo "RELAY_WHEEL=$RUNNER_TEMP/package/$wheel"
+            echo "WHEEL_SHA=$sha"
+            echo "NATIVE_SHA=$native"
+          } >> "$GITHUB_ENV"
+          python -m pip download --no-deps --only-binary=:all: --require-hashes \
+            -r src/daecore/_release/tools.lock -d "$RUNNER_TEMP/tools"
       - name: Download the locked core wheels
         if: inputs.core == 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -142,11 +172,84 @@ jobs:
         run: |
           python scripts/install_ci_tests.py --core "$CORE"
           python -m ruff check relay
-          python -m pytest tests/packaging/test_relay_build.py tests/packaging/test_relay_source.py
+          python -m pytest tests/packaging/test_relay_*.py
       - name: Exercise the finished program in the Linux floor image
         if: runner.os == 'Linux'
         run: python -m pytest tests/relay/contract/linux_floor.py --native-relay="$RELAY_PROGRAM"
-      - name: Run the same scenarios on Python and the archived Rust build
-        run: python -m pytest tests/relay/contract --native-relay="$RELAY_PROGRAM"
-      - name: Exercise relocation, refusal, recovery and rollback
-        run: python -m pytest tests/relay/contract/portable.py --native-relay="$RELAY_PROGRAM"
+      - name: Compare the installed Relay with Python and exercise repair and rollback
+        run: |
+          python -m pytest -p no:xdist tests/relay/contract/test_*.py \
+            tests/relay/contract/installed.py tests/relay/contract/portable.py \
+            --relay-wheel="$RELAY_WHEEL" --relay-wheel-sha256="$WHEEL_SHA" \
+            --relay-tools="$RUNNER_TEMP/tools" --relay-evidence="$RUNNER_TEMP/results.json"
+      - name: Bind the test results to this wheel and the installed Core
+        id: record
+        env:
+          CORE: ${{ inputs.core }}
+          RUNNER: ${{ matrix.os }}
+        run: |
+          cores=core-wheels
+          if [[ "$CORE" == locked ]]; then cores=locked-core; fi
+          python scripts/relay_matrix.py record --source-sha256 "$DIGEST" --runner "$RUNNER" \
+            --core "$CORE" --cores "$cores" --native-sha256 "$NATIVE_SHA" \
+            --package "$RUNNER_TEMP/package" --results "$RUNNER_TEMP/results.json" >> "$GITHUB_OUTPUT"
+      - name: Hand over the tested wheel and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: relay-check-${{ matrix.os }}
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    needs: [source, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the original source and reference
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: relay-source
+          path: ${{ runner.temp }}/control
+      - name: Download each tested wheel with its own receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: relay-check-*
+          path: ${{ runner.temp }}/runs
+      - name: Download the locked core wheels
+        if: inputs.core == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: ${{ runner.temp }}/cores
+      - name: Download this run's core wheels
+        if: inputs.core == 'built'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: core-*-latest
+          merge-multiple: true
+          path: ${{ runner.temp }}/cores
+      - name: Check all three installations and assemble the exact tested files
+        env:
+          CORE: ${{ inputs.core }}
+          DIGEST: ${{ needs.source.outputs.digest }}
+          WINDOWS: ${{ needs.verify.outputs.win32 }}
+          LINUX: ${{ needs.verify.outputs.linux }}
+          MACOS: ${{ needs.verify.outputs.darwin }}
+        run: |
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          python scripts/relay_matrix.py assemble --source "$RUNNER_TEMP/control" --source-sha256 "$DIGEST" \
+            --core "$CORE" --cores "$RUNNER_TEMP/cores" --runs "$RUNNER_TEMP/runs" \
+            --win32 "$WINDOWS" --linux "$LINUX" --darwin "$MACOS" --output "$RUNNER_TEMP/rehearsal"
+      - name: Keep the verified rehearsal separate from the publisher
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: relay-rehearsal
+          path: ${{ runner.temp }}/rehearsal
+          if-no-files-found: error
+          retention-days: 1

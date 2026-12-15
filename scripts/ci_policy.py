@@ -27,6 +27,9 @@ ROUTINE_PACKAGES = frozenset({
     'pytest', 'pytest-xdist', 'hypothesis',
 })
 PREFLIGHT_TOOLS = frozenset({'packaging', 'pytest', 'hatchling', 'ruff', 'uv', 'pyyaml'})
+# Hatchling builds the platform wheel in the release tool environment.
+# Use that environment's packaging pin, which can differ from the test runner's.
+RELAY_BUILD_TOOLS = ('hatchling', 'pathspec', 'pluggy', 'tomlkit', 'trove-classifiers')
 # The metadata checks the preflight job runs before any expensive job starts. They need
 # neither the compiled core nor the full dependency set; scripts/prepush.py runs
 # the same list. The release-structure modules are here so that a release rule a
@@ -204,10 +207,15 @@ def gate_errors(needs: dict, *, ref: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('tooling', 'requirements', 'preflight-tests', 'plan', 'core', 'gate'))
+    parser.add_argument('command', choices=('tooling', 'requirements', 'relay-tools', 'preflight-tests',
+                                            'plan', 'core', 'gate'))
     args = parser.parse_args()
     if args.command in ('tooling', 'requirements'):
         print('\n'.join(requirements(ROOT, tooling=args.command == 'tooling')))
+    elif args.command == 'relay-tools':
+        import lock_runtime
+        dev = (ROOT / '.github/ci-dev.lock').read_text(encoding='utf-8')
+        print(lock_runtime.locked_subset(dev, RELAY_BUILD_TOOLS, 'CI development'), end='')
     elif args.command == 'preflight-tests':
         print('\n'.join(PREFLIGHT_TESTS))
     elif args.command == 'plan':

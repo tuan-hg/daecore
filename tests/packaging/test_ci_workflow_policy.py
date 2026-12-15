@@ -485,39 +485,94 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         '${{ ' + selected + " && needs.preflight.outputs.core == 'locked' }}")
 
 
-def test_relay_jobs_check_the_same_standalone_source_on_every_platform(test_workflow):
+def test_relay_jobs_build_and_install_from_one_app_archive(test_workflow):
     call = test_workflow['jobs']['relay']
     assert call['uses'] == './.github/workflows/relay.yml'
     assert call['with']['core'] == '${{ needs.preflight.outputs.core }}'
     workflow = _load(RELAY_WORKFLOW)
     jobs = workflow['jobs']
-    assert set(jobs) == {'source', 'verify'}
+    assert set(jobs) == {'source', 'verify', 'assemble'}
     assert jobs['verify']['needs'] == 'source'
     assert jobs['verify']['strategy']['matrix']['os'] == SUITE_PLATFORMS
     assert jobs['verify']['strategy']['fail-fast'] is False
     source = _runs(workflow, 'source')
-    assert 'relay_source.py export' in source
+    assert 'scripts/build_release.py --relay-source "$RUNNER_TEMP/control"' in source
+    for job in jobs:
+        run = _runs(workflow, job)
+        assert 'ci_policy.py relay-tools' in run
+        assert '--require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"' in run
     assert 'cargo deny --locked check advisories licenses sources' in source
     assert jobs['source']['outputs']['digest'] == '${{ steps.source.outputs.digest }}'
     upload, = [s for s in jobs['source']['steps'] if 'actions/upload-artifact' in s.get('uses', '')]
+    assert upload['with']['path'] == '${{ runner.temp }}/control'
     assert upload['with']['retention-days'] == 1 and upload['with']['if-no-files-found'] == 'error'
     steps = jobs['verify']['steps']
     downloads = {s['with']['name'] for s in steps if 'actions/download-artifact' in s.get('uses', '')}
     assert downloads == {upload['with']['name'], 'locked-core-wheels', 'core-${{ matrix.os }}'}
-    unpack = _index(steps, run='relay_source.py unpack')
-    assert steps[unpack]['env']['DIGEST'] == '${{ needs.source.outputs.digest }}'
-    assert '"$DIGEST"' in steps[unpack]['run']
+    unpack = _index(steps, run='--unpack-relay')
+    assert jobs['verify']['env']['DIGEST'] == '${{ needs.source.outputs.digest }}'
+    package = _index(steps, run='--relay-build')
+    for stage in (unpack, package):
+        assert '--relay-from "$RUNNER_TEMP/incoming"' in steps[stage]['run']
+        assert '--relay-manifest-sha256 "$DIGEST"' in steps[stage]['run']
+    assert '--relay-sha256 "$native"' in steps[package]['run']
     compare = _index(steps, run='relay_source.py compare')
     builders = [i for i, s in enumerate(steps) if 'relay_artifact.py' in s.get('run', '')]
     assert {steps[i]['if'] for i in builders} == {"runner.os == 'Linux'", "runner.os != 'Linux'"}
     assert all(unpack < i < compare for i in builders)
+    assert all('$RUNNER_TEMP/source/scripts/relay_artifact.py' in steps[i]['run'] for i in builders)
     assert _index(steps, run='relay_build.py check') < compare
     assert re.fullmatch(r'quay.io/pypa/manylinux_2_28_x86_64@sha256:[0-9a-f]{64}',
                         jobs['verify']['env']['RELAY_LINUX_IMAGE'])
     assert '--network=none' in _runs(workflow, 'verify')
-    for test in ('tests/relay/contract ', 'tests/relay/contract/portable.py', 'tests/relay/contract/linux_floor.py'):
-        step = _index(steps, run=test)
-        assert step > compare and '--native-relay' in steps[step]['run']
+    floor = _index(steps, run='tests/relay/contract/linux_floor.py')
+    assert '--native-relay="$RELAY_PROGRAM"' in steps[floor]['run'] and steps[floor]['if'] == "runner.os == 'Linux'"
+    run = _index(steps, run='--relay-evidence')
+    assert compare < package < floor < run < _index(steps, run='relay_matrix.py record')
+    for path in ('test_*.py', 'installed.py', 'portable.py'):
+        assert 'tests/relay/contract/' + path in steps[run]['run']
+    for option in ('--relay-wheel="$RELAY_WHEEL"', '--relay-wheel-sha256="$WHEEL_SHA"',
+                   '--relay-tools="$RUNNER_TEMP/tools"', '--relay-evidence="$RUNNER_TEMP/results.json"'):
+        assert option in steps[run]['run']
+    assert '--native-relay' not in steps[run]['run']
+
+
+def test_relay_assembly_requires_independent_receipts_and_the_selected_core():
+    jobs = _load(RELAY_WORKFLOW)['jobs']
+    verify = jobs['verify']
+    record = next(step for step in verify['steps'] if step.get('id') == 'record')
+    assert record['env'] == {'CORE': '${{ inputs.core }}', 'RUNNER': '${{ matrix.os }}'}
+    for text in ('relay_matrix.py record', '--source-sha256 "$DIGEST"', '--runner "$RUNNER"',
+                 '--core "$CORE"', '--cores "$cores"', '--native-sha256 "$NATIVE_SHA"',
+                 '--results "$RUNNER_TEMP/results.json"', '>> "$GITHUB_OUTPUT"'):
+        assert text in record['run']
+    install_upload = verify['steps'][-1]
+    assert install_upload['with']['name'] == 'relay-check-${{ matrix.os }}'
+    assert install_upload['with']['path'] == '${{ runner.temp }}/package'
+    assemble = jobs['assemble']
+    assert assemble['needs'] == ['source', 'verify'] and 'if' not in assemble
+    steps = assemble['steps']
+    downloads = {step['with'].get('pattern', step['with'].get('name')): step for step in steps
+                 if 'actions/download-artifact' in step.get('uses', '')}
+    assert set(downloads) == {'relay-source', 'relay-check-*', 'locked-core-wheels', 'core-*-latest'}
+    assert not downloads['relay-check-*']['with'].get('merge-multiple')
+    assert downloads['core-*-latest']['with']['merge-multiple'] is True
+    for key, origin in (('core-*-latest', 'built'), ('locked-core-wheels', 'locked')):
+        assert downloads[key]['if'] == f"inputs.core == '{origin}'"
+    gate = steps[_index(steps, run='relay_matrix.py assemble')]
+    assert gate['env']['DIGEST'] == '${{ needs.source.outputs.digest }}'
+    assert gate['env']['CORE'] == '${{ inputs.core }}'
+    assert '--core "$CORE" --cores "$RUNNER_TEMP/cores"' in gate['run']
+    assert '--source-sha256 "$DIGEST"' in gate['run']
+    for key, variable in (('win32', 'WINDOWS'), ('linux', 'LINUX'), ('darwin', 'MACOS')):
+        assert verify['outputs'][key] == '${{ steps.record.outputs.' + key + ' }}'
+        assert gate['env'][variable] == '${{ needs.verify.outputs.' + key + ' }}'
+        assert f'--{key} "${variable}"' in gate['run']
+    assert steps[-1]['with']['name'] == 'relay-rehearsal'
+    assert steps[-1]['with']['path'] == '${{ runner.temp }}/rehearsal'
+    for upload in (install_upload, steps[-1]):
+        assert 'actions/upload-artifact' in upload['uses']
+        assert upload['with']['retention-days'] == 1 and upload['with']['if-no-files-found'] == 'error'
 
 
 def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:

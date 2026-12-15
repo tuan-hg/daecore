@@ -171,7 +171,9 @@ and the public release verifier remain separate checks.
 
 ### Verify the three installations together
 
-For a combined run, pass every `tests/relay/contract/test_*.py` file
+The [full CI workflow](../.github/workflows/relay.yml) runs this rehearsal
+on Windows x64, Linux x64 and Apple silicon. For a combined run on one
+machine, pass every `tests/relay/contract/test_*.py` file
 plus `installed.py` and `portable.py` in one pytest command. Add
 `--relay-evidence=FILE` to the wheel options above. Pytest records each
 case and checks the installed files again before writing the results.
@@ -185,7 +187,8 @@ digests and the shared source. It verifies that the machines ran the
 same cases and that each executable matches its target. The resulting
 `packages/` contains one source archive and three platform wheels.
 The accompanying `rehearsal.json` records the checks for each system.
-This bundle cannot be published by the release workflow.
+CI keeps the bundle as `relay-rehearsal` for one day. The public
+release workflow uses its own packages.
 
 ## Check a quiet connection
 
