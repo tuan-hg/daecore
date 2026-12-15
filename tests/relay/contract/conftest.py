@@ -16,11 +16,12 @@ from tests.relay.contract._wheel import WheelInstall
 
 
 def pytest_addoption(parser):
+    parser.addoption('--host-readers', metavar='FILE', help='Trusted local host executables for the opt-in reader drill.')
     parser.addoption('--managed-relay', action='store_true', help='Run the installed wheel through its permanent path.')
     parser.addoption('--relay-evidence', metavar='FILE', help='Require a complete installed run and save its results.')
     parser.addoption('--relay-wheel', metavar='PATH', help='Install and test a trusted Relay rehearsal wheel offline.')
     parser.addoption('--relay-wheel-sha256', metavar='DIGEST', help='Independent platform wheel SHA-256 from the builder.')
-    parser.addoption('--relay-tools', metavar='DIR', help='Local directory containing the locked uv wheel.')
+    parser.addoption('--relay-tools', metavar='DIR', help='Local wheels for uv and the locked installation dependencies.')
     parser.addoption('--native-relay', metavar='PATH', help='Test the Rust pilot with its installation arguments.')
     parser.addoption('--relay-models', metavar='DIR', help='Prepared models for the explicit quiet search drill.')
     parser.addoption('--relay-previous', metavar='PATH', help='Trusted previous Python (quiet) or Rust (managed) relay.')

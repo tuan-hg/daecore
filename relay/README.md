@@ -233,6 +233,50 @@ contents and taking an exclusive lock. It skips the folder it just
 replaced, damaged folders and files still in use. App rollback selects
 the previous app's files through the same command.
 
+### Test installed clients
+
+Use a disposable OS account with no credentials and trusted CLI builds.
+The test redirects the profile and gives each client only its own
+Daecore settings. It sends no model prompt. A temporary profile cannot
+prevent a third-party app from using an OS credential store or making
+network requests.
+
+Set `READERS` to the absolute path of a local JSON file. Each key names
+one client to run. Give its executable as an array with one absolute
+path. For a Cursor installation that uses Node, supply the Node
+executable and its CLI script. This example selects Codex and Cursor.
+
+```json
+{
+  "codex": ["/opt/clients/codex"],
+  "cursor": ["/opt/clients/node", "/opt/clients/cursor/index.js"]
+}
+```
+
+The other keys are `claude`, `copilot`, `antigravity`, `opencode`, `devin`
+and `hermes`. Use the same wheel and local dependencies as the managed
+installation check.
+
+```text
+python -m pytest -s tests/relay/contract/host_readers.py --host-readers=READERS --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+```
+
+The test runs each client twice with the same settings. A repair moves
+the program between launches. The old copy stays available, so a client
+that saved its location could still connect. The test checks which
+program ran and which requests reached the installed service. One open
+connection must keep answering throughout.
+
+Read the result for each client. Codex must return a healthy tool
+response. Devin must confirm discovery and open a session.
+Cursor and Hermes must show all tool names. Claude Code and OpenCode
+must report a connection. Copilot must open a session and request
+the tool list. The test reports when Antigravity requests the tool
+list but requires sign-in to open the conversation.
+
+These checks cover fresh launches. Test signed-in conversations and
+clients that reuse a background process separately.
+
 ### Verify the three installations together
 
 The [full CI workflow](../.github/workflows/relay.yml) runs this rehearsal
