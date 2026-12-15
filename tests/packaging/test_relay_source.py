@@ -68,6 +68,24 @@ def test_partial_extra_and_unbound_archives_never_reach_extraction(tmp_path, exp
         assert not dest.exists()
 
 
+def test_native_handoff_binds_the_export_to_the_program_and_notices(tmp_path, exported):
+    crate = extract(tmp_path, exported)
+    files = relay_artifact.crate_files(crate)
+    assert files == relay_source.source_files(ROOT)
+    identify = relay_artifact.build_identity
+    expected = identify(files, b'program', b'notices')
+    assert identify(dict(reversed(files.items())), b'program', b'notices') == expected
+    assert identify(files, b'program!', b'notices') != expected
+    assert identify(files, b'program', b'notices!') != expected
+    for name in ('src/main.rs', 'mcp_relay.py', 'Cargo.lock', 'rust-toolchain.toml'):
+        assert identify({**files, name: files[name] + b'\n'}, b'program', b'notices') != expected
+    (crate / 'other.rs').write_bytes(b'')
+    assert identify(relay_artifact.crate_files(crate), b'program', b'notices') != expected
+    (crate / 'alias').hardlink_to(crate / 'Cargo.toml')
+    with pytest.raises(ValueError, match='regular'):
+        relay_artifact.crate_files(crate)
+
+
 def test_floor_checks_reject_a_newer_libc_or_unexpected_dependencies():
     dynamic = '(NEEDED) Shared library: [libc.so.6]'
     versions = 'Name: GLIBC_2.2.5\nName: GLIBC_2.28'

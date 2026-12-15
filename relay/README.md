@@ -7,8 +7,8 @@ Daecore replaces a runtime.
 
 Setup still writes the Python relay command. The Rust pilot can run with
 a different installation on the same platform. Only the test harness
-supplies its launch arguments. Keep it out of host configurations and
-release packages.
+supplies its launch arguments. Keep the local rehearsal wheel out of
+host configurations and public releases.
 
 ## Build and compare
 
@@ -86,6 +86,35 @@ On Linux build inside the manylinux 2.28 image. On Apple silicon use the
 macOS 11 deployment target. The last command checks the generated protocol
 constants and packed helper byte for byte against the checkout. Run the
 connection and portable drills above with the resulting program.
+
+## Rehearse an app wheel with Relay
+
+Use the development environment with Hatchling and the tools from
+[`release-tools.lock`](../.github/release-tools.lock). Keep the
+`Relay build SHA-256` line from the trusted build above separate from
+the files it produced. This digest covers the target, exported sources,
+executable and license notices. The source archive and executable each
+have their own digest, which covers less.
+
+Choose a fresh output directory outside the checkout. Run on the same
+platform as the build, using the directory from `relay_artifact.py`.
+
+```text
+python scripts/build_release.py --relay-wheel NEW_DIR --relay-build BUILD_DIR --relay-sha256 DIGEST
+```
+
+The builder puts the ordinary wheel, source archive and custody manifest
+in `NEW_DIR/control/`. From that same source archive it builds a second
+Daecore wheel for this platform. The only added files are the executable
+and third-party notices under `daecore/_relay/`. The wheel uses the
+existing `daecore/relay.py` helper. Its platform metadata and file list
+change. All other members must match the ordinary wheel byte for byte.
+
+Only the checked platform wheel appears at the top of `NEW_DIR`. Keep
+its reported SHA-256 for installation checks. This local build leaves
+`dist/` alone and refuses a release tag. The ordinary source archive
+still builds the Python wheel on its own. The Rust build is a separate
+input for this rehearsal.
 
 ## Check a quiet connection
 

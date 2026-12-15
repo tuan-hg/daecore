@@ -15,8 +15,8 @@ import relay_build
 import relay_bundle
 
 
-def source_archive(root: Path) -> bytes:
-    """One crate at the archive root. No absolute paths or builder-specific bytecode."""
+def source_files(root: Path) -> dict[str, bytes]:
+    """The same standalone inputs identify the export and any build made from it."""
     relay_bundle.require_fresh(root)
     inputs = relay_build.inputs(root)
     launcher = inputs.pop(relay_bundle.ARTIFACT)
@@ -28,6 +28,12 @@ def source_archive(root: Path) -> bytes:
     # before executing any launcher code, even with a checkout next door.
     digest = hashlib.sha256(launcher).hexdigest()
     files['Cargo.toml'] += f'\n[package.metadata.daecore.snapshot]\nsha256 = "{digest}"\n'.encode()
+    return files
+
+
+def source_archive(root: Path) -> bytes:
+    """One crate at the archive root. No absolute paths or builder-specific bytecode."""
+    files = source_files(root)
     package = tomllib.loads(files['Cargo.toml'].decode())['package']
     prefix = f"{package['name']}-{package['version']}"
     if not prefix or any(ch not in 'abcdefghijklmnopqrstuvwxyz0123456789-+.' for ch in prefix):

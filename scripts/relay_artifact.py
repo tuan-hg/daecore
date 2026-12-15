@@ -20,6 +20,35 @@ TARGETS = {
 }
 
 
+def crate_files(crate: Path) -> dict[str, bytes]:
+    """Inventory the actual extracted crate, without access to the checkout."""
+    files = {}
+    pending = [crate]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if not getattr(info, 'st_reparse_tag', 0):
+            if stat.S_ISDIR(info.st_mode):
+                pending.extend(path.iterdir())
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                files[path.relative_to(crate).as_posix()] = path.read_bytes()
+                continue
+        raise ValueError(f'expected a regular unlinked Relay input: {path.name}')
+    return files
+
+
+def build_identity(files: dict[str, bytes], program: bytes, notices: bytes) -> str:
+    """Transport this digest separately from the executable and license texts."""
+    identity = {
+        'target': TARGETS[sys.platform],
+        'sources': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+        'program': hashlib.sha256(program).hexdigest(),
+        'notices': hashlib.sha256(notices).hexdigest(),
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def build_env(crate: Path, target: Path) -> dict[str, str]:
     """Remove checkout and registry paths from both Rust and native diagnostics."""
     env = dict(os.environ, PYTHON_SYS_EXECUTABLE=sys.executable, CARGO_TARGET_DIR=str(target))
@@ -133,6 +162,7 @@ def notices(crate: Path, env: dict[str, str]) -> str:
 
 
 def build(crate: Path, destination: Path) -> None:
+    sources = crate_files(crate)
     pin = tomllib.loads((crate / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
     rust = subprocess.check_output(['rustc', '-Vv'], cwd=crate, text=True).splitlines()
     if f'release: {pin}' not in rust or f'host: {TARGETS[sys.platform]}' not in rust:
@@ -158,8 +188,12 @@ def build(crate: Path, destination: Path) -> None:
     for file in (crate / 'mcp_relay.py', out / 'launcher.bin'):
         if hashlib.sha256(file.read_bytes()).hexdigest().encode() not in data:
             raise ValueError(f'missing native content pin for {file.name}')
-    (destination / 'THIRD-PARTY.txt').write_text(notices(crate, env), encoding='utf-8', newline='\n')
+    license_text = notices(crate, env).encode('utf-8')
+    (destination / 'THIRD-PARTY.txt').write_bytes(license_text)
+    if sources != crate_files(crate):
+        raise ValueError('Relay source changed during the build')
     print(f'{binary.name} {hashlib.sha256(data).hexdigest()} dependencies: {imports}')
+    print(f'Relay build SHA-256: {build_identity(sources, data, license_text)}')
 
 
 if __name__ == '__main__':

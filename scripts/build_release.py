@@ -44,6 +44,7 @@ Usage:
     python scripts/build_release.py
     python scripts/build_release.py --release-tag v0.3.0
     python scripts/build_release.py --verify-manifest dist/release-custody.json
+    python scripts/build_release.py --relay-wheel NEW_DIR --relay-build BUILD_DIR --relay-sha256 DIGEST
 """
 from __future__ import annotations
 
@@ -56,6 +57,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 from collections.abc import Iterable, Sequence
@@ -1075,6 +1077,34 @@ def _member_problems(
 # Commands
 # ---------------------------------------------------------------------------
 
+def _platform_rehearsal(
+    root: Path, files: dict[str, bytes], digest: str, manifest_path: Path, original: ArchiveContents, version: str,
+) -> None:
+    """Build from the freshly verified app sdist. Only expose the candidate after checking it."""
+    import relay_wheel
+    from installation_verifier import equivalence
+
+    _section('Local Relay wheel rehearsal')
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        source = equivalence.freeze_candidate_source(ROOT, manifest_path, Path(temp) / 'source')
+        path = relay_wheel.build(source, files, Path(temp) / 'wheel')
+        candidate = read_wheel(path, version)
+        require_clean_residue(candidate.residue)
+        require_runtime_payload('Relay wheel', candidate.runtime)
+        relay_wheel.compare_members(
+            {item.path: item.sha256 for item in original.members},
+            {item.path: item.sha256 for item in candidate.members}, version, files,
+        )
+        relay_wheel.verify_metadata(path, version)
+        run_twine_check([path])
+        relay_wheel.require_build(ROOT, files, digest)
+        if _artifact_identity(path) != (candidate.size, candidate.sha256):
+            raise ReleaseError('Relay wheel changed during verification')
+        path.rename(root / path.name)
+    print(f'  Local Relay wheel: {candidate.filename}')
+    print(f'  Local Relay wheel SHA-256: {candidate.sha256}')
+
+
 def _is_path_indirection(path: Path) -> bool:
     """True when the path is a symlink or another reparse-point redirection."""
     try:
@@ -1131,8 +1161,19 @@ def _build_command(args: argparse.Namespace) -> int:
     print('  pyproject still declares every required runtime asset.')
 
     _section('Build')
-    packages_dir = reset_output_root()
-    _run([sys.executable, '-m', 'build', '--outdir', str(packages_dir)], cwd=ROOT)
+    command = [sys.executable, '-m', 'build']
+    if args.relay_wheel is not None:
+        import relay_wheel
+
+        files = relay_wheel.verified_files(ROOT, args.relay_build, args.relay_sha256)
+        rehearsal = relay_wheel.new_output(ROOT, args.relay_wheel)
+        packages_dir = rehearsal / 'control' / PACKAGES_DIRNAME
+        packages_dir.mkdir(parents=True)
+        # Both builds must use the same installed Hatchling and metadata generator.
+        command.append('--no-isolation')
+    else:
+        packages_dir = reset_output_root()
+    _run([*command, '--outdir', str(packages_dir)], cwd=ROOT)
 
     _section('Artifact pair')
     wheel_path, sdist_path = select_artifacts(packages_dir)
@@ -1176,9 +1217,9 @@ def _build_command(args: argparse.Namespace) -> int:
         wheel=wheel,
         sdist=sdist,
     )
-    manifest_path = DEFAULT_OUTPUT_ROOT / MANIFEST_FILENAME
+    manifest_path = packages_dir.parent / MANIFEST_FILENAME
     manifest_path.write_text(serialize_manifest(manifest), encoding='utf-8', newline='\n')
-    print(f'  Manifest: {manifest_path.relative_to(ROOT)}')
+    print(f'  Manifest: {manifest_path.relative_to(ROOT) if manifest_path.is_relative_to(ROOT) else manifest_path}')
     print(f'  Wheel SHA-256: {wheel.sha256}')
     print(f'  Sdist SHA-256: {sdist.sha256}')
     print(f'  Runtime payload identity: {manifest["runtime_payload"]["identity"]}')
@@ -1190,6 +1231,8 @@ def _build_command(args: argparse.Namespace) -> int:
             'the emitted bundle failed its own verification: ' + '; '.join(problems)
         )
     print('  The emitted manifest verifies against the emitted bytes.')
+    if args.relay_wheel is not None:
+        _platform_rehearsal(rehearsal, files, args.relay_sha256, manifest_path, wheel, version)
 
     _section('Result')
     if manifest['release']['production_eligible']:
@@ -1261,7 +1304,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help=f'Package directory to verify (default: {PACKAGES_DIRNAME}/ beside the manifest).',
     )
-    return parser.parse_args(argv)
+    pilot = parser.add_argument_group('local platform wheel rehearsal')
+    pilot.add_argument('--relay-wheel', type=Path, help='New folder outside the checkout for a local wheel and control.')
+    pilot.add_argument('--relay-build', type=Path, help='Output directory from relay_artifact.py.')
+    pilot.add_argument('--relay-sha256', help='Independent Relay build digest from the trusted build job.')
+    args = parser.parse_args(argv)
+    inputs = (args.relay_wheel, args.relay_build, args.relay_sha256)
+    if any(value is not None for value in inputs):
+        if not all(inputs) or not _is_sha256(args.relay_sha256):
+            parser.error('supply --relay-wheel, --relay-build and a valid --relay-sha256 together')
+        if any(value is not None for value in (args.verify_manifest, args.packages_dir, args.release_tag)):
+            parser.error('a Relay rehearsal cannot publish or verify another bundle')
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1270,7 +1324,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.verify_manifest is not None:
             return _verify_command(args)
         return _build_command(args)
-    except (ReleaseError, residue.ArchiveError) as exc:
+    except (ReleaseError, residue.ArchiveError, ValueError) as exc:
         print(f'\nERROR: {exc}', file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as exc:
