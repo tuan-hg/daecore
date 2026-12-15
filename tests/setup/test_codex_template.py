@@ -102,8 +102,11 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     )
     parsed = tomllib.loads(rendered)['mcp_servers']['daecore']
 
-    assert parsed['command'] == relay_renderer.as_posix()
-    assert parsed['args'] == [str(render_mod.relay_script_path())]
+    from daecore.daemon import runtime
+
+    command, *args = runtime.native_relay_command()
+    assert parsed['command'] == Path(command).as_posix()
+    assert parsed['args'] == args
     assert parsed['env']['DAECORE_CLI'] == daecore_cli
     assert parsed['env']['DAECORE_DAEMON_PORT'] == '7424'
     assert 'DAECORE_MCP_RATE_LIMIT_PER_MIN' not in parsed['env']

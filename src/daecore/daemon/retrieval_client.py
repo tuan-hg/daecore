@@ -176,7 +176,7 @@ def ensure_daemon_for_demand(
 ) -> tuple[str, str, int, bool]:
     """Return one trusted endpoint, demand-starting or replacing if needed.
 
-    This is the package-backed counterpart of the native-free relay's route.
+    This is the package-backed counterpart of the Rust relay's route.
     Process identity, stale-runtime replacement, and spawning stay with process
     control; this entry point owns the startup budget. An explicit endpoint
     belongs to its operator: an unreachable remote URL never becomes authority

@@ -186,15 +186,28 @@ def test_a_lost_runtime_is_built_selected_and_converged(handed, monkeypatch):
 
 @pytest.mark.parametrize('installed', [release_install.__version__, '999.0.0'])
 def test_nothing_newer_lets_the_current_runtime_answer(handed, monkeypatch, installed):
-    package = handed.home.parent / 'staged' / 'daecore'
+    from tests._helpers.runtime_targets import site_packages
+
+    current = bundled_runtime(handed.home / 'daecore-now', program=b'binary', notices=b'notices', helper=b'helper')
+    package = site_packages(current) / 'daecore'
+    info = package.parent / 'daecore-1.0.0.dist-info'
+    (info / 'METADATA').write_text(f'Version: {release_install.__version__}\n', encoding='utf-8')
+    info.rename(info.with_name(f'daecore-{release_install.__version__}.dist-info'))
+    monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (current, installed))
+    assert release_install.update(handed.request) == 0
+    assert handed.calls == [('enter', 'daecore-now', 'update')], 'an update never moves to an older release'
+
+
+def test_an_incomplete_release_never_replaces_a_verified_connection(tmp_path, monkeypatch):
+    package = tmp_path / 'staged' / 'daecore'
     package.mkdir(parents=True)
     info = package.parent / f'daecore-{release_install.__version__}.dist-info'
     info.mkdir()
     (info / 'RECORD').write_text('daecore/a.py,sha256=one,1\n', encoding='utf-8')
     monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
-    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-now', installed))
-    assert release_install.update(handed.request) == 0
-    assert handed.calls == [('enter', 'daecore-now', 'update')], 'an update never moves to an older release'
+    with pytest.raises(release_install.InstallFailed, match='no Rust relay'):
+        release_install.published_runtime({})
 
 
 def test_a_newer_release_builds_and_updates_from_its_own_runtime(handed, monkeypatch):
@@ -221,13 +234,16 @@ def test_the_installed_files_must_match_what_was_staged(tmp_path, monkeypatch, s
     version = release_install.__version__
     target = tmp_path / 'runtime'
     monkeypatch.setattr(release_install, 'build_runtime', lambda *_a, **_k: target)
-    module = tmp_path / 'release' / 'daecore' / 'release_install.py'
-    module.parent.mkdir(parents=True)
+    from tests._helpers.runtime_targets import site_packages
+
+    staged_app = bundled_runtime(tmp_path / 'release', program=b'binary', notices=b'notices', helper=b'helper')
+    module = site_packages(staged_app) / 'daecore' / 'release_install.py'
     staged = module.parent.parent / f'daecore-{version}.dist-info' / 'RECORD'
-    staged.parent.mkdir()
-    staged.write_text(_record('daecore/a.py,sha256=one,1', '../../bin/daecore,sha256=x,1'), encoding='utf-8')
+    (module.parent.parent / 'daecore-1.0.0.dist-info').rename(staged.parent)
+    relay = staged.read_text(encoding='utf-8')
+    staged.write_text(relay + _record('daecore/a.py,sha256=one,1', '../../bin/daecore,sha256=x,1'), encoding='utf-8')
     monkeypatch.setattr(release_install, '__file__', str(module))
-    installed = _record('../Scripts/daecore.exe,sha256=y,1', f'daecore/a.py,sha256={"one" if same else "two"},1')
+    installed = relay + _record('../Scripts/daecore.exe,sha256=y,1', f'daecore/a.py,sha256={"one" if same else "two"},1')
     monkeypatch.setattr(release_install, 'installed_distribution_evidence', lambda _t: (None, version, installed))
     if same:
         assert release_install.published_runtime({}) == target

@@ -131,10 +131,6 @@ def connection_review(setup_plan, *, refresh_templates: bool) -> ConnectionRevie
         details.append(name + '\n' + '\n'.join(rows))
         if flagged:
             attention.append(name + '\n' + '\n'.join(flagged))
-    relay = setup_plan.relay
-    if relay is not None and relay.needs_write:
-        changes += 1
-        details.append('Local MCP connection\nCreate or update: ' + str(relay.destination))
     guidance = any(host.enabled and host.host == 'shared' for host in setup_plan.host_plans)
     return ConnectionReview(tuple(agents), guidance, changes, tuple(attention), tuple(details))
 

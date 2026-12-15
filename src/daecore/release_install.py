@@ -156,11 +156,14 @@ def _package_files(record: str) -> list[str]:
     return sorted(line for line in record.splitlines() if line.startswith(('daecore/', '_daecore_entry.py,')))
 
 
-def _staged_package() -> tuple[str, relay_payload.RelayPayload | None]:
+def _staged_package() -> tuple[str, relay_payload.RelayPayload]:
     package = Path(__file__).resolve().parent
     staged = package.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
     record = staged.read_text(encoding='utf-8')
-    return record, relay_payload.installed(package, __version__, record)
+    program = relay_payload.installed(package, __version__, record)
+    if program is None:
+        raise InstallFailed('the staged Daecore release has no Rust relay')
+    return record, program
 
 
 def published_runtime(request: dict) -> Path:
@@ -304,7 +307,7 @@ def update(request: dict) -> int:
         # A local build can deliberately differ at the same version.
         if version == __version__ and '+src' not in current.name:
             _, expected = _staged_package()
-            if expected is not None and not _matches_relay(current, expected):
+            if not _matches_relay(current, expected):
                 return _update(request, published_runtime(request), extra={'repair_relay': True})
         return _update(request, current)
     return _update(request, published_runtime(request))

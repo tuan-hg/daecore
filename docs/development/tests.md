@@ -46,8 +46,10 @@ nondeterminism, not the behavior being asserted.
 
 ### Compare relay commands
 
-Run `python -m pytest tests/relay/contract` to check the generated relay
-through the same input and output pipes an MCP host uses. To compare a
+Run `python -m pytest tests/relay/contract` to build the Rust relay and
+check the same input and output pipes an MCP host uses. The build
+requires [the pinned compiler and C build tools](../../relay/README.md#build-and-compare).
+To compare a
 second command, supply the absolute path to a trusted executable or
 standalone Python script. For example, on Linux or macOS, run
 
@@ -60,9 +62,9 @@ contain spaces. Pytest runs the reference and candidate separately against
 the same expectations. The candidate runs with your account's permissions.
 Temporary test homes isolate the data. They provide no sandbox for code.
 
-For the [Rust relay pilot](../../relay/README.md#build-and-compare), use
-`--native-relay=PATH` instead. It supplies the installation arguments the
-pilot requires. Run its portable installation checks separately.
+Use `--native-relay=PATH` to test an existing Rust build that matches
+this checkout's startup helper. Pytest supplies the installation paths
+and verifies the interpreter. Run the portable installation checks separately.
 
 A local HTTPS test server checks credentials, counts deliveries and can
 drop a reply after accepting a write. A successful reply alone would miss

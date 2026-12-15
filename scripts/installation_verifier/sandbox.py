@@ -1013,7 +1013,7 @@ def managed_python_root(sandbox: Sandbox) -> Path:
 
 
 def stable_relay(sandbox: Sandbox) -> Path:
-    """The relay script this sandbox's hosts must launch: beside the managed Python, outside the home."""
+    """Standalone script used by releases before the native connection command."""
     return managed_python_root(sandbox).parent / 'relay' / 'mcp_relay.py'
 
 

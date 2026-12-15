@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler
+from urllib.request import Request
 
 import pytest
 
@@ -38,11 +40,17 @@ def test_trickling_http_ends_at_one_deadline(monkeypatch, phase):
 
     with run_http_server(Handler) as (host, port):
         monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
-        monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: 'secret' if phase == 'challenge' else None)
         started = time.monotonic()
-        with pytest.raises(relay._DaemonUnreachable):
-            relay.post_jsonrpc(f'https://{host}:{port}/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'},
-                               timeout=.15, explicit=True)
+        if phase == 'challenge':
+            assert relay.acquire_ticket_detail(host, port, 'secret', timeout=.15)[0] is None
+        else:
+            with pytest.raises(OSError):
+                try:
+                    with relay.urlopen(Request(f'https://{host}:{port}/mcp', data=b'{}'), timeout=.15) as response:
+                        response.read()
+                except urllib.error.HTTPError as response:
+                    with response:
+                        response.read()
         assert time.monotonic() - started < .8
 
 
@@ -81,11 +89,10 @@ def test_completed_http_is_parsed_and_does_not_poison_the_next_connection(monkey
 
     with run_http_server(Handler) as (host, port):
         monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
-        monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
         for rid in range(3):
-            replies = relay.post_jsonrpc(f'https://{host}:{port}/mcp',
-                                        {'jsonrpc': '2.0', 'id': rid, 'method': 'ping'},
-                                        timeout=1, explicit=True)
+            request = Request(f'https://{host}:{port}/mcp', data=json.dumps({'id': rid}).encode())
+            with relay.urlopen(request, timeout=1) as response:
+                replies = [json.loads(response.read())]
             assert replies == [{'jsonrpc': '2.0', 'id': rid, 'result': {'ok': True}}]
 
 
@@ -112,13 +119,9 @@ def test_execution_expiring_during_tls_sends_no_tool_content(monkeypatch):
 
     with run_http_server(Handler) as (host, port):
         monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
-        monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
         monkeypatch.setattr(ssl.SSLSocket, 'do_handshake', delayed)
-        with pytest.raises(relay._DaemonUnreachable) as caught:
-            relay.post_jsonrpc(f'https://{host}:{port}/mcp',
-                               {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'remember'}},
-                               timeout=2., explicit=True, execution_deadline=time.monotonic() + .1)
-        assert caught.value.never_sent
+        with pytest.raises(OSError):
+            relay.urlopen(Request(f'https://{host}:{port}/mcp', data=b'secret'), timeout=.1)
         assert posted == []
 
 
@@ -132,7 +135,6 @@ def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
     relay = load_relay()
     certificate, _ = tls_context()
     monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: certificate)
-    monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
     release, lock, done = threading.Event(), threading.Lock(), threading.Condition()
     counts = {'started': 0, 'finished': 0}
 
@@ -148,9 +150,8 @@ def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
     def send():
         # Sixteen first calls spend about 0.2 s on imports and TLS setup before
         # resolving; the budget must outlast that so resolution is exercised.
-        with pytest.raises(relay._DaemonUnreachable):
-            relay.post_jsonrpc('https://unresolved.invalid:7424/mcp',
-                               {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, timeout=2., explicit=True)
+        with pytest.raises(OSError):
+            relay.urlopen(Request('https://unresolved.invalid:7424/mcp', data=b'{}'), timeout=2.)
 
     monkeypatch.setattr(socket, 'getaddrinfo', stalled)
     try:
@@ -227,8 +228,13 @@ def test_a_busy_new_daemon_is_proven_within_the_request_budget(monkeypatch, tmp_
 
     with run_http_server(Handler) as (address, port):
         write_pidfile(tmp_path, current_pidfile_document(port=port, attach_token='busy-secret'))
-        rows = relay.post_jsonrpc(f'https://{address}:{port}/mcp',
-                                  {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, timeout=10)
+        secret = relay.daemon_secret_for(address, port, timeout=10)
+        assert secret == 'busy-secret'
+        headers = relay.credential_header(address, port, secret)
+        assert headers
+        with relay.urlopen(Request(f'https://{address}:{port}/mcp', data=b'{"id":1}', headers=headers),
+                           timeout=10) as response:
+            rows = [json.loads(response.read())]
     # One health read allows a second; the proof waited the slow one out.
     assert rows == [{'jsonrpc': '2.0', 'id': 1, 'result': {}}]
     assert health_reads and tickets.accepted == 1

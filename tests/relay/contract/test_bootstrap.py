@@ -20,12 +20,16 @@ def test_build_outputs_are_independent_of_checkout_and_interpreter_paths(tmp_pat
         source.write_bytes(RELAY_FILE.read_bytes())
         contract = root / 'relay' / 'contract.py'
         contract.parent.mkdir()
+        if sys.platform == 'win32':
+            (contract.parent / 'src').mkdir()
+            (contract.parent / 'src/windows.rc').write_bytes((ROOT / 'relay/src/windows.rc').read_bytes())
         contract.write_bytes((ROOT / 'relay' / 'contract.py').read_bytes())
         (contract.parent / 'Cargo.toml').write_bytes((ROOT / 'relay' / 'Cargo.toml').read_bytes())
         wire = root / 'wire.rs'
         subprocess.run([sys.executable, '-I', '-S', str(contract), str(wire)], cwd=tmp_path, check=True, timeout=WAIT)
         packed = (root / 'launcher.bin').read_bytes()
-        outputs.append((wire.read_bytes(), packed))
+        resource = wire.with_name('relay.rc').read_bytes() if sys.platform == 'win32' else b''
+        outputs.append((wire.read_bytes(), packed, resource))
         strings = wire.read_text(encoding='utf-8').replace('\\\\', '\\')
         assert str(root) not in strings and str(sys.base_prefix) not in strings
         code = marshal.loads(zlib.decompress(packed[4:]))

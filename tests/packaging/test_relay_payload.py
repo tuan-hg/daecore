@@ -63,6 +63,11 @@ def test_partial_duplicate_and_unexpected_relay_files_are_refused(tmp_path):
     (package / '_relay').rename(package / 'unrelated')
     with pytest.raises(RuntimeError, match='incomplete'):
         relay_payload.installed(package, version, helper)
+    (package.parent / f'daecore-{version}.dist-info/WHEEL').unlink()
+    (package / 'relay_support').mkdir()
+    (package / 'relay_support/broker_entry.py').touch()
+    with pytest.raises(RuntimeError, match='incomplete'):
+        relay_payload.installed(package, version, helper)
 
 
 def test_recovery_checks_bytes_before_restoring_the_original_record(tmp_path):

@@ -463,7 +463,12 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
     # the active runtime; a run with nothing pending stays a one-line no-op.
     setup_rc = 0
     launcher_error: str | None = None
-    if installed.templates_stale:
+    # Setup checks the selected program before touching any host file.
+    # Repair the private copy first so one update can fix both.
+    relay_error = None
+    if installed.relay_pending and installed.runtime is not None:
+        relay_error = _publish_update_artifact(runtime.publish_relay, installed.runtime, 'MCP relay update')
+    if installed.templates_stale and relay_error is None:
         if flow is not None:
             flow.stage(
                 'apply',
@@ -471,9 +476,6 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
                 detail='installed connection files need an update',
             )
         setup_rc = _refresh_update_connections(installed.executable)
-    relay_error = None
-    if installed.relay_pending and installed.runtime is not None:
-        relay_error = _publish_update_artifact(runtime.publish_relay, installed.runtime, 'MCP relay update')
     if installed.launcher_pending and installed.runtime is not None:
         launcher_error = _publish_update_artifact(
             runtime.publish_seed_launcher, installed.runtime, 'Daecore command update',

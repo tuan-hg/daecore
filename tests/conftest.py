@@ -449,7 +449,7 @@ def _isolate_external_control_state(
     else:
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(external / 'xdg-state'))
-        # Where the private Python and the relay script hosts launch live.
+        # Where the private Python and stable agent command live.
         monkeypatch.setenv('XDG_DATA_HOME', str(external / 'xdg-data'))
 
 

@@ -169,9 +169,8 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_CLI': EnvVar(
         'DAECORE_CLI', Path, None,
         'Absolute path to the stable `daecore` console script. Rendered into '
-        'the MCP host env as the native-free relay\'s cold-start fallback when '
-        'neither the sandboxed runtime/current interpreter nor a prior '
-        'pidfile interpreter is available',
+        'the MCP host environment so the startup helper can start Daecore '
+        'when no managed runtime is selected',
         OwnerCategory.DAEMON,
         category=EnvCategory.INTERNAL,
     ),

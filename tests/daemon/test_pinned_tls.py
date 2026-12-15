@@ -84,7 +84,6 @@ def publish(home, port, certificate):
         python_executable='test', config='test', attach_token='secret',
         tls_certificate=certificate,
     ))
-    identity._SECRET_CACHE.clear()
 
 
 def post_jsonrpc(url, payload):

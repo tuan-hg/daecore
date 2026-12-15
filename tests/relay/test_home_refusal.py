@@ -111,30 +111,3 @@ def test_an_uninstall_explains_a_missing_folder_before_its_absence_does(relay, m
 
     note = capsys.readouterr().err
     assert 'Daecore is uninstalled' in note and 'There is no Daecore at' not in note
-
-
-def test_a_relay_started_in_the_old_folder_says_so_and_stops(relay, monkeypatch, tmp_path, capsys):
-    """Daecore's own service answers on the port from the new folder. A relay that went on would call
-    it another program and tell the person to stop it."""
-    old, new = tmp_path / 'old', tmp_path / 'new'
-    old.mkdir()
-    (old / relay.SET_ASIDE_MARKER_NAME).write_text(
-        json.dumps({'state': 'decaying', 'target': str(new)}), encoding='utf-8')
-    monkeypatch.setenv('DAECORE_HOME', str(old))
-    monkeypatch.setattr(relay, 'force_utf8_stdio', lambda: None)
-    monkeypatch.setattr(relay, 'start_parent_watchdog', lambda: None)
-    monkeypatch.setattr(relay, '_resolve_daemon_url', lambda: ('https://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
-    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, '_local_daemon_identity', lambda *_a: False)
-    monkeypatch.setattr(relay, 'maybe_spawn_daemon', lambda *_a, **_k: pytest.fail('no start is tried'))
-    monkeypatch.setattr(relay, 'run_relay', lambda **_kwargs: pytest.fail('the relay must not serve from here'))
-    before = _listing(old)
-
-    with pytest.raises(SystemExit) as stopped:
-        relay.main()
-
-    note = capsys.readouterr().err
-    assert stopped.value.code == 2
-    assert f'Daecore moved to {new}. This app is still set to use {old}' in note
-    assert 'another program' not in note
-    assert _listing(old) == before

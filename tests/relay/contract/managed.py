@@ -231,6 +231,7 @@ def test_damaged_command_refuses_requests_before_contacting_a_service(
 
     with serving(relay) as peer:
         refused([*command, '--extra'])
+        refused([*command, '--console', '0' * 64])
         refused([*command[:-1], str(relay.workspace)])
         refused([*command[:-1], '.'])
         for name in ('install.json', 'mcp_relay.py', relay_payload.NOTICES):

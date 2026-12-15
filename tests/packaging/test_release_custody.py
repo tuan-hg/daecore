@@ -43,7 +43,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/relay_support/spawn_tracking.py': b'def pending_spawn_active(home):\n    return False\n',
     'daecore/relay_support/spawn_broker.py': b'def relay_artifact_path():\n    return None\n',
     'daecore/relay_support/startup.py': b'def maybe_spawn_daemon():\n    return False\n',
-    'daecore/relay_support/transport.py': b'def main():\n    return 0\n',
+    'daecore/relay_support/broker_entry.py': b'def main():\n    return 0\n',
     'daecore/setup/templates/constitution-section.md.tmpl': b'# template\n',
     'daecore/scripts/mcp_launcher.py': b'def main():\n    return 0\n',
     'daecore/data/rerank_calibration.json': b'{"calibrations": []}\n',

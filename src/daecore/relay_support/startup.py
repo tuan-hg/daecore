@@ -737,21 +737,16 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
     return identity._local_daemon_identity(host, port)
 
 
-def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: bool = True) -> bool | None:
+def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Elect across threads and processes, then start or attach within a budget.
 
     Losers observe identity without taking the lifecycle lease. The elected
     relay owns spawn.lock through child refusal, failure, publication, or its
     deadline. Serve's startup and lifetime leases remain authoritative if a
     relay dies between creating a child and that child's startup acquisition.
-    Without ``wait_for_peer``, a start another thread of this process is
-    running returns None at once: the caller made no attempt of its own.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
-    if not wait_for_peer:
-        if not _DAEMON_SPAWN_ELECTION.acquire(blocking=False):
-            return None
-    elif not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return identity._local_daemon_identity(host, port)
     try:
         while True:

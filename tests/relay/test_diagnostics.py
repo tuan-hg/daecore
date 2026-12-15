@@ -218,15 +218,12 @@ def test_interrupted_note_bootstrap_cannot_write_to_a_reused_descriptor(tmp_path
     assert (tmp_path / 'notes.txt').read_text(encoding='utf-8') == 'recovered\n'
 
 
-@pytest.mark.parametrize('artifact', [False, True], ids=['source', 'bundle'])
 @pytest.mark.parametrize('platform', ['nt', 'posix'])
 @pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe', 'missing', 'full-pipe'])
 def test_parent_exit_cannot_be_lost_to_its_note(
-    monkeypatch, capsys, artifact, platform, stream_state,
+    monkeypatch, capsys, platform, stream_state,
 ):
-    from daecore.relay_support import transport
-
-    owner = load_relay() if artifact else transport
+    from daecore.scripts import mcp_launcher as owner
     exits, starts, waits = [], [], []
     parents = iter([123, 1])
     monkeypatch.setattr(owner, 'os', SimpleNamespace(**(vars(os) | {

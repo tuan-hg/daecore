@@ -11,7 +11,7 @@ Moving Daecore to D:\Daecore
   Service — running at the new folder
   ▲ Connections
     1 file edited by hand still points inside a Daecore folder; point it at
-    the relay script daecore setup installs
+    the command daecore setup installs
     C:\Users\person\.codex\config.toml
   · Old copy
     C:\Users\person\.daecore · being removed · 6.4 GiB · waiting: a file is

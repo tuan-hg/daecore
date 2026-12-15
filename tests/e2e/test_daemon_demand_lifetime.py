@@ -274,10 +274,8 @@ try:
         out["exit_code"] = proc.poll()
 
     elif scenario == "relay_holds":
-        source_root = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0])
-        relay_script = source_root / "daecore" / "relay.py"
         relay_proc = subprocess.Popen(
-            [sys.executable, str(relay_script)],
+            sys.argv[3:],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -373,7 +371,10 @@ print("RESULT " + json.dumps(out))
 
 def _run(tmp_path: Path, scenario: str, *, timeout: float = 240.0) -> dict:
     home = tmp_path / 'home'
-    done = run_driver(_DRIVER, home, scenario, timeout=timeout, starts_service=True)
+    from tests.relay.contract._native import source_command
+
+    connection = source_command() if scenario == 'relay_holds' else []
+    done = run_driver(_DRIVER, home, scenario, *connection, timeout=timeout, starts_service=True)
     assert done.returncode == 0, describe(done)
     for line in done.stdout.splitlines():
         if line.startswith('RESULT '):

@@ -20,9 +20,6 @@ from ._contracts import (
 from ._contracts import (
     ResolvedSetupPlan as ResolvedSetupPlan,
 )
-from ._contracts import (
-    StableRelayPlan as StableRelayPlan,
-)
 from ._planning import (
     resolve_setup_plan as resolve_setup_plan,
 )

@@ -8,7 +8,7 @@ from daecore.relay_payload import RelayCommand
 
 from .hosts import HOST_KEYS
 from .merge.types import UNPLACED_ACTIONS, MergeAction
-from .plan import HostPlan, PlanItem
+from .plan import HostPlan
 
 # Hosts are selected by exact name, so the hint lists every accepted one.
 HOST_SELECTION_HINT = f"daecore setup --host <{'|'.join(('detected', *HOST_KEYS))}> --yes"
@@ -33,29 +33,12 @@ class CliOptions:
 
 
 @dataclass(frozen=True)
-class StableRelayPlan:
-    """Read-only stable-relay action resolved before setup approval."""
-
-    source: Path | None
-    destination: Path
-    needs_write: bool
-    error: str | None = None
-    payload: bytes | None = None
-    destination_exists: bool | None = None
-    destination_hash: str | None = None
-    applicable: bool = True
-    native_selection: RelayCommand | None = None
-
-
-
-@dataclass(frozen=True)
 class ResolvedSetupPlan:
     """Concrete setup actions frozen before any approval or mutation."""
 
     options: CliOptions
     host_plans: tuple[HostPlan, ...]
-    relay: StableRelayPlan | None = None
-    relay_dependent_items: tuple[tuple[HostPlan, PlanItem], ...] = ()
+    relay: RelayCommand | None = None
     has_actions: bool = False
     # Identity of the setup values used to render this exact plan.  The
     # success stamp records the plan, not a later reread of a concurrently

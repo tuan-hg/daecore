@@ -88,11 +88,11 @@ class RuntimeArtifacts:
 
 
 def artifact_currency(root: Path) -> RuntimeArtifacts:
-    """Report whether the stable relay copy and the seed launcher match ``root``.
+    """Report whether the connection program and seed launcher match ``root``.
 
     Read-only and authority-free, so Doctor can run it against the runtime the
-    pointer selects. Neither artifact belongs to a home. The relay copy is the
-    account's one copy beside the private Python. The seed launcher belongs to
+    pointer selects. Neither artifact belongs to a home. The permanent command
+    selects a folder beside the private Python. The seed launcher belongs to
     the invocation: it is the tool seed this process came through
     (``DAECORE_SEED_VENV``, or the interpreter's own pipx metadata), assessed
     only when there is one, and its required protocol is read by path from
@@ -118,6 +118,15 @@ def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
         # The verdict was decided by absence: every place the relay could
         # appear, and the root itself, are inputs so its arrival is noticed.
         return ArtifactState(True, False, str(exc), assessed=False), inputs
+    extra = []
+    try:
+        slot = _native_relay.inspect(root, source, dest.parent / 'native', extra)
+    except RuntimeCustodyError as exc:
+        return ArtifactState(True, False, str(exc)), (*inputs, *extra)
+    if slot is not None:
+        return ArtifactState(True, True, 'the installed connection matches the selected app'), (*inputs[1:], *extra)
+
+    # Only the predecessor of a cross-version rollback still runs this script.
     try:
         published = dest.read_bytes()
     except FileNotFoundError:
@@ -132,11 +141,6 @@ def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
         return ArtifactState(
             True, False, f'the stable relay copy at {dest} differs from {source}',
         ), inputs
-    extra = []
-    try:
-        _native_relay.inspect(root, source, dest.parent / 'native', extra)
-    except RuntimeCustodyError as exc:
-        return ArtifactState(True, False, str(exc)), (*inputs, *extra)
     return ArtifactState(True, True, f'the stable relay copy matches {source}'), (*inputs, *extra)
 
 

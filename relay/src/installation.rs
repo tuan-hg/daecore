@@ -22,6 +22,7 @@ pub struct Installation {
     python_sha256: String,
     launcher: PathBuf,
     managed: Option<(PathBuf, File)>,
+    pub console: Option<String>,
 }
 
 impl Installation {
@@ -30,6 +31,11 @@ impl Installation {
         if args.peek()? == "--managed" {
             args.next()?;
             let root = PathBuf::from(args.next()?);
+            let console = match args.next() {
+                Some(flag) if flag == "--console" => Some(args.next()?.into_string().ok()?),
+                None => None,
+                _ => return None,
+            };
             if args.next().is_some() || !local(&root) {
                 return None;
             }
@@ -39,6 +45,7 @@ impl Installation {
                 entry.python_sha256,
                 entry.launcher,
                 Some((root, entry.pin)),
+                console,
             );
         }
         let mut value = |name: &str| {
@@ -53,7 +60,7 @@ impl Installation {
         if args.next().is_some() {
             return None;
         }
-        Self::load(python, python_sha256, launcher, None)
+        Self::load(python, python_sha256, launcher, None, None)
     }
 
     fn load(
@@ -61,6 +68,7 @@ impl Installation {
         python_sha256: String,
         launcher: PathBuf,
         managed: Option<(PathBuf, File)>,
+        console: Option<String>,
     ) -> Option<(Self, Value)> {
         if !local(&python) || !local(&launcher) || python_sha256.len() != 64 {
             return None;
@@ -74,13 +82,20 @@ impl Installation {
             python_sha256,
             launcher,
             managed,
+            console,
         };
         let plan = installation.plan()?;
         Some((installation, plan))
     }
 
     pub fn plan(&self) -> Option<Value> {
-        self.helper("plan", Duration::ZERO)
+        let plan = self.helper("plan", Duration::ZERO)?;
+        if let Some(expected) = &self.console
+            && plan["endpoint"].as_str()? != expected
+        {
+            return None;
+        }
+        Some(plan)
     }
 
     pub fn start(&self, budget: Duration) -> bool {

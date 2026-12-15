@@ -81,16 +81,22 @@ def test_preparation_resolves_one_profile_without_applying_it(
 
 
 def test_install_finishes_and_explains_a_failed_reader_enrollment(apply_install_plan, monkeypatch, capsys):
-    from daecore.daemon.runtime import running_relay_source
     from daecore.document_extraction import level
-    from daecore.relay_support.runtime_selection import installed_package_root
+    from daecore.relay_support.spawn_broker import relay_artifact_path
     from daecore.security.key_material import home_identity
     from tests._helpers.decoder_program import supply_program
     from tests._helpers.runtime_targets import make_runtime_target
 
     target = make_runtime_target(home(), 'daecore-reader')
     monkeypatch.setattr(sys, 'prefix', str(target))  # Setup and Doctor run inside the selected runtime.
-    (installed_package_root(target) / 'relay.py').write_bytes(running_relay_source().read_bytes())
+    from daecore.daemon import runtime
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from tests._helpers.relay_install import bundled_runtime
+
+    bundled_runtime(target, program=b'program', helper=relay_artifact_path().read_bytes(), notices=b'notices')
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        runtime.publish_relay(target)
     home_identity(home=home(), create=True)
     store = level.RuntimeLevel(home(), target)
     (target.parent / 'current').write_text(str(target))
@@ -175,12 +181,6 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
         assert install_commands['calls'] == []
         assert load_registry().workspaces == ()
         assert not (install_project.parent / 'user' / '.codex' / 'AGENTS.md').exists()
-        # Runtime activation publishes the stable relay before host setup.
-        from daecore.daemon import runtime
-        from daecore.paths import relay_script_path
-        destination = relay_script_path()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(runtime.running_relay_source().read_bytes())
         record(selected)
         if runtime_changed:
             current[0] = tmp_path / 'runtime' / 'daecore-1.0'
@@ -339,19 +339,19 @@ def test_early_activation_does_not_accept_unapproved_host_or_relay_changes(
     apply_install_plan, install_project, install_commands, monkeypatch, changed,
 ):
     from daecore.daemon import runtime
-    from daecore.paths import relay_script_path
+    original = runtime.selected_native_relay()
 
     selected = select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
 
     def configure(*_args, **_kwargs):
-        relay = relay_script_path()
-        relay.parent.mkdir(parents=True, exist_ok=True)
-        relay.write_bytes(runtime.running_relay_source().read_bytes())
-        target = relay if changed == 'relay' else install_project.parent / 'user' / '.codex' / 'AGENTS.md'
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text('Changed outside the approved plan', encoding='utf-8')
+        if changed == 'relay':
+            monkeypatch.setattr(runtime, 'selected_native_relay', lambda: replace(original, slot=original.slot / 'changed'))
+        else:
+            target = install_project.parent / 'user' / '.codex' / 'AGENTS.md'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('Changed outside the approved plan', encoding='utf-8')
         record(selected)
         return 0
 

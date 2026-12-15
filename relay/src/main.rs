@@ -26,6 +26,9 @@ fn main() -> ExitCode {
     let Some(pump) = pump::Pump::new(launch) else {
         return ExitCode::from(2);
     };
-    lifetime::serve(pump);
+    if lifetime::serve(pump).is_none() {
+        eprintln!("Daecore could not attach this session. Reconnect the MCP server.");
+        return ExitCode::from(2);
+    }
     ExitCode::SUCCESS
 }

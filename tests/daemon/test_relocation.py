@@ -110,7 +110,7 @@ def test_relocate_plan_refuses_the_folder_that_holds_the_private_python(tmp_path
     plan = plan_relocate_home(current, target)
 
     assert plan.allowed is False
-    assert plan.reason == f"the target overlaps {kept.resolve()}, which holds Daecore's private Python and the relay script"
+    assert plan.reason == f"the target overlaps {kept.resolve()}, which holds Daecore's private Python and the agent connection program"
 
 
 def test_relocate_plan_requires_original_recovery_for_a_sealed_residual(

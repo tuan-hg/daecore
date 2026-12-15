@@ -23,7 +23,7 @@ import json, os, sys
 from dataclasses import replace
 from pathlib import Path
 import daecore
-from daecore.daemon import operation_hooks, runtime
+from daecore.daemon import operation_hooks
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -38,8 +38,7 @@ if sys.argv[3] == 'legacy':
     # Seed the older registration explicitly. The product no longer has a
     # transport switch and the new command must come from ordinary setup.
     from daecore.paths import relay_script_path
-    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
-        runtime.publish_relay(Path(sys.prefix))
+    assert not relay_script_path().exists()
     base = Path(sys._base_executable).resolve()
     program = base.with_name('pythonw.exe') if os.name == 'nt' else base
     params = replace(params, mcp_command=str(program), mcp_json_args=json.dumps([str(relay_script_path())]))

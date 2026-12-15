@@ -76,6 +76,11 @@ def test_retired_route_and_mixed_modes_refuse_before_admission(monkeypatch, argv
 def test_setup_inspection_does_not_claim_a_release_notice(monkeypatch, mode, capsys):
     from daecore.operations import barriers
 
+    if mode == '--guide':
+        from tests._helpers.relay_install import select_bundled_runtime
+
+        select_bundled_runtime()
+
     monkeypatch.setattr(barriers.installed(), 'recover_maintenance',
                         lambda **_: pytest.fail('inspection started maintenance recovery'))
     monkeypatch.setattr('daecore.setup.cli.resolve_setup_plan', lambda *a, **kw: 0)
@@ -84,3 +89,15 @@ def test_setup_inspection_does_not_claim_a_release_notice(monkeypatch, mode, cap
     with pytest.raises(SystemExit) as result:
         main()
     assert result.value.code == 0
+    if mode == '--guide':
+        assert '--managed' in capsys.readouterr().out
+
+
+def test_guide_without_a_verified_connection_never_advertises_a_command(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'setup', '--guide'])
+    with pytest.raises(SystemExit) as result:
+        main()
+    output = capsys.readouterr()
+    assert result.value.code == 1
+    assert 'No verified connection program' in output.err
+    assert '--managed' not in output.out

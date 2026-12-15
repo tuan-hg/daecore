@@ -35,13 +35,9 @@ from daecore.daemon.runtime._custody import RuntimeCustodyError
 from daecore.daemon.runtime._relay import (
     matches_native_relay,
     native_relay_command,
-    publish_native_relay,
     publish_relay,
-    publish_selected_relay,
     relay_source,
-    running_relay_source,
     selected_native_relay,
-    selected_relay_source,
 )
 from daecore.daemon.runtime._relocation import (
     relocation_runtimes,
@@ -554,16 +550,12 @@ __all__ = [
     "launcher_removal_command",
     "matches_native_relay",
     "native_relay_command",
-    "publish_native_relay",
     "publish_relay",
     "publish_seed_launcher",
-    "publish_selected_relay",
     "refresh_seed_launcher",
     "recorded_seed_venv",
     "relay_source",
     "remove_launcher_package",
-    "running_relay_source",
     "seed_launcher_from_path",
     "selected_native_relay",
-    "selected_relay_source",
 ]

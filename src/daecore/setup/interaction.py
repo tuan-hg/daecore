@@ -45,9 +45,6 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
     opts = plan.options
     plans = list(plan.host_plans)
 
-    dependency_approval_required = bool(
-        plan.relay is not None and plan.relay.needs_write
-    )
     from daecore.approval import (
         ApprovalDecision,
         ApprovalStatus,
@@ -61,7 +58,7 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         # both approve every displayed action; declines become NOOP before apply.
         if opts.refresh_templates and opts.prompt_on_tty and has_writes(plans):
             approve_replacements(plans)
-            if has_writes(plans) and not dependency_approval_required:
+            if has_writes(plans):
                 return ApprovalDecision(ApprovalStatus.APPROVED, 'you chose each file')
         return approve_binary(prompt=_question(plan), assume_yes=opts.yes, dry_run=False, stream=sys.stderr)
 

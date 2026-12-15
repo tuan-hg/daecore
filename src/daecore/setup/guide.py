@@ -31,6 +31,8 @@ def rendered_guide(*, features: AgentFeatures | None = None) -> str:
     config = load_setup_config()
     params = build_render_params(daecore_version=__version__, daemon_port=config.daemon_port,
                                  codex_approval_mode=config.codex_approval_mode, features=features)
+    if params.native_selection is None:
+        raise RelayConfigurationError('No verified connection program. Run daecore update and retry.')
     documents = []
     for relative in SKILL_DOCUMENTS:
         raw = (template_root() / 'skill' / relative).read_text(encoding='utf-8')

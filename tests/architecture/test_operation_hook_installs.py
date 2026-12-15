@@ -38,7 +38,7 @@ MAIN_BLOCKS = {
     'src/daecore/document_extraction/windows_probe_owner.py': 'holds one checked decoder open until its parent kills it',
     'src/daecore/entry.py': Installs('src/daecore/entry.py', '_start'),
     'src/daecore/relay.py': 'the generated relay imports no Daecore module',
-    'src/daecore/relay_support/transport.py': 'relays MCP traffic to the daemon and runs no operation',
+    'src/daecore/relay_support/broker_entry.py': 'starts the selected service in a Windows broker and admits no operation',
     'src/daecore/scripts/mcp_launcher.py': _MCP,
     'src/daecore/setup/refresh_snapshot.py': Installs('src/daecore/setup/refresh_snapshot.py', 'main'),
     'src/daecore/testing/launch.py': 'starts a test command under a test-launch lease and admits nothing itself',

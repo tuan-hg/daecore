@@ -112,7 +112,7 @@ def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
         "Daecore is running but did not answer its health check."
     )
     assert message_for_reason("runtime_artifacts_stale") == (
-        "The relay script agent apps start, or the daecore command, does not match the installed program."
+        "The agent connection or the daecore command does not match the installed version."
     )
 
 

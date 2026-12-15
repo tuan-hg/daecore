@@ -1190,10 +1190,10 @@ class CmdUpdateFlowTests:
     def test_current_runtime_artifact_publication_controls_the_update_verdict(self, subtests):
         from daecore import exit_codes
 
-        for artifact in ('relay', 'launcher'):
+        for artifact, refresh_hosts in (('relay', False), ('relay', True), ('launcher', False)):
             for assessed in (True, False):
                 for fails in (False, True):
-                    with subtests.test(artifact=artifact, assessed=assessed, fails=fails):
+                    with subtests.test(artifact=artifact, assessed=assessed, fails=fails, refresh=refresh_hosts):
                         with tempfile.TemporaryDirectory() as tmp:
                             root = Path(tmp) / 'runtime' / 'daecore-1'
                             self._write_execution_profile('cpu', root)
@@ -1214,17 +1214,22 @@ class CmdUpdateFlowTests:
                                 published.parent.mkdir(parents=True, exist_ok=True)
                                 published.write_bytes(b'published')
 
+                            def refresh(command, *args, published=published, **kwargs):
+                                assert command[1:] == ['setup', '--refresh-templates', '--yes']
+                                assert published.read_bytes() == b'published'
+                                return 0
+
                             stdout, stderr = io.StringIO(), io.StringIO()
                             with mock.patch.object(runtime, 'current_target', return_value=root), \
                                  mock.patch.object(runtime, 'artifact_currency', return_value=report), \
                                  mock.patch.object(runtime, 'publish_relay' if artifact == 'relay'
                                                    else 'publish_seed_launcher', side_effect=publish), \
                                  mock.patch.object(update_currency, 'venv_root_of', return_value=root), \
-                                 mock.patch.object(update_currency, 'templates_current', return_value=True), \
+                                 mock.patch.object(update_currency, 'templates_current', return_value=not refresh_hosts), \
                                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
                                  mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
                                  mock.patch.object(activation, 'run_update_transition') as transition, \
-                                 mock.patch.object(up, '_run') as child, \
+                                 mock.patch.object(up, '_run', side_effect=refresh) as child, \
                                  mock.patch('sys.stdout', stdout), mock.patch('sys.stderr', stderr):
                                 rc = up.cmd_update(self._args())
 
@@ -1234,7 +1239,10 @@ class CmdUpdateFlowTests:
                                 assert ('the MCP relay' if artifact == 'relay' else 'the Daecore command') in stdout.getvalue()
                                 assert 'publication refused' in stderr.getvalue()
                             transition.assert_not_called()
-                            child.assert_not_called()
+                            if refresh_hosts and not fails:
+                                child.assert_called_once()
+                            else:
+                                child.assert_not_called()
 
     def test_stale_template_refresh_failure_exits_nonzero(self):
         with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \

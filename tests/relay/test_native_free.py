@@ -1,4 +1,4 @@
-"""Native-free MCP relay: the load-bearing no-native-import guarantee + transport.
+"""The startup helper cannot pin a managed environment through a native import.
 
 The relay must import ZERO ``daecore.*`` and ZERO venv-resident native
 extension, or it silently re-locks a venv ``.pyd`` and defeats the Windows
@@ -11,14 +11,11 @@ mask a regression.
 
 from __future__ import annotations
 
-import io
-import json
 import subprocess
 import sys
 
 import pytest
 
-from tests._helpers.workspace_marker import write_workspace_marker
 from tests.relay._support import RELAY_FILE
 from tests.relay._support import load_relay as _load_relay
 
@@ -112,41 +109,6 @@ def test_relay_module_source_has_no_daecore_or_thirdparty_import():
     assert not offenders, f"relay imports forbidden native-bearing modules: {offenders}"
 
 
-@pytest.mark.parametrize("scope", ["user", "project"])
-def test_relay_disabled_at_start_runs_the_pump_without_probe_or_spawn(
-    monkeypatch,
-    tmp_path,
-    scope,
-):
-    """Hosts do not restart a stdio server that exited, so a disabled relay
-    stays up to answer the handshake without tools; it neither probes nor
-    starts the daemon."""
-    home = tmp_path / "home"
-    home.mkdir()
-    if scope == "user":
-        (home / "disabled").write_text("{}", encoding="utf-8")
-    else:
-        project = tmp_path / "project"
-        write_workspace_marker(home, project)
-        monkeypatch.chdir(project)
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    relay = _load_relay()
-    pumped = []
-    monkeypatch.setattr(relay, "force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(relay, "start_parent_watchdog", lambda: None)
-    for name in ("tcp_alive", "maybe_spawn_daemon", "start_readiness_reporter"):
-        monkeypatch.setattr(
-            relay, name,
-            lambda *_a, _name=name, **_k: pytest.fail(f"disabled relay called {_name}"),
-        )
-    monkeypatch.setattr(relay, "run_relay", lambda **kwargs: pumped.append(kwargs))
-
-    relay.main()
-
-    assert len(pumped) == 1
-    assert pumped[0]["hold_conversation"] is True
-
-
 def test_relay_disabled_never_spawns(monkeypatch, tmp_path):
     relay = _load_relay()
     home = tmp_path / "home"
@@ -162,42 +124,3 @@ def test_relay_disabled_never_spawns(monkeypatch, tmp_path):
     )
 
     assert relay.maybe_spawn_daemon("127.0.0.1", 7424, 0.1) is False
-
-
-def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path):
-    relay = _load_relay()
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "disabled").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setattr(
-        relay,
-        "tcp_alive",
-        lambda *_args, **_kwargs: pytest.fail("disabled recovery must not probe"),
-    )
-    out = io.StringIO()
-    endpoint = relay.RelayEndpoint("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, 0.1, True)
-    state = relay._RelayState(out=out, endpoint=endpoint, timeout=1.0)
-    frame = {"jsonrpc": "2.0", "id": 17, "method": "tools/list"}
-    state.observe_downstream(frame)
-
-    relay._recover_unreachable_daemon(frame, state)
-
-    response = json.loads(out.getvalue())
-    assert response["id"] == 17
-    assert response["error"]["code"] == -32000
-    assert "daecore enable" in response["error"]["message"]
-    assert "retry it" not in response["error"]["message"]
-    assert 17 not in state.pending
-
-
-def test_retry_error_does_not_claim_disabled_when_sentinel_is_indeterminate(
-    monkeypatch,
-):
-    relay = _load_relay()
-    monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "indeterminate")
-
-    response = relay._retry_me_error(17)
-
-    assert "retry it" in response["error"]["message"]
-    assert "disabled" not in response["error"]["message"]

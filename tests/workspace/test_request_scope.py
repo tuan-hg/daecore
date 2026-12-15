@@ -11,7 +11,6 @@ to every workspace.
 """
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -599,94 +598,3 @@ class TestCorpusSelectionFromRequest:
         with pytest.raises(scoping.WorkspaceRegistryUnavailable, match='registry could not be read') as caught:
             server.resolve_workspace_selection(selector)
         assert caught.value.code == 'workspace_registry_unavailable'
-
-
-# ---------------------------------------------------------------------------
-# Relay-side stamp (file-path import keeps the relay native-free invariant)
-# ---------------------------------------------------------------------------
-
-def _load_relay():
-    relay_file = (
-        Path(__file__).resolve().parents[2]
-        / "src" / "daecore" / "relay.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "daecore_mcp_relay_scope_under_test", relay_file
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-class TestRelayStampTransportMeta:
-    def test_request_meta_merged_not_replaced(self):
-        relay = _load_relay()
-        frame = {
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "recall_x", "arguments": {},
-                       "_meta": {"progressToken": 9}},
-        }
-        relay._stamp_transport_meta(frame, cwd="C:/projects/wsA", episode=None)
-        assert frame["params"]["_meta"] == {
-            "progressToken": 9, "cwd": "C:/projects/wsA",
-        }
-
-    def test_request_without_params_gets_meta(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "id": 2, "method": "tools/call"}
-        relay._stamp_transport_meta(frame, cwd="C:/projects/wsB", episode=None)
-        assert frame["params"] == {"_meta": {"cwd": "C:/projects/wsB"}}
-
-    def test_notification_not_stamped(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "method": "notifications/initialized"}
-        relay._stamp_transport_meta(frame)
-        assert "params" not in frame
-
-    def test_response_not_stamped(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "id": 3, "result": {}}
-        relay._stamp_transport_meta(frame)
-        assert "params" not in frame
-
-    def test_no_cwd_no_episode_is_noop(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                 "params": {"name": "x"}}
-        relay._stamp_transport_meta(frame, cwd=None, episode=None)
-        assert "_meta" not in frame["params"]
-
-    def test_initialize_request_stamped(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
-                 "params": {"protocolVersion": "x"}}
-        relay._stamp_transport_meta(frame, cwd="C:/projects/wsC", episode=None)
-        assert frame["params"]["_meta"]["cwd"] == "C:/projects/wsC"
-
-    def test_launch_cwd_captured_at_import(self):
-        relay = _load_relay()
-        assert relay._LAUNCH_CWD is None or isinstance(relay._LAUNCH_CWD, str)
-
-    def test_episode_stamped_alongside_cwd(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}}
-        relay._stamp_transport_meta(frame, cwd="C:\\ws", episode="ep-test")
-        meta = frame["params"]["_meta"]
-        assert meta["cwd"] == "C:\\ws"
-        assert meta["daecore/episode"] == "ep-test"
-
-    def test_module_episode_is_stable_uuid(self):
-        relay = _load_relay()
-        assert isinstance(relay._EPISODE, str) and len(relay._EPISODE) == 36
-        frame_a = {"jsonrpc": "2.0", "id": 1, "method": "x", "params": {}}
-        frame_b = {"jsonrpc": "2.0", "id": 2, "method": "x", "params": {}}
-        relay._stamp_transport_meta(frame_a)
-        relay._stamp_transport_meta(frame_b)
-        assert (frame_a["params"]["_meta"]["daecore/episode"]
-                == frame_b["params"]["_meta"]["daecore/episode"])
-
-    def test_episode_only_still_stamps(self):
-        relay = _load_relay()
-        frame = {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}}
-        relay._stamp_transport_meta(frame, cwd=None, episode="ep-solo")
-        assert frame["params"]["_meta"] == {"daecore/episode": "ep-solo"}

@@ -17,7 +17,7 @@ _STDIO = r"""
 import asyncio, json, threading, time
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
-from daecore.relay_support.relay_state import _stamp_daemon_meta, _RelayState
+from daecore.relay_support import protocol
 from daecore.server import recall_returns, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
@@ -62,10 +62,13 @@ async def main():
         async def flush(self):
             await outgoing.send(self.frame)
     task = asyncio.create_task(serve_stdio(server, stdin=Input(), stdout=Output()))
-    state = _RelayState()
     async def send(frame):
         if PROTOCOL == '2026-07-28':
-            _stamp_daemon_meta(frame, state)
+            frame.setdefault('params', {}).setdefault('_meta', {}).update({
+                'io.modelcontextprotocol/protocolVersion': protocol._DAEMON_MCP_PROTOCOL_VERSION,
+                'io.modelcontextprotocol/clientInfo': {'name': 'probe', 'version': '1'},
+                'io.modelcontextprotocol/clientCapabilities': {},
+            })
         await incoming.send(json.dumps(frame)+'\n')
     async def result(request_id):
         while True:
@@ -134,7 +137,7 @@ from daecore.memory.store import MemoryStore
 from daecore.security import key_material
 from daecore.server import transport, recall_returns, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
-from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
+from daecore.relay_support import protocol
 from daecore.relay_support.http_transport import daemon_headers, parse_response_body
 from tests.server._auth_support import ticket_header_bytes
 from daecore.server.reads import execution as read_execution
@@ -201,7 +204,11 @@ async def drive(*, fail=False, disconnect=False):
     if not disconnect:
         client_left.set()
     frame = {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'recall','arguments':{}}}
-    _stamp_daemon_meta(frame, _RelayState())
+    frame.setdefault('params', {}).setdefault('_meta', {}).update({
+                'io.modelcontextprotocol/protocolVersion': protocol._DAEMON_MCP_PROTOCOL_VERSION,
+                'io.modelcontextprotocol/clientInfo': {'name': 'probe', 'version': '1'},
+                'io.modelcontextprotocol/clientCapabilities': {},
+            })
     payload = frame if ROUTE == '/mcp' else RetrievalRequest.search('which gate?', cwd=str(home)).to_payload()
     raw = json.dumps(payload).encode()
     sent, messages = False, []
@@ -314,7 +321,11 @@ port = served.servers[0].sockets[0].getsockname()[1]
 
 def post(cancellation=None):
     frame = {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'recall','arguments':{}}}
-    _stamp_daemon_meta(frame, _RelayState())
+    frame.setdefault('params', {}).setdefault('_meta', {}).update({
+                'io.modelcontextprotocol/protocolVersion': protocol._DAEMON_MCP_PROTOCOL_VERSION,
+                'io.modelcontextprotocol/clientInfo': {'name': 'probe', 'version': '1'},
+                'io.modelcontextprotocol/clientCapabilities': {},
+            })
     name, value = ticket_header_bytes(registry, 'test-token')
     headers = {**daemon_headers(frame), 'Host': '127.0.0.1:7424', name.decode(): value.decode()}
     request = urllib.request.Request(f'https://127.0.0.1:{port}{ROUTE}', data=json.dumps(frame).encode(),

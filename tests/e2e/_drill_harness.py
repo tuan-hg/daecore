@@ -128,3 +128,26 @@ def assert_crashed(done: subprocess.CompletedProcess, boundary: str) -> None:
         f'child did not die at {boundary!r}, so nothing below is evidence.\n'
         f'{describe(done)}'
     )
+
+
+# These drills need raw HTTP refusals, including those without an MCP id.
+# Exercise the daemon's authenticated client without client-side replay.
+AUTHENTICATED_MCP = r"""
+import anyio
+import httpx2
+from daecore.daemon.ticket_auth import DaemonIdentityError, daemon_http_client
+from daecore.relay_support import http_transport, protocol
+
+def post(frame):
+    frame['params']['_meta'] = {
+        'io.modelcontextprotocol/protocolVersion': protocol._DAEMON_MCP_PROTOCOL_VERSION,
+        'io.modelcontextprotocol/clientInfo': {'name': 'probe', 'version': '1'},
+        'io.modelcontextprotocol/clientCapabilities': {},
+    }
+    async def call():
+        with anyio.fail_after(10):
+            async with daemon_http_client(url) as client:
+                reply = await client.post(url, json=frame, headers=http_transport.daemon_headers(frame))
+                return http_transport.parse_response_body(reply.text, reply.headers.get('Content-Type', ''))
+    return anyio.run(call)
+"""

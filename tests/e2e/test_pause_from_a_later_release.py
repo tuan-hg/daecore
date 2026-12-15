@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import pytest
 
-from tests.e2e._drill_harness import result, run_driver
+from tests.e2e._drill_harness import AUTHENTICATED_MCP, result, run_driver
 
 pytestmark = pytest.mark.e2e
 
 
-_DRIVER = r'''
+_DRIVER = AUTHENTICATED_MCP + r'''
 import contextlib, json, os, subprocess, sys, time
 from pathlib import Path
 
@@ -25,7 +25,7 @@ from daecore.daemon.maintenance.manifest import maintenance_manifest_path
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
-from daecore.relay_support import http_transport, identity, protocol, relay_state
+from daecore.relay_support import identity
 
 home = Path(sys.argv[1])
 scenario = sys.argv[2]
@@ -73,8 +73,7 @@ identity.urlopen = urlopen_as_a_later_release
 
 def call(name, frame_id=7):
     frame = {'jsonrpc': '2.0', 'id': frame_id, 'method': 'tools/call', 'params': {'name': name, 'arguments': {}}}
-    relay_state._stamp_daemon_meta(frame, relay_state._RelayState())
-    rows = http_transport.post_jsonrpc(url, frame, timeout=10)
+    rows = post(frame)
     return next((row for row in rows if row.get('id') == frame_id), {'unmatched': rows})
 
 
@@ -82,9 +81,7 @@ def first_call(name):
     while True:
         try:
             return call(name)
-        except http_transport._DaemonUnreachable as exc:
-            if not exc.never_sent:
-                raise
+        except (DaemonIdentityError, httpx2.ConnectError) as exc:
             assert process.poll() is None, (home / 'serving.log').read_text(encoding='utf-8')
             assert time.monotonic() < deadline, f'daemon did not prove its identity: {exc}'
             time.sleep(.05)

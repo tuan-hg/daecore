@@ -48,7 +48,7 @@ def _expected(
 ) -> tuple[relay_payload.RelayPayload, dict[str, str]] | None:
     evidence = installed_distribution_evidence(runtime)
     if evidence is None:
-        if file_probe.path_exists(source.parent / '_relay', follow_symlinks=False):
+        if relay_payload.requires_program(source.parent):
             raise OSError('no authoritative installation record for the bundled relay')
         return None
     if inputs is not None:
@@ -153,15 +153,14 @@ def _collect(root: Path, parent: int | None, keep: set[Path | None]) -> None:
             continue
 
 
-def publish(runtime: Path, source: Path, root: Path) -> None:
+def publish(runtime: Path, source: Path, root: Path) -> Path | None:
     """The caller holds host authority. Updates and rollback share this selection."""
     try:
         expected = _expected(runtime, source)
         if expected is None:
-            # An ordinary Python install has no native publication. Let the
-            # script publisher explain a missing or obstructed destination.
+            # A rollback can return to an earlier release with no program.
             if not file_probe.path_is_dir(root.parent) or not file_probe.path_exists(root, follow_symlinks=False):
-                return
+                return None
         if not root.is_absolute():
             raise OSError('the private relay location must be absolute')
         with private_files.control_directory(root.parent, create=True, trusted=True):
@@ -186,13 +185,14 @@ def publish(runtime: Path, source: Path, root: Path) -> None:
                     with private_files.control_directory(target, private=True):
                         _relay_link.switch(root, parent, previous, target)
                 _collect(root, parent, {previous, target})
+                return target
     except (OSError, RuntimeError, ValueError) as exc:
         raise RuntimeCustodyError(f'cannot publish the bundled relay: {exc}') from exc
 
 
 def inspect(runtime: Path, source: Path, root: Path, inputs: list[Path]) -> Path | None:
     """Return the verified slot, or None only for an app without a bundled program."""
-    inputs.append(source.parent / '_relay')
+    inputs.extend((source.parent / '_relay', source.parent / 'relay_support' / 'broker_entry.py'))
     try:
         expected = _expected(runtime, source, inputs)
         if expected is None:

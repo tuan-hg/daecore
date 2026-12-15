@@ -12,7 +12,7 @@ import runpy
 import pytest
 
 from daecore.daemon import replacement, spawning, trust
-from daecore.relay_support import identity, readiness, transport
+from daecore.relay_support import identity
 from tests.scripts.mcp_launcher._support import ROOT, assert_action_hint, load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"
@@ -32,19 +32,13 @@ def test_repo_root_launcher_delegates_to_the_packaged_entry(monkeypatch):
     assert calls == [entrypoint]
 
 
-def _observe_proxy(monkeypatch, calls: list) -> None:
-    """Record the relay hand-off instead of pumping stdio."""
-    monkeypatch.setattr(transport, "force_utf8_stdio", lambda: None)
-    monkeypatch.setattr(transport, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(readiness, "start_readiness_reporter", lambda *_a, **_k: object())
-    monkeypatch.setattr(
-        transport, "run_relay", lambda **kwargs: calls.append(("proxy", kwargs["url"])),
-    )
+def _observe_proxy(launcher, monkeypatch, calls: list) -> None:
+    monkeypatch.setattr(launcher, '_run_connection',
+                        lambda **kwargs: calls.append(('proxy', kwargs['url'])))
 
 
-def _refuse_proxy(monkeypatch, reason: str) -> None:
-    monkeypatch.setattr(transport, "force_utf8_stdio", lambda: pytest.fail(reason))
-    monkeypatch.setattr(transport, "run_relay", lambda **_kwargs: pytest.fail(reason))
+def _refuse_proxy(launcher, monkeypatch, reason: str) -> None:
+    monkeypatch.setattr(launcher, '_run_connection', lambda **_kw: pytest.fail(reason))
 
 
 @contextlib.contextmanager
@@ -70,7 +64,7 @@ def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: False)
     monkeypatch.setattr(replacement, "recover_untrusted_daemon", lambda host, port: False)
-    _refuse_proxy(monkeypatch, "untrusted daemon should not be proxied")
+    _refuse_proxy(launcher, monkeypatch, "untrusted daemon should not be proxied")
 
     with pytest.raises(SystemExit) as exc:
         launcher.main()
@@ -98,7 +92,7 @@ def test_route_replaces_a_daecore_daemon_it_cannot_trust_then_spawns(
         lambda host, port: calls.append(("spawn", host, port, False)),
     )
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
-    _observe_proxy(monkeypatch, calls)
+    _observe_proxy(launcher, monkeypatch, calls)
 
     launcher.main()
 
@@ -120,7 +114,7 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
         identity, "read_daemon_health",
         lambda *_a, **_k: pytest.fail("explicit daemon URL should not require ownership"),
     )
-    _observe_proxy(monkeypatch, calls)
+    _observe_proxy(launcher, monkeypatch, calls)
 
     launcher.main()
 
@@ -165,7 +159,7 @@ def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch,
     monkeypatch.setattr(
         spawning, "spawn_detached", lambda *_a, **_k: pytest.fail("spawn should not run without a lock"),
     )
-    _observe_proxy(monkeypatch, calls)
+    _observe_proxy(launcher, monkeypatch, calls)
 
     launcher.main()
 
@@ -194,7 +188,7 @@ def test_auto_mode_exits_when_spawn_lock_unavailable_and_peer_never_binds(
     monkeypatch.setattr(
         spawning, "spawn_detached", lambda *_a, **_k: pytest.fail("spawn should not run without a lock"),
     )
-    _refuse_proxy(monkeypatch, "no daemon became ready; nothing to proxy")
+    _refuse_proxy(launcher, monkeypatch, "no daemon became ready; nothing to proxy")
 
     with pytest.raises(SystemExit) as exc:
         launcher.main()
@@ -211,7 +205,7 @@ def test_auto_mode_exits_with_action_hint_when_spawn_retries_fail(monkeypatch, t
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls))
     monkeypatch.setattr(spawning, "spawn_and_wait", lambda host, port, explicit_url, **_k: False)
-    _refuse_proxy(monkeypatch, "a failed spawn must not be proxied")
+    _refuse_proxy(launcher, monkeypatch, "a failed spawn must not be proxied")
 
     with pytest.raises(SystemExit) as exc:
         launcher.main()

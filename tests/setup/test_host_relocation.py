@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.paths import relay_script_path
+from daecore.daemon import runtime
 from daecore.setup.assurance_provider import inspect_host_integrations
 from daecore.setup.hosts import HOST_KEYS
 from tests._helpers.setup import run_host_setup
@@ -34,37 +34,28 @@ def test_no_host_configuration_launches_from_the_home(wired, tmp_path, host, _se
     _wire(host, tmp_path, monkeypatch)
 
     home = Path(os.environ['DAECORE_HOME'])
-    assert not relay_script_path().is_relative_to(home)
+    assert not Path(runtime.native_relay_command()[0]).is_relative_to(home)
     inspection = inspect_host_integrations()
     assert inspection.targets and inspection.entries_inside_home == ()
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='Windows named relay')
 @pytest.mark.parametrize('host', HOST_KEYS)
-def test_refresh_switches_to_the_named_windows_loader_and_back(
-    wired, tmp_path, host, _setup_operation, monkeypatch, relay_renderer,
+def test_a_refresh_keeps_the_same_native_command_for_every_host(
+    wired, tmp_path, host, _setup_operation, monkeypatch,
 ):
-    from daecore.relay_support.processes import RELAY_IMAGE
     from daecore.setup.record import read_record
 
     _wire(host, tmp_path, monkeypatch)
     original = {}
     for target in read_record():
         path = target.target_path
-        if path.is_file() and b'mcp_relay.py' in (data := path.read_bytes()):
+        if path.is_file() and b'--managed' in (data := path.read_bytes()):
             original[path] = data
-    assert original and all(b'runpy' not in data for data in original.values())
-    alias = relay_renderer.with_name(RELAY_IMAGE)
-    alias.hardlink_to(relay_renderer)
-    assert run_host_setup(['--host', host, '--check']) == 1
-    assert all(path.read_bytes() == data for path, data in original.items())
+    assert original
+    for data in original.values():
+        assert b'daecore-relay' in data and b'runpy' not in data and b'mcp_relay.py' not in data
     assert run_host_setup(['--host', host, '--refresh-templates', '--yes']) == 0
     assert run_host_setup(['--host', host, '--check']) == 0
-    for path in original:
-        data = path.read_bytes()
-        assert RELAY_IMAGE.encode() in data and b'runpy.run_path' in data and b'mcp_relay.py' in data
-    alias.unlink()
-    assert run_host_setup(['--host', host, '--refresh-templates', '--yes']) == 0
     assert all(path.read_bytes() == data for path, data in original.items())
 
 
@@ -78,7 +69,7 @@ def test_doctor_names_an_entry_that_still_launches_from_the_home(wired, tmp_path
         _wire('codex', tmp_path, monkeypatch)
     home = Path(os.environ['DAECORE_HOME'])
     # The path as setup writes it into the file, and the same spelling of one inside the home.
-    written = json.dumps(str(relay_script_path())).encode()
+    written = json.dumps(runtime.native_relay_command()[-1]).encode()
     inside = json.dumps(str(home / 'relay' / 'mcp_relay.py')).encode()
     path = wired.codex_config
     path.write_bytes(path.read_bytes().replace(written, inside))
@@ -117,7 +108,7 @@ def test_doctor_names_an_entry_that_still_points_at_the_folder_the_last_move_lef
         old.rmdir()
     path = wired.codex_config
     if how == 'launch-path':
-        written = json.dumps(str(relay_script_path())).encode()
+        written = json.dumps(runtime.native_relay_command()[-1]).encode()
         path.write_bytes(path.read_bytes().replace(written, json.dumps(str(old / 'relay' / 'mcp_relay.py')).encode()))
     else:
         # The entry's own setting for where Daecore lives, added by hand beside what setup wrote.
@@ -173,4 +164,4 @@ def test_a_home_move_leaves_every_host_file_as_it_was(wired, tmp_path, monkeypat
 
     assert moved.moved and moved.activated, moved.detail
     assert {path: path.read_bytes() for path in before} == before
-    assert relay_script_path().is_file()
+    assert Path(runtime.native_relay_command()[0]).as_posix().encode() in wired.codex_config.read_bytes()

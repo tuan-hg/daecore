@@ -29,7 +29,7 @@ _LIBRARIES = ('python314.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_
 
 
 def interpreter_aliases(base: Path) -> dict[Path, Path]:
-    """Every hard link prepare_images can publish, mapped to its original in this base."""
+    """Known enrolled hard links, including the previous release's Python connection."""
     aliases = {base / processes.HOST_IMAGE: base / 'python.exe',
                base / processes.RELAY_IMAGE: base / 'pythonw.exe'}
     for role in _WORKERS:
@@ -68,15 +68,11 @@ def prepare_images(python: Path) -> None:
 
     if os.name != 'nt':
         return
-    for source, name, title in (
-        (python, processes.HOST_IMAGE, windows_images.WINDOWS_SERVICE),
-        (python.with_name('pythonw.exe'), processes.RELAY_IMAGE, windows_images.WINDOWS_CONNECTION),
-    ):
-        try:
-            with control_directory(source.parent, trusted=True):
-                _publish_image(source, source.with_name(name), title)
-        except (OSError, NotImplementedError):
-            pass
+    try:
+        with control_directory(python.parent, trusted=True):
+            _publish_image(python, python.with_name(processes.HOST_IMAGE), windows_images.WINDOWS_SERVICE)
+    except (OSError, NotImplementedError):
+        return
     # A conflict or an unsupported resource layout needs no worker directories.
     try:
         if processes.named_interpreter(python).samefile(python):

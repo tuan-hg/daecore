@@ -16,7 +16,7 @@ from daecore.relay_support.identity import read_daemon_health
 from daecore.sync.consent import grant_install_sources
 from tests._helpers.execution_profile import write_execution_profile
 from tests.relay.contract._process import Relay
-from tests.relay.contract.test_service import _source_service
+from tests.relay.contract.test_service import _call, _source_service
 
 
 def _wait(check, message, timeout=90):
@@ -43,15 +43,10 @@ def _synchronized(home: Path, offset: int):
     return False
 
 
-def _search(host, label):
-    answer = host.call('tools/call', 'lookup', name='recall', arguments={
-        'query': label, 'id_prefix': ['imp_'],
-    })
-    assert 'result' in answer and not answer['result'].get('isError')
-    packet = json.loads(answer['result']['content'][0]['text'])
-    assert 'error' not in packet and 'items' in packet
+def _search(host, label, prefix='imp_'):
+    packet = _call(host, 'lookup', 'recall', query=label, id_prefix=[prefix])
     return next((item['id'] for item in packet['items']
-                 if item['id'].startswith('imp_') and label in item['content']), None)
+                 if item['id'].startswith(prefix) and label in item['content']), None)
 
 
 @pytest.mark.e2e
@@ -92,6 +87,12 @@ def test_quiet_search_and_automatic_sync(tmp_path, monkeypatch, relay_commands, 
                 owners = [psutil.Process(h.process.pid) for h in hosts]
                 assert len({p.pid for p in owners}) == 3
                 assert all(p.is_running() and not p.children(recursive=True) for p in owners)
+                label = 'Juniper Lantern'
+                saved = _call(candidate, 'save', 'remember', model='quiet-test',
+                              content=f'The lighthouse keeper uses a {label} in fog.')
+                assert saved['outcome'] == 'created'
+                _wait(lambda: _search(candidate, label, 'mem_') == saved['id'], 'ranked saved memory')
+                assert all(_search(h, label, 'mem_') == saved['id'] for h in others)
                 first = _wait(lambda: _search(candidate, 'Cerulean Point'), 'initial ranked search')
                 assert all(_search(h, 'Cerulean Point') == first for h in others)
             _wait(lambda: attached(1), 'only the candidate should remain')
@@ -107,4 +108,5 @@ def test_quiet_search_and_automatic_sync(tmp_path, monkeypatch, relay_commands, 
             assert attached(1, ready=True) and owners[0].is_running()
             _wait(lambda: _search(candidate, 'Marigold Spire'), 'ranked updated memory')
             assert not _search(candidate, 'Cerulean Point')
+            assert _search(candidate, label, 'mem_') == saved['id']
         _wait(lambda: attached(0), 'no conversation lease after EOF')

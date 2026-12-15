@@ -1,59 +1,15 @@
-"""MCP launcher for a Daecore source checkout.
+"""Manual daecore-mcp command and source entry point.
 
-MCP configs call this script through any suitable Python executable
-instead of depending on a generated virtualenv console script.
-
-Path resolution:
-  - Wheel-shipped console script: `daecore-mcp` selects the current runtime
-    through `_daecore_entry`, then calls this module's `main`.
-  - Source checkout: `<repo>/src/daecore/scripts/mcp_launcher.py` or
-    the repo-root convenience copy `<repo>/scripts/mcp_launcher.py`
-    may be invoked directly with any Python interpreter.
-
-Strategy: anchor on the checkout directory that contains the `src/daecore/`
-package. The package import path and chdir target both follow from it, so the
-launcher works regardless of checkout depth. Runtime configuration resolves
-independently from `<home>/daecore.toml`.
-
-The launcher is an adapter: it keeps the entry point, the lifecycle and
-update refusals, routing, the in-process debug mode, the relay hand-off, and
-continuity telemetry. Daemon identity, replacement, and spawn are owned by
-``daecore.daemon.trust``, ``daecore.daemon.replacement`` and
-``daecore.daemon.spawning``, and called through their interfaces.
-
-Daemon-or-stdio routing
------------------------
-
-  auto (default)    — Probe for a Daecore HTTP daemon on the configured
-                      address. If alive, run as a stdio↔HTTP proxy
-                      forwarding MCP JSON-RPC. If absent, detach-spawn
-                      `daecore serve`, wait for it to bind, then proxy.
-                      The daemon stays alive while connected host sessions
-                      hold renewable attachments, then stops after the final
-                      detach grace unless configured to remain resident. This
-                      collapses per-call cold starts to a TCP handshake.
-  off               — Skip daemon entirely; run `run_stdio()` in this
-                      process. Identical to the pre-daemon behaviour
-                      and the right choice when a debugger needs the
-                      server in the same process.
-  force             — Assume daemon is up; proxy directly. Fail if not.
-                      Use when a system service supervises the daemon
-                      and silent respawns would mask the supervision
-                      problem.
-
-Env contract:
-
-  DAECORE_DAEMON_MODE        auto | off | force   (default: auto)
-  DAECORE_DAEMON_URL         override daemon URL (default: from pidfile)
-  DAECORE_DAEMON_PORT        port hint when no pidfile yet (default: 7424)
-  DAECORE_SPAWN_TIMEOUT      seconds to wait for spawn (default: 60)
-  DAECORE_HOME               override pidfile dir (default: ~/.daecore)
-  DAECORE_CLIENT_NAME        name recorded for the host (default: its client's own)
+Managed host registrations run the Rust program directly. This command adds
+operator controls and connection history. It validates the chosen endpoint
+before passing the original host pipes to the same verified program. Explicit
+debug mode runs the MCP server in process.
 """
 from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -207,9 +163,7 @@ def _route_and_run() -> None:
         if _env_get('DAECORE_DAEMON_MODE').lower() != 'off':
             # The shared relay authenticates every request and can discover a
             # retained read window. Its update guard prevents demand-starting.
-            from daecore.relay_support.transport import main as relay_main
-
-            relay_main()
+            _run_proxy_hard()
             return
         stderr_note(
             "daecore launcher: a daecore update is in progress; "
@@ -335,7 +289,7 @@ class _RelayTelemetry:
             pass
 
     def __call__(self, event: str, **fields) -> None:
-        """Relay observer entry point (see ``relay.run_relay``)."""
+        """Record a change the connection program reported."""
         if event == 'outage':
             self._record_outage(fields.get('reason') or 'daemon unreachable')
         elif event == 'recovered':
@@ -414,52 +368,124 @@ class _RelayTelemetry:
             pass
 
 
+def start_parent_watchdog() -> None:
+    """A host can die while another process still holds its input pipe open.
+
+    Watch the manual command's parent. Rust watches this process in turn.
+    """
+    from daecore.relay_support import diagnostics
+
+    try:
+        ppid = os.getppid()
+    except OSError:
+        return
+    if ppid <= 0:
+        return
+    if os.name == "nt":
+        import ctypes
+
+        synchronize = 0x00100000  # SYNCHRONIZE
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(synchronize, False, ppid)
+        if not handle:
+            return
+
+        def _wait_for_parent() -> None:
+            infinite = 0xFFFFFFFF
+            kernel32.WaitForSingleObject(handle, infinite)
+            diagnostics.stderr_note("daecore relay: host process exited; shutting down.", bounded=True)
+            os._exit(0)
+    else:
+        def _wait_for_parent() -> None:
+            while True:
+                try:
+                    if os.getppid() != ppid:
+                        break
+                except OSError:
+                    break
+                time.sleep(5.0)
+            diagnostics.stderr_note("daecore relay: host process exited; shutting down.", bounded=True)
+            os._exit(0)
+
+    watchdog = threading.Thread(
+        target=_wait_for_parent, name="daecore-relay-parent-watchdog",
+        daemon=True,
+    )
+    try:
+        watchdog.start()
+    except RuntimeError:
+        # This is a second lifetime signal. Stdio EOF remains authoritative,
+        # so thread exhaustion degrades orphan detection rather than killing
+        # the MCP transport before it can initialize.
+        return
+
+
+def _run_connection(*, url, host, port, explicit_url, observer) -> None:
+    """Only the compiled program reads MCP traffic. Its stderr carries bounded diagnostics."""
+    import subprocess
+
+    from daecore.daemon import runtime
+    from daecore.relay_support import diagnostics, environment, protocol
+    from daecore.runtime_use import runtime_popen
+    from daecore.subprocesses import no_window_kwargs
+
+    selected = runtime.selected_native_relay()
+    if selected is None:
+        raise RuntimeError('No verified connection program. Run daecore update and retry.')
+    command = list(selected.command)
+    env = environment.child_environment()
+    if url is not None:
+        # Give a cold start the settings file's port without marking an
+        # inferred local service as an explicit endpoint. If the helper
+        # resolves a different endpoint it must refuse before connecting.
+        if not explicit_url:
+            env['DAECORE_DAEMON_PORT'] = str(port)
+        command.extend(('--console', protocol.endpoint_digest(url, host, port, explicit_url)))
+
+    start_parent_watchdog()
+    with runtime_popen(command, env=env, stderr=subprocess.PIPE, **no_window_kwargs()) as process:
+        try:
+            for raw in iter(lambda: process.stderr.readline(16384), b''):
+                note = raw.rstrip(b'\r\n')
+                if observer is not None and note in (b'daecore.console:outage', b'daecore.console:recovered'):
+                    try:
+                        observer(note.split(b':')[1].decode('ascii'))
+                    except Exception:  # noqa: BLE001 - optional telemetry cannot interrupt an agent session
+                        pass
+                else:
+                    diagnostics.stderr_note(note.decode('utf-8', 'replace'), bounded=True)
+            if process.wait() != 0:
+                raise RuntimeError('the connection program stopped. Run daecore doctor.')
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def _run_proxy_hard(
-    url: str,
-    host: str,
-    port: int,
+    url: str | None = None,
+    host: str | None = None,
+    port: int | None = None,
     *,
     explicit_url: bool = False,
 ) -> None:
-    """Run the native-free relay protocol over this process's stdio.
-
-    One transport implementation serves both the stable relay copy and this
-    console entry point: the launcher keeps its richer pre-attach discipline
-    (trust checks, replacement, spawn lock) and the persisted continuity
-    telemetry, then hands the pump to the relay protocol, which owns
-    reconnection, daemon recovery, and the at-most-once ``tools/call``
-    contract. Hard errors replace silent in-process fallback so orphaned
-    in-process daecore instances cannot accumulate.
-    """
+    """During an update let the program discover the retained read window itself."""
     from daecore import exception_text
-    from daecore.daemon import spawning
-    from daecore.relay_support import readiness, transport
     from daecore.relay_support.diagnostics import stderr_note
 
-    spawn_timeout = spawning.peer_spawn_wait_timeout()
-    telemetry = _RelayTelemetry(url)
-
+    telemetry = _RelayTelemetry(url) if url is not None else None
     try:
-        transport.force_utf8_stdio()
-        transport.start_parent_watchdog()
-        readiness.start_readiness_reporter(
-            host, port, spawn_timeout, label='daecore launcher',
-        )
-        telemetry.opened()
-        transport.run_relay(
-            url=url, host=host, port=port, spawn_timeout=spawn_timeout,
-            observer=telemetry, hold_conversation=True,
-            allow_spawn=not explicit_url, explicit=explicit_url,
-        )
-    except Exception as exc:  # noqa: BLE001 - the relay's failure is recorded and reported to the host
-        telemetry.closed(
-            reason='proxy_failed',
-            level='error',
-            error=exception_text.reason(exc),
-        )
-        stderr_note(f"daecore launcher: relay to {url} failed ({exception_text.reason(exc)}).", bounded=True)
+        if telemetry:
+            telemetry.opened()
+        _run_connection(url=url, host=host, port=port, explicit_url=explicit_url, observer=telemetry)
+    except Exception as exc:  # noqa: BLE001 - fail closed and report the launch failure to the operator
+        reason = exception_text.reason(exc)
+        if telemetry:
+            telemetry.closed(reason='proxy_failed', level='error', error=reason)
+        target = f' to {url}' if url else ''
+        stderr_note(f"daecore launcher: connection{target} failed ({reason}).", bounded=True)
         sys.exit(2)
-    telemetry.closed(reason='stdio_closed', level='info')
+    if telemetry:
+        telemetry.closed(reason='stdio_closed', level='info')
 
 
 def main() -> None:

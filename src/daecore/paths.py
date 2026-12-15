@@ -96,19 +96,10 @@ def copilot_config_home() -> Path:
 
 
 def relay_script_path() -> Path:
-    """Stable path of the native-free MCP relay script, outside every home and runtime.
+    """Standalone command restored only when rolling back to an earlier release.
 
-    The relay (``daecore.relay``) is stdlib-only by design so it can be copied
-    out of the versioned runtime. Host MCP configurations launch this copy,
-    ``relay/mcp_relay.py`` beside the private Python, and never a file under
-    ``runtime/daecore-<ver>/``, which ordinary runtime collection may sweep, or
-    under the home, which a relocation moves. So moving the home changes no
-    host configuration, and an account has one relay as it has one private
-    Python. Setup writes this copy, the update transaction replaces it before
-    each flip and restores it when the update rolls back, and a purge removes
-    it with the private Python. The published file is named ``mcp_relay.py``
-    although the source module is ``daecore/relay.py``; the two names are
-    deliberately independent.
+    The current command runs the selected program under relay/native. Both
+    live outside the movable home and the replaceable runtime directory.
     """
     from _daecore_entry import managed_python_root
 

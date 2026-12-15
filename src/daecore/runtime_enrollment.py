@@ -89,19 +89,12 @@ def prepare_process_names(root: Path) -> None:
         prepare_images(python)
         return
 
-    def link(source, name, *, relative=False):
-        try:
-            with control_directory(source.parent, trusted=True) as parent:
-                if relative:
-                    os.symlink(source.name, name, dir_fd=parent)
-                else:
-                    os.link(source.name, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-        except (OSError, NotImplementedError):
-            # Some volumes cannot link. Launchers check identity every time.
-            pass
-
-    link(root / 'bin' / 'python', processes.HOST_IMAGE, relative=True)
-    link(python, processes.RELAY_IMAGE)
+    try:
+        with control_directory(root / 'bin', trusted=True) as directory:
+            os.symlink('python', processes.HOST_IMAGE, dir_fd=directory)
+    except (OSError, NotImplementedError):
+        # Some volumes cannot link. Launchers check identity every time.
+        pass
 
 
 def record_runtime_outcome(root: Path, *, verified: bool) -> None:

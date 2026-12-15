@@ -331,7 +331,7 @@ _REASON_MESSAGES = {
         "Daecore refuses requests until it is rebuilt."
     ),
     "runtime_artifacts_stale": (
-        "The relay script agent apps start, or the daecore command, does not match the installed program."
+        "The agent connection or the daecore command does not match the installed version."
     ),
     "runtime_artifacts_unavailable": "The installed program is missing files that agent apps need to connect.",
     "decoder_level_below": (

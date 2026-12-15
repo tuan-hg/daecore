@@ -1,7 +1,6 @@
 """Apply one approved setup plan while retaining target records and writer custody."""
 from __future__ import annotations
 
-import hashlib
 import sys
 
 from daecore import term
@@ -9,7 +8,6 @@ from daecore import term
 from . import execute
 from ._contracts import UNFINISHED_UNINSTALL, ResolvedSetupPlan
 from ._planning import validate_setup_plan
-from .execute import ApplyOutcome
 from .interaction import show_failed_writes
 from .merge.types import SetupError
 from .plan import HostPlan
@@ -84,10 +82,6 @@ class _SetupApplication:
         self.plan = plan
         self.opts = plan.options
         self.plans = list(plan.host_plans)
-        self.relay_plan = plan.relay
-        if self.relay_plan is None:
-            raise ValueError('setup apply requires a fully resolved relay plan')
-        self.relay_dependent_items = list(plan.relay_dependent_items)
         self.flow = flow
 
     def apply(self):
@@ -98,17 +92,16 @@ class _SetupApplication:
             self.flow.stage(
                 'apply',
                 'Applying setup plan',
-                detail='publishing relay and host configuration',
+                detail='writing host configuration',
             )
-        relay_failed = self._publish_relay()
-        report = self._write_hosts(relay_failed)
+        report = self._write_hosts()
         show_failed_writes(report)
-        rc = 0 if report.all_ok and not relay_failed else 1
+        rc = 0 if report.all_ok else 1
         if not self._complete_record(report):
             rc = 1
         if rc == 0:
             rc = self._record_success()
-        self._finish(report, rc, relay_failed)
+        self._finish(report, rc)
         return rc
 
     def _validate(self):
@@ -136,82 +129,14 @@ class _SetupApplication:
             return False
         return True
 
-    def _publish_relay(self):
-        relay_failed = False
-        if self.relay_plan.needs_write:
-            from daecore.daemon import runtime
-
-            relay_detail = str(self.relay_plan.destination)
-            if self.relay_plan.payload is None:
-                relay_failed = True
-                relay_detail = 'setup plan carries no approved relay bytes'
-            else:
-                try:
-                    # The approved bytes or nothing: custody refuses a source or a
-                    # stable copy that changed since the plan froze them.
-                    runtime.publish_selected_relay(
-                        approved_sha256=hashlib.sha256(self.relay_plan.payload).hexdigest(),
-                        expected_destination_sha256=self.relay_plan.destination_hash,
-                    )
-                except runtime.RuntimeCustodyError as exc:
-                    relay_failed = True
-                    relay_detail = str(exc)
-            term.step(
-                'fail' if relay_failed else 'ok',
-                'Local MCP connection',
-                detail=relay_detail,
-                stream=sys.stdout,
-            )
-        elif self.relay_plan.error:
-            term.step('warn', 'Local MCP connection', detail=self.relay_plan.error, stream=sys.stdout)
-        return relay_failed
-
-    def _write_hosts(self, relay_failed):
-        # Each file that needs a relay that failed to publish gets its own failure row.
-        relay_blocked_items = self.relay_dependent_items if relay_failed else []
-
-        skip_customized = not self.opts.refresh_templates
-        # Interactive [y]/[a] and --yes approve the same customized replacements.
-        # Sidecars remain an apply primitive but are not a second CLI meaning of yes.
-        sidecar_customized = False
-        # Withhold any relay-blocked items from what actually reaches disk --
-        # `apply_plans` never learns they existed, so it cannot write them by
-        # falling through some other branch. Everything else in `plans` is
-        # unaffected: a failed relay copy blocks only the writes that would
-        # reference it.
-        plans_to_apply = self.plans
-        if relay_blocked_items:
-            blocked_ids = {id(item) for _host_plan, item in relay_blocked_items}
-            plans_to_apply = [
-                HostPlan(
-                    host=host_plan.host,
-                    enabled=host_plan.enabled,
-                    items=[it for it in host_plan.items if id(it) not in blocked_ids],
-                    skip_reason=host_plan.skip_reason,
-                    planning_error=host_plan.planning_error,
-                )
-                if any(id(it) in blocked_ids for it in host_plan.items)
-                else host_plan
-                for host_plan in self.plans
-            ]
-
+    def _write_hosts(self):
         # Disk writes for every planned host action. The interactive
         # refresh/confirm prompts already ran above, so this region is
         # prompt-free and the spinner is guaranteed to reach .stop().
         with term.task('Writing agent files', stream=sys.stdout) as _t:
             report = execute.apply_plans(
-                plans_to_apply,
-                skip_customized=skip_customized,
-                sidecar_customized=sidecar_customized,
+                self.plans, skip_customized=not self.opts.refresh_templates, sidecar_customized=False,
             )
-            for _host_plan, item in relay_blocked_items:
-                report.outcomes.append(
-                    ApplyOutcome(
-                        item=item,
-                        status='failed',
-                        error='not written, because the local MCP connection it needs was not published',
-                    )
-                )
             # The failed files follow with their reasons, and the verdict counts them.
             _t.stop('fail' if report.failed else 'ok',
                     detail=None if report.failed else term.count(report.written, 'file') + ' written')
@@ -278,7 +203,7 @@ class _SetupApplication:
                 )
         return 0
 
-    def _finish(self, report, rc, relay_failed):
+    def _finish(self, report, rc):
         """Focused setup's one verdict: connected, connected in part with what remains, already connected, or
         did not finish."""
         if self.flow is None:
@@ -293,7 +218,6 @@ class _SetupApplication:
         if rc != 0:
             self.flow.finish('failed', title='Setup did not finish', detail=(
                 term.count(report.failed, 'file') + ' not written' if report.failed
-                else 'the local MCP connection was not published' if relay_failed
                 else 'the files were written, but setup could not record that'))
             return
         remaining, unowned, changed = [], 0, []
@@ -313,7 +237,7 @@ class _SetupApplication:
                 changed.append(host_plan.host)
         if unowned:
             remaining.append(term.count(unowned, 'file') + " Daecore cannot prove it owns stayed as it was")
-        written = report.written + (1 if self.relay_plan.needs_write else 0)
+        written = report.written
         session = (new_session(changed[0]) if len(changed) == 1
                    else 'start a new session in each agent app' if changed else None)
         # Files the person chose to keep at the refresh prompt are their choice, not a problem.

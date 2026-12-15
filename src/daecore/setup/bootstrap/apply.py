@@ -1,7 +1,6 @@
 """Install plan application: step runners and per-step apply functions."""
 from __future__ import annotations
 
-import hashlib
 import sys
 from dataclasses import dataclass, field, replace
 
@@ -310,21 +309,8 @@ class _InstallApplication:
 
     def _run_host_setup(self):
         setup_plan = self.plan.setup
-        if self.activated_during_models and setup_plan is not None and setup_plan.relay is not None:
-            relay = setup_plan.relay
-            # Activation can publish the exact relay already approved
-            # for host setup. Accept only those bytes as its completed
-            # action; keep every host preimage and any differing relay
-            # subject to the original frozen-plan guards.
-            if relay.payload is not None:
-                try:
-                    published = relay.destination.read_bytes() == relay.payload
-                except FileNotFoundError:
-                    published = False
-                if published:
-                    setup_plan = replace(setup_plan, relay=replace(
-                        relay, needs_write=False, destination_exists=True,
-                        destination_hash=hashlib.sha256(relay.payload).hexdigest()))
+        if self.runtime_changed and setup_plan is not None and setup_plan.relay is not None:
+            setup_plan = acceleration.after_runtime_switch(setup_plan)
         return plan_actions.apply_hosts(
             setup_plan,
             allow_completed_uninstall=True,

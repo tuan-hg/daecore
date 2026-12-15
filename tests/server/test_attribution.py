@@ -21,7 +21,7 @@ _RELAYED_CLIENT = r"""
 import asyncio, json
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
-from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
+import sys
 from daecore.server.attribution import extract_agent_attribution, memory_producer_id
 from daecore.server.response_write import serve_stdio
 
@@ -46,12 +46,7 @@ async def main():
         async def flush(self):
             await outgoing.send(self.frame)
     task = asyncio.create_task(serve_stdio(server, stdin=Input(), stdout=Output()))
-    state = _RelayState()
-    state.observe_downstream({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
-        'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'rmcp', 'version': '9'}}})
-    frame = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'producer', 'arguments': {}}}
-    _stamp_daemon_meta(frame, state)
-    await incoming.send(json.dumps(frame) + '\n')
+    await incoming.send(json.dumps(json.loads(sys.argv[1])) + '\n')
     answer = await asyncio.wait_for(written.receive(), 10)
     print('producer=' + answer['result']['content'][0]['text'])
     await incoming.aclose()
@@ -67,7 +62,20 @@ def test_the_name_the_relay_stamps_is_the_one_the_real_server_attributes(tmp_pat
     env.pop('DAECORE_CLIENT_NAME', None)
     if label is not None:
         env['DAECORE_CLIENT_NAME'] = label
-    run = subprocess.run([sys.executable, '-c', _RELAYED_CLIENT], env=env, capture_output=True,
+    import json
+
+    from tests.relay.contract._native import source_command
+    from tests.relay.contract._peer import serving
+    from tests.relay.contract._process import Relay, result
+
+    relay = Relay(source_command(), tmp_path)
+    with serving(relay) as peer, relay.connect(url=peer.url, client=label) as connection:
+        connection.call('initialize', 0, protocolVersion='2025-06-18', capabilities={},
+                        clientInfo={'name': 'rmcp', 'version': '9'})
+        assert connection.call('tools/call', 1, name='producer', arguments={}) == result(1, {'echo': 1})
+        sent, = peer.matching('tools/call')
+    env.pop('DAECORE_CLIENT_NAME', None)
+    run = subprocess.run([sys.executable, '-c', _RELAYED_CLIENT, json.dumps(sent)], env=env, capture_output=True,
                          text=True, timeout=60, check=False)
     assert f'producer={producer}' in run.stdout, (run.stdout, run.stderr[-4000:])
 

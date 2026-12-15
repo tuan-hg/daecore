@@ -120,13 +120,9 @@ fn renew(pump: &Pump, stop: &Receiver<()>, peer: &Peer, mut lease: Value) -> boo
     closing
 }
 
-fn hold(pump: Arc<Pump>, stop: Receiver<()>) {
+fn hold(pump: Arc<Pump>, stop: Receiver<()>, key: [u8; 16]) {
     let launch = &pump.launch;
     // Private to this connection. Never reuse a challenge or the MCP episode.
-    let Some(key) = random() else {
-        eprintln!("Daecore could not attach this session. Reconnect the MCP server.");
-        return;
-    };
     let acquire = json!({"kind":"conversation", "lease_key":hex(&key)});
     let mut delay = 0.5_f64;
     let mut first = None;
@@ -170,8 +166,9 @@ fn hold(pump: Arc<Pump>, stop: Receiver<()>) {
                     .budget
                     .saturating_sub(first.get_or_insert_with(Instant::now).elapsed());
                 if !left.is_zero() && attempts < ATTACH_SPAWN_ATTEMPT_LIMIT {
-                    launch.start(left.min(launch.timeout));
-                    attempts += 1;
+                    if launch.start(left.min(launch.timeout)).is_some() {
+                        attempts += 1;
+                    }
                 } else if attempts <= ATTACH_SPAWN_ATTEMPT_LIMIT {
                     eprintln!("Daecore did not start. Run daecore doctor.");
                     attempts += 1;
@@ -185,7 +182,8 @@ fn hold(pump: Arc<Pump>, stop: Receiver<()>) {
     }
 }
 
-pub fn serve(pump: Arc<Pump>) {
+pub fn serve(pump: Arc<Pump>) -> Option<()> {
+    let key = random()?;
     let launch = pump.launch.clone();
     if launch.enabled() {
         let _ = thread::Builder::new().spawn(move || readiness(launch));
@@ -193,18 +191,18 @@ pub fn serve(pump: Arc<Pump>) {
     let (tx, rx) = mpsc::channel();
     let (done, wait) = mpsc::channel();
     let owner = pump.clone();
-    if thread::Builder::new()
+    // Without this worker a connection that opens while disabled would
+    // advertise an empty tool list forever. Refuse it so the host can retry.
+    thread::Builder::new()
         .spawn(move || {
-            hold(owner, rx);
+            hold(owner, rx, key);
             let _ = done.send(());
         })
-        .is_err()
-    {
-        eprintln!("Daecore could not attach this session. Reconnect the MCP server.");
-    }
+        .ok()?;
     pump.run();
     drop(tx);
     let _ = wait.recv_timeout(Duration::from_secs(
         ATTACH_CONTROL_TIMEOUT_SEC + ATTACH_RELEASE_TIMEOUT_SEC + 1,
     ));
+    Some(())
 }

@@ -156,8 +156,13 @@ approval policy still applies to the tools' read-only and destructive hints.
 
 ## Sessions open during an update
 
-A session that is open during an update stays connected, and its calls reach the
-new version, but what it knows about the tools can stay behind:
+Daecore updates the connection it manages for each host. The first
+update to the Rust relay changes the startup command. Reconnect once
+or restart the agent app if it saved the old command. For a manually
+configured host, copy the new command from `daecore setup --guide`.
+
+An open connection can keep working across an update. The host may
+still have older descriptions of the tools.
 
 - Its server instructions are the ones it started with.
 - A host can keep showing its first tool descriptions even after MCP's

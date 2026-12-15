@@ -5,14 +5,19 @@ MCP connection. The [compiled core](../core/README.md) is a Python extension.
 The relay needs its own process so an open chat can stay connected while
 Daecore replaces a runtime.
 
-Setup uses the Rust command whenever the selected app bundles it.
-An update refreshes the saved command for new connections. Open chats
-can keep using Python until they reconnect. If the program or its
-startup helper is missing or damaged, setup stops before editing host
-files. Run `daecore update` to repair the installation.
+Both setup and the manual `daecore-mcp` command use this program.
+An update refreshes the saved commands that Daecore manages. Reconnect
+once or restart the agent app if it still tries the old Python command.
+If the program or its startup helper is missing or damaged, setup stops
+before editing host files. Run `daecore update` to repair the installation.
 
-The public release workflow still produces a Python-only app. Keep
-local test wheels out of real host configurations and public releases.
+A bare checkout has no selected connection program. To test from source,
+use the checks below. For ongoing use, install the checkout with
+`daecore update --source <checkout>` and run setup to connect your agent.
+
+Daecore ships one wheel per supported platform and one source archive.
+The release includes Relay under the app tag. Installing a wheel needs
+no Rust compiler.
 
 Each native connection runs `daecore-relay` on Linux and macOS or
 `daecore-relay.exe` on Windows. Windows reads the description
@@ -52,17 +57,19 @@ For example, in PowerShell, run
 $binary = (Resolve-Path relay/target/release/daecore-relay.exe).Path
 python -m pytest tests/relay/contract --native-relay="$binary"
 python -m pytest tests/relay/contract/portable.py --native-relay="$binary"
-python -m pytest tests/relay/contract/measure.py -s --native-relay="$binary"
+python -m pytest tests/relay/contract/measure.py -s --native-relay="$binary" --relay-executable=PREVIOUS
 ```
 
-The first test run compares the two commands. The second copies the
+The first run checks the compiled program. The second copies the
 executable into a temporary installation. It exercises the launcher
 publisher, runtime switch and rollback with open connections. A cold start
 reaches a test program that records the arguments the service would receive.
 These tests use temporary runtime layouts. They do not install a release
 or update a live host.
 
-The last command alternates Python and Rust on the same test service. It
+For `PREVIOUS`, use the absolute path of a trusted older standalone
+command, such as the Python script from an earlier release. The last
+command alternates the two versions on the same test service. It
 measures launch, tool listing, calls and memory across open pipes. A second
 workload uses a real model-free service. Compare identical cases on a quiet
 machine. The sampled launch peak includes observed child processes and can
@@ -115,12 +122,12 @@ platform as the build, using the directory from `relay_artifact.py`.
 python scripts/build_release.py --relay-wheel NEW_DIR --relay-build BUILD_DIR --relay-sha256 DIGEST
 ```
 
-The builder puts the ordinary wheel, source archive and custody manifest
+The builder puts the private reference wheel, source archive and custody manifest
 in `NEW_DIR/control/`. From that same source archive it builds a second
 Daecore wheel for this platform. The only added files are the executable
 and third-party notices under `daecore/_relay/`. The wheel uses the
 existing `daecore/relay.py` helper. Its platform metadata and file list
-change. All other members must match the ordinary wheel byte for byte.
+change. All other members must match the reference wheel byte for byte.
 
 Only the checked platform wheel appears at the top of `NEW_DIR`. Keep
 its reported SHA-256 for installation checks. This local build leaves
@@ -145,10 +152,9 @@ from that platform's build for `DIGEST`.
 
 The shared archive includes the Rust sources, locked dependencies list,
 generated helper and program builder. The platform job verifies them
-before extraction. A plain wheel build from this archive stops to prevent
-silently dropping Relay. The ordinary wheel inside `CONTROL` is only a
-reference for comparing the shared files. The public release still uses
-its existing source archive and Python wheel.
+before extraction. The wheel inside `CONTROL` serves only
+as a reference for comparing the shared files. Build an installable
+wheel from the archive with the same backend as a checkout.
 
 ### Build from a checkout or source archive
 
@@ -198,10 +204,11 @@ python -m pytest tests/relay/contract/portable.py --relay-wheel=WHEEL --relay-wh
 
 The first drill checks the command installed by `uv tool install` in an
 isolated profile. It also checks changed files, unexpected links and
-repair at the same version. The second compares the installed
-executable and helper with the Python relay over real pipes. The third
-copies the installed files into temporary runtime layouts for startup
-and rollback checks. These checks leave the user's host commands alone.
+repair at the same version. The second compares the installed program
+launched directly and through the permanent host command. The third
+copies the installed files into temporary runtime layouts for startup,
+rollback and a purge with a connection still open. It checks that the
+old command cannot start after removal and that reinstall works. These checks leave the user's host commands alone.
 They cover the launcher environment. Full setup and the public release
 verifier remain separate checks.
 
@@ -212,34 +219,32 @@ the platform's locked runtime and Core wheels in `TOOLS`. The tests use
 temporary directories and a local service that needs no models.
 
 ```text
-python -m pytest tests/relay/contract --managed-relay --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
 python -m pytest tests/relay/contract/managed.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
 python -m pytest tests/relay/contract/qualification.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
 ```
 
-The first run compares the Python command with the permanent Rust
-command. The second exercises first activation, repair, profile changes
+The first run exercises activation, repair, profile changes
 and launches during an update. It keeps chats open through rollback and
 checks their memory accounting. By default, the two installations differ
-in their notices. Add `--relay-previous=PROGRAM` to the second run to
+in their notices. Add `--relay-previous=PROGRAM` to that run to
 exercise two different executables. Use a trusted earlier build made
 with the same generated helper. Both programs run with your permissions.
 
-The third run keeps a Python connection open while the installed
+The second run keeps a Rust connection open while the installed
 app runs `setup --refresh-templates --yes` and `setup --check` in a
 temporary profile. It reads the files
 for all eight hosts, including both Copilot locations, and starts each
-saved command. The verifier checks the running program, its startup
+saved command and the manual `daecore-mcp` entry. The verifier checks
+the running program, its startup
 helper and the selected Python interpreter against the expected
-installation. A missing or damaged Rust program must fail the check
-even when the Python relay still works.
+installation. A missing or damaged program must fail the check
+before setup changes the host files.
 
 Each app supplies a program, its notices and a matching startup helper.
 The installer verifies them and copies them into a private folder beside
 the managed Python. The folder name identifies those files and the base
 interpreter. A directory junction on Windows or a symbolic link on Linux
-and macOS selects the folder for new chats. The macOS path still needs
-testing on Apple silicon.
+and macOS selects the folder for new chats.
 
 An open connection holds its original files while the command switches.
 The next publication can remove unused copies after checking their
@@ -327,7 +332,8 @@ python -m pytest tests/relay/contract/quiet.py --native-relay=PATH --relay-previ
 
 The drill creates a temporary home and a synthetic Codex memory file.
 It checks that three processes each hold one lease and find the same
-memory with both models ready. It then closes both Python connections
+imported memory and the memory saved through `remember` with both models
+ready. It then closes the other two connections
 and leaves the candidate alone for 65 seconds. A file edit must trigger
 automatic sync before the next search. The service must release the last
 lease and shut down after the candidate closes.
@@ -335,7 +341,7 @@ lease and shut down after the candidate closes.
 ## How the connection works
 
 - At build time, `contract.py` takes wire constants and a ticket test vector
-  from the generated Python relay. An exported crate verifies its pinned
+  from the generated Python startup helper. An exported crate verifies its pinned
   copy first and never looks for a nearby checkout. It compiles the file for the
   launch helper. The executable pins the generated script by content.
   Changing the script requires a matching build. Moving the checkout does
@@ -345,12 +351,12 @@ lease and shut down after the candidate closes.
   digest and the absolute launcher path. These arguments carry the same
   trust as the host command. Use a trusted Python installation. The digest
   covers the executable alone. Before each helper runs, Rust checks the
-  paths and the interpreter against the original arguments. A replacement
-  interpreter with different bytes needs an updated command. A managed
+  paths and the interpreter against the original arguments. Repeat a standalone test with a new digest when the interpreter
+  changes. A managed
   launch reads those settings from the verified folder of the running
   program. A later switch cannot redirect an open chat to another helper.
-- A private Python can also have a second name for existing agent
-  connections. The installer and the managed relay verify that both
+- Earlier installations can have a second name for the private Python.
+  The installer and the managed relay verify that both
   names in that folder refer to the same file. An unknown extra link
   blocks startup. A standalone command still requires a single link.
 - At startup, the executable gives the helper its own input pipe. The helper

@@ -105,12 +105,6 @@
  "tests/relay/test_http_deadline.py": {
   "wall-clock bound": 2
  },
- "tests/relay/test_readiness.py": {
-  "wall-clock bound": 4
- },
- "tests/relay/test_startup.py": {
-  "wall-clock bound": 4
- },
  "tests/relay/test_windows_broker.py": {
   "launcher kill": 1
  },

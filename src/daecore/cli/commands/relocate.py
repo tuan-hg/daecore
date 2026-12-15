@@ -101,7 +101,7 @@ def _render_result(result: RelocateResult, *, connections, connections_error, ol
         term.step('warn', 'Connections',
                   detail=(f'{term.count(len(connections), "file")} edited by hand still '
                           f'{"points" if one else "point"} inside a Daecore folder; point '
-                          f'{"it" if one else "them"} at the relay script `daecore setup` installs'),
+                          f'{"it" if one else "them"} at the command `daecore setup` installs'),
                   persistent=True, stream=stream)
         # Each file beneath the warning, on its own line for copying.
         for path in connections:

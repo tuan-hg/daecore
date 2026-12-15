@@ -6,8 +6,6 @@ or a currency report comes out. Nothing here reaches a private helper.
 """
 from __future__ import annotations
 
-import contextlib
-import hashlib
 import json
 import os
 import sys
@@ -85,37 +83,15 @@ def _stub_protocol() -> int:
 
 
 class RelaySourceResolutionTests:
-    def test_running_relay_is_the_relay_beside_the_imported_package(self):
-        import daecore
-
-        assert runtime.running_relay_source() == Path(daecore.__file__).resolve().parent / 'relay.py'
-
-    def test_running_relay_refuses_a_package_without_its_relay(self, monkeypatch, tmp_path):
-        from daecore.relay_support import spawn_broker
-
-        monkeypatch.setattr(spawn_broker, 'relay_artifact_path', lambda: tmp_path / 'relay.py')
-        with pytest.raises(runtime.RuntimeCustodyError, match='has no relay module'):
-            runtime.running_relay_source()
-
     @pytest.mark.parametrize('layout', ['nt', 'posix'])
     def test_managed_runtime_layouts_resolve_by_path(self, tmp_path, layout):
         relay = _runtime_with_relay(tmp_path / 'rt', b'# relay\n', layout)
 
         assert runtime.relay_source(tmp_path / 'rt') == relay
 
-    def test_selected_relay_follows_the_pointer(self, monkeypatch, tmp_path):
-        """Hosts reach the daemon the pointer selects, so the relay they
-        launch is that runtime's, whichever runtime resolves the plan."""
+    def test_no_selected_app_cannot_supply_a_connection(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        target, selected = _intact_relay(tmp_path, 'daecore-2', b'# selected relay\n')
-        _point_at(tmp_path, target)
-
-        assert runtime.selected_relay_source() == selected
-
-    def test_selected_relay_is_the_running_relay_without_a_pointer(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-
-        assert runtime.selected_relay_source() == runtime.running_relay_source()
+        assert runtime.selected_native_relay() is None
 
     def test_selected_relay_refuses_an_incomplete_selection(self, monkeypatch, tmp_path):
         """A pointer at a directory with no relay is a broken selection; no
@@ -126,7 +102,7 @@ class RelaySourceResolutionTests:
         _point_at(tmp_path, incomplete)
 
         with pytest.raises(runtime.RuntimeCustodyError, match='No intact managed runtime'):
-            runtime.selected_relay_source()
+            runtime.selected_native_relay()
 
     @pytest.mark.parametrize('current', ['missing', 'escaping', 'partial'])
     def test_host_relay_publication_follows_the_selected_fallback(self, monkeypatch, tmp_path, current):
@@ -139,12 +115,14 @@ class RelaySourceResolutionTests:
                 (rejected / ('Scripts/daecore-mcp.exe' if os.name == 'nt' else 'bin/daecore-mcp')).unlink()
             _point_at(tmp_path, rejected)
         (tmp_path / 'update-state.json').write_text(json.dumps({'runtime_target': str(target)}), encoding='utf-8')
-        assert runtime.selected_relay_source() == source
-        published = runtime.publish_selected_relay(
-            approved_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-            expected_destination_sha256=None,
-        )
-        assert published.read_bytes() == b'# selected relay\n'
+        from tests._helpers.relay_install import bundled_runtime
+
+        bundled_runtime(target, program=b'program', helper=source.read_bytes(), notices=b'notices')
+        program = runtime.publish_relay(target)
+        selected = runtime.selected_native_relay()
+        assert selected.runtime == target
+        assert program.samefile(selected.command[0])
+        assert (selected.slot / 'mcp_relay.py').read_bytes() == b'# selected relay\n'
 
     def test_root_without_a_relay_is_refused(self, tmp_path):
         (tmp_path / 'empty').mkdir()
@@ -256,94 +234,6 @@ class StableRelayPublicationTests:
             runtime.publish_relay(candidate)
 
         assert folder.read_bytes() == b'not a folder\n'
-
-
-class SelectedRelayPublicationTests:
-    """Setup publishes only the bytes its approved plan froze."""
-
-    @pytest.fixture
-    def selected(self, monkeypatch, tmp_path) -> Path:
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        target, relay = _intact_relay(tmp_path, 'daecore-2', b'# approved relay\n')
-        _point_at(tmp_path, target)
-        return relay
-
-    def test_publishes_the_selected_relay_that_still_hashes_as_approved(self, selected):
-        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
-
-        published = runtime.publish_selected_relay(
-            approved_sha256=approved, expected_destination_sha256=None,
-        )
-
-        assert published == relay_script_path()
-        assert published.read_bytes() == b'# approved relay\n'
-
-    def test_refuses_a_source_that_changed_after_approval(self, selected):
-        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
-        selected.write_bytes(b'# a relay nobody approved\n')
-
-        with pytest.raises(runtime.RuntimeCustodyError, match='changed after the approved plan'):
-            runtime.publish_selected_relay(
-                approved_sha256=approved, expected_destination_sha256=None,
-            )
-
-        assert not relay_script_path().exists()
-
-    def test_refuses_a_stable_copy_another_writer_published_meanwhile(self, selected):
-        """The plan saw no stable copy (or one with a known digest); a copy
-        that differs at publication belongs to another writer and stays."""
-        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# published by an activation in between\n')
-
-        with pytest.raises(runtime.RuntimeCustodyError, match='stable relay copy .* changed'):
-            runtime.publish_selected_relay(
-                approved_sha256=approved, expected_destination_sha256=None,
-            )
-        with pytest.raises(runtime.RuntimeCustodyError, match='stable relay copy .* changed'):
-            runtime.publish_selected_relay(
-                approved_sha256=approved,
-                expected_destination_sha256=hashlib.sha256(b'# what the plan saw\n').hexdigest(),
-            )
-
-        assert stable.read_bytes() == b'# published by an activation in between\n'
-
-        runtime.publish_selected_relay(
-            approved_sha256=approved,
-            expected_destination_sha256=hashlib.sha256(stable.read_bytes()).hexdigest(),
-        )
-
-        assert stable.read_bytes() == b'# approved relay\n'
-
-    @pytest.mark.parametrize('seen', [False, True], ids=['plan-saw-none', 'plan-saw-a-copy'])
-    def test_refuses_a_stable_copy_published_while_the_relay_is_staged(self, selected, monkeypatch, seen):
-        """The stable copy is compared at the replace, so a copy another writer
-        publishes while the new bytes are staged is kept, not overwritten."""
-        from daecore.operation_files import WorkArea
-
-        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
-        stable = relay_script_path()
-        expected = None
-        if seen:
-            stable.parent.mkdir(parents=True)
-            stable.write_bytes(b'# the copy the plan saw\n')
-            expected = hashlib.sha256(stable.read_bytes()).hexdigest()
-        staging = WorkArea.atomic_file
-
-        @contextlib.contextmanager
-        def published_while_staging(area, **options):
-            with staging(area, **options) as staged:
-                stable.parent.mkdir(parents=True, exist_ok=True)
-                stable.write_bytes(b'# published by an activation in between\n')
-                yield staged
-
-        monkeypatch.setattr(WorkArea, 'atomic_file', published_while_staging)
-
-        with pytest.raises(runtime.RuntimeCustodyError, match='stable relay copy .* changed'):
-            runtime.publish_selected_relay(approved_sha256=approved, expected_destination_sha256=expected)
-
-        assert stable.read_bytes() == b'# published by an activation in between\n'
 
 
 class SeedLauncherTests:
@@ -773,7 +663,8 @@ class ArtifactCurrencyTests:
         report = runtime.artifact_currency(root)
 
         assert set(report.inputs) == {
-            stable, source, source.parent / '_relay', root, root / 'lib', root / 'lib64', root / 'Lib',
+            stable, source, source.parent / '_relay', source.parent / 'relay_support/broker_entry.py',
+            root, root / 'lib', root / 'lib64', root / 'Lib',
             root / 'Lib/site-packages', tmp_path / 'plain/pipx_metadata.json',
             tmp_path / 'plain/uv-receipt.toml',
         }

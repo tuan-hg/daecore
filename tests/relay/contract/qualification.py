@@ -43,16 +43,18 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
             sandbox.write_product_authority(target)
             files = write_hosts(target, env, python, legacy=True)
             assert set(files) == {*host_registrations.HOSTS, 'shared'}
-            assert host_wiring._codex_host_readback(legacy)[0]
+            assert not host_wiring._codex_host_readback(legacy)[0]
             assert host_wiring.host_mcp_command(native) is None
-            command, settings = host_wiring.host_mcp_command(legacy)
+            # An already open native connection is independent of the stale
+            # saved command. Never execute an unverified script as a fallback.
+            command, settings = expected.command(target), {'DAECORE_DAEMON_PORT': str(peer.port)}
             old = relay_session.open_relay(command, legacy.child_environment(environment=settings),
                                            cwd=box.workspace, timeout=20)
             assert old is not None
             with closing(old):
                 assert old.answers(timeout=20)
                 # Invoke the same command as post-update convergence. The
-                # verifier must reject an old entry even if Python still works.
+                # verifier must reject an old entry before launching a host.
                 setup = [python, '-I', '-B', '-m', 'daecore.cli', 'setup']
                 run([*setup, '--refresh-templates', '--yes'], target, env)
                 run([*setup, '--check'], target, env)
@@ -77,7 +79,16 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
                     assert relay.answers(timeout=20), host
                 finally:
                     relay.close()
-            assert len(peer.matching('tools/call')) == 11
+            # Manual MCP clients go through the installed console entry. Its
+            # endpoint check and the helper must agree before Rust can send.
+            manual = relay_session.open_relay(
+                (str(box.mcp_exe),), dict(env, DAECORE_DAEMON_URL=peer.url, DAECORE_DAEMON_MODE='force'),
+                cwd=box.workspace, timeout=20,
+            )
+            assert manual is not None
+            with closing(manual):
+                assert manual.answers(timeout=20)
+            assert len(peer.matching('tools/call')) == 12
             for host, paths in host_registrations.paths(target).items():
                 for path in paths:
                     original = path.read_bytes()
@@ -91,8 +102,7 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
         wrong_python = runner.Runner(target, None, managed_relay=replace(expected, python_sha256='0' * 64))
         assert host_wiring.host_mcp_command(wrong_python) is None
         stable = Path(expected.command(box)[0]).resolve(strict=True)
-        # A working legacy script cannot stand in for a missing native app.
-        assert sandbox.stable_relay(box).is_file()
+        assert not sandbox.stable_relay(box).exists()
         aside = stable.parent.parent / 'withheld'
         stable.rename(aside)
         try:

@@ -233,12 +233,14 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
 def test_managed_guidance_accepts_the_same_capability_without_host_writes():
     from daecore.setup import template_root
     from daecore.setup.guide import rendered_guide
-    from daecore.setup.render import RenderParams, render
+    from daecore.setup.render import build_render_params, render
+    from tests._helpers.relay_install import select_bundled_runtime
 
+    select_bundled_runtime()
     variants = {}
     for installed in (True, False):
         features = AgentFeatures(classifier_installed=installed)
-        params = RenderParams('test', 17424, 'approve', 'python', '["relay.py"]', 'daecore', features)
+        params = build_render_params(daecore_version='test', daemon_port=17424, features=features)
         summary = render('{{agent_capability_summary}}', params)
         assert summary == render_compact_capability_summary(build_adoption_snapshot(features=features))
         # Existing host templates and the management guide already contain no facet guidance.

@@ -216,10 +216,14 @@ class RealMcpImportTests:
         assert result.stdout.strip() == 'OK', result.stdout
 
     @pytest.mark.smoke
-    def test_launcher_auto_mode_starts_daemon_and_calls_tools(self, tmp_path):
+    def test_launcher_auto_mode_starts_daemon_and_calls_tools(
+        self, tmp_path, monkeypatch, runtime_replacement_authority,
+    ):
         """Real startup smoke: launcher auto-spawn must support MCP tool calls."""
         home = tmp_path / "home"
         home.mkdir()
+        monkeypatch.setenv('DAECORE_HOME', str(home))
+        interpreter = _managed_connection(home)
         docs_dir = tmp_path / "docs"
         docs_dir.mkdir()
         (docs_dir / "lessons.md").write_text(
@@ -262,8 +266,8 @@ async def main():
     }})
     env.pop("DAECORE_DAEMON_URL", None)
     params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "daecore.scripts.mcp_launcher"],
+        command={interpreter!r},
+        args=["-I", "-m", "daecore.scripts.mcp_launcher"],
         env=env,
         cwd={str(ROOT)!r},
     )
@@ -362,3 +366,39 @@ anyio.run(main)
                 f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
             )
             assert result.stdout.startswith("OK "), result.stdout
+
+
+def _managed_connection(home):
+    """Run the launcher and its service from one disposable, selected runtime."""
+    import shutil
+    import sysconfig
+    import venv
+
+    from daecore.daemon import runtime
+    from tests._helpers.relay_install import bundled_runtime
+    from tests._helpers.runtime_targets import entry_python, make_runtime_target, site_packages
+    from tests.relay.contract._native import source_command
+
+    command = source_command()
+    target = make_runtime_target(home)
+    # POSIX venv leaves an existing bin/python alone. Remove only the
+    # structural fixture's empty placeholder before creating a real one.
+    stub = Path(entry_python(target))
+    assert stub.is_relative_to(home) and stub.stat().st_size == 0
+    stub.unlink()
+    venv.EnvBuilder(with_pip=False).create(target)
+    bundled_runtime(target, program=Path(command[0]).read_bytes(),
+                    helper=Path(command[-1]).read_bytes(), notices=b'test')
+    site = site_packages(target)
+    shutil.copytree(SRC / 'daecore', site / 'daecore', dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    shutil.copyfile(SRC / '_daecore_entry.py', site / '_daecore_entry.py')
+    # Reuse the test runner's installed dependencies, including pywin32's
+    # site initialization. Neither child depends on an inherited PYTHONPATH.
+    (site / 'dependencies.pth').write_text(
+        f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n", encoding='utf-8',
+    )
+    runtime.publish_relay(target)
+    runtime.flip_to(target)
+    assert runtime.selected_native_relay().runtime == target
+    return entry_python(target)

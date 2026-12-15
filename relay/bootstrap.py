@@ -1,8 +1,9 @@
-"""A short-lived source pilot helper. It never receives MCP input or the host's pipes."""
+"""The short-lived service launcher. It never receives MCP input or the host's pipes."""
 import hashlib
 import importlib.util
 import json
 import marshal
+import math
 import os
 import sys
 import zlib
@@ -30,6 +31,14 @@ def load():
     return module
 
 
+def seconds(name, default):
+    try:
+        value = float(os.environ.get(name, ''))
+    except ValueError:
+        return default
+    return max(0., value) if math.isfinite(value) else default
+
+
 def plan(r):
     pointer = None if os.environ.get('DAECORE_HOME', '').strip() else r['home_pointer_path']()
     if pointer is not None:
@@ -51,12 +60,13 @@ def plan(r):
             profile = r['_identity_windows_profile_user']()
         except OSError:
             pass
-    timeout = max(0., r['_env_float']('DAECORE_SPAWN_TIMEOUT', 60.))
-    budget = max(0., r['_env_float']('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', 30.))
+    timeout = seconds('DAECORE_SPAWN_TIMEOUT', 60.)
+    budget = seconds('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', 30.)
     updating = r['_update_in_progress']()
     if before != pointer_stamp(pointer) or home != r['daecore_home']():
         raise ValueError('location changed')
-    return dict(home=str(home), pointer=str(pointer) if pointer else None, stamp=before,
+    endpoint = r['endpoint_digest'](url, host, port, explicit)
+    return dict(endpoint=endpoint, home=str(home), pointer=str(pointer) if pointer else None, stamp=before,
                 owner=owner, profile=profile, workspace=workspace, project=project,
                 explicit=explicit, host=host, port=port, tls=parsed.scheme == 'https',
                 route=parsed.path + ('?' + parsed.query if parsed.query else ''),

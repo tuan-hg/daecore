@@ -144,11 +144,17 @@ def from_record(record: str, *, required: bool = False) -> RelayPayload | None:
     return RelayPayload(files[PROGRAM_PATH], files[f'daecore/_relay/{NOTICES}'], files[HELPER])
 
 
+def requires_program(package: Path) -> bool:
+    """A startup-only helper cannot serve an agent, even after losing its wheel metadata."""
+    return any(file_probe.path_exists(package / name, follow_symlinks=False)
+               for name in ('_relay', 'relay_support/broker_entry.py'))
+
+
 def installed(package: Path, version: str, record: str, *, expected: RelayPayload | None = None) -> RelayPayload | None:
     """Check against the independent build when available, then measure the actual files."""
     if not re.fullmatch(r'[A-Za-z0-9_.+!]+', version):
         raise RuntimeError('invalid version in the installed Daecore package')
-    required = expected is not None or file_probe.path_exists(package / '_relay', follow_symlinks=False)
+    required = expected is not None or requires_program(package)
     wheel = package.parent / f'daecore-{version}.dist-info' / 'WHEEL'
     if not required and file_probe.path_exists(wheel, follow_symlinks=False):
         _regular(wheel)

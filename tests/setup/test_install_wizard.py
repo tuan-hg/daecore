@@ -366,8 +366,7 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         accelerator=SimpleNamespace(label='CPU', notice=None),
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='embedding', reranker_model='reranker')),
         setup=SimpleNamespace(advisories=(), host_plans=[SimpleNamespace(
-            host='shared', enabled=True, planning_error=None, items=items)],
-            relay=SimpleNamespace(needs_write=True, destination=tmp_path / 'relay.py')),
+            host='shared', enabled=True, planning_error=None, items=items)]),
         native_memory=SimpleNamespace(selected=(), undecided=(), error=None), refresh=None,
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
@@ -379,7 +378,7 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
     assert always.count('No longer installed: obsolete Daecore guidance.') == 2
     # Every file, the ordinary ones included, is one key away before approval.
     every = '\n'.join(pages[0].details)
-    assert f'Create or update: {tmp_path / "relay.py"}' in every
+    assert 'relay.py' not in every
     assert f'Remove owned file: {tmp_path / "owned.md"}' in every
     assert 'Update:' not in always + every
     assert pages[0].lead == 'Nothing changes until you press enter.'

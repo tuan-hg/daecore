@@ -2,9 +2,8 @@
 
 This module is the one owner of every literal they must agree on: routes, headers, JSON keys, refusal kinds,
 file names, states and schema numbers, with the ticket derivations and the record validators that read them.
-Daemon-side code imports these names from here. Like every relay source module it imports only the standard
-library and the relay modules before it, because the published relay copy under ``<home>/relay/`` must keep
-running with no managed runtime on the path; ``scripts/relay_bundle.py`` inlines this module into it.
+The daemon imports these names. The Rust build reads the same constants
+from the generated startup helper, which imports only the standard library.
 """
 from __future__ import annotations
 
@@ -25,6 +24,29 @@ RELAY_PROTOCOL_VERSION = 1
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 7424
+
+# Exported to the Rust program by relay/contract.py. MCP versions with an
+# initialize exchange on the host side and a sessionless service can differ.
+_MCP_PROTOCOL_VERSION = "2025-11-25"
+_DAEMON_MCP_PROTOCOL_VERSION = "2026-07-28"
+_DISCOVER_ID_PREFIX = "daecore-relay-discover-"
+_SUBSCRIPTION_META_KEY = "io.modelcontextprotocol/subscriptionId"
+_UNAVAILABLE_INSTRUCTIONS = (
+    "Daecore was unavailable when this session started; its tools appear once "
+    "it is reachable. Reconnecting the Daecore MCP server (/mcp in Claude Code) "
+    "loads its full guidance."
+)
+_ATTACH_CONTROL_TIMEOUT_SEC = 5
+_ATTACH_RELEASE_TIMEOUT_SEC = 2
+_ATTACH_SPAWN_ATTEMPT_LIMIT = 3
+_HANDSHAKE_START_WAIT_SEC = 20
+
+
+def endpoint_digest(url: str, host: str, port: int, explicit: bool) -> str:
+    """Bind the manual connection to the checked endpoint without exposing its URL in argv."""
+    return hashlib.sha256(json.dumps([url, host, port, explicit]).encode()).hexdigest()
+
+
 # MCP tools and HTTP retrieval share one execution deadline. The relay and CLI allow another
 # 15 seconds for the response, independently of daemon startup and attachment.
 TOOL_TIMEOUT_SEC = 30.0

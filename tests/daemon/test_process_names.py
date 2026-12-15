@@ -14,7 +14,6 @@ import pytest
 import _daecore_entry
 from daecore import runtime_enrollment
 from daecore.daemon import runtime, spawning
-from daecore.paths import relay_script_path
 from daecore.relay_support import processes, startup
 from daecore.setup import render
 from daecore.subprocesses import no_window_kwargs, runtime_check_command
@@ -31,7 +30,6 @@ def layout(tmp_path, monkeypatch):
     base = Path(machine._base_executable)
     monkeypatch.setattr(_daecore_entry, 'managed_python_root', lambda: base.parent.parent)
     (target / 'pyvenv.cfg').write_text(f'home = {base.parent}\n', encoding='utf-8')
-    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: target / 'relay.py')
     python = target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     return target, python, base
 
@@ -47,16 +45,12 @@ def test_enrollment_names_only_the_selected_interpreters(layout):
     # Rendering and ordinary starts do not provision files.
     assert startup.service_command(_serve(python), {}) == _serve(python)
     params = render.build_render_params(daecore_version='test')
-    assert Path(params.mcp_command) == relay
-    assert json.loads(params.mcp_json_args) == [str(relay_script_path())]
+    assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
     assert not relay.with_name(processes.RELAY_IMAGE).exists()
     for _ in range(2):
         runtime_enrollment.prepare_process_names(target)
     params = render.build_render_params(daecore_version='test')
-    assert Path(params.mcp_command).name == processes.RELAY_IMAGE
-    assert Path(params.mcp_command).samefile(relay)
-    loader = ['-I', '-c', "import runpy, sys; del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')"]
-    assert json.loads(params.mcp_json_args) == [*(loader if os.name == 'nt' else []), str(relay_script_path())]
+    assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
     env = {}
     cmd = startup.service_command(_serve(python), env)
     assert cmd[1:] == _serve(python)[1:]
@@ -92,7 +86,8 @@ def test_unrelated_interpreters_and_conflicting_names_are_left_alone(layout, mon
     assert startup.service_command(_serve(python), env) == _serve(python)
     assert env == {}
     params = render.build_render_params(daecore_version='test')
-    assert Path(params.mcp_command).name == ('pythonw.exe' if os.name == 'nt' else 'python')
+    assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
+    assert Path(params.mcp_command) != relay
 
 
 def test_a_volume_without_links_keeps_the_original_commands(layout, monkeypatch):
@@ -151,18 +146,15 @@ def _check_label(path, original, title):
     assert labeled[:start] == data[:start] and labeled[end:] == data[end:]
 
 
-def test_the_operating_system_sees_the_named_service_and_relay(layout):
+def test_the_operating_system_sees_the_named_service(layout):
     target, python, base = layout
     if os.name == 'nt':
         _copy_windows_python(base)
     else:
         python.unlink()
         python.symlink_to(sys.executable)
-        # Run the relay hard link as Python too. Keep the interpreter's
-        # relative library layout and copy only the executable and its mode.
-        shutil.copy(sys._base_executable, base)
-        (base.parent.parent / 'lib').symlink_to(Path(sys.base_prefix) / 'lib')
     runtime_enrollment.prepare_process_names(target)
+    assert not base.with_name(processes.RELAY_IMAGE).exists()
     env = dict(os.environ)
     env.pop('__PYVENV_LAUNCHER__', None)
     env.pop('PYTHONHOME', None)
@@ -177,39 +169,22 @@ def test_the_operating_system_sees_the_named_service_and_relay(layout):
         # reads each expanded label from the file's version resource.
         assert host.name == 'Daecore.exe'
         _check_label(host, base, 'Daecore')
-        _check_label(relay, base.with_name('pythonw.exe'), 'Daecore Agent Connection')
-    for program in (host, relay):
-        probe = 'import sys; print(sys.executable, flush=True); sys.stdin.read()'
-        if program == relay and os.name == 'nt':
-            script = relay_script_path()
-            script.parent.mkdir(parents=True, exist_ok=True)
-            script.write_text(
-                "import sys\nassert __name__ == '__main__' and sys.argv == [__file__] and sys.flags.isolated\n"
-                + probe, encoding='utf-8',
-            )
-            args = [str(program), *json.loads(params.mcp_json_args)]
-        else:
-            args = [str(program), '-I', '-c', probe]
-        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env if program == host else None, **no_window_kwargs()) as child:
-            try:
-                live = psutil.Process(child.pid)
-                if os.name == 'nt' or sys.platform.startswith('linux'):
-                    assert live.name() == program.name
-                else:
-                    assert Path(live.cmdline()[0]).name == program.name
-                out, err = child.communicate(b'', timeout=20)
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
-        assert child.returncode == 0, err
-        if program == host:
-            assert Path(out.decode().strip()).resolve() == python.resolve()
-        elif os.name == 'nt':
-            assert Path(out.decode().strip()) == relay
-        else:
-            assert Path(out.decode().strip()).samefile(base)
+    probe = 'import sys; print(sys.executable, flush=True); sys.stdin.read()'
+    with subprocess.Popen([str(host), '-I', '-c', probe], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **no_window_kwargs()) as child:
+        try:
+            live = psutil.Process(child.pid)
+            if os.name == 'nt' or sys.platform.startswith('linux'):
+                assert live.name() == host.name
+            else:
+                assert Path(live.cmdline()[0]).name == host.name
+            out, err = child.communicate(b'', timeout=20)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    assert child.returncode == 0, err
+    assert Path(out.decode().strip()).resolve() == python.resolve()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows process grouping')
@@ -266,14 +241,13 @@ def test_mismatched_executables_or_libraries_never_select_another_python(layout)
         helper.with_name('Daecore._pth').touch()
         assert images.worker_image(service, processes.FILE_CHECK) == service
     original = base.read_bytes()
-    for path in (service, base.with_name(processes.RELAY_IMAGE)):
-        data = path.read_bytes()
-        path.unlink()
-        path.write_bytes(data[:80] + bytes([data[80] ^ 1]) + data[81:])
+    data = service.read_bytes()
+    service.unlink()
+    service.write_bytes(data[:80] + bytes([data[80] ^ 1]) + data[81:])
     runtime_enrollment.prepare_process_names(target)
     assert startup.service_command(_serve(python), {}) == _serve(python)
     assert images.worker_image(service, processes.CPU_WORKER) == base
-    assert Path(render.build_render_params(daecore_version='test').mcp_command) == base.with_name('pythonw.exe')
+    assert render.build_render_params(daecore_version='test').mcp_command == runtime.native_relay_command()[0]
     assert base.read_bytes() == original
 
 

@@ -239,7 +239,8 @@ class _Handler(BaseHTTPRequestHandler):
             assert self.headers.get('Mcp-Session-Id') is None
             assert payload['params']['_meta'][MCP + 'protocolVersion'] == VERSION
             key = {'tools/call': 'name', 'resources/read': 'uri', 'prompts/get': 'name'}.get(method)
-            assert self.headers.get('Mcp-Name') == (payload['params'][key] if key else None)
+            name = payload['params'].get(key) if key else None
+            assert self.headers.get('Mcp-Name') == (name if isinstance(name, str) and name else None)
             if self.peer.respond and self.peer.respond(self, payload):
                 return
             value = DISCOVERY if method == 'server/discover' else {'echo': payload['id']}

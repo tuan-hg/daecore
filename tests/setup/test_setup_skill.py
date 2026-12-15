@@ -10,7 +10,6 @@ import pytest
 from daecore.setup import cli
 from daecore.setup.hosts import HOST_KEYS, SKILL_DOCUMENTS
 from tests._helpers.setup import run_host_setup
-from tests.setup._rendering import interpreter_layout
 
 
 @pytest.fixture
@@ -54,15 +53,11 @@ def test_guide_is_read_only_and_matches_both_installed_copies(no_detected_hosts,
     assert run_host_setup(['--check']) == 0
 
 
-def test_guide_shows_diagnosis_without_a_broken_windows_connection(
-    no_detected_hosts, tmp_path, monkeypatch, capsys,
-):
-    layout = interpreter_layout(monkeypatch, tmp_path, platform='win32')
-    (Path(layout.base_prefix) / 'pythonw.exe').unlink()
-
+def test_guide_shows_diagnosis_without_a_broken_connection(no_detected_hosts, monkeypatch, capsys):
+    monkeypatch.setattr('daecore.daemon.runtime.selected_native_relay', lambda: None)
     assert cli.run(cli.parse_args(['--guide'])) == 1
     output = capsys.readouterr()
-    assert 'pythonw.exe is unavailable' in output.err
+    assert 'No verified connection program' in output.err
     assert '# Diagnose Daecore' in output.out and 'daecore doctor' in output.out
     assert '```json' not in output.out and '{{' not in output.out
     assert not any(path.exists() for path in skill_files())
@@ -120,7 +115,11 @@ def test_custom_client_plan_installs_shared_files_without_changing_detected_host
 
     assert run_host_setup(['--plan', str(plan_path), '--yes']) == 0
     assert all(path.is_file() for path in skill_files())
-    assert relay_script_path().is_file()
+    from daecore.daemon import runtime
+
+    assert not relay_script_path().exists()
+    guide = next(path for path in skill_files() if path.name == 'connect-any-host.md')
+    assert Path(runtime.native_relay_command()[0]).as_posix() in guide.read_text(encoding='utf-8')
     assert all(path.read_bytes() == original for path in host_paths)
 
 

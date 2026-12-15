@@ -49,3 +49,19 @@ def bundled_runtime(target: Path, *, program: bytes, helper: bytes, notices: byt
     base = Path(sys._base_executable).resolve().parent
     (target / 'pyvenv.cfg').write_text(f'home = {base}\nversion = {sys.version.split()[0]}\n', encoding='utf-8')
     return target
+
+
+def select_bundled_runtime() -> Path:
+    """Publish the files a read-only guide must verify without touching any host."""
+    from daecore.daemon import runtime
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.paths import home
+    from tests._helpers.runtime_targets import make_runtime_target
+
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        target = make_runtime_target(home())
+        bundled_runtime(target, program=b'program', helper=b'launcher', notices=b'notices')
+        runtime.publish_relay(target)
+        runtime.flip_to(target)
+    return target

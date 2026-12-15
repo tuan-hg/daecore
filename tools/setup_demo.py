@@ -62,8 +62,7 @@ def main(low_memory: bool):
                Row(kind='claude-code', consent_key='claude-sample', files=('project.md',), path='Example/Claude/project-memory', readable=True)]
     plan = Row(existing_setup=False, accelerator=profile, setup_hosts=('codex',), native_memory=Row(selected=samples, error=None),
                runtime_config=Row(config=Row(embedder_model='Gemma embeddings', reranker_model='Ettin reranking')),
-               setup=Row(advisories=('Preview only: these sample changes will not be applied.',), host_plans=[],
-                         relay=Row(needs_write=True, destination='Example/Daecore/relay/mcp_relay.py')),
+               setup=Row(advisories=('Preview only: these sample changes will not be applied.',), host_plans=[]),
                options=Row(skip=(), force=False, refresh_templates=False, yes=True),
                refresh=Row(detail='No existing workspaces to repair', registry=Row(workspaces=())),
                fs=Row(finding=None), orphan_manifest=None, nodes=NODES)

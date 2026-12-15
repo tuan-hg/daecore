@@ -1,10 +1,26 @@
-"""Model the trusted host entry for a staged native pilot, outside any live installation."""
+"""Direct invocation for source and installed connection tests."""
 from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
 import sys
+from functools import cache
 from pathlib import Path
+
+from tests.relay._support import RELAY_FILE, ROOT
+
+
+@cache
+def source_command() -> list[str]:
+    """Use Cargo's dependency checks before launching a checkout build."""
+    target = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'relay' / 'target').resolve()
+    subprocess.run(
+        ['cargo', 'build', '--release', '--locked', '--target-dir', target],
+        cwd=ROOT / 'relay', env={**os.environ, 'PYTHON_SYS_EXECUTABLE': sys.executable}, check=True,
+    )
+    binary = target / 'release' / ('daecore-relay.exe' if os.name == 'nt' else 'daecore-relay')
+    return native_command(binary, RELAY_FILE)
 
 
 def native_command(binary: Path, launcher: Path) -> list[str]:

@@ -18,7 +18,7 @@ def managed(wired, runtime_replacement_authority, tmp_path, monkeypatch):
     target = make_runtime_target(home())
     bundled_runtime(target, program=b'program', helper=b'launcher', notices=b'notices')
     assert relay_script_path().is_relative_to(tmp_path)
-    runtime.publish_native_relay(target)
+    runtime.publish_relay(target)
     runtime.flip_to(target)
     return target
 
@@ -34,13 +34,14 @@ def test_selected_bundle_controls_real_setup_without_a_test_switch(managed, wire
     assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
     plan = _plan()
     assert not isinstance(plan, int)
-    dependent = {item.target_path for _, item in plan.relay_dependent_items}
-    assert {wired.codex_config, wired.copilot_mcp} <= dependent
+    assert plan.relay == runtime.selected_native_relay() and plan.relay.runtime == managed
     assert not wired.codex_config.exists()
     assert not relay_script_path().exists()
     assert cli.apply_setup_plan(plan) == 0
     assert '--managed' in wired.codex_config.read_text(encoding='utf-8')
-    assert relay_script_path().read_bytes() == b'launcher'
+    assert not relay_script_path().exists()
+    assert '--managed' in wired.copilot_mcp.read_text(encoding='utf-8')
+    assert (plan.relay.slot / 'mcp_relay.py').read_bytes() == b'launcher'
 
 
 @pytest.mark.parametrize('change', ('program', 'helper', 'link', 'installed', 'switched'))
@@ -51,7 +52,7 @@ def test_damaged_or_changed_selection_cannot_write_an_approved_registration(mana
     if change == 'switched':
         new = make_runtime_target(home(), name='daecore-second')
         bundled_runtime(new, program=b'changed', helper=b'launcher', notices=b'notices')
-        runtime.publish_native_relay(new)
+        runtime.publish_relay(new)
         runtime.flip_to(new)
     elif change == 'link':
         binary.resolve().unlink()

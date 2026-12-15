@@ -135,12 +135,12 @@ _REASON_ACTIONS = {
     ),
     "event_schema_patch_required": "Update Daecore, then run `daecore doctor` again.",
     "host_entry_inside_home": (
-        "Run `daecore setup`. If you edited the entry yourself, point it at the relay script setup "
+        "Run `daecore setup`. If you edited the entry yourself, point it at the connection command setup "
         "names, outside Daecore's folder."
     ),
     "host_entry_names_old_home": (
         "Run `daecore setup`. If you edited the entry yourself, remove its DAECORE_HOME setting and point it "
-        "at the relay script setup names."
+        "at the connection command setup names."
     ),
     "host_integration_drift": "Run `daecore setup`.",
     "host_model_evidence_missing": (

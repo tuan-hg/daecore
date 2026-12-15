@@ -27,14 +27,7 @@ _SOURCES = {
     'startup': (
         'from daecore.relay_support import identity\n\n\ndef start():\n    return identity.url()\n'
     ),
-    'conversation': 'class ConversationAttachment: pass\n',
-    'http_transport': 'def post_jsonrpc(): return []\n',
-    'readiness': '',
-    'jsonrpc': '',
-    'relay_state': '',
-    'handshake': '',
-    'forwarding': '',
-    'transport': (
+    'broker_entry': (
         'from daecore.relay_support import startup\n\n\ndef main():\n    return startup.start()\n\n\n'
         'if __name__ == "__main__":\n    main()\n'
     ),
@@ -90,10 +83,10 @@ def test_the_sources_flatten_into_one_module_that_runs_without_daecore(relay_bun
     ('protocol', 'ROUTE = "/mcp"\nif "__main__" == __name__:\n    pass\n', '__name__ differs'),
     ('protocol', 'from math import pow\n\nROUTE = "/mcp"\n', 'shadows a builtin'),
     ('protocol', 'from math import __name__\n\nROUTE = "/mcp"\n', 'shadows a builtin'),
-    ('transport', _SOURCES['transport'].replace('    main()\n', '    len = 99\n    main()\n'), 'shadows a builtin'),
-    ('transport', _SOURCES['transport'].replace('    main()\n', '    main()\nelse:\n    IMPORTED_AS = __name__\n'),
+    ('broker_entry', _SOURCES['broker_entry'].replace('    main()\n', '    len = 99\n    main()\n'), 'shadows a builtin'),
+    ('broker_entry', _SOURCES['broker_entry'].replace('    main()\n', '    main()\nelse:\n    IMPORTED_AS = __name__\n'),
      '__name__ differs'),
-    ('transport', _SOURCES['transport'].replace('    main()\n', '    f = lambda x=(ROUTE := 1): x\n    main()\n'),
+    ('broker_entry', _SOURCES['broker_entry'].replace('    main()\n', '    f = lambda x=(ROUTE := 1): x\n    main()\n'),
      'already bound'),
     ('identity', 'from daecore.relay_support import startup\n', 'not an earlier source'),
     ('protocol', 'from os import *\n', 'wildcard import'),

@@ -62,10 +62,13 @@ while credentials is None and time.monotonic() < deadline:
     time.sleep(.05)
     credentials = relay.attachment_credentials('127.0.0.1', port, timeout=2)
 assert credentials is not None
-status, body = relay._post_attachment(*credentials[:2], '/attach', credentials[2],
-                                     {'kind': 'conversation'}, timeout=2)
-assert status == 200 and body['attachment_id']
-print(json.dumps({'relay': os.getpid(), 'daemon': relay._read_pidfile()['pid']}), flush=True)
+from urllib.request import Request
+headers = relay.credential_header(*credentials, timeout=2)
+assert headers
+request = Request(relay.http_url(*credentials[:2], '/attach'), data=b'{"kind":"conversation"}', headers=headers)
+with relay.urlopen(request, timeout=2) as response:
+    assert response.status == 200 and json.loads(response.read())['attachment_id']
+print(json.dumps({'relay': os.getpid(), 'daemon': relay._read_pidfile_record()['fields']['pid']}), flush=True)
 '''
 
 _DAEMON = _LOAD + r'''

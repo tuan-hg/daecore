@@ -1,20 +1,15 @@
 """Resolve setup selections and validate the exact plan before application."""
 from __future__ import annotations
 
-import hashlib
-import os
 import sys
-from dataclasses import replace
 
-from daecore import file_probe, term
-from daecore.exception_text import SINCE_REVIEW
+from daecore import term
 
 from . import detection, render
 from ._contracts import (
     HOST_SELECTION_HINT,
     CliOptions,
     ResolvedSetupPlan,
-    StableRelayPlan,
     has_writes,
 )
 from .config import load_setup_config
@@ -93,23 +88,20 @@ class _PlanResolution:
         advisory = _cursor_node_advisory(plans)
         advisories = (advisory,) if advisory else ()
 
-        if self.opts.check:
-            return ResolvedSetupPlan(
-                options=self.opts,
-                host_plans=tuple(plans),
-                setup_hash=setup_hash,
-                advisories=advisories,
-            )
-        relay_plan, relay_dependent_items = self._resolve_relay(plans, render_params.native_selection)
-        if not self._preflight_relay(plans, relay_plan, relay_dependent_items):
+        requires_relay = _needs_connection(plans)
+        if requires_relay and render_params.native_selection is None:
+            term.step('fail', 'Local MCP connection',
+                      detail='No verified connection program. Run daecore update and retry.', stream=sys.stderr)
             return 1
+        if self.flow is not None and not self.opts.check:
+            changes = sum(item.merge_plan.is_writable for host in plans if host.enabled for item in host.items)
+            self.flow.stage('resolved', 'Changes planned', detail=term.count(changes, 'file') + ' to change')
         # A run that only keeps a hand-edited file changes nothing, so there is nothing to approve.
-        has_actions = has_writes(plans, replaces_edits=self.opts.refresh_templates) or relay_plan.needs_write
+        has_actions = not self.opts.check and has_writes(plans, replaces_edits=self.opts.refresh_templates)
         return ResolvedSetupPlan(
             options=self.opts,
             host_plans=tuple(plans),
-            relay=relay_plan,
-            relay_dependent_items=tuple(relay_dependent_items),
+            relay=render_params.native_selection if requires_relay else None,
             has_actions=has_actions,
             setup_hash=setup_hash,
             advisories=advisories,
@@ -217,64 +209,12 @@ class _PlanResolution:
             return 1
         return None
 
-    def _resolve_relay(self, plans, selection):
-        # Resolve every remaining action without mutation. Stable-relay
-        # publication belongs to the unchanged plan applied below.
-        relay_dependent_items = [
-            (host_plan, item)
-            for host_plan in plans
-            if host_plan.enabled
-            for item in host_plan.items
-            # A target setup will not write launches nothing through the relay.
-            if item.merge_plan.action not in UNPLACED_ACTIONS
-            and render.references_stable_relay(item.template_text, selection)
-        ]
-        if relay_dependent_items:
-            relay_plan = replace(_build_stable_relay_plan(), native_selection=selection)
-        else:
-            from daecore.paths import relay_script_path
 
-            relay_plan = StableRelayPlan(
-                source=None,
-                destination=relay_script_path(),
-                needs_write=False,
-                applicable=False,
-            )
-        return relay_plan, relay_dependent_items
-
-    def _preflight_relay(self, plans, relay_plan, relay_dependent_items):
-        if self.flow is not None:
-            write_count = sum(
-                1
-                for host_plan in plans
-                if host_plan.enabled
-                for item in host_plan.items
-                if item.merge_plan.is_writable
-            )
-            changes = write_count + (1 if relay_plan.needs_write else 0)
-            self.flow.stage('resolved', 'Changes planned', detail=term.count(changes, 'file') + ' to change')
-
-        if relay_plan.error and relay_dependent_items:
-            hosts = ', '.join(sorted({hp.host for hp, _ in relay_dependent_items}))
-            term.step(
-                'fail',
-                'Local MCP connection',
-                detail=f'{relay_plan.error}; nothing that needs it is written for {hosts}',
-                stream=sys.stdout,
-            )
-            if self.flow is not None:
-                self.flow.finish(
-                    'failed',
-                    detail='stable relay could not be verified; host files unchanged',
-                )
-            else:
-                term.summary(
-                    'Setup preflight failed — nothing was changed',
-                    ok=False,
-                    stream=sys.stdout,
-                )
-            return False
-        return True
+def _needs_connection(plans) -> bool:
+    return any(
+        item.merge_plan.action not in UNPLACED_ACTIONS and render.references_stable_relay(item.template_text)
+        for host in plans if host.enabled for item in host.items
+    )
 
 
 def _owned_selection(plans):
@@ -314,107 +254,15 @@ def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
     if host_mismatch:
         return host_mismatch
 
-    relay = plan.relay
-    if relay is None:
-        return 'setup plan is missing its stable-relay preflight'
-    if relay.applicable:
+    if plan.relay is not None or _needs_connection(plan.host_plans):
         from daecore.daemon import runtime
 
         try:
-            if runtime.selected_native_relay() != relay.native_selection:
+            if plan.relay is None or runtime.selected_native_relay() != plan.relay:
                 return 'the selected agent connection changed after review'
         except runtime.RuntimeCustodyError as exc:
             return str(exc)
-    # The relay SOURCE is not re-read here: custody reads it once at
-    # publication and refuses a digest that is not the approved one, which is
-    # the one check that cannot be raced. Only the destination preimage is
-    # validated with every other planned target.
-    if relay.destination_exists is not None:
-        try:
-            actual_exists = file_probe.path_exists(relay.destination)
-            if actual_exists != relay.destination_exists:
-                return f"{relay.destination}: {SINCE_REVIEW['existence']}"
-            if actual_exists:
-                actual_hash = hashlib.sha256(relay.destination.read_bytes()).hexdigest()
-                if actual_hash != relay.destination_hash:
-                    return f"{relay.destination}: {SINCE_REVIEW['content']}"
-        except OSError as exc:
-            return f'could not validate stable relay preimage: {exc}'
-
     return None
-
-
-
-def _build_stable_relay_plan() -> StableRelayPlan:
-    """Resolve stable-relay source/destination and whether bytes would change.
-
-    The source is the relay hosts must launch under custody's rule (the
-    selected runtime's, else the running package's), so the plan freezes
-    exactly the bytes ``runtime.publish_selected_relay`` will publish.
-    """
-    from daecore.daemon import runtime
-    from daecore.paths import relay_script_path
-
-    destination = relay_script_path()
-    try:
-        source = runtime.selected_relay_source()
-    except runtime.RuntimeCustodyError as exc:
-        return StableRelayPlan(
-            source=None,
-            destination=destination,
-            needs_write=False,
-            error=str(exc),
-        )
-    try:
-        payload = source.read_bytes()
-        try:
-            destination_payload = destination.read_bytes()
-        except FileNotFoundError:
-            destination_payload = None
-        destination_exists = destination_payload is not None
-        destination_hash = (
-            hashlib.sha256(destination_payload).hexdigest()
-            if destination_payload is not None
-            else None
-        )
-        if destination_payload == payload:
-            return StableRelayPlan(
-                source,
-                destination,
-                needs_write=False,
-                payload=payload,
-                destination_exists=destination_exists,
-                destination_hash=destination_hash,
-            )
-        ancestor = destination.parent
-        while not file_probe.path_exists(ancestor) and ancestor != ancestor.parent:
-            ancestor = ancestor.parent
-        if not file_probe.path_is_dir(ancestor) or not os.access(ancestor, os.W_OK):
-            return StableRelayPlan(
-                source,
-                destination,
-                needs_write=False,
-                error=f'stable relay destination is not writable: {destination.parent}',
-                payload=payload,
-                destination_exists=destination_exists,
-                destination_hash=destination_hash,
-            )
-    except OSError as exc:
-        return StableRelayPlan(
-            source,
-            destination,
-            needs_write=False,
-            error=f'cannot preflight stable relay publication: {exc}',
-        )
-    return StableRelayPlan(
-        source,
-        destination,
-        needs_write=True,
-        payload=payload,
-        destination_exists=destination_exists,
-        destination_hash=destination_hash,
-    )
-
 
 
 def _validate_runtime_isolation(enabled: dict[str, bool]) -> None:

@@ -2,8 +2,20 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 
 from daecore.time_utils import utc_now
+
+
+def after_runtime_switch(plan):
+    """Allow an accelerator to move the app only if the reviewed connection stays identical."""
+    from daecore.daemon import runtime
+
+    selected = runtime.selected_native_relay()
+    if selected is not None and replace(plan.relay, runtime=selected.runtime) == selected:
+        return replace(plan, relay=selected)
+    # Normal preimage validation will report a mismatch under the setup lock.
+    return plan
 
 
 def _repair(plan) -> str:

@@ -21,7 +21,6 @@ from urllib.parse import unquote, urlparse
 from daecore.agent_use.constitution import render_constitution
 from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
-from daecore.paths import relay_script_path
 from daecore.relay_payload import RelayCommand
 from daecore.relay_support.spawn_broker import find_executable
 
@@ -107,11 +106,10 @@ def build_render_params(
         selection = runtime.selected_native_relay()
     except runtime.RuntimeCustodyError as exc:
         raise RelayConfigurationError(f'Cannot verify the agent connection. Run daecore update. {exc}') from exc
-    if selection is not None:
-        mcp_command, *mcp_args = selection.command
-    else:
-        mcp_command, mcp_args = _mcp_invocation(_mcp_python_executable(sys.executable))
-    mcp_json_args = _args_literal(mcp_args)
+    # Renderers can preview a registration before activation. Applying one
+    # requires an independently verified selection in the approved plan.
+    mcp_command, *mcp_args = selection.command if selection else runtime.native_relay_command()
+    mcp_json_args = json.dumps(mcp_args)
     return RenderParams(
         daecore_version=daecore_version,
         daemon_port=daemon_port,
@@ -122,98 +120,6 @@ def build_render_params(
         features=features,
         native_selection=selection,
     )
-
-
-def _mcp_python_executable(executable: str) -> str:
-    """Return the Python executable setup should render into MCP configs.
-
-    On Windows, ``python.exe`` is a console executable. MCP stdio bridges are
-    intentionally long-lived for the host session, so rendering ``python.exe``
-    can leave a visible terminal window open under GUI-launched hosts.
-    Use only a base ``pythonw.exe``: the venv GUI redirector can show an error
-    dialog before Python runs. A host cannot supply our no-window flags.
-    Non-Windows runtimes keep ``sys.executable``.
-    """
-    if sys.platform != 'win32':
-        return executable
-
-    path = Path(executable)
-    from daecore.relay_support.runtime_selection import venv_base_python
-
-    if path.parent.name.lower() == 'scripts' or (path.parent.parent / 'pyvenv.cfg').exists():
-        base = venv_base_python(path.parent.parent)
-        if base is None:
-            raise RelayConfigurationError('Cannot configure the MCP relay: repair the venv base interpreter in pyvenv.cfg.')
-        path = base
-    pythonw = path.with_name('pythonw.exe')
-    if pythonw.is_file():
-        return str(pythonw.resolve())
-    raise RelayConfigurationError('Cannot configure the MCP relay: the base pythonw.exe is unavailable; repair the Python installation.')
-
-
-def _base_python_executable() -> str | None:
-    """Return an interpreter OUTSIDE the active venv, if one is resolvable.
-
-    The MCP relay must launch from a STABLE NON-VENV interpreter: an update
-    retires an old runtime once nothing uses it, so a relay launched from a
-    runtime's interpreter keeps that runtime in use for the whole host session,
-    and the interpreter path baked into the host's configuration dangles once
-    the runtime is retired. The venv's base interpreter
-    (``sys._base_executable`` / ``base_prefix``) lives outside the venv and
-    every runtime, so neither happens.
-
-    Returns None when the runtime is not a venv (base == prefix) or the base
-    interpreter cannot be located. Windows rendering still requires a base
-    windowless interpreter; only POSIX may fall back to a package launcher.
-    """
-    base_prefix = getattr(sys, 'base_prefix', sys.prefix)
-    if Path(base_prefix).resolve() == Path(sys.prefix).resolve():
-        return None  # not a venv -> no sweep to escape
-
-    cand = getattr(sys, '_base_executable', None)
-    if cand and Path(cand).is_file():
-        return _mcp_python_executable(str(cand))
-
-    name = 'python.exe' if sys.platform == 'win32' else 'python3'
-    fallback = Path(base_prefix) / ('' if sys.platform == 'win32' else 'bin') / name
-    if fallback.is_file():
-        return _mcp_python_executable(str(fallback))
-    return None
-
-
-def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
-    """Choose a Python command only for installations without a bundled relay.
-
-    The standalone script imports no packages. Running it from a stable
-    interpreter keeps an open chat independent of the runtime we retire.
-    Setup and runtime switches publish the matching script before use.
-    POSIX also supports package launchers without a virtual environment.
-    Windows requires a windowless interpreter.
-    """
-    from daecore.relay_support import processes
-
-    relay = _resolve_relay_path()
-    base_python = _base_python_executable()
-    if sys.platform == 'win32':
-        if relay is None:
-            raise RelayConfigurationError('Cannot configure a windowless MCP relay: repair the missing relay script.')
-        base_python = _mcp_python_executable(base_python or python_executable)
-    if relay is not None and base_python is not None:
-        image = processes.named_interpreter(Path(base_python), relay=True)
-        args = [str(relay_script_path())]
-        if sys.platform == 'win32' and image != Path(base_python):
-            from daecore.subprocesses import WINDOWS_RELAY_LOADER
-
-            args = [*WINDOWS_RELAY_LOADER, *args]
-        return str(image), args
-
-    command = _console_script('daecore-mcp')
-    if command:
-        return command, []
-    from daecore.subprocesses import python_module_command
-
-    command = python_module_command('daecore.scripts.mcp_launcher', python=python_executable)
-    return command[0], command[1:]
 
 
 def _daecore_cli_command() -> str:
@@ -314,39 +220,11 @@ def _console_script(name: str) -> str | None:
     return find_executable(name)
 
 
-def _args_literal(args: list[str]) -> str:
-    """Render an argument list as JSON, which is also valid TOML syntax."""
-    return json.dumps(args)
-
-
-def references_stable_relay(rendered_text: str, selection: RelayCommand | None = None) -> bool:
-    """Check the exact rendered argument that points to either stable command.
-
-    Both the registration and the manual connection guide carry this argument.
-    Never infer a dependency from which host happens to own the file.
-    """
-    argument = selection.directory if selection else str(relay_script_path())
-    return json.dumps(argument) in rendered_text
-
-
-def _resolve_relay_path() -> str | None:
-    """Return absolute path to the native-free MCP relay script, or None.
-
-    The relay (``daecore.relay``) is launched by a non-venv
-    interpreter via this absolute SCRIPT PATH (not ``-m``), because that
-    interpreter cannot import the ``daecore`` package. Resolution is runtime
-    custody's rule for the relay hosts must launch (the selected runtime's,
-    else the running package's), the same file setup publishes.
-
-    Returns None (rather than raising) when the relay cannot be located so the
-    caller falls back to the installed console script or module launcher.
-    """
+def references_stable_relay(rendered_text: str) -> bool:
+    """Both the registrations and the manual connection guide carry the private directory."""
     from daecore.daemon import runtime
 
-    try:
-        return str(runtime.selected_relay_source())
-    except runtime.RuntimeCustodyError:
-        return None
+    return json.dumps(runtime.native_relay_command()[-1]) in rendered_text
 
 
 def editable_project_location(dist_name: str = 'daecore') -> Path | None:

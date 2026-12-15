@@ -18,6 +18,7 @@ pub struct Launch {
     plan: RwLock<Arc<Value>>,
     starting: Mutex<()>,
     pub explicit: bool,
+    pub console: bool,
     pub timeout: Duration,
     pub budget: Duration,
     pub workspace: Value,
@@ -65,10 +66,17 @@ impl Launch {
         };
         let duration = |key: &str| Duration::try_from_secs_f64(p[key].as_f64()?.min(86400.)).ok();
         let updating = p["updating"] == true;
+        let console = installation.console.is_some();
+        let timeout = duration("timeout")?;
         let this = Self {
             installation,
+            console,
             explicit: p["explicit"].as_bool()?,
-            timeout: duration("timeout")?,
+            timeout: if console {
+                timeout.min(Duration::from_secs(300))
+            } else {
+                timeout
+            },
             budget: duration("budget")?,
             workspace: p["workspace"].clone(),
             client: env::var("DAECORE_CLIENT_NAME")
@@ -200,17 +208,18 @@ impl Launch {
         })
     }
 
-    pub fn start(&self, budget: Duration) -> bool {
+    // None means another sender owns startup or no start was allowed.
+    // A quiet connection must not spend its three retries waiting for a peer.
+    pub fn start(&self, budget: Duration) -> Option<bool> {
         if self.explicit || !self.enabled() || budget.is_zero() {
-            return false;
+            return None;
         }
-        let Ok(_guard) = self.starting.try_lock() else {
-            return false;
-        };
-        self.installation.start(budget)
+        let _guard = self.starting.try_lock().ok()?;
+        Some(self.installation.start(budget))
     }
     pub fn cold(self: &Arc<Self>) {
-        if self.explicit || !self.enabled() || self.peer().is_some() && self.alive() {
+        if self.console || self.explicit || !self.enabled() || self.peer().is_some() && self.alive()
+        {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -235,7 +244,7 @@ impl Launch {
                 && self.start(
                     self.timeout
                         .min(deadline.saturating_duration_since(Instant::now())),
-                ))
+                ) == Some(true))
     }
 }
 

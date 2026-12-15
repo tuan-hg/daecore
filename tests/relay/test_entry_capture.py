@@ -82,20 +82,14 @@ def test_runtime_entries_that_take_handoffs_capture_before_work(monkeypatch, ent
 
 
 @pytest.mark.parametrize('bundled', [False, True])
-@pytest.mark.parametrize('broker', [False, True])
-def test_relay_entries_capture_before_threads_or_request_reads(monkeypatch, tmp_path, entry_probe, bundled, broker):
-    from daecore.relay_support import spawn_broker, transport
+def test_broker_captures_before_reading_requests(monkeypatch, tmp_path, entry_probe, bundled):
+    from daecore.relay_support import spawn_broker
 
-    owner = load_relay() if bundled else (spawn_broker if broker else transport)
+    owner = load_relay() if bundled else spawn_broker
     probe = entry_probe(owner if bundled else environment)
     with pytest.raises(ReachedBoundary):
-        if broker:
-            # The broker's first touch of its request is the rename that claims it.
-            monkeypatch.setattr(owner.os, 'replace', probe)
-            owner._run_daemon_spawn_broker(tmp_path / '.daemon-spawn-entry.json')
-        else:
-            monkeypatch.setattr(owner, 'force_utf8_stdio', probe)
-            owner.main()
+        monkeypatch.setattr(owner.os, 'replace', probe)
+        owner._run_daemon_spawn_broker(tmp_path / '.daemon-spawn-entry.json')
 
 
 @pytest.mark.parametrize('module_name', [

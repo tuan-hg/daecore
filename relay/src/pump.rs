@@ -15,6 +15,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Only the manual console records continuity. An older response must
+// never close a newer outage. Diagnostics cannot affect the MCP frames.
+#[derive(Default)]
+struct Continuity {
+    sequence: u64,
+    interrupted: bool,
+}
+impl Continuity {
+    fn outage(&mut self) {
+        if !self.interrupted {
+            self.interrupted = true;
+            self.sequence += 1;
+            let _ = writeln!(io::stderr().lock(), "daecore.console:outage");
+        }
+    }
+
+    fn delivered(&mut self, sequence: u64) {
+        if self.interrupted && self.sequence == sequence {
+            self.interrupted = false;
+            let _ = writeln!(io::stderr().lock(), "daecore.console:recovered");
+        }
+    }
+}
+
 struct Request {
     frame: Value,
     cancel: Arc<Cancel>,
@@ -45,6 +69,7 @@ pub struct Pump {
     space: Condvar,
     output: Mutex<()>,
     connection: Mutex<Connection>,
+    continuity: Mutex<Continuity>,
 }
 fn emit(frame: &Value) {
     let mut out = io::stdout().lock();
@@ -62,6 +87,7 @@ impl Pump {
             space: Condvar::new(),
             output: Mutex::default(),
             connection: Mutex::default(),
+            continuity: Mutex::default(),
         }))
     }
 
@@ -196,6 +222,10 @@ impl Pump {
             if req.cancel.stopped() || Instant::now() >= req.deadline {
                 break;
             }
+            let sequence = self
+                .launch
+                .console
+                .then(|| self.continuity.lock().unwrap().sequence);
             let (peer, discovery) = match self.attach(req, old.as_ref()) {
                 Ok(value) => value,
                 Err(Fault::Missing) => {
@@ -205,6 +235,9 @@ impl Pump {
                     )];
                 }
                 Err(failure) => {
+                    if self.launch.console && !req.cancel.stopped() {
+                        self.continuity.lock().unwrap().outage();
+                    }
                     if round == 0
                         && self
                             .launch
@@ -267,11 +300,20 @@ impl Pump {
                     if self.launch.peer().as_ref() == Some(&peer)
                         && Instant::now() < req.deadline =>
                 {
+                    if let Some(sequence) = sequence
+                        && !req.cancel.stopped()
+                        && frames.iter().any(|f| f["id"] == *id)
+                    {
+                        self.continuity.lock().unwrap().delivered(sequence);
+                    }
                     return correlated(frame, frames);
                 }
                 Ok(_) => Fault::Uncertain,
                 Err(e) => e,
             };
+            if self.launch.console && !req.cancel.stopped() {
+                self.continuity.lock().unwrap().outage();
+            }
             if round != 0 || req.cancel.stopped() {
                 break;
             }

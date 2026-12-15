@@ -8,10 +8,8 @@
 # _daecore_owned: codex.mcp_servers.daecore@1
 # Paths are TOML literal strings ('...') so Windows backslashes pass through
 # without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.
-# Setup prefers a stable non-venv interpreter running the native-free relay
-# script (so `daecore update` can replace the venv without sweeping the relay
-# or locking a native .pyd). On a non-venv install it falls back to the
-# installed `daecore-mcp` console script, then the Python module invocation.
+# A stable command opens the selected relay. Updates can replace the
+# app without changing this path or interrupting an open connection.
 [mcp_servers.daecore]
 command = '{{mcp_command}}'
 args = {{mcp_json_args}}

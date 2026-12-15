@@ -391,8 +391,8 @@ def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(
 def test_non_tty_run_without_yes_refuses_before_any_write(wired, monkeypatch):
     _non_tty(monkeypatch)
     monkeypatch.setattr(
-        'daecore.daemon.runtime.publish_selected_relay',
-        lambda *_a, **_kw: pytest.fail('refusal must precede relay publication'),
+        'daecore.setup.execute.apply_plans',
+        lambda *_a, **_kw: pytest.fail('refusal must precede the host writes'),
     )
 
     rc = run_host_setup(['--host', 'claude'])
@@ -775,9 +775,6 @@ def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeyp
     monkeypatch.setattr('daecore.setup.execute.apply_plans', lambda plans, **_kw: applied.append(plans) or ApplyReport())
     plan = cli.ResolvedSetupPlan(
         options=_options(), host_plans=(),
-        relay=cli.StableRelayPlan(
-            source=None, destination=tmp_path / 'relay.py', needs_write=False, applicable=False,
-        ),
     )
 
     assert cli.apply_setup_plan(plan) == 1
@@ -787,152 +784,23 @@ def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeyp
     assert released == [True]
 
 
-# === Stable relay ===
-
-
-@pytest.mark.skipif(sys.platform != 'win32', reason='Windows host launcher policy')
-def test_unusable_host_interpreter_refuses_before_writing_configuration(wired, tmp_path, monkeypatch, capsys):
-    scripts = tmp_path / 'broken-venv' / 'Scripts'
-    scripts.mkdir(parents=True)
-    (scripts / 'python.exe').touch()
-    (scripts / 'pythonw.exe').touch()
-    monkeypatch.setattr(render_mod.sys, 'executable', str(scripts / 'python.exe'))
-
-    assert run_host_setup(['--host', 'codex', '--yes']) == 1
-    assert 'repair the venv base interpreter' in capsys.readouterr().err
-    assert not wired.codex_config.exists()
-    assert not render_mod.relay_script_path().exists()
-
-
-def test_mcp_registration_depends_on_the_stable_relay(wired, monkeypatch):
-    """A failed relay copy blocks MCP registration; the constitution surface
-    launches nothing and has no relay dependency."""
-    relay_source = wired.home / 'fake-relay' / 'mcp_relay.py'
-    relay_source.parent.mkdir(parents=True)
-    relay_source.write_text('# fake relay\n', encoding='utf-8')
+def test_setup_never_registers_a_missing_connection(wired, monkeypatch, capsys):
     from daecore.daemon import runtime
 
-    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: relay_source)
+    monkeypatch.setattr(runtime, 'selected_native_relay', lambda: None)
+    assert run_host_setup(['--host', 'codex', '--yes']) == 1
+    assert 'daecore update' in capsys.readouterr().err
+    assert not wired.codex_config.exists()
 
+
+def test_mcp_registration_and_manual_guides_share_the_approved_command(wired):
     resolved = cli.resolve_setup_plan(_options(hosts=('claude',)), connected=True)
-
     assert not isinstance(resolved, int)
-    dependent = {item.target_path for _host_plan, item in resolved.relay_dependent_items}
+    dependent = {item.target_path for host in resolved.host_plans for item in host.items
+                 if render_mod.references_stable_relay(item.template_text)}
     assert dependent == {wired.claude_mcp,
                          Path.home() / '.agents/skills/daecore-management/references/connect-any-host.md',
                          Path.home() / '.claude/skills/daecore-management/references/connect-any-host.md'}
-
-
-def test_a_file_setup_is_waiting_for_depends_on_no_relay(wired, monkeypatch, tmp_path):
-    """Hermes has created nothing here, so its entry is not written and launches nothing."""
-    relay_source = wired.home / 'fake-relay' / 'mcp_relay.py'
-    relay_source.parent.mkdir(parents=True)
-    relay_source.write_text('# fake relay\n', encoding='utf-8')
-    from daecore.daemon import runtime
-
-    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: relay_source)
-    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
-
-    resolved = cli.resolve_setup_plan(_options(hosts=('hermes',)), connected=True)
-
-    assert not isinstance(resolved, int)
-    waiting = {item.target_path.name for host in resolved.host_plans if host.host == 'hermes' for item in host.items}
-    assert waiting == {'SOUL.md', 'config.yaml'}
-    assert not any(item.target_path.is_relative_to(tmp_path / 'hermes')
-                   for _host_plan, item in resolved.relay_dependent_items)
-
-
-def _relay_plan(source: Path, destination: Path) -> cli.ResolvedSetupPlan:
-    return cli.ResolvedSetupPlan(
-        options=_options(),
-        host_plans=(),
-        relay=cli.StableRelayPlan(
-            source=source,
-            destination=destination,
-            needs_write=True,
-            payload=source.read_bytes(),
-            destination_exists=False,
-            destination_hash=None,
-        ),
-        has_actions=True,
-    )
-
-
-def test_stable_relay_apply_refuses_a_source_changed_after_approval(
-    wired, tmp_path, monkeypatch,
-):
-    """The approved bytes must still be the bytes custody reads at
-    publication; a source rewritten after approval is refused there, so
-    nothing nobody approved reaches the stable path."""
-    from daecore.daemon import runtime
-    from daecore.paths import relay_script_path
-
-    destination = relay_script_path()
-    source = tmp_path / 'mcp_relay.py'
-    source.write_bytes(b'approved relay bytes\n')
-    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: source)
-    plan = _relay_plan(source, destination)
-    source.write_bytes(b'changed after approval\n')
-
-    assert cli.apply_setup_plan(plan) == 1
-    assert not destination.exists()
-
-
-def test_stable_relay_publication_refuses_bytes_the_plan_did_not_approve(
-    wired, tmp_path, monkeypatch,
-):
-    """Validation passed on the approved file, but by publication custody
-    resolves a relay with other bytes (the selection moved in between): the
-    publisher, not the plan, is the last check, and it refuses."""
-    from daecore.daemon import runtime
-    from daecore.paths import relay_script_path
-
-    destination = relay_script_path()
-    approved = tmp_path / 'approved' / 'relay.py'
-    approved.parent.mkdir()
-    approved.write_bytes(b'approved relay bytes\n')
-    live = tmp_path / 'live' / 'relay.py'
-    live.parent.mkdir()
-    live.write_bytes(b'a relay nobody approved\n')
-    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: live)
-
-    assert cli.apply_setup_plan(_relay_plan(approved, destination)) == 1
-    assert not destination.exists()
-
-
-def test_changed_relay_withholds_dependent_files_but_keeps_recorded_siblings(
-    wired, tmp_path, monkeypatch,
-):
-    from daecore.daemon import runtime
-    from daecore.setup.record import read_record
-
-    source = tmp_path / 'approved-relay.py'
-    source.write_bytes(b'approved relay bytes\n')
-    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: source)
-    plan = cli.resolve_setup_plan(_options(hosts=('claude', 'codex')), connected=True)
-    assert isinstance(plan, cli.ResolvedSetupPlan)
-    planned_paths = {item.target_path for host in plan.host_plans if host.enabled for item in host.items}
-    blocked_paths = {item.target_path for _host, item in plan.relay_dependent_items}
-    assert wired.claude_mcp in blocked_paths
-    assert wired.codex_config in blocked_paths
-    assert wired.claude_rule not in blocked_paths
-
-    publish = runtime.publish_selected_relay
-    observed_records = []
-
-    def publish_after_record(**kwargs):
-        observed_records.append({target.target_path for target in read_record()})
-        return publish(**kwargs)
-
-    monkeypatch.setattr(runtime, 'publish_selected_relay', publish_after_record)
-    source.write_bytes(b'changed after approval\n')
-
-    assert cli.apply_setup_plan(plan) == 1
-    assert observed_records and planned_paths <= observed_records[0]
-    assert not plan.relay.destination.exists()
-    assert all(not path.exists() for path in blocked_paths)
-    assert wired.claude_rule.is_file()
-    assert planned_paths <= {target.target_path for target in read_record()}
 
 
 # === Plan files ===

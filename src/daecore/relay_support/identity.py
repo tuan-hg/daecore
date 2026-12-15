@@ -118,24 +118,6 @@ class _PublishedDaemon:
         except (TypeError, ValueError, OverflowError):
             return None
 
-    def generation_for(self, url):
-        fields = self.record['fields']
-        if not fields:
-            return None
-        try:
-            host, port = protocol.parse_host_port(url)
-            # A generation hint preserves its historical integer coercion;
-            # unlike an attachment, it grants no authority to use a secret.
-            endpoint = _PublishedEndpoint(str(fields['host']), int(fields['port']))
-        except (KeyError, TypeError, ValueError, OverflowError):
-            return None
-        if not endpoint.matches(host, port):
-            return None
-        values = tuple(fields.get(key) for key in ('pid', 'started_at', 'runtime_fingerprint'))
-        if all(value is None for value in values):
-            return None
-        return (endpoint.host, endpoint.port, *('' if value is None else str(value) for value in values))
-
     def agrees_with_health(self, host, port, health):
         fields = self._current_fields()
         if fields is None:
@@ -394,28 +376,6 @@ def _read_pidfile_record() -> dict | None:
     return read_pidfile_record(_pidfile_path())
 
 
-def _read_pidfile() -> dict | None:
-    """Return the pidfile's field dict or None if absent / corrupt.
-
-    Tolerates a partial / mid-write file (the daemon writes-then-renames, but a
-    relay on a slow filesystem could race the rename window). Always the
-    record's field dict.
-    """
-    record = _read_pidfile_record()
-    return None if record is None else record["fields"]
-
-
-def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] | None:
-    """Return the daemon generation serving ``url``, if the pidfile proves it.
-
-    The relay cannot import daemon identity helpers. The pidfile is the daemon's
-    stdlib-readable generation marker; when a long-lived relay sees it change for
-    the same endpoint, its cached discovery is stale before the next POST.
-    """
-    return _PublishedDaemon({'fields': _read_pidfile()}).generation_for(url)
-
-
-
 def resolve_daemon_url(
     home: Path, *, default_port: Callable[[], int] | None = None,
 ) -> tuple[str, str, int, bool]:
@@ -627,13 +587,7 @@ def attachment_credentials(
 
 
 
-# Attach secret per daemon endpoint. Filled from one proved pidfile snapshot
-# (``attachment_credentials`` binds the health PID to the document) and
-# forgotten on a typed 401 so the next frame re-reads the pidfile once. A
-# draining daemon still answers its drain gate only to an authenticated
-# frame, so the secret resolves for ``draining`` records too; lease
-# acquisition keeps its ``running``-only rule.
-_SECRET_CACHE: dict[tuple[str, int], str] = {}
+# A draining service can still authenticate a shutdown request.
 _SECRET_STATES = (protocol.PIDFILE_STATE_RUNNING, protocol.PIDFILE_STATE_DRAINING)
 
 
@@ -653,20 +607,3 @@ def daemon_secret_for(
         host, port, states=_SECRET_STATES, expected_pid=expected_pid, timeout=timeout,
     )
     return None if credentials is None else credentials[2]
-
-
-def _secret_credential(host: str, port: int, *, timeout: float | None = None) -> str | None:
-    """The proven attach secret; ``timeout`` lets the health proof wait out a busy daemon."""
-    key = (host, port)
-    secret = _SECRET_CACHE.get(key)
-    if secret is None:
-        credentials = attachment_credentials(host, port, states=_SECRET_STATES, timeout=timeout)
-        if credentials is None:
-            return None
-        secret = credentials[2]
-        _SECRET_CACHE[key] = secret
-    return secret
-
-
-def _forget_secret(host: str, port: int) -> None:
-    _SECRET_CACHE.pop((host, port), None)

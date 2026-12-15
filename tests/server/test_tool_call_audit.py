@@ -227,7 +227,7 @@ def test_a_write_that_fails_after_attribution_keeps_its_source(world, monkeypatc
 
 _RAW_SESSION = r"""
 import anyio, asyncio, json
-from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
+from daecore.relay_support import protocol
 from daecore.server.response_write import serve_stdio
 import daecore.server.application as application
 
@@ -246,10 +246,13 @@ async def main():
         async def flush(self):
             await outgoing.send(self.frame)
     task = asyncio.create_task(serve_stdio(application.create_application(application.AgentFeatures(classifier_installed=True)), stdin=Input(), stdout=Output()))
-    state = _RelayState()
     async def send(frame):
         if PROTOCOL == '2026-07-28':
-            _stamp_daemon_meta(frame, state)
+            frame.setdefault('params', {}).setdefault('_meta', {}).update({
+                'io.modelcontextprotocol/protocolVersion': protocol._DAEMON_MCP_PROTOCOL_VERSION,
+                'io.modelcontextprotocol/clientInfo': {'name': 'probe', 'version': '1'},
+                'io.modelcontextprotocol/clientCapabilities': {},
+            })
         await incoming.send(json.dumps(frame) + '\n')
     async def answer(request_id):
         while True:

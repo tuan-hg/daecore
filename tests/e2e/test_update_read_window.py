@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from tests.e2e._drill_harness import result, run_driver
+from tests.e2e._drill_harness import AUTHENTICATED_MCP, result, run_driver
 
 pytestmark = pytest.mark.e2e
 
 
-_DRIVER = r'''
+_DRIVER = AUTHENTICATED_MCP + r'''
 import json, os, subprocess, sys, time
 from pathlib import Path
 
@@ -23,7 +23,6 @@ from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
-from daecore.relay_support import http_transport, protocol, relay_state
 
 home = Path(sys.argv[1])
 scenario = sys.argv[2]
@@ -37,8 +36,7 @@ process = subprocess.Popen([sys.executable, '-m', 'daecore.cli', 'serve', '--hos
 
 def call(name):
     frame = {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call', 'params': {'name': name, 'arguments': {}}}
-    relay_state._stamp_daemon_meta(frame, relay_state._RelayState())
-    rows = http_transport.post_jsonrpc(url, frame, timeout=10)
+    rows = post(frame)
     # A refusal written before the frame is parsed carries no id; keep it visible.
     return next((row for row in rows if row.get('id') == 7), {'unmatched': rows})
 
@@ -48,9 +46,7 @@ def first_call(name):
     while True:
         try:
             return call(name)
-        except http_transport._DaemonUnreachable as exc:
-            if not exc.never_sent:
-                raise
+        except (DaemonIdentityError, httpx2.ConnectError) as exc:
             assert process.poll() is None, (home / 'serving.log').read_text(encoding='utf-8')
             assert time.monotonic() < deadline, f'daemon did not prove its identity: {exc}'
             time.sleep(.05)
@@ -86,8 +82,7 @@ try:
                 owner.lease.release()
                 frame = {'jsonrpc': '2.0', 'id': 8, 'method': 'tools/call',
                          'params': {'name': 'health', 'arguments': {}}}
-                relay_state._stamp_daemon_meta(frame, relay_state._RelayState())
-                replies = http_transport.post_jsonrpc(url, frame, timeout=10)
+                replies = post(frame)
                 assert any(row.get('error') == protocol.update_window_refusal(5) for row in replies), replies
                 stopped = fence.quiesce_and_stop_daemon(read_maintenance_intent(), timeout_sec=10)
                 assert stopped.was_running

@@ -243,14 +243,14 @@ def _launcher_refusal() -> tuple[str, str] | None:
 def _kept_folder_refusal(target: Path) -> tuple[str, str] | None:
     """Why ``target`` overlaps the per-user folder whose files outlive every home, if it does.
 
-    That folder holds the private Python and the relay script. A home inside it would carry them
+    That folder holds the private Python and the agent connection program. A home inside it would carry them
     away on its next move, and a purge of that home would delete them.
     """
     from _daecore_entry import managed_python_root
 
     final, kept = target.resolve(strict=False), managed_python_root().parent.resolve(strict=False)
     if final == kept or final.is_relative_to(kept) or kept.is_relative_to(final):
-        return (f"the target overlaps {kept}, which holds Daecore's private Python and the relay script",
+        return (f"the target overlaps {kept}, which holds Daecore's private Python and the agent connection program",
                 'Choose a folder outside it: those files stay where they are when the home moves.')
     return None
 

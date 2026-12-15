@@ -1,7 +1,7 @@
-"""Private harness shared by the native-free MCP relay tests.
+"""Private harness shared by the service-launch and agent connection tests.
 
 The relay is deliberately loaded by file path so these tests exercise the
-same stdlib-only artifact that hosts execute.  The loopback server helper owns
+same stdlib-only helper that the compiled program verifies.  The loopback server helper owns
 the repeated start, shutdown, close, and join sequence used by protocol tests;
 individual test modules still own their request handlers and assertions.
 """
@@ -9,10 +9,7 @@ individual test modules still own their request handlers and assertions.
 from __future__ import annotations
 
 import contextlib
-import copy
 import importlib.util
-import io
-import json
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -42,82 +39,6 @@ def installed_home() -> Path:
     home = home_location.daecore_home()
     home.mkdir(parents=True, exist_ok=True)
     return home
-
-
-DISCOVER_RESULT = {
-    "capabilities": {"tools": {}},
-    "instructions": "fake daemon",
-}
-
-
-class FakeTransport:
-    """Scriptable daemon adapter used by relay-pump tests.
-
-    Answers ``server/discover`` with ``discover`` (a result, or None for an
-    endpoint that is not a daemon), echoes every other request's method, and
-    answers a notification with no frames. ``calls`` holds every posted
-    payload in order.
-    """
-
-    _endpoint_changed = None
-
-    def __init__(self, discover: dict | None = DISCOVER_RESULT) -> None:
-        self.calls: list[dict] = []
-        self.discover = discover
-        self.fail_next_404_for_method = None
-
-    def __call__(self, url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None, cancellation=None):
-        self.calls.append(payload)
-        method = payload.get("method")
-        if method == self.fail_next_404_for_method:
-            self.fail_next_404_for_method = None
-            raise self._endpoint_changed()
-        if method == "server/discover":
-            if self.discover is None:
-                return [
-                    {
-                        "jsonrpc": "2.0",
-                        "id": payload["id"],
-                        "error": {"code": -32601, "message": "Method not found"},
-                    }
-                ]
-            return [
-                {"jsonrpc": "2.0", "id": payload["id"], "result": copy.deepcopy(self.discover)}
-            ]
-        if payload.get("id") is None:
-            return []
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}]
-
-    def methods(self) -> list[str]:
-        return [payload.get("method") for payload in self.calls]
-
-
-def stub_reachable_daemon(relay, monkeypatch) -> None:
-    """Make ``relay``'s recovery path see an alive, identified local daemon
-    without touching the network or spawning anything, so a pump test can
-    exercise re-attachment through ``_recover_unreachable_daemon``."""
-    def _never_spawn(*_args, **_kwargs):
-        raise AssertionError("an alive daemon must not be respawned")
-
-    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(relay, "native_lifecycle_disabled", lambda: False)
-    monkeypatch.setattr(relay, "maybe_spawn_daemon", _never_spawn)
-
-
-def run_pump(relay, frames, transport, *, url="http://x/mcp"):
-    """Drive the relay over scripted host frames and return its responses."""
-    transport._endpoint_changed = relay._EndpointChanged
-    incoming = io.StringIO("".join(json.dumps(frame) + "\n" for frame in frames))
-    outgoing = io.StringIO()
-    original_post = relay.post_jsonrpc
-    relay.post_jsonrpc = transport
-    try:
-        relay.run_relay(incoming, outgoing, url=url, timeout=5.0)
-    finally:
-        relay.post_jsonrpc = original_post
-    return [json.loads(line) for line in outgoing.getvalue().splitlines() if line.strip()]
 
 
 @contextlib.contextmanager
@@ -153,14 +74,10 @@ TLS_CERTIFICATES = {}
 
 
 __all__ = [
-    "DISCOVER_RESULT",
-    "FakeTransport",
     "LOOPBACK",
-    "stub_reachable_daemon",
     "RELAY_FILE",
     "ROOT",
     "SRC",
     "load_relay",
     "run_http_server",
-    "run_pump",
 ]

@@ -106,6 +106,9 @@ def test_process_spawn_site_census_is_exact() -> None:
     }
     assert _qualified_named_call_sites('runtime_popen') == {
         'src/daecore/relay_support/spawn_tracking.py::tracked_daemon_popen',
+        # The manual launcher waits for its verified relay. The relay holds
+        # its own program folder independently of any replaceable runtime.
+        'src/daecore/scripts/mcp_launcher.py::_run_connection',
         # Synchronous native probes retain admission until confirmed child
         # exit; tests/inference/test_probe_process.py covers their OS lifetime.
         'src/daecore/inference/probe.py::run_python_probe',

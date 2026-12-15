@@ -180,7 +180,7 @@ jobs:
       - name: Exercise the finished program in the Linux floor image
         if: runner.os == 'Linux'
         run: python -m pytest tests/relay/contract/linux_floor.py --native-relay="$RELAY_PROGRAM"
-      - name: Compare the installed Relay with Python and exercise repair and rollback
+      - name: Test direct and managed connections, repair and rollback
         run: |
           python -m pytest -p no:xdist tests/relay/contract/test_*.py \
             tests/relay/contract/installed.py tests/relay/contract/portable.py \

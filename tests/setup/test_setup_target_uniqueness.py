@@ -16,7 +16,6 @@ import pytest
 
 from daecore.setup.cli import (
     ResolvedSetupPlan,
-    StableRelayPlan,
     apply_setup_plan,
 )
 from daecore.setup.hosts import HOST_KEYS, MANAGED_INTEGRATIONS
@@ -70,12 +69,6 @@ def test_duplicate_target_plan_is_refused_before_first_write(
                 _replacement(target, 'second replacement'),
             ],
         ),),
-        relay=StableRelayPlan(
-            source=None,
-            destination=tmp_path / 'relay.py',
-            needs_write=False,
-            applicable=False,
-        ),
     )
 
     assert apply_setup_plan(plan) == 1
