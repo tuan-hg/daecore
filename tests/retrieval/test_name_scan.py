@@ -61,6 +61,33 @@ def write(root, name, data=b'old_name --old-flag worker.run'):
     return path
 
 
+def test_only_reusable_code_needs_a_cache_lookup_and_each_spelling_is_checked_once(workspace, monkeypatch):
+    root, _ = workspace
+    write(root, 'file.py')
+    write(root, 'guide.md')
+    write(root, 'large.py', b'x' * (MAX_CODE_BYTES + 1))
+    lookups, checks = [], []
+    cached, ignored = name_scan.InventoryWriter.cached, name_scan.WorkspaceIgnore.is_ignored
+
+    def cache_read(writer, path):
+        lookups.append(path)
+        return cached(writer, path)
+
+    def policy_read(policy, path, *, is_dir):
+        checks.append(path)
+        return ignored(policy, path, is_dir=is_dir)
+
+    monkeypatch.setattr(name_scan.InventoryWriter, 'cached', cache_read)
+    monkeypatch.setattr(name_scan.WorkspaceIgnore, 'is_ignored', policy_read)
+    for _ in range(2):
+        lookups.clear()
+        checks.clear()
+        scan = observe(workspace)
+        assert scan.complete and scan.files_seen == 3 and scan.files_read == 1
+        assert lookups == ['file.py']
+        assert sorted(checks) == ['file.py', 'guide.md', 'large.py']
+
+
 def test_tokens_come_only_from_eligible_code_and_config(workspace, monkeypatch):
     root, _ = workspace
     for path in ('src/main.py', 'config.toml', 'data.json', 'query.sql', 'guide.md', '.env.json'):

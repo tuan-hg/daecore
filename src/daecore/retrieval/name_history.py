@@ -32,6 +32,7 @@ from daecore.retrieval.name_moves import NameMoves
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.name_inventory import (
+    EMPTY_TOKENS,
     decode_tokens,
     inventory_files,
     inventory_path_pages,
@@ -109,7 +110,11 @@ def _match_inventory(items, root, resolved_root, matcher, matched, file_matches,
         path_matches = matcher.matching_references(path)
         for reference in path_matches:
             file_matches.setdefault(reference, set()).add(physical_path)
-        for reference in matcher.matching_references(path, decode_tokens(item.tokens)):
+        # Only the encoder's exact empty payload proves there are no extra code hits.
+        # Other encodings still go through validation, even for non-code files.
+        all_matches = (path_matches if item.tokens == EMPTY_TOKENS else
+                       matcher.matching_references(path, decode_tokens(item.tokens)))
+        for reference in all_matches:
             # Only one distinct physical path, never a code-only hit, can name a move.
             witness = actual if reference in path_matches else None
             if reference not in matched:

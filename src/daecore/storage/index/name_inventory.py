@@ -64,6 +64,9 @@ def encode_tokens(tokens) -> bytes:
     return zlib.compress(data)
 
 
+EMPTY_TOKENS = encode_tokens(())
+
+
 def decode_tokens(data: bytes) -> tuple[str, ...]:
     decoder = zlib.decompressobj()
     raw = decoder.decompress(data, _MAX_TOKEN_BYTES + 1)
@@ -307,6 +310,6 @@ class InventoryWriter:
         return read_scan(self.conn, self.workspace_id)
 
 
-__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens',
+__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens', 'EMPTY_TOKENS',
            'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory',
            'ScannedFiles', 'inventory_path_pages', 'inventory_signature']

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import zlib
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -74,6 +75,47 @@ def test_scan_reuses_published_policy_below_document_eligibility(installed_works
         assert decode_tokens(rows['docs/guide.md'].tokens) == ()
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize('payload', ['regular', 'alternate empty', 'additional code', 'damaged'])
+def test_only_exact_empty_tokens_skip_decoding(installed_workspace, canonical_store_authority, monkeypatch, payload):
+    from daecore.retrieval import name_history
+    from daecore.storage.index.connections import open_db
+    from daecore.storage.index.name_inventory import encode_tokens
+    from daecore.workspace.registry import load_registry
+
+    config, _, entry = installed_workspace
+    decoded = []
+
+    def trace(data):
+        decoded.append(data)
+        return decode_tokens(data)
+
+    monkeypatch.setattr(name_history, 'decode_tokens', trace)
+    with closing(MemoryStore(config)) as store, operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER,
+    ):
+        record = store.remember('Check `extra_function` and `docs/guide.md`.').record
+        registry = load_registry()
+        scans = name_observation.observe_names(config, boot_id='tokens', registry=registry)
+        data = {'regular': encode_tokens(()), 'alternate empty': zlib.compress(b'[ ]'),
+                'additional code': encode_tokens(['extra_function']), 'damaged': encode_tokens(()) + b'x'}[payload]
+        if payload != 'regular':
+            with closing(open_db(config.index_path)) as db, db:
+                assert db.execute('UPDATE name_files SET tokens=? WHERE path=?', (data, 'docs/guide.md')).rowcount == 1
+        unchecked = []
+        result = name_history.reconcile_name_history(store, config, scans, registry=registry, boot_id='tokens',
+                                                     unchecked=unchecked)
+        assert result.published
+        assert (data in decoded) is (payload != 'regular')
+        if payload == 'damaged':
+            assert unchecked == [(entry.workspace_id, 'inventory_unreadable', None)]
+            return
+        assert not unchecked
+        rows = store.database.name_round_rows(store.database.name_published_round(), [record.id], files=True)
+        present = [row for group in rows.values() for row in group.values() if row.history.state == 'present']
+        assert len(present) == (2 if payload == 'additional code' else 1)
+        assert [row.history.witness_path for row in present if row.files] == ['docs/guide.md']
 
 
 def test_one_live_name_walk_also_marks_new_documents(installed_workspace, monkeypatch):

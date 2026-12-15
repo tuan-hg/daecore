@@ -36,6 +36,7 @@ from daecore.name_coverage import NameCoverage
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.storage.index.name_inventory import (
+    EMPTY_TOKENS,
     InventoryFile,
     InventoryWriter,
     NameScan,
@@ -98,7 +99,6 @@ class NameScanWalk:
         self.recipe = matching_policy_digest()
         self.excluded: set = set()
         self.hidden: set = set()
-        self.empty_tokens = encode_tokens(())
         # A failure while preparing is classified with the scan's other failures when it finishes.
         self.failure: OSError | ValueError | None = None
         try:
@@ -133,7 +133,8 @@ class NameScanWalk:
     def _ignored(self, relative: str, actual: str, *, is_dir: bool) -> bool:
         # Check ancestors before reading a leaf's rules: an alias must
         # not cause .gitignore reads inside a physically excluded folder.
-        return any(self.ignore.is_ignored(path, is_dir=is_dir) for path in (relative, actual))
+        return (self.ignore.is_ignored(relative, is_dir=is_dir)
+                or (actual != relative and self.ignore.is_ignored(actual, is_dir=is_dir)))
 
     def _hidden_entry(self, relative: str, actual: str, *, is_dir: bool) -> None:
         mode = (self.root / relative).stat().st_mode
@@ -221,8 +222,7 @@ class NameScanWalk:
             raise FileChangedError('visited file is no longer regular')
         stamp = regular_file_stamp(info)
         signature = json.dumps((self.recipe, str(resolved), stamp), separators=(',', ':'))
-        cached = self.writer.cached(relative) or self.writer.cached(actual)
-        state, digest, tokens = 'not_code', None, self.empty_tokens
+        state, digest, tokens = 'not_code', None, EMPTY_TOKENS
         if code_file(actual):
             if info.st_size > MAX_CODE_BYTES:
                 state = 'oversized'
@@ -234,12 +234,15 @@ class NameScanWalk:
                     raise FileChangedError('file changed between inventory and read')
                 self.files_read += 1
                 digest = hashlib.sha256(data).hexdigest()
+                cached = self.writer.cached(relative)
+                if cached is None and actual != relative:
+                    cached = self.writer.cached(actual)
                 if cached is not None and cached.signature == signature and cached.content_digest == digest:
                     state, tokens = cached.code_state, cached.tokens
                 else:
                     words = code_tokens(data)
                     state = 'binary' if words is None else 'tokens'
-                    tokens = self.empty_tokens if words is None else encode_tokens(words)
+                    tokens = EMPTY_TOKENS if words is None else encode_tokens(words)
         item = InventoryFile(relative, signature, state, digest, tokens)
         if (code_file(relative) or code_file(actual)) and item.code_state != 'tokens':
             self.excluded.add((relative, item.code_state))
