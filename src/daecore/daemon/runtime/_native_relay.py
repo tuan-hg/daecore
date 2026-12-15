@@ -24,6 +24,25 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _check_interpreter_links(python: Path, stream, inputs: list[Path] | None) -> None:
+    """Only enrollment's second name for the same private interpreter is allowed."""
+    from _daecore_entry import managed_python_root
+    from daecore.release_install import versioned_python_folder
+
+    info = os.fstat(stream.fileno())
+    if info.st_nlink == 1:
+        return
+    alias = python.with_name(relay_payload.PROGRAM)
+    if inputs is not None:
+        inputs.append(alias)
+    folder = python.parent if os.name == 'nt' else python.parent.parent
+    if (info.st_nlink != 2 or folder.parent != managed_python_root()
+            or not versioned_python_folder(folder) or (os.name != 'nt' and python.parent.name != 'bin')
+            or python == alias or not file_probe.path_exists(alias, follow_symlinks=False)
+            or not os.path.samestat(info, alias.lstat())):
+        raise OSError('the base Python has multiple links outside its enrolled pair')
+
+
 def _expected(
     runtime: Path, source: Path, inputs: list[Path] | None = None,
 ) -> tuple[relay_payload.RelayPayload, dict[str, str]] | None:
@@ -47,9 +66,8 @@ def _expected(
     if os.name == 'nt':
         python = python.with_name('pythonw.exe')
     relay_payload.require_executable(python)
-    if python.stat().st_nlink != 1:
-        raise OSError('the base Python has multiple links')
     with python.open('rb') as stream:
+        _check_interpreter_links(python, stream, inputs)
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     return payload, {'python': str(python), 'python_sha256': digest,
                      **{key: getattr(payload, key)[0] for key in _FILES.values()}}

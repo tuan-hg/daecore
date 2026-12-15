@@ -342,6 +342,10 @@ lease and shut down after the candidate closes.
   interpreter with different bytes needs an updated command. A managed
   launch reads those settings from the verified folder of the running
   program. A later switch cannot redirect an open chat to another helper.
+- A private Python can also have a second name for existing agent
+  connections. The installer and the managed relay verify that both
+  names in that folder refer to the same file. An unknown extra link
+  blocks startup. A standalone command still requires a single link.
 - At startup, the executable gives the helper its own input pipe. The helper
   verifies both the embedded program and the generated file before loading
   code. It resolves the home, workspace switch and endpoint, then exits.

@@ -12,9 +12,12 @@ from pathlib import Path
 
 import pytest
 
+import _daecore_entry
+from daecore import relay_payload
 from daecore.daemon import runtime
 from daecore.paths import relay_script_path
 from daecore.relay_support import home_location
+from tests._helpers.relay_install import bundled_runtime
 from tests._helpers.runtime_targets import entry_python, make_runtime_target, site_packages
 from tests.relay._support import RELAY_FILE
 from tests.relay.contract._native import native_command
@@ -54,6 +57,61 @@ def _refused(relay, command, url):
                            capture_output=True, timeout=WAIT)
     assert child.returncode == 2 and not child.stdout
     assert b'daecore doctor' in child.stderr and b'Traceback' not in child.stderr
+
+
+def _private_interpreter(tmp_path):
+    """Give the relay an actual Python without adding links to the test runner."""
+    private = _daecore_entry.managed_python_root()
+    assert private.is_relative_to(tmp_path)
+    version = '.'.join(map(str, sys.version_info[:3]))
+    base = private / f'cpython-{version}-test-x86_64-none'
+    source = Path(sys._base_executable).resolve()
+    if os.name == 'nt':
+        base.mkdir(parents=True)
+        for image in (source, source.with_name('pythonw.exe'), *source.parent.glob('*.dll')):
+            shutil.copyfile(image, base / image.name)
+        for folder in ('Lib', 'DLLs'):
+            shutil.copytree(source.parent / folder, base / folder,
+                            ignore=shutil.ignore_patterns('site-packages', '__pycache__', 'test'))
+        return base / 'pythonw.exe'
+    python = base / 'bin' / f'python{sys.version_info.major}.{sys.version_info.minor}'
+    python.parent.mkdir(parents=True)
+    shutil.copyfile(source, python)
+    python.chmod(0o700)
+    (base / 'lib').symlink_to(Path(sys.base_prefix) / 'lib', target_is_directory=True)
+    return python
+
+
+def test_only_the_managed_entry_accepts_the_exact_interpreter_pair(installed, tmp_path):
+    relay, launcher = installed
+    python = _private_interpreter(tmp_path)
+    alias = python.with_name(relay_payload.PROGRAM)
+    alias.hardlink_to(python)
+    app = bundled_runtime(tmp_path / 'app', program=Path(relay.command[0]).read_bytes(),
+                          helper=launcher.read_bytes(), notices=b'notices')
+    (app / 'pyvenv.cfg').write_text(f'home = {python.parent}\nversion = {sys.version.split()[0]}\n', encoding='utf-8')
+    runtime.publish_relay(app)
+    managed = runtime.native_relay_command()
+    with serving(relay) as peer:
+        # A direct command cannot opt into the managed exception.
+        direct = list(relay.command)
+        direct[2] = str(python)
+        _refused(relay, direct, peer.url)
+        extra = tmp_path / 'third'
+        extra.hardlink_to(python)
+        _refused(relay, managed, peer.url)
+        alias.unlink()
+        shutil.copyfile(python, alias)
+        _refused(relay, managed, peer.url)
+        alias.unlink()
+        if os.name != 'nt':
+            alias.symlink_to(python.name)
+            _refused(relay, managed, peer.url)
+            alias.unlink()
+        extra.rename(alias)
+        assert not peer.requests
+        with relay.connect(url=peer.url, command=managed) as host:
+            assert host.call('tools/list', 1) == result(1, {'echo': 1})
 
 
 def test_admission_requires_the_explicit_installation(installed):

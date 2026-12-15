@@ -37,6 +37,53 @@ def test_a_private_copy_alone_cannot_enable_managed_setup(apps, monkeypatch, tmp
         runtime.native_relay_command(verify_selected=True)
 
 
+def test_only_the_enrolled_interpreter_pair_is_eligible(apps, tmp_path):
+    app, _, program = apps
+    root = _daecore_entry.managed_python_root()
+    assert root.is_relative_to(tmp_path)
+    folder = root / 'cpython-3.14.10-test-x86_64-none'
+    binary = folder if os.name == 'nt' else folder / 'bin'
+    binary.mkdir(parents=True)
+    python = binary / ('python.exe' if os.name == 'nt' else 'python3.14')
+    python.write_bytes(b'private interpreter')
+    if os.name == 'nt':
+        python = binary / 'pythonw.exe'
+        python.write_bytes(b'windowless interpreter')
+    python.chmod(0o700)
+    (app / 'pyvenv.cfg').write_text(f'home = {binary}\nversion = 3.14.10\n', encoding='utf-8')
+    alias = binary / relay_payload.PROGRAM
+    # Windows normally labels a copy. A signed interpreter uses a hard link.
+    alias.hardlink_to(python)
+    runtime.publish_relay(app)
+    assert runtime.artifact_currency(app).relay.current
+    original = program.resolve(strict=True)
+
+    other = tmp_path / 'extra-link'
+    other.hardlink_to(python)
+    for extra in (True, False):
+        if not extra:
+            alias.unlink()
+            alias.write_bytes(python.read_bytes())
+        with pytest.raises(runtime.RuntimeCustodyError, match='multiple links'):
+            runtime.publish_relay(app)
+        assert not runtime.artifact_currency(app).relay.current
+        assert program.resolve(strict=True) == original
+    if os.name != 'nt':
+        alias.unlink()
+        alias.symlink_to(python.name)
+        with pytest.raises(runtime.RuntimeCustodyError, match='multiple links'):
+            runtime.publish_relay(app)
+    alias.unlink()
+    other.unlink()
+    alias.hardlink_to(python)
+    moved = tmp_path / 'unmanaged'
+    folder.rename(moved)
+    binary = moved / binary.relative_to(folder)
+    (app / 'pyvenv.cfg').write_text(f'home = {binary}\nversion = 3.14.10\n', encoding='utf-8')
+    with pytest.raises(runtime.RuntimeCustodyError, match='multiple links'):
+        runtime.publish_relay(app)
+
+
 def test_switches_complete_pairs_and_reuses_the_original_on_rollback(apps):
     a, b, program = apps
     first = program.resolve(strict=True)

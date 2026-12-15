@@ -2,7 +2,7 @@
 //! Only the build can choose the launcher bytes. Neither comes from project
 //! files, PATH, an environment override or the rotating daemon runtime.
 use crate::{
-    custody::installation_file,
+    custody::{installation_file, interpreter_file},
     http::hex,
     wire::{DIGEST, LAUNCHER_SIZE, PACKED_DIGEST},
 };
@@ -21,7 +21,7 @@ pub struct Installation {
     python: PathBuf,
     python_sha256: String,
     launcher: PathBuf,
-    _pin: Option<File>,
+    managed: Option<(PathBuf, File)>,
 }
 
 impl Installation {
@@ -38,7 +38,7 @@ impl Installation {
                 entry.python,
                 entry.python_sha256,
                 entry.launcher,
-                Some(entry.pin),
+                Some((root, entry.pin)),
             );
         }
         let mut value = |name: &str| {
@@ -60,7 +60,7 @@ impl Installation {
         python: PathBuf,
         python_sha256: String,
         launcher: PathBuf,
-        pin: Option<File>,
+        managed: Option<(PathBuf, File)>,
     ) -> Option<(Self, Value)> {
         if !local(&python) || !local(&launcher) || python_sha256.len() != 64 {
             return None;
@@ -73,7 +73,7 @@ impl Installation {
             python,
             python_sha256,
             launcher,
-            _pin: pin,
+            managed,
         };
         let plan = installation.plan()?;
         Some((installation, plan))
@@ -126,7 +126,8 @@ impl Installation {
         if launcher.metadata().ok()?.len() != LAUNCHER_SIZE {
             return None;
         }
-        let (directories, mut python) = installation_file(&self.python)?;
+        let root = self.managed.as_ref().map(|(root, _)| root.as_path());
+        let (directories, mut python) = interpreter_file(&self.python, root)?;
         if file_hash(&mut python)? != self.python_sha256 {
             return None;
         }

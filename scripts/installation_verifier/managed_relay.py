@@ -97,8 +97,17 @@ class ManagedRelay:
         if base and os.name == 'nt':
             base = base.with_name('pythonw.exe')
         if (base != self.python or base.resolve(strict=True) != self.python
-                or base.lstat().st_nlink != 1 or _hash(base) != self.python_sha256):
+                or _hash(base) != self.python_sha256):
             raise ValueError('the interpreter differs from the installation')
+        info = base.lstat()
+        if info.st_nlink != 1:
+            folder = base.parent if os.name == 'nt' else base.parent.parent
+            alias = base.with_name(_PROGRAM)
+            if (info.st_nlink != 2 or folder.parent != sandbox.managed_python_root(box)
+                    or not re.fullmatch(r'cpython-\d+\.\d+\.\d+[^-]*(?:-[^-]+){3}', folder.name)
+                    or (os.name != 'nt' and base.parent.name != 'bin')
+                    or alias == base or not os.path.samestat(info, alias.lstat())):
+                raise ValueError('unexpected interpreter links')
         self.wheel.installed(active_python)
         expected = {
             'program': self.wheel.members[f'{relay_wheel.DIRECTORY}/{_PROGRAM}'],
