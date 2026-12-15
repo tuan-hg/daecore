@@ -94,8 +94,15 @@ def open_relay(server: tuple[str, ...], environment: dict[str, str], *, cwd, tim
 @contextmanager
 def connected_host(drive: runner.Runner):
     """Hold demand through the installed host command, yielding a reason if it cannot answer."""
+    from installation_verifier import host_wiring
+
+    host = host_wiring.host_mcp_command(drive)
+    if host is None:
+        yield 'the installed host registration is missing or invalid'
+        return
+    server, environment = host
     relay = open_relay(
-        (str(drive.box.mcp_exe),), drive.child_environment(),
+        server, drive.child_environment(environment=environment),
         cwd=drive.box.workspace, timeout=runner.PROBE_TIMEOUT_SEC,
     )
     if relay is None:

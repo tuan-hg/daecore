@@ -3,11 +3,28 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import sys
 from pathlib import Path
 
 from daecore import relay_payload
 from tests._helpers.runtime_targets import site_packages
+
+
+def relay_interpreters(root: Path, active: Path | None = None) -> tuple[Path, Path]:
+    """Stand-in executable files with the same base mapping the installed verifier reads."""
+    active = active or root / 'runtime' / 'bin' / 'python'
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.touch()
+    base = root / 'base'
+    base.mkdir()
+    (active.parent.parent / 'pyvenv.cfg').write_text(f'home = {base}\n', encoding='utf-8')
+    image = base / ('python.exe' if os.name == 'nt' else 'python')
+    image.touch()
+    if os.name == 'nt':
+        image = base / 'pythonw.exe'
+        image.touch()
+    return active, image
 
 
 def bundled_runtime(target: Path, *, program: bytes, helper: bytes, notices: bytes) -> Path:

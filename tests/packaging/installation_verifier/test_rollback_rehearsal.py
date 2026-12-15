@@ -42,15 +42,6 @@ def _predecessor_state() -> dict:
 
 # Written by two writers on Windows: the first lines with CRLF, the rest LF.
 CONFIG = b'schema_version = 2\r\n\r\n[daemon]\r\nkeep_running = true\r\n[workspace."ws-a"]\n'
-# The isolated host runs the stable relay under the base interpreter.
-HOST_CONFIG = (
-    '[mcp_servers.daecore]\n'
-    'command = "C:/Python312/python.exe"\n'
-    'args = ["C:/home/relay/mcp_relay.py"]\n'
-    'env = { DAECORE_DAEMON_PORT = "61234", DAECORE_SPAWN_TIMEOUT = "60" }\n'
-)
-HOST_COMMAND = ('C:/Python312/python.exe', 'C:/home/relay/mcp_relay.py')
-HOST_ENV = {'DAECORE_DAEMON_PORT': '61234', 'DAECORE_SPAWN_TIMEOUT': '60'}
 REMEDY = 'daecore relay: no daemon at 127.0.0.1:61234 and could not start one; run `daecore restart` and retry.'
 # A relay that answers the host before its server has started names the remedy too.
 ANSWERED_WITHOUT_TOOLS = (
@@ -103,8 +94,20 @@ class _Drive:
         self.config.write_bytes(CONFIG)
         profile = tmp_path / 'profile'
         (profile / 'codex').mkdir(parents=True)
-        (profile / 'codex' / 'config.toml').write_text(HOST_CONFIG, encoding='utf-8')
-        self.box = SimpleNamespace(home=home, root=tmp_path, port=61234, profile=profile)
+        self.box = SimpleNamespace(home=home, root=tmp_path, port=61234, profile=profile, seed_daecore_exe=tmp_path / 'cli')
+        from tests._helpers.relay_install import relay_interpreters
+
+        _, image = relay_interpreters(tmp_path, self.predecessor)
+        script = sandbox.stable_relay(self.box)
+        script.parent.mkdir(parents=True)
+        script.touch()
+        self.host_command = (str(image), str(script))
+        self.host_env = {'DAECORE_DAEMON_PORT': '61234', 'DAECORE_CLI': str(self.box.seed_daecore_exe)}
+        (profile / 'codex' / 'config.toml').write_text(
+            f'[mcp_servers.daecore]\ncommand = {json.dumps(str(image))}\nargs = {json.dumps([str(script)])}\n'
+            '[mcp_servers.daecore.env]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in self.host_env.items()),
+            encoding='utf-8',
+        )
         self.outcome = outcome
         self.changed_outcome = None
         self.host_changed_outcome = None
@@ -316,7 +319,7 @@ def test_every_switch_boundary_rolls_back_to_a_serving_unchanged_predecessor(reh
     ] * 4
     # Each request runs the host's configured relay, not the launcher, with
     # the host's environment and a longer spawn wait.
-    assert drive.servers == [(HOST_COMMAND, HOST_ENV, update_drills._RECOVERY_SPAWN_TIMEOUT_SEC)] * 12
+    assert drive.servers == [(drive.host_command, drive.host_env, update_drills._RECOVERY_SPAWN_TIMEOUT_SEC)] * 12
     assert drive.config.read_bytes() == CONFIG
     # The candidate read back each interrupted journal, and the predecessor every state.
     assert drive.calls.count(('probe_python', drive.candidate, False)) == 4

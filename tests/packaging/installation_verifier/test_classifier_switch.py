@@ -48,8 +48,8 @@ class Installation:
                                    home=Path('sandbox-home'))
         self.diagnostics = []
 
-    def child_environment(self):
-        return {'DAECORE_HOME': 'sandbox-home'}
+    def child_environment(self, *, environment):
+        return {'DAECORE_HOME': 'sandbox-home', **environment}
 
     def active_runtime_python(self):
         return Path('active-runtime')
@@ -101,10 +101,14 @@ def readback(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def host(monkeypatch):
+    from installation_verifier import host_wiring
+
+    command = ('registered-python', 'mcp_relay.py')
+    monkeypatch.setattr(host_wiring, 'host_mcp_command', lambda _: (command, {'DAECORE_DAEMON_PORT': '61234'}))
     session = SimpleNamespace(connected=False, responding=True)
 
     def connect(server, environment, *, cwd, timeout):
-        assert server == ('sandbox-mcp',) and environment == {'DAECORE_HOME': 'sandbox-home'}
+        assert server == command and environment == {'DAECORE_HOME': 'sandbox-home', 'DAECORE_DAEMON_PORT': '61234'}
         assert cwd == Path('sandbox-workspace')
         session.connected = True
         return SimpleNamespace(answers=lambda **_: session.responding,

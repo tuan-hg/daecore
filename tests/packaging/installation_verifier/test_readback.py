@@ -448,7 +448,11 @@ def test_release_measures_search_only_while_a_ready_host_holds_the_daemon(tmp_pa
     receipt = Receipt(path=tmp_path / 'receipt.json', profile='release', run_id='measure',
                       started_at='2026-12-13T00:00:00Z', roles={})
     drive = runner.Runner(box, receipt)
-    monkeypatch.setattr(drive, 'child_environment', lambda: {'DAECORE_HOME': 'sandbox'})
+    from installation_verifier import host_wiring
+
+    configured = ('registered-python', 'mcp_relay.py')
+    monkeypatch.setattr(host_wiring, 'host_mcp_command', lambda _: (configured, {'DAECORE_DAEMON_PORT': '61234'}))
+    monkeypatch.setattr(drive, 'child_environment', lambda *, environment: {'DAECORE_HOME': 'sandbox', **environment})
     connected = ready = False
     writes, searches, launches = [], [], []
 
@@ -458,8 +462,8 @@ def test_release_measures_search_only_while_a_ready_host_holds_the_daemon(tmp_pa
 
     def connect(server, environment, *, cwd, timeout):
         nonlocal connected
-        assert server == (str(box.mcp_exe),) and cwd == box.workspace
-        assert environment == {'DAECORE_HOME': 'sandbox'}
+        assert server == configured and cwd == box.workspace
+        assert environment == {'DAECORE_HOME': 'sandbox', 'DAECORE_DAEMON_PORT': '61234'}
         launches.append(server)
         if fault == 'initialize':
             return None

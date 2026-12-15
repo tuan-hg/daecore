@@ -1964,8 +1964,9 @@ class _QuickDrive:
         relay = sandbox.stable_relay(SimpleNamespace(profile=profile))
         relay.parent.mkdir(parents=True)
         relay.write_text("# relay", encoding="utf-8")
-        transport_python = tmp_path / "pythonw.exe"
-        transport_python.touch()
+        from tests._helpers.relay_install import relay_interpreters
+
+        self.active, transport_python = relay_interpreters(tmp_path)
         daecore_exe = tmp_path / "bin" / "daecore.exe"
         daecore_exe.parent.mkdir()
         daecore_exe.touch()
@@ -2019,7 +2020,7 @@ class _QuickDrive:
         return _transport_contract()
 
     def active_runtime_python(self):
-        return self.box.daecore_exe
+        return self.active
 
     def probe_python(self, script, *, python=None, **kwargs):
         evidence = {'level': 'held', 'protections': dict.fromkeys(document_reader.PROTECTIONS, 'denied'),

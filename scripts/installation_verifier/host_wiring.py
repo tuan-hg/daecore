@@ -16,81 +16,82 @@ def _codex_mcp_server(drive) -> dict:
     config_path = drive.box.profile / "codex" / "config.toml"
     try:
         parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         return {}
-    server = parsed.get("mcp_servers", {}).get("daecore", {}) if isinstance(parsed, dict) else {}
+    servers = parsed.get("mcp_servers")
+    server = servers.get("daecore") if isinstance(servers, dict) else None
     return server if isinstance(server, dict) else {}
 
 
-def host_mcp_command(drive) -> tuple[tuple[str, ...], dict[str, str]] | None:
-    """``(command line, environment)`` a host launches for Daecore's MCP server.
+def _python_transport(drive, command: str, args: list[str]) -> bool:
+    from daecore.relay_support.processes import RELAY_IMAGE, named_interpreter
+    from daecore.relay_support.runtime_selection import venv_base_python
+    from daecore.subprocesses import WINDOWS_RELAY_LOADER
 
-    That is the stable relay under the base interpreter wherever a relay
-    ships, not the ``daecore-mcp`` launcher, so a request through it takes
-    the path hosts take: relay demand start, serve startup recovery, and a
-    handoff to the runtime that should serve. ``None`` when unreadable.
-    """
-    server = _codex_mcp_server(drive)
-    command, args, env = server.get("command"), server.get("args", []), server.get("env", {})
-    if not (
-        isinstance(command, str) and isinstance(args, list) and isinstance(env, dict)
-        and all(isinstance(argument, str) for argument in args)
-    ):
-        return None
-    return (command, *args), {str(key): str(value) for key, value in env.items()}
+    relay = sandbox.stable_relay(drive.box)
+    image = Path(command)
+    active = drive.active_runtime_python()
+    base = venv_base_python(active.parent.parent) if active else None
+    if base is None:
+        return False
+    if os.name == 'nt':
+        base = base.with_name('pythonw.exe')
+    # Older releases run the script directly. The only inline loader we
+    # accept is the one used with the named Windows interpreter.
+    return bool(
+        image.is_absolute() and image.is_file()
+        and (image == base or image == named_interpreter(base, relay=True))
+        and (len(args) == 1 or (
+            os.name == 'nt' and image.name.casefold() == RELAY_IMAGE
+            and tuple(args[:-1]) == WINDOWS_RELAY_LOADER
+        ))
+        and Path(args[-1]) == relay and relay.is_file() and not relay.is_symlink()
+    )
+
+
+def _connection(drive, server: dict) -> tuple[tuple[tuple[str, ...], dict[str, str]] | None, dict[str, bool]]:
+    """Check and return one read of the host registration, before starting any process."""
+    command, args, env = server.get('command'), server.get('args'), server.get('env')
+    if not isinstance(env, dict):
+        env = {}
+    command_ok = isinstance(command, str) and bool(command)
+    args_ok = isinstance(args, list) and all(isinstance(arg, str) for arg in args)
+    cli = env.get('DAECORE_CLI')
+    try:
+        matches = command_ok and args_ok and _python_transport(drive, command, args)
+    except (OSError, ValueError):
+        matches = False
+    checks = {
+        'mcp_command_present': command_ok,
+        'mcp_args_present': args_ok,
+        'relay_transport_matches': matches,
+        'daemon_port_matches': env.get('DAECORE_DAEMON_PORT') == str(drive.box.port),
+        'cli_path_matches': isinstance(cli, str) and Path(cli) == drive.box.seed_daecore_exe,
+        'environment_matches': set(env) == {'DAECORE_CLI', 'DAECORE_DAEMON_PORT'},
+        'stdio_enabled': server.get('enabled', True) is True and not (
+            {'url', 'cwd', 'env_vars', 'bearer_token_env_var'} & server.keys()
+        ),
+    }
+    return (((command, *args), env) if all(checks.values()) else None), checks
+
+
+def host_mcp_command(drive) -> tuple[tuple[str, ...], dict[str, str]] | None:
+    """Return only a command that passed the same checks as the installation receipt."""
+    return _connection(drive, _codex_mcp_server(drive))[0]
 
 
 def _codex_host_readback(drive: runner.Runner) -> tuple[bool, dict[str, bool]]:
     """Read the isolated host files the install claims it converged."""
-    from daecore.relay_support.processes import RELAY_IMAGE
-    from daecore.subprocesses import WINDOWS_RELAY_LOADER
-
-    config_path = drive.box.profile / "codex" / "config.toml"
-    agents_path = drive.box.profile / "codex" / "AGENTS.md"
-    server = _codex_mcp_server(drive)
-    env = server.get("env", {})
-    command = server.get("command")
-    args = server.get("args")
+    config_path, agents_path = _codex_host_files(drive)
+    _, checks = _connection(drive, _codex_mcp_server(drive))
     try:
-        agents = agents_path.read_text(encoding="utf-8")
-    except OSError:
-        agents = ""
-    try:
-        cli_path_matches = (
-            Path(str(env.get("DAECORE_CLI"))).resolve(strict=False)
-            == drive.box.seed_daecore_exe.resolve(strict=False)
-        )
-    except (OSError, ValueError):
-        cli_path_matches = False
-    relay = sandbox.stable_relay(drive.box)
-    try:
-        relay_transport_matches = bool(
-            Path(str(command)).is_file()
-            and isinstance(args, list)
-            # Predecessors and installations without a verified Windows image
-            # still run the script directly. Accept no other inline program.
-            and (len(args) == 1 or (
-                os.name == 'nt' and Path(str(command)).name.casefold() == RELAY_IMAGE
-                and tuple(args[:-1]) == WINDOWS_RELAY_LOADER
-            ))
-            and Path(str(args[-1])).resolve(strict=False)
-            == relay.resolve(strict=False)
-            and relay.is_file()
-        )
-    except (OSError, ValueError):
-        relay_transport_matches = False
+        agents = agents_path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        agents = ''
     evidence = {
-        "config_present": config_path.is_file(),
-        "mcp_command_present": bool(server.get("command")),
-        "mcp_args_present": isinstance(server.get("args"), list),
-        "relay_transport_matches": relay_transport_matches,
-        "daemon_port_matches": (
-            str(env.get("DAECORE_DAEMON_PORT")) == str(drive.box.port)
-        ),
-        "cli_path_matches": cli_path_matches,
-        "constitution_present": (
-            "Continuity constitution" in agents and "digest" in agents
-        ),
+        'config_present': config_path.is_file(),
+        **checks,
+        'constitution_present': 'Continuity constitution' in agents and 'digest' in agents,
     }
     return all(evidence.values()), evidence
 

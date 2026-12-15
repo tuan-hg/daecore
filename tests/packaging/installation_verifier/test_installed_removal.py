@@ -203,8 +203,9 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
     (home / 'runtime').mkdir()
     authority = home / 'daecore.toml'
     authority.write_text('schema_version = 2', encoding='utf-8')
-    python = tmp_path / 'python'
-    python.touch()
+    from tests._helpers.relay_install import relay_interpreters
+
+    active, python = relay_interpreters(tmp_path)
     seed = tmp_path / 'daecore'
     seed.touch()
     relay = sandbox.stable_relay(SimpleNamespace(profile=profile))
@@ -229,6 +230,9 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
     class Drive:
         box = SimpleNamespace(profile=profile, home=home, port=61234, seed_daecore_exe=seed)
         content = None
+
+        def active_runtime_python(self):
+            return active
 
         def run(self, *args, **kwargs):
             calls.append(args)
