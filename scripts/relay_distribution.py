@@ -25,6 +25,10 @@ def inputs(root: Path) -> dict[str, bytes]:
     if project.count(section) != 1:
         raise ValueError('expected one Daecore build hook')
     # An ordinary wheel build from this archive must never silently drop the program.
+    backend = b'build-backend = "hatchling.build"'
+    if project.count(backend) != 1:
+        raise ValueError('expected the ordinary Hatchling backend')
+    project = project.replace(backend, b'build-backend = "relay_build_hook"\nbackend-path = ["scripts"]')
     files['pyproject.toml'] = project.replace(section, section + b'\nplatform-relay = true')
     config = tomllib.loads(files['pyproject.toml'].decode())
     if config['tool']['hatch']['build']['hooks']['custom']['platform-relay'] is not True:

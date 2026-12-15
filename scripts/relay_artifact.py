@@ -79,7 +79,7 @@ def check_paths(data: bytes, paths: list[Path]) -> None:
                 raise ValueError(f'Relay contains a private build path ({path.name})')
 
 
-def check_linux(dynamic: str, versions: str) -> list[str]:
+def check_linux(dynamic: str, versions: str, *, maximum=(2, 28)) -> list[str]:
     imports = re.findall(r'\(NEEDED\).+?\[(.*?)\]', dynamic)
     allowed = {'libgcc_s.so.1', 'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'librt.so.1',
                'libdl.so.2', 'ld-linux-x86-64.so.2'}
@@ -87,8 +87,8 @@ def check_linux(dynamic: str, versions: str) -> list[str]:
         raise ValueError(f'unexpected Linux runtime dependencies: {imports}')
     glibc = set(re.findall(r'Name: GLIBC_(\S+)', versions))
     if not glibc or any(not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', v)
-                        or tuple(map(int, v.split('.'))) > (2, 28) for v in glibc):
-        raise ValueError(f'Relay exceeds the glibc 2.28 floor or has no version evidence: {sorted(glibc)}')
+                        or tuple(map(int, v.split('.'))) > maximum for v in glibc):
+        raise ValueError(f'Relay exceeds the glibc {maximum[0]}.{maximum[1]} floor or has no version evidence: {sorted(glibc)}')
     return imports
 
 
@@ -118,7 +118,7 @@ def check_target(data: bytes, platform: str) -> None:
         raise ValueError('unsupported Relay target')
 
 
-def inspect_binary(path: Path, data: bytes) -> list[str]:
+def inspect_binary(path: Path, data: bytes, *, local=False) -> list[str]:
     def output(*args):
         return subprocess.check_output([*args, path], text=True)
 
@@ -126,7 +126,13 @@ def inspect_binary(path: Path, data: bytes) -> list[str]:
         raise ValueError('Relay is not executable')
     check_target(data, sys.platform)
     if sys.platform == 'linux':
-        return check_linux(output('readelf', '-dW'), output('readelf', '-VW'))
+        maximum = (2, 28)
+        if local:
+            libc, version = os.confstr('CS_GNU_LIBC_VERSION').split()
+            if libc != 'glibc':
+                raise ValueError('the local Relay needs glibc')
+            maximum = tuple(map(int, version.split('.')))
+        return check_linux(output('readelf', '-dW'), output('readelf', '-VW'), maximum=maximum)
     if sys.platform == 'darwin':
         if output('lipo', '-archs').strip() != 'arm64':
             raise ValueError('expected macOS arm64')
@@ -173,7 +179,7 @@ def notices(crate: Path, env: dict[str, str]) -> str:
     return '\n\n'.join(texts)
 
 
-def build(crate: Path, destination: Path) -> None:
+def build(crate: Path, destination: Path, *, local=False) -> str:
     sources = crate_files(crate)
     pin = tomllib.loads((crate / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
     rust = subprocess.check_output(['rustc', '-Vv'], cwd=crate, text=True).splitlines()
@@ -194,7 +200,7 @@ def build(crate: Path, destination: Path) -> None:
     shipped.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
     data = shipped.read_bytes()
     check_paths(data, [crate, target, Path(env['CARGO_HOME']), Path(sys.executable), Path.home()])
-    imports = inspect_binary(shipped, data)
+    imports = inspect_binary(shipped, data, local=local)
     for file in ('launcher.bin', 'wire.rs'):
         shutil.copyfile(out / file, destination / file)
     for file in (crate / 'mcp_relay.py', out / 'launcher.bin'):
@@ -205,7 +211,9 @@ def build(crate: Path, destination: Path) -> None:
     if sources != crate_files(crate):
         raise ValueError('Relay source changed during the build')
     print(f'{binary.name} {hashlib.sha256(data).hexdigest()} dependencies: {imports}')
-    print(f'Relay build SHA-256: {build_identity(sources, data, license_text)}')
+    digest = build_identity(sources, data, license_text)
+    print(f'Relay build SHA-256: {digest}')
+    return digest
 
 
 if __name__ == '__main__':

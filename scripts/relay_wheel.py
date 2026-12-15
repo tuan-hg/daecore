@@ -7,15 +7,14 @@ import hashlib
 import io
 import stat
 import sys
-import tempfile
 from email.parser import BytesParser
 from pathlib import Path
 
 import check_artifact_residue as residue
 import relay_artifact
+import relay_build_hook
 import relay_source
 from archive_safety import MAX_MEMBER_BYTES, MAX_METADATA_BYTES
-from hatchling.builders.wheel import WheelBuilder
 from packaging.tags import sys_tags
 
 PLATFORMS = {
@@ -79,21 +78,7 @@ def verified_files(root: Path, native: Path, expected: str) -> dict[str, bytes]:
 
 def build(source: Path, files: dict[str, bytes], output: Path) -> Path:
     """Pass build data directly to Hatchling. No ambient switch can enable this in a release."""
-    class PlatformWheel(WheelBuilder):
-        def get_default_build_data(self):
-            return {**super().get_default_build_data(), 'tag': wheel_tag(),
-                    'pure_python': False, 'force_include': additions}
-
-    additions = {}
-    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
-        for name, data in files.items():
-            path = Path(folder) / Path(name).name
-            path.write_bytes(data)
-            if path.name == program_name():
-                path.chmod(0o700)
-            additions[str(path)] = name
-        wheel, = PlatformWheel(str(source)).build(directory=str(output), versions=['standard'], clean=False)
-    return Path(wheel)
+    return relay_build_hook.platform_wheel(source, files, output, tag=wheel_tag(), program=program_name())
 
 
 def verify_metadata(path: Path, version: str, *, platform=sys.platform) -> None:

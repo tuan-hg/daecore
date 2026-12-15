@@ -317,7 +317,12 @@ def update_from_source(request: dict) -> int:
     fingerprint = package_build.source_tree_hash(str(tree))
     name = f'{__version__}+src{fingerprint}'
     current, _version = installed_runtime(home)
-    if current is not None and current.name == f'daecore-{name}':
+    native = package_build.builds_relay(tree)
+    if current is not None and not native:
+        evidence = installed_distribution_evidence(current)
+        if evidence is not None and relay_payload.installed(*evidence) is not None:
+            raise InstallFailed('this source tree would remove the installed Rust relay; use a source archive with Relay')
+    if current is not None and current.name == f'daecore-{name}' and not native:
         return _update(request, current, name=name)
     wheel_dir = Path(request['staging']) / 'wheels'
     wheel_dir.mkdir()
@@ -333,10 +338,16 @@ def update_from_source(request: dict) -> int:
             if built.core_identity is not None:
                 package_build.record_core_identity(Path(runtime_python).parent.parent, built.core_identity)
 
-        target = build_runtime(request, name, __version__, install=install)
+        if native:
+            app, = (Path(path) for path in built.wheels if Path(path).name.startswith('daecore-'))
+            expected = relay_payload.from_wheel(app)
+            target = build_runtime(request, name, __version__, install=install, expected_relay=expected)
+        else:
+            target = build_runtime(request, name, __version__, install=install)
     if current is None:
         first_activation(target, str(tree), fingerprint)
     return _update(request, target, extra={
+        'repair_relay': native and target != current,
         'wheels': list(built.wheels), 'core_identity': built.core_identity, 'core_built': built.core_built,
         'events': list(built.events),
     })

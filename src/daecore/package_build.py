@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,6 +74,22 @@ def digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
     return digest.hexdigest()
 
 
+def builds_relay(root: Path) -> bool:
+    """The native source distribution explicitly opts into the compiler backend."""
+    project = root / 'pyproject.toml'
+    if not file_probe.path_is_file(project):
+        return False
+    text = project.read_text(encoding='utf-8')
+    if 'platform-relay' not in text and 'relay_build_hook"' not in text:
+        return False
+    config = tomllib.loads(text)
+    settings = config.get('tool', {}).get('hatch', {}).get('build', {}).get('hooks', {}).get('custom', {})
+    requested = settings.get('platform-relay') is True
+    if requested != (config.get('build-system', {}).get('build-backend') == 'relay_build_hook'):
+        raise RuntimeError('the source package has an incomplete relay build configuration')
+    return requested
+
+
 def source_tree_hash(install_spec: str) -> str | None:
     """Stable content hash of a LOCAL source tree, or None for a published spec.
 
@@ -96,6 +113,9 @@ def source_tree_hash(install_spec: str) -> str | None:
         return None
     native = root / 'core'
     files = [*build_inputs(src), *build_inputs(native, output=native / 'target')]
+    if builds_relay(root):
+        files.extend(build_inputs(root / 'relay', output=root / 'relay/target'))
+        files.extend(root / 'scripts' / name for name in ('relay_build_hook.py', 'relay_artifact.py', 'relay_bundle.py'))
     files.extend(
         root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
         if file_probe.path_is_file(root / name)

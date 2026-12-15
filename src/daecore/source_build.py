@@ -79,12 +79,16 @@ def _timings(path: Path, events: list[dict]) -> None:
 def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, events: list[dict]) -> None:
     """Build in private staging with the runtime's interpreter and keep only successful wheels."""
     name, project, label = project_spec
+    native = name == 'daecore' and package_build.builds_relay(project)
+    if native:
+        label = 'Building Daecore with its Rust relay'
     say(label)
     with (TemporaryDirectory(prefix='daecore-build-', ignore_cleanup_errors=True) as staging,
           private_uv_project() as settings, TemporaryFile() as transcript):
         env = {**os.environ, 'DAECORE_BUILD_TIMINGS': str(Path(staging) / 'components.json')}
         done = subprocess.run(
-            [uv, 'build', '--wheel', '--python', python, '--out-dir', staging, str(project)],
+            [uv, 'build', '--wheel', '--python', python,
+             *(('--config-setting', 'daecore-relay=build') if native else ()), '--out-dir', staging, str(project)],
             cwd=settings, env=env, stdout=transcript, stderr=subprocess.STDOUT, check=False, **no_window_kwargs(),
         )
         if name == 'daecore-core':

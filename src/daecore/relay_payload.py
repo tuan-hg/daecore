@@ -12,6 +12,7 @@ import io
 import os
 import re
 import stat
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,3 +109,17 @@ def installed(package: Path, version: str, record: str, *, expected: RelayPayloa
     if payload is not None:
         payload.read(package)
     return payload
+
+
+def from_wheel(path: Path) -> RelayPayload:
+    """A local native build must supply the expected hashes before the installer runs."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            records = [entry for entry in archive.infolist() if entry.filename.endswith('.dist-info/RECORD')]
+            if len(records) != 1 or records[0].file_size > 8 * 1024 * 1024:
+                raise RuntimeError('invalid local relay wheel record')
+            payload = from_record(archive.read(records[0]).decode('utf-8'), required=True)
+            assert payload is not None
+            return payload
+    except (zipfile.BadZipFile, UnicodeError) as exc:
+        raise RuntimeError('invalid local relay wheel') from exc

@@ -40,6 +40,8 @@ def test_shared_source_has_a_complete_locked_crate_and_never_builds_a_plain_whee
     assert relay_artifact.crate_files(project / 'relay') == relay_source.source_files(ROOT)
     config = tomllib.loads((project / 'pyproject.toml').read_text(encoding='utf-8'))
     assert config['tool']['hatch']['build']['hooks']['custom']['platform-relay'] is True
+    assert config['build-system']['build-backend'] == 'relay_build_hook'
+    assert config['build-system']['backend-path'] == ['scripts']
     run = subprocess.run([sys.executable, '-I', '-m', 'hatchling', 'build', '-t', 'wheel'], cwd=project,
                          capture_output=True, timeout=90)
     assert run.returncode and b'requires the verified Relay' in run.stderr

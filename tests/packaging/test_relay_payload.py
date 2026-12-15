@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import __version__, relay_payload, release_install
+from daecore import __version__, package_build, relay_payload, release_install
 from daecore.cli import update_currency
 
 
@@ -95,3 +95,41 @@ def test_a_changed_record_at_the_same_version_reaches_the_repair_plan(tmp_path, 
     plan = update_currency.build_plan(SimpleNamespace(handover=argv[-1]))
     assert plan.runtime_name == f'{__version__}.r1' and plan.repair_relay
     assert Path(argv[-1]).is_file()
+
+
+def test_ordinary_source_update_cannot_drop_the_active_relay(tmp_path, monkeypatch):
+    current = tmp_path / 'runtime' / f'daecore-{__version__}'
+    _install(current / 'Lib/site-packages')
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _: (current, __version__))
+    tree = tmp_path / 'tree'
+    (tree / 'src').mkdir(parents=True)
+    (tree / 'pyproject.toml').write_text('[project]\nname = "daecore"\n', encoding='utf-8')
+    request = {'home': str(tmp_path), 'artifact': {'tree': str(tree)}, 'staging': str(tmp_path)}
+    with pytest.raises(release_install.InstallFailed, match='would remove'):
+        release_install.update_from_source(request)
+    assert not (tmp_path / 'wheels').exists()
+
+
+def test_only_the_native_archive_tracks_relay_inputs_in_its_source_hash(tmp_path):
+    (tmp_path / 'src').mkdir()
+    (tmp_path / 'relay/src').mkdir(parents=True)
+    (tmp_path / 'scripts').mkdir()
+    project = tmp_path / 'pyproject.toml'
+    project.write_text('[project]\nname = "daecore"\n', encoding='utf-8')
+    ordinary = package_build.source_tree_hash(str(tmp_path))
+    source = tmp_path / 'relay/src/main.rs'
+    source.write_text('first', encoding='utf-8')
+    assert package_build.source_tree_hash(str(tmp_path)) == ordinary
+    project.write_text('[build-system]\nbuild-backend = "relay_build_hook"\n'
+                       '[tool.hatch.build.hooks.custom]\nplatform-relay = true\n', encoding='utf-8')
+    scripts = [tmp_path / 'scripts' / n for n in ('relay_build_hook.py', 'relay_bundle.py', 'relay_artifact.py')]
+    for path in scripts:
+        path.touch()
+    for path in (source, *scripts):
+        before = package_build.source_tree_hash(str(tmp_path))
+        path.write_text('changed', encoding='utf-8')
+        assert package_build.source_tree_hash(str(tmp_path)) != before
+    after = package_build.source_tree_hash(str(tmp_path))
+    (tmp_path / 'relay/target').mkdir()
+    (tmp_path / 'relay/target/binary').touch()
+    assert package_build.source_tree_hash(str(tmp_path)) == after

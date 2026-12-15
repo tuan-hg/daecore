@@ -323,7 +323,7 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     source_hash = package_build.source_tree_hash(plan.install_spec)
     pre_python = str(_exe(pre_venv, 'python'))
     published_target_version: str | None = None
-    code_current = update_currency.code_current(source_hash, current_rt)
+    code_current = not plan.repair_relay and update_currency.code_current(source_hash, current_rt)
     pre_installed_version = update_currency.installed_version(pre_venv)
     if source_hash is None:
         active_version = pre_installed_version or plan.current_version

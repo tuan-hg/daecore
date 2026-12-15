@@ -138,6 +138,29 @@ silently dropping Relay. The ordinary wheel inside `CONTROL` is only a
 reference for comparing the shared files. The public release still uses
 its existing source archive and Python wheel.
 
+### Build the pilot from the source archive
+
+The shared archive includes an explicit developer build. The source
+installer passes `--config-setting daecore-relay=build` to `uv build`
+for this archive. The build runs the locked Rust tests, checks the
+program and packages it with its notices. On Linux this local wheel
+targets the build machine. Only the release builder can claim the
+manylinux compatibility level.
+
+Use the pinned Rust compiler, Python 3.14 and the build tools above.
+The ordinary checkout still builds the Python app. The installer
+refuses a source update that would drop an installed Rust relay.
+Installing a prebuilt wheel requires no Rust compiler.
+
+To test the developer build in isolation, prepare a local directory
+with this platform's wheels from `runtime.lock`, `core.lock` and the
+Hatchling requirements printed by `python scripts/ci_policy.py relay-tools`.
+Fetch the locked Cargo dependencies before the offline test.
+
+```text
+python -m pytest tests/relay/contract/source_install.py --relay-tools=TOOLS
+```
+
 ### Test the installed wheel
 
 Use a trusted `uv` on PATH. Download its locked wheel for the current
