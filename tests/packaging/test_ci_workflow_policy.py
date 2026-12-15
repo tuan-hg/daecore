@@ -516,6 +516,9 @@ def test_relay_jobs_build_and_install_from_one_app_archive(test_workflow):
         assert '--relay-from "$RUNNER_TEMP/incoming"' in steps[stage]['run']
         assert '--relay-manifest-sha256 "$DIGEST"' in steps[stage]['run']
     assert '--relay-sha256 "$native"' in steps[package]['run']
+    assert '--only-binary=:all: --require-hashes' in steps[package]['run']
+    for lock in ('runtime', 'core'):
+        assert f'-r src/daecore/_release/{lock}.lock' in steps[package]['run']
     compare = _index(steps, run='relay_source.py compare')
     builders = [i for i, s in enumerate(steps) if 'relay_artifact.py' in s.get('run', '')]
     assert {steps[i]['if'] for i in builders} == {"runner.os == 'Linux'", "runner.os != 'Linux'"}
@@ -529,7 +532,7 @@ def test_relay_jobs_build_and_install_from_one_app_archive(test_workflow):
     assert '--native-relay="$RELAY_PROGRAM"' in steps[floor]['run'] and steps[floor]['if'] == "runner.os == 'Linux'"
     run = _index(steps, run='--relay-evidence')
     assert compare < package < floor < run < _index(steps, run='relay_matrix.py record')
-    for path in ('test_*.py', 'installed.py', 'portable.py'):
+    for path in ('test_*.py', 'installed.py', 'portable.py', 'managed.py', 'qualification.py'):
         assert 'tests/relay/contract/' + path in steps[run]['run']
     for option in ('--relay-wheel="$RELAY_WHEEL"', '--relay-wheel-sha256="$WHEEL_SHA"',
                    '--relay-tools="$RUNNER_TEMP/tools"', '--relay-evidence="$RUNNER_TEMP/results.json"'):

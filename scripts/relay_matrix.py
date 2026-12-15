@@ -24,6 +24,7 @@ from installation_verifier.release_evidence import read_release_receipt
 
 ROOT = build_release.ROOT
 CONTRACT = ROOT / 'tests/relay/contract'
+INSTALLATION_TESTS = ('installed.py', 'portable.py', 'managed.py', 'qualification.py')
 TARGETS = {'Windows': 'win32', 'Darwin': 'darwin', 'Linux': 'linux'}
 RECEIPT = 'receipt.json'
 
@@ -44,7 +45,7 @@ def check_cases(result: dict) -> None:
     if not isinstance(cases, dict) or result.get('collected') != sorted(cases):
         raise ValueError('test results differ from the collected Relay cases')
     required = set()
-    for path in [*CONTRACT.glob('test_*.py'), CONTRACT / 'installed.py', CONTRACT / 'portable.py']:
+    for path in [*CONTRACT.glob('test_*.py'), *(CONTRACT / name for name in INSTALLATION_TESTS)]:
         for node in ast.parse(path.read_bytes()).body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
                 required.add(f'{path.relative_to(ROOT).as_posix()}::{node.name}')
@@ -53,7 +54,7 @@ def check_cases(result: dict) -> None:
     for name, phases in cases.items():
         if phases != [['setup', 'passed'], ['call', 'passed'], ['teardown', 'passed']]:
             raise ValueError(f'incomplete or unsuccessful Relay case: {name}')
-        if Path(name.partition('::')[0]).name in {'test_bootstrap.py', 'installed.py', 'portable.py'}:
+        if Path(name.partition('::')[0]).name in {'test_bootstrap.py', *INSTALLATION_TESTS}:
             continue
         match = re.fullmatch(r'(.+)\[(reference|candidate)(-.*)?\]', name)
         if not match or any(f'{match[1]}[{arm}{match[3] or ""}]' not in cases for arm in ('reference', 'candidate')):

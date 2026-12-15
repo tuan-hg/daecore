@@ -28,7 +28,7 @@ REVISION = 'a' * 40
 
 def _cases(root):
     # Exercise the live collection, including the parametrized comparisons.
-    paths = [*matrix.CONTRACT.glob('test_*.py'), matrix.CONTRACT / 'installed.py', matrix.CONTRACT / 'portable.py']
+    paths = [*matrix.CONTRACT.glob('test_*.py'), *(matrix.CONTRACT / name for name in matrix.INSTALLATION_TESTS)]
     result = subprocess.run(
         [sys.executable, '-m', 'pytest', '-p', 'no:xdist', '--collect-only', '-q', f'--basetemp={root / "collect"}', *paths,
          '--relay-wheel=collect', '--relay-wheel-sha256=collect', '--relay-tools=collect'],
@@ -189,7 +189,8 @@ def test_all_platforms_must_run_the_same_parameters(trial, tmp_path):
 
 @pytest.mark.parametrize('field', [
     'source_sha256', 'native_sha256', 'core', 'system', 'wheel', 'sha256', 'installed', 'untrusted', 'changed-core',
-    'skipped', 'partial', 'deselected', 'arm', 'duplicate', 'teardown', 'wrong-pin', 'extra-file', 'other-wheel',
+    'skipped', 'partial', 'omit-installed', 'omit-managed', 'omit-qualification', 'arm', 'duplicate', 'teardown', 'wrong-pin',
+    'extra-file', 'other-wheel',
 ])
 def test_inconsistent_receipt_is_rejected_even_after_rehash(trial, tmp_path, field):
     args, manifest = trial
@@ -213,8 +214,8 @@ def test_inconsistent_receipt_is_rejected_even_after_rehash(trial, tmp_path, fie
         result['cases'].pop(name)
         if field == 'arm':
             result['collected'].remove(name)
-    elif field == 'deselected':
-        missing = next(n for n in result['cases'] if '/installed.py::' in n)
+    elif field.startswith('omit-'):
+        missing = next(n for n in result['cases'] if f'/{field.removeprefix("omit-")}.py::' in n)
         result['cases'].pop(missing)
         result['collected'].remove(missing)
     elif field == 'extra-file':
