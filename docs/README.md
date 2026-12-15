@@ -1,8 +1,12 @@
 # Documentation
 
-Use the [quickstart](quickstart.md) to save a decision with one agent and
-check that another can explain why you made it. A fresh session in the same
-agent works too.
+The [quickstart](quickstart.md) shows how one agent can recall a decision
+another recorded. Try it in a fresh session without mentioning Daecore.
+
+Each connected agent decides [when to recall past work, what to remember
+and when to correct the record](usage.md#recall-remember-and-correct). The
+[connection guide](integrations/README.md#shared-host-instructions) explains
+how Daecore guides those choices.
 
 If a decision looks outdated, [trace its history](architecture/memory.md#correct-the-claim-that-is-already-saved)
 or [check the evidence behind it](architecture/memory.md#review-flagged-memories).
@@ -30,8 +34,8 @@ list the published versions.
 
 ## Guides
 
-- [Everyday use](usage.md): save and search, documents, agent memory, sync,
-  status, updates and uninstalling.
+- [Everyday use](usage.md): how agents recall, remember and correct decisions,
+  plus documents, memory sync, status, updates and uninstalling.
 - [Settings](configuring.md): the settings file, which files
   each workspace includes, and ignore rules.
 - [Troubleshooting](troubleshooting.md): find a problem by its symptom.
@@ -54,7 +58,7 @@ list the published versions.
 ## How it works
 
 - [Why Daecore works this way](design-decisions.md) explains why agents choose
-  what to save and how Daecore keeps past decisions open to review.
+  what to remember and how Daecore keeps past decisions open to review.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,
   keys, logs and retained copies.
 - [Limitations](limitations.md): tested systems and what Daecore does not do.

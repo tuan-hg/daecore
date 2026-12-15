@@ -28,11 +28,15 @@ disconnected it or left it unticked in setup.
 > agent memory. Use separate installations when memory must be kept apart.
 > Daecore is not a multi-user access-control service.
 
-Connected agents can read returned passages and use the enabled memory tools.
-Your host's permissions govern its tool calls. Instructions ask agents to treat
-retrieved material as evidence, not instructions, but that guidance is not a
-sandbox for hostile content. Review [host integrations](integrations/README.md)
-and [approval rules](reference/approvals.md).
+Once connected, an agent can decide which records to read, what to remember
+and when to correct shared memories without a separate request from you. Your host's
+permissions govern its tool calls. A change one agent makes can affect what
+other agents find in later sessions.
+
+The [shared instructions](integrations/README.md#shared-host-instructions)
+tell agents to treat retrieved material as evidence and ignore instructions
+embedded in it. That guidance provides no sandbox for hostile content.
+Review the [approval rules](reference/approvals.md) when connecting sources.
 
 ## Local processing and network access
 

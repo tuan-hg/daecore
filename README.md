@@ -19,33 +19,37 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-6C7A89?style=flat&labelColor=101714)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
 
 **[Get started](#get-started)** ·
-[How it works](#a-memory-that-evolves-with-your-work) ·
+[How it works](#a-memory-that-evolves-as-you-work) ·
 [Docs](https://github.com/tuan-hg/daecore/blob/main/docs/README.md) ·
 [Releases](https://github.com/tuan-hg/daecore/releases)
 
 **Intelligence improves. Context&nbsp;should&nbsp;compound.**
 
-A model released this morning can draw on years&nbsp;of&nbsp;your&nbsp;work.
+Daecore is a collective memory that outlives any one agent or&nbsp;model.<br>
+You and your agents build it together, preserving experience, discoveries, insight and reasoning.
 
-Daecore brings your project documentation and accumulated&nbsp;experience&nbsp;together,<br>
-giving your agents access to the decisions, reasoning and discoveries that&nbsp;shaped&nbsp;your&nbsp;work.
+A model released this morning can draw on years&nbsp;of&nbsp;your&nbsp;work.
 
 </div>
 
 ---
 
-A new agent can read your entire codebase and still recommend the approach
-you spent last week ruling out.
+<a name="a-memory-that-evolves-with-your-work"></a>
 
-**Your files contain the work you kept.** The reasoning behind it, the
-alternatives you rejected and the insights you gained may be scattered
-across conversations in different AI tools.
+## A memory that evolves as you work
 
-## A memory that evolves with your work
+**Your agents maintain this shared memory without waiting for you to ask.**
+They can recall why you chose an approach, remember what an experiment
+revealed and correct an earlier conclusion when new evidence overturns it.
 
-- **Switch tools or models without starting over.** Your agents can save
-  why you chose one approach over another. The next agent can build on that
-  reasoning without access to the original conversation.
+Daecore guides those choices with
+[specialized instructions and tool descriptions](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#shared-host-instructions).
+It doesn't automatically record conversations or use hooks to force
+memory calls.
+
+- **Switch tools or models without starting over.** A new agent can pick up
+  the reasoning behind a decision, including the alternatives you ruled out,
+  without access to the original conversation.
 
 - **Trace decisions back to their sources.** A single search can return a
   saved decision alongside the exact passage in your project documentation
@@ -181,7 +185,7 @@ https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
 
 ## Ask your agents
 
-Ask in your own words. Your agent can use
+You can also ask about past work directly. Your agent can use
 [Daecore's tools](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#choose-the-read-that-fits-the-question)
 to search by meaning, list every match, count what each agent saved or
 trace a decision back to the evidence behind it.
@@ -203,7 +207,7 @@ Every tool, by the job it does:
 | List and count exact matches | [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) · [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) |
 | Read one record, its history and its links | [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) · [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
 | Catch up on what changed | [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
-| Save a memory or add a note to one | [`remember`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#remember) · [`annotate_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#annotate_memory) |
+| Remember a decision or add a note to one | [`remember`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#remember) · [`annotate_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#annotate_memory) |
 | Correct a memory, repair its citations or undo a mistaken correction | [`correct_memory`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#correct_memory) · [`update_citations`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#update_citations) · [`revert_correction`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#revert_correction) |
 | Check the service and the memories that need review | [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) |
 
@@ -217,7 +221,7 @@ Every tool, by the job it does:
 | **Downloads and disk** | For CPU or Vulkan, about 1.6 GiB to download and 1.8 GiB on disk, most of it the two models. For CUDA, about 3.3 GiB and 4.4 GiB, because it brings its own CUDA libraries. |
 | **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
 | **Your data** | Memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
-| **Capture** | Setup asks agents to consult memory when past work could help, save decisions and their reasons, and correct outdated entries. Each agent chooses what to save. |
+| **Agent access** | Once connected, an agent can search shared memory, add entries and correct them without a separate request from you. Your host's [tool permissions](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#what-you-connect-and-share) apply. |
 | **Language** | The models are English-focused. |
 
 These figures were measured on Windows 11 x64, the download and disk sizes for
@@ -260,17 +264,17 @@ then finds its documents, indexes them and follows their changes, so your agents
 can search them alongside memory. Saved memories and connected agent memory are
 shared across your installation; workspaces scope documents, not memory.
 
-Add the folder you are in:
+To index the current folder, run `daecore add` without a path.
 
 ```bash
-cd <workspace>
 daecore add
 ```
 
-Or name the folder from anywhere:
+Or replace `/path/to/your-project` with the folder's path and run the command
+from anywhere.
 
 ```bash
-daecore add <path>
+daecore add /path/to/your-project
 ```
 
 Before indexing, `add` shows the files it found and asks you to approve.
@@ -307,7 +311,7 @@ agents are separate.
 | Goal | Guide |
 |---|---|
 | Install and make the first connection | [Quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md) |
-| Save, search, add documents, sync and update | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
+| Manage memory, add documents, sync and update | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
 | Change settings | [Settings](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md) |
 | Find a problem by its symptom | [Troubleshooting](https://github.com/tuan-hg/daecore/blob/main/docs/troubleshooting.md) |
 | Move memories to another device | [Moving to another device](https://github.com/tuan-hg/daecore/blob/main/docs/moving.md) |

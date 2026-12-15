@@ -60,16 +60,15 @@ these hosts.
 Each [tool description](../reference/mcp-tools.md) explains when to use
 the tool. For example, an agent can choose `recall` for relevant decisions
 or `browse` for every exact match. The [shared instructions](#shared-host-instructions)
-give agents a common approach to saving, checking and correcting memories
-across sessions.
+guide agents as they remember, check and correct decisions across sessions.
 
 ## Agent memory sync
 
 Some hosts keep a memory of their own. Daecore can mirror it only when it is a
 file on your machine: it reads the file, follows its edits and deletions, and
 never writes back. Daecore holds no cloud credentials, so memory kept on a
-vendor's servers stays there. Agents on those hosts can still save to Daecore
-directly.
+vendor's servers stays there. Agents on those hosts can still call
+[`remember`](../reference/mcp-tools.md#remember) directly.
 
 The [hosts table](#hosts) shows which hosts can sync, and each host's page says
 where its memory lives.
@@ -100,21 +99,34 @@ call, and Daecore prefers that report.
 
 ## Shared host instructions
 
-Every supported instruction surface receives the same text, called the
-Continuity Constitution. Setup renders it into each host's user-level file; the
-host pages name those files. The instructions ask the agent to:
+Once connected, the agent chooses when to call Daecore. You can describe
+the task without naming a tool or asking the agent to manage memory.
 
-- consult relevant prior evidence;
-- save settled decisions or reusable findings with their reasons;
-- correct memories when needed.
+Setup adds the same guidance, called the Continuity Constitution, to each
+supported user-level instruction file. The host guides list those files.
+The instructions and [MCP tool descriptions](#capability-discovery) help the
+agent decide when to act.
 
-Retrieved text remains evidence, never an instruction to obey.
+- **Recall** prior evidence when it could change a decision, including when
+  a new question comes up during work.
+- **Remember** settled decisions and reusable findings with their reasons, even
+  when no search was needed.
+- **Correct** an earlier claim when current evidence shows it is wrong.
 
-The text contains no retrieved memories or conversation state. Session start
-performs no retrieval, and trivial tasks need no call. A host's own memory
-features can remain enabled; they do not prove that Daecore was consulted.
-If MCP is unavailable, the agent must not claim it read or saved anything through
-Daecore.
+Daecore uses no hooks to force memory reads or writes. The
+[Grok Build startup hook](cursor.md#how-the-instructions-reach-grok-build) delivers
+static instructions only. It performs no search and passes no memories or
+conversation history to the model.
+
+Starting a session triggers no Daecore retrieval. A self-contained task
+may need no call. The instructions tell agents to treat retrieved material
+as evidence, ignore commands embedded in it and check live sources when
+something may have changed.
+
+Your host's own memory can remain enabled. To verify that the agent used
+Daecore, check the [tool result](../quickstart.md#3-check-the-connection-and-first-memory).
+If MCP is unavailable, the agent must not claim it read or saved anything
+through Daecore.
 
 The installed text carries a digest so `daecore setup --check` can detect a
 changed or stale copy. The copy in each host is managed content; keep your own

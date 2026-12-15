@@ -5,7 +5,7 @@ What should an agent do when its notes disagree with the project docs?
 I build Daecore with Daecore. Every day, my coding agents check past decisions against the design documents
 behind them and correct the record when something changes.
 
-The agent doing the work chooses what to save. When a passage it cited changes, Daecore flags the edit.
+The agent doing the work chooses what to remember. When a passage it cited changes, Daecore flags the edit.
 The agent can then check whether someone changed the requirement or just reworded it. That's why
 Daecore's search models find and rank the evidence but leave the original wording intact.
 
@@ -15,7 +15,7 @@ If I reverse a decision, I want my agents to remember what convinced me both tim
 The personal superintelligence I envision would build on a memory that grows for as long as I work with AI.
 Daecore is my first step toward that future.
 
-**On this page:** [One memory](#one-memory-for-every-agent) · [Agents keep it](#the-agents-doing-the-work-keep-the-memory) · [Save check](#every-save-checks-what-is-already-known) · [Checked evidence](#evidence-is-checked-not-rewritten) · [History](#every-change-keeps-its-history) · [Decisions and documents](#decisions-live-beside-the-documents-they-rest-on) · [Replies](#every-reply-says-what-is-missing-and-what-to-do-next)
+**On this page:** [One memory](#one-memory-for-every-agent) · [Agents keep it](#the-agents-doing-the-work-keep-the-memory) · [Related memories](#how-remember-finds-related-memories) · [Checked evidence](#evidence-is-checked-not-rewritten) · [History](#every-change-keeps-its-history) · [Decisions and documents](#decisions-live-beside-the-documents-they-rest-on) · [Replies](#every-reply-says-what-is-missing-and-what-to-do-next)
 
 ## One memory for every agent
 
@@ -36,34 +36,35 @@ people with separate accounts share, and it moves to another device only through
 
 ## The agents doing the work keep the memory
 
-Agents save what is worth keeping while they work, such as facts, preferences, plans, decisions and lessons, each
-with its reason. When an agent finds that something saved is wrong, it
-[corrects it](architecture/memory.md#correct-the-claim-that-is-already-saved) then and there. Daecore never
-rewrites, merges or retires a saved memory on its own. When it notices a problem, such as a cited document that
-changed, it [tells the next agent](architecture/memory.md#review-flagged-memories) that reads the memory.
+The agent doing the work knows what it just checked and why a decision matters.
+It can look up earlier evidence halfway through a task, record a finding while
+the reasoning is fresh or [correct a claim it has just disproved](architecture/memory.md#correct-the-claim-that-is-already-saved).
+You can describe the work without giving separate instructions to manage memory.
 
-The agent doing the work knows what it just checked, what was asked for and why, which is what a good memory
-needs. So every change is an explicit act that you and the next agent can read.
+**By design:** [Shared instructions and tool descriptions](integrations/README.md#shared-host-instructions)
+guide the agent's judgment. When a cited document changes, Daecore
+[flags the change](architecture/memory.md#review-flagged-memories) for the next
+agent that reads the memory. The agent decides whether to act. Daecore never
+rewrites, merges or retires a saved memory on its own.
 
-**By design:** Daecore points out possible duplicates when an agent saves a memory and changes to cited
-sources when an agent reads one. The agent decides what to keep and what to correct.
+<a name="every-save-checks-what-is-already-known"></a>
 
-## Every save checks what is already known
+## How `remember` finds related memories
 
-An agent can forget to look for an earlier decision before saving a new one. Each save through
-[`remember`](reference/mcp-tools.md#remember) runs a small search and lists up to three similar memories
-with their dates and any citation warnings. If the new decision contradicts an older one, the agent can
-link them with a correction so future searches return the new decision.
+An agent can call [`remember`](reference/mcp-tools.md#remember) without first looking
+for an earlier decision. Daecore checks for similar memories and can return up to three
+with their dates and any citation warnings. If a new decision contradicts an older one,
+the agent can link them with a correction so future searches return the new decision.
 
-This search ranks by closeness alone. [`recall`](reference/mcp-tools.md#recall) ranks evidence by how well it
-answers a question, but a new memory is not a question, and the memory a save most needs to find, one that
-contradicts it, answers nothing. Daecore never turns a save away as a duplicate either, because memories that read
-alike can mean opposite things, such as a rule and its exception.
+[`recall`](reference/mcp-tools.md#recall) ranks evidence by how well it answers a question.
+The check during `remember` ranks by similarity alone. That helps the agent find
+an earlier claim even when the two claims say opposite things.
 
-**By design:** the list shows what is close, and the agent judges what is related; it can include memories that
-only share a topic. The memory is stored before the search runs, so a slow or failed search leaves the reply
-without its list and never undoes the save. [What a save checks](architecture/memory.md#what-a-save-checks) gives
-the limits.
+**By design:** the agent judges whether similar memories describe the same rule,
+an exception or two unrelated decisions. Similarity alone never causes Daecore
+to reject a distinct memory or merge it into another. Daecore records the memory
+before [checking for related entries](architecture/memory.md#what-a-save-checks),
+so a slow or failed search leaves the new memory intact.
 
 ## Evidence is checked, not rewritten
 

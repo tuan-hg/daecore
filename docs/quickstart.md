@@ -1,7 +1,7 @@
 # Quickstart
 
-Install Daecore and connect an agent. You'll save a decision in one session,
-then ask a fresh session or a different agent to explain the reason behind it.
+Install Daecore and connect an agent. Ask it to remember a decision, then
+see whether a fresh session or a different agent uses it on its own.
 You can try this before adding any project documents.
 
 ## Requirements
@@ -142,33 +142,44 @@ To connect one agent explicitly, use its
 
 ## 3. Check the connection and first memory
 
+The first two steps ask for specific actions so you can verify the connection.
+In everyday work, your agent can [decide when to use memory](usage.md#recall-remember-and-correct)
+without waiting for you to ask.
+
 1. Start a **new session** in a selected agent, and ask it to call Daecore's
    `health` tool. It should report `healthy`, or name the checks that are
    unavailable. Configuration on disk does not prove the agent loaded it; the
    [agent guides](integrations/README.md) cover loading.
-2. Ask the agent to save a decision for a fictional project called Cedar.
+2. Ask the agent to remember a decision for a fictional project called Cedar.
 
    ```text
-   Remember in Daecore that Cedar keeps the last successful site build
-   because a failed update once took the help pages offline during a workshop.
+   Remember in Daecore that Cedar keeps
+   the last successful build because a
+   failed update took the help pages
+   offline during a workshop.
    ```
 
-   Check that the agent called `remember` and got a successful save.
-3. Start a fresh session or switch to another connected agent. Ask the
-   following question without pasting the earlier conversation.
+   Check that the agent called `remember` and the result confirms the
+   decision is in Daecore.
+3. Start a fresh session or switch to another connected agent. Give it a
+   task without mentioning Daecore or pasting the earlier conversation.
 
    ```text
-   Check Daecore. Why does Cedar keep the last successful site build?
+   Review Cedar's disk cleanup plan.
+   What could go wrong if we delete
+   the last successful build before
+   the next one finishes?
    ```
 
 > [!IMPORTANT]
-> Check that the agent found the saved decision through Daecore and mentioned
-> the workshop outage. A plausible answer alone does not prove the agent
-> retrieved the memory.
+> Look for a Daecore search result containing the saved decision and check
+> that the answer mentions the workshop outage. The agent could recommend
+> keeping a backup even without reading the memory.
 
-If the agent skips the search, ask it to call `recall` to test the connection.
-To see whether it chooses the tool on its own, try the Cedar question in a
-fresh session without mentioning Daecore.
+If the agent skips the search, ask it to call `recall` for the Cedar decision.
+If that works, the connection is available even though the agent skipped it
+on the first attempt. If the tool is missing, check the
+[setup files for your agent](integrations/README.md#hosts).
 
 <details open>
 <summary>Check memory from the command line</summary>
@@ -178,8 +189,8 @@ daecore remember "Cedar keeps the last successful site build because a failed up
 daecore search "Why does Cedar keep the last successful site build?"
 ```
 
-Read the save result before relying on it. This checks the service; repeat the
-agent check to verify the agent's connection too.
+Check the result of `daecore remember` before relying on it. This tests the
+service. Repeat the agent check to verify the agent's connection too.
 
 </details>
 

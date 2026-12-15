@@ -1,51 +1,73 @@
 # Everyday use
 
-Your agent can save the reason behind a decision as you work. Later, ask
-another connected agent why you made that choice or search from the command line.
-This guide also covers corrections, project documents and agent memory sync.
+This guide shows how connected agents use shared memory during a task and
+how you can check their work. It also covers project documents and agent
+memory sync.
 
 Start with the [quickstart](quickstart.md) to install Daecore. The
 [CLI reference](reference/cli.md) lists every option.
 
-**On this page:** [Save and search](#search-and-save) · [What agents look up](#choose-the-read-that-fits-the-question) · [Documents](#workspace-documents) · [Agent memory](#agent-memory-sync) · [Sync](#synchronization) · [Status](#check-on-daecore) · [Updates](#updating-and-edited-host-files) · [Uninstall](#uninstalling) · [Writing documents](#writing-retrievable-documents)
+**On this page:** [Recall, remember and correct](#recall-remember-and-correct) · [What agents look up](#choose-the-read-that-fits-the-question) · [Documents](#workspace-documents) · [Agent memory](#agent-memory-sync) · [Sync](#synchronization) · [Status](#check-on-daecore) · [Updates](#updating-and-edited-host-files) · [Uninstall](#uninstalling) · [Writing documents](#writing-retrievable-documents)
 
-## Search and save
+<a name="search-and-save"></a>
 
-Daecore's [tool descriptions](reference/mcp-tools.md) help agents decide
-when to search and what to save. You can also ask an agent to remember
-something specific for later sessions:
+## Recall, remember and correct
 
-- facts and preferences;
-- events and plans;
-- decisions, with their reason;
-- findings someone checked, kept apart from what a person only reported.
+Give your agent the task in your own words. Daecore's
+[shared instructions](integrations/README.md#shared-host-instructions) and
+[tool descriptions](reference/mcp-tools.md) guide the agent as it decides
+whether past work matters and what another session will need.
 
-Keep one fact or decision per memory, with who it concerns, when it applies and
-its source. The progress of ongoing work belongs in its own record, such as
-version control or a plan, not in memory.
+Suppose a failed deployment takes your help site offline.
 
-For example, the build script for a site called Cedar shows where it builds
-previews. The saved decision explains what could go wrong if a new agent
-changed that directory. You can try the same save and search from the command
-line.
+- **Remember.** You decide to keep the last successful build on the server
+  so you can restore the site quickly. Claude Code can use
+  [`remember`](reference/mcp-tools.md#remember) to record that decision
+  and its reason without searching first.
+- **Recall.** Weeks later, you ask Codex to free up disk space. It can use
+  [`recall`](reference/mcp-tools.md#recall) to find out why you kept that
+  build and leave it out of the cleanup.
+- **Correct.** Once your deployment service can restore any release, you
+  retire the local backup rule. Codex can verify the new rollback process
+  and [correct the earlier guidance](#correct-a-memory) so the next agent
+  knows which rule applies.
+
+A simple edit may need no memory call. You can still ask an agent to
+remember a specific fact, preference, event, plan or finding.
+
+Keep each entry focused on one point, who it concerns, when it applies and
+its source. Distinguish verified findings from reports. Keep progress updates
+in version control or the project plan.
+
+To try a related example from the command line, use the
+[quickstart's fictional site, Cedar](quickstart.md#3-check-the-connection-and-first-memory).
 
 ```bash
-daecore remember "The Cedar site builds previews in a temporary directory so a failed build cannot replace published pages."
-daecore search "why do Cedar previews use a temporary directory?"
+daecore remember "Cedar builds previews in a temporary directory to protect the live site."
+daecore search "Why do Cedar previews use a temporary directory?"
 ```
 
-`remember` also reads text from standard input. Read its result before relying
-on the save.
+`daecore remember` also reads text from standard input. Check its result
+before relying on the new memory.
 
 ### Correct a memory
 
-Agents replace an outdated memory with `correct_memory` and record why it
-changed; the same tool retires a memory or merges duplicates, and
-`revert_correction` undoes a mistaken correction. When the newer memory is
-already saved, the agent names it as the replacement, which links the two. A memory that is right but
-incomplete gets a dated note through `annotate_memory` instead, and a citation
-whose source changed, moved or disappeared is repaired with `update_citations`.
-Correcting never rewrites an agent app's own memory files.
+An agent can discover an outdated memory in the middle of a task. For
+example, after fixing a bug it can find and correct earlier guidance that
+still recommends a workaround. A warning about a changed source is a reason
+to check whether the guidance still holds.
+
+- If the claim is wrong, the agent can replace or retire it with
+  `correct_memory` and record why. It can also merge duplicates or link to
+  an existing replacement.
+- If the claim still holds, the agent can add a dated note with `annotate_memory`
+  or repair a citation with `update_citations`.
+- If the correction was a mistake, the agent can use `revert_correction`
+  to undo it.
+
+You can [inspect the history](architecture/memory.md#correct-the-claim-that-is-already-saved)
+to see what changed and why. Correcting a saved memory never rewrites an
+agent app's own memory files.
 
 To correct one yourself, run
 `daecore memory correct ID --replace TEXT --reason WHY`, or use `--retire`, or
@@ -56,16 +78,17 @@ applying. `daecore memory revert CORRECTION_ID` undoes a correction.
 
 Search covers saved memories and agent memory, plus indexed files from the
 workspace your current directory belongs to. If Daecore can't identify a
-workspace, search covers memory alone. You can choose which files to search.
+workspace, search covers memory alone. To choose which files to search,
+replace `your-project` with a workspace name shown by `daecore sources`.
 
 ```bash
-daecore search "preview build" -w Cedar
+daecore search "preview build" -w your-project
 daecore search "preview build" --all
 daecore search --inspect REF
 ```
 
-- Replace `Cedar` with a name `daecore sources` shows. If names collide, use the
-  `NAME@SUFFIX` form it prints, and repeat `-w` to search several workspaces.
+- If workspace names collide, use the `NAME@SUFFIX` form that `daecore sources`
+  prints. Repeat `-w` to search several workspaces.
 - `--all` includes files from every enabled workspace.
 - `--inspect REF` opens one result by its `mem_`, `imp_`, `corp_` or `doc_`
   reference instead of running another search. It prints whole document text;
@@ -114,18 +137,20 @@ and the [tool reference](reference/mcp-tools.md) lists every argument.
 
 ## Workspace documents
 
-Workspace documents are optional: memory works without them. To include a
-project directory, preview what Daecore would index, then add it:
+Memory works without workspace documents. To include a project directory,
+replace `/path/to/your-project` with its path. Preview what Daecore would
+index, then add the folder.
 
 ```bash
-daecore add /path/to/cedar --dry-run
+daecore add /path/to/your-project --dry-run
 ```
 
 ```bash
-daecore add /path/to/cedar
+daecore add /path/to/your-project
 ```
 
-Run inside the directory, `daecore add` needs no path.
+Inside the directory, `daecore add` needs no path. In the commands below,
+replace `your-project` with the workspace name shown by `daecore sources`.
 
 When you add a new workspace, Daecore tries a small overview such as the
 project README first. Once you see **Search available**, your agent can
@@ -145,11 +170,13 @@ ready**. If it stops early, completed files remain searchable. Run
 Source selection and ignore rules belong in [the settings file](configuring.md).
 Repository-local `daecore.toml` and `.daecoreignore` files have no effect.
 
-To see why a file was or wasn't indexed, and whether a source takes it now, run
-`daecore sources --path docs/previews.md` inside the workspace. From elsewhere,
-name the workspace: `daecore sources -w Cedar --path docs/previews.md`, where the
-path is relative to its root. `daecore sources -w Cedar --all` lists every stored
-file decision. If discovery left out a file made almost entirely of unreadable
+To see why a file was or wasn't indexed and whether a source includes it now,
+run `daecore sources --path docs/previews.md` inside the workspace. From
+elsewhere, run `daecore sources -w your-project --path docs/previews.md`.
+The file path is relative to the workspace root.
+
+`daecore sources -w your-project --all` lists every stored file decision.
+If discovery left out a file made almost entirely of unreadable
 tokens, both reports show the `!` pattern to add to the workspace's ignore
 lines in `daecore.toml`. Run `daecore sync` to read it again.
 
@@ -166,13 +193,14 @@ can make `sources` and Doctor exit with code 3. Suggestions, unreadable-token
 exclusions and files with no text are informational.
 
 Below the rows, a `Suggestions` row counts the flagged files for each kind of
-suggestion. A file can have several suggestions. `daecore sources -w Cedar --review` lists suggested exclusions and shows why
+suggestion. A file can have several suggestions.
+`daecore sources -w your-project --review` lists suggested exclusions and shows why
 each file was flagged. Suggested patterns cover only flagged files in the
 current listing and leave cited files searchable. An ignore pattern applies
 to discovered files. For a declared file the report names its declaration. Add `--json` to
 read each group's file counts, evidence and memory citations. To see which
 files a set of patterns would exclude or keep, pass each pattern separately,
-for example `daecore sources -w Cedar --test-ignore "/drafts/" --test-ignore "/old.md"`.
+for example `daecore sources -w your-project --test-ignore "/drafts/" --test-ignore "/old.md"`.
 In Git Bash prefix the command with `MSYS_NO_PATHCONV=1` to keep the leading
 slashes. As in Git, a later pattern overrides an earlier one, but a `!`
 pattern cannot bring back a file whose folder is excluded: exclude the
@@ -182,11 +210,11 @@ approved lines, run `daecore sync` to update search.
 To stop indexing a workspace, preview the removal, then approve it:
 
 ```bash
-daecore remove Cedar --dry-run
+daecore remove your-project --dry-run
 ```
 
 ```bash
-daecore remove Cedar
+daecore remove your-project
 ```
 
 Original files and saved memories remain, and the workspace's agent memory stays
