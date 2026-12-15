@@ -57,7 +57,7 @@ suppress_windows_error_dialogs()
 # is a stable handoff point, not a second Daecore runtime; this integer lets a
 # managed runtime tell an older launcher from a current one without importing
 # anything from the seed.
-LAUNCHER_PROTOCOL_VERSION = 12
+LAUNCHER_PROTOCOL_VERSION = 13
 
 # BEGIN GENERATED RUNTIME USE
 def _runtime_control_windows_known_folder(folder_id: str) -> Path:
@@ -1441,9 +1441,8 @@ class _RuntimeSelector:
 def managed_python_root() -> Path:
     """The private folder holding managed Pythons, outside any home and off PATH.
 
-    A home relocation does not move it, so a host configuration naming one of its
-    interpreters stays valid, and an ordinary ``uv python uninstall`` does not look here.
-    The relay script hosts launch sits beside it, in ``relay``, for the same reason.
+    Moving the home leaves the relay and its startup interpreter in place.
+    An ordinary ``uv python uninstall`` does not look here.
     """
     if os.name == 'nt':
         base = os.environ.get('LOCALAPPDATA')
@@ -1458,7 +1457,7 @@ def remove_managed_python(ran_on: Path | None) -> str | None:
     """After a purge, remove the managed Pythons if the runtime it removed ran on them.
 
     They belong to the one installation a user account has, so a runtime that ran on
-    another Python, such as a source checkout's, leaves them alone. The relay script beside
+    another Python, such as a source checkout's, leaves them alone. The relay folder beside
     them belongs to that same installation and goes with them. A purge calls this from
     outside them on Windows, where a running interpreter cannot be deleted. They are moved
     aside before they are deleted: deleted in place, a Python some program still ran would
@@ -1473,33 +1472,46 @@ def remove_managed_python(ran_on: Path | None) -> str | None:
             return None
     except (OSError, RuntimeError):
         return None
-    try:
-        os.replace(root, root.with_name(f'{root.name}-removing-{time.time_ns()}'))
-    except FileNotFoundError:
-        pass  # Gone already; a copy an earlier purge moved aside may still be there.
-    except OSError as exc:
-        # Whatever blocks the move would keep files through a delete as well, so the Python stays whole.
-        return f'{root} remains: {exception_reason(exc)}'
-    import shutil
-
-    # A relay still running has read its script already, so the file can go under it.
-    shutil.rmtree(root.with_name('relay'), ignore_errors=True)
-    left = sweep_moved_pythons(root)
+    # A running Windows relay can keep both the executable and manifest
+    # open. Retire the whole folder first so the next setup never discovers
+    # a partially deleted copy at its permanent command.
+    blocked = None
+    for folder in (root, root.with_name('relay')):
+        try:
+            os.replace(folder, folder.with_name(f'{folder.name}-removing-{time.time_ns()}'))
+        except FileNotFoundError:
+            pass  # An earlier purge may have moved it already.
+        except OSError as exc:
+            # Windows can refuse even a directory rename while a session
+            # holds the manifest. Leave the complete set for verification
+            # at the next install, and still sweep any successful move.
+            blocked = f'{folder} remains: {exception_reason(exc)}'
+            break
+    left = sweep_retired_programs(root)
+    if blocked:
+        return ', '.join([blocked, *left])
     return f'files a program still uses remain in {", ".join(left)}' if left else None
 
 
-def sweep_moved_pythons(root: Path) -> list[str]:
-    """Delete the managed Pythons a removal moved aside, and return those a program still holds."""
+def sweep_retired_programs(root: Path) -> list[str]:
+    """Collect only private Python and relay folders moved aside by this installer."""
     import shutil
 
     if not file_probe.path_is_dir(root.parent):
         return []
     left = []
     for aside in root.parent.iterdir():
-        if aside.name.startswith(f'{root.name}-removing-'):
+        role, _, stamp = aside.name.partition('-removing-')
+        if role not in {root.name, 'relay'} or not stamp.isascii() or not stamp.isdecimal():
+            continue
+        try:
+            info = aside.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
             shutil.rmtree(aside, ignore_errors=True)
-            if file_probe.path_exists(aside, follow_symlinks=False):
-                left.append(str(aside))
+        if file_probe.path_exists(aside, follow_symlinks=False):
+            left.append(str(aside))
     return left
 
 

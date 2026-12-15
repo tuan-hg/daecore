@@ -228,3 +228,54 @@ def test_cold_start_reaches_only_the_selected_runtime(installed, monkeypatch):
                 time.sleep(0.05)
             assert output.is_file(), list(relay.home.iterdir())
             assert json.loads(output.read_text()) == ['serve', '--host', '127.0.0.1', '--port', port]
+
+
+def test_purge_during_use_leaves_a_clean_install_path(
+    relay_commands, tmp_path, monkeypatch, runtime_replacement_authority,
+):
+    """A cached command cannot launch after purge. Reinstall only uses an intact set."""
+    for key in ('LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    command = runtime.native_relay_command()
+    folder = Path(command[-1]).parent
+    assert folder.is_relative_to(tmp_path)
+    relay = Relay(command, tmp_path)
+    direct = relay_commands['reference']
+
+    def install(name):
+        python = _private_interpreter(tmp_path)
+        app = bundled_runtime(tmp_path / name, program=Path(direct[0]).read_bytes(),
+                              helper=Path(direct[-1]).read_bytes(), notices=name.encode())
+        (app / 'pyvenv.cfg').write_text(f'home = {python.parent}\nversion = {sys.version.split()[0]}\n',
+                                        encoding='utf-8')
+        program = runtime.publish_relay(app)
+        assert runtime.artifact_currency(app).relay.current
+        return python, app, program.parent
+
+    python, _, original = install('first')
+    with serving(relay) as peer:
+        with relay.connect(url=peer.url) as old:
+            assert old.call('tools/call', 1, name='remember') == result(1, {'echo': 1})
+            held = _daecore_entry.remove_managed_python(python)
+            assert not python.exists()
+            if folder.exists():
+                # The Windows image or its manifest can block the entire
+                # directory move. Refuse a launch and leave every file intact.
+                assert os.name == 'nt' and held and str(folder) in held
+                assert {p.name for p in original.iterdir()} == {
+                    relay_payload.PROGRAM, relay_payload.NOTICES, 'mcp_relay.py', relay_payload.MANIFEST,
+                }
+                _refused(relay, command, peer.url)
+            else:
+                assert not Path(command[0]).exists()
+            python, app, selected = install('second')
+            assert selected != original
+            with relay.connect(url=peer.url) as new:
+                assert new.call('tools/call', 2, name='remember') == result(2, {'echo': 2})
+        runtime.publish_relay(app)
+        assert not original.exists() and runtime.artifact_currency(app).relay.current
+        assert not _daecore_entry.sweep_retired_programs(_daecore_entry.managed_python_root())
+        assert not list(folder.parent.glob('relay-removing-*'))
+        assert _daecore_entry.remove_managed_python(python) is None
+        assert not folder.exists()
+        assert [frame['id'] for frame in peer.matching('tools/call')] == [1, 2]

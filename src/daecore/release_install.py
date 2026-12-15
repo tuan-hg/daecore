@@ -19,7 +19,7 @@ from _daecore_entry import (
     managed_python_root,
     runtime_target_problem,
     select_runtime,
-    sweep_moved_pythons,
+    sweep_retired_programs,
     wait_for_child,
 )
 from daecore import (
@@ -392,7 +392,7 @@ def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
                 file_probe.path_is_junction(alias) or file_probe.path_is_symlink(alias)):
             with contextlib.suppress(OSError):  # A link left now is harmless; uv replaces it.
                 (os.rmdir if os.name == 'nt' else os.unlink)(alias)
-    sweep_moved_pythons(root)
+    sweep_retired_programs(root)
     return removed
 
 

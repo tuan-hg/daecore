@@ -219,7 +219,7 @@ def finish_purge(*, runtime_left: bool, on_notice=None) -> None:
         left = remove_managed_python(Path(sys.base_prefix))
         if left and on_notice is not None:
             on_notice(types.UninstallNotice(
-                'warn', 'Private Python remains', f'{left}; delete it once nothing is using it', False, True,
+                'warn', 'Private installation files remain', f'{left}; delete it once nothing is using it', False, True,
             ))
 
 

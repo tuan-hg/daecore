@@ -283,7 +283,7 @@ def python_root(tmp_path, monkeypatch):
 
 
 def _relay_script() -> Path:
-    """The relay script hosts launch, which setup writes beside the managed Pythons."""
+    """Earlier installs can still have a script alongside the newer connection folders."""
     script = entry.managed_python_root().with_name('relay') / 'mcp_relay.py'
     script.parent.mkdir(parents=True)
     script.write_bytes(b'# relay')
@@ -293,7 +293,10 @@ def _relay_script() -> Path:
 def test_a_purge_removes_the_managed_python_its_runtime_ran_on(python_root):
     root = entry.managed_python_root()
     relay = _relay_script()
+    neighbor = root.with_name('relay-removing-notes')
+    neighbor.mkdir()
     assert entry.remove_managed_python(_managed_python()) is None
+    assert neighbor.is_dir()
     assert not root.exists() and not _set_aside(root)
     assert not relay.parent.exists(), 'the relay script belongs to the same installation'
 
