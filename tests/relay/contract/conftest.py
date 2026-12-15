@@ -9,12 +9,14 @@ import pytest
 
 from daecore.subprocesses import WINDOWS_RELAY_LOADER
 from tests.relay._support import RELAY_FILE
+from tests.relay.contract._evidence import InstalledResults
 from tests.relay.contract._native import native_command
 from tests.relay.contract._process import Relay
 from tests.relay.contract._wheel import WheelInstall
 
 
 def pytest_addoption(parser):
+    parser.addoption('--relay-evidence', metavar='FILE', help='Require a complete installed run and save its results.')
     parser.addoption('--relay-wheel', metavar='PATH', help='Install and test a trusted Relay rehearsal wheel offline.')
     parser.addoption('--relay-wheel-sha256', metavar='DIGEST', help='Independent platform wheel SHA-256 from the builder.')
     parser.addoption('--relay-tools', metavar='DIR', help='Local directory containing the locked uv wheel.')
@@ -25,6 +27,14 @@ def pytest_addoption(parser):
         '--relay-executable', metavar='PATH',
         help='Also exercise this trusted, absolute relay executable or standalone Python script.',
     )
+
+
+def pytest_configure(config):
+    destination = config.getoption('--relay-evidence')
+    if destination is not None:
+        if not _using_wheel(config) or config.option.collectonly:
+            raise pytest.UsageError('--relay-evidence requires running the installed wheel suite')
+        config.pluginmanager.register(InstalledResults(Path(destination)), 'relay-results')
 
 
 def _command(path: Path) -> list[str]:
@@ -90,6 +100,9 @@ def comparison_commands(pytestconfig, tmp_path_factory):
         install = WheelInstall(pytestconfig, tmp_path_factory.mktemp('wheel'))
         install.install()
         commands['candidate'] = install.command()
+        evidence = pytestconfig.pluginmanager.get_plugin('relay-results')
+        if evidence is not None:
+            evidence.installation = install
     return commands
 
 

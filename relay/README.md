@@ -169,6 +169,24 @@ and rollback checks. These checks leave the user's host commands alone.
 They cover the launcher environment. Full setup, managed runtime updates
 and the public release verifier remain separate checks.
 
+### Verify the three installations together
+
+For a combined run, pass every `tests/relay/contract/test_*.py` file
+plus `installed.py` and `portable.py` in one pytest command. Add
+`--relay-evidence=FILE` to the wheel options above. Pytest records each
+case and checks the installed files again before writing the results.
+Selecting only some tests or skipping a case cannot produce a passing
+receipt.
+
+`scripts/relay_matrix.py record` checks the results against the exact
+app and Core wheels on that machine. Send its receipt digest separately
+from the wheel and receipt. The `assemble` command needs all three
+digests and the shared source. It verifies that the machines ran the
+same cases and that each executable matches its target. The resulting
+`packages/` contains one source archive and three platform wheels.
+The accompanying `rehearsal.json` records the checks for each system.
+This bundle cannot be published by the release workflow.
+
 ## Check a quiet connection
 
 Run the following drill separately on a machine with prepared CPU models.

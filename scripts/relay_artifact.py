@@ -38,10 +38,10 @@ def crate_files(crate: Path) -> dict[str, bytes]:
     return files
 
 
-def build_identity(files: dict[str, bytes], program: bytes, notices: bytes) -> str:
+def build_identity(files: dict[str, bytes], program: bytes, notices: bytes, *, platform=sys.platform) -> str:
     """Transport this digest separately from the executable and license texts."""
     identity = {
-        'target': TARGETS[sys.platform],
+        'target': TARGETS[platform],
         'sources': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
         'program': hashlib.sha256(program).hexdigest(),
         'notices': hashlib.sha256(notices).hexdigest(),
@@ -102,15 +102,30 @@ def check_macos(commands: str, libraries: str) -> list[str]:
     return imports
 
 
+def check_target(data: bytes, platform: str) -> None:
+    """The final Linux runner can also check the target without running foreign binaries."""
+    if platform == 'linux':
+        if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\x3e\x00':
+            raise ValueError('expected Linux x86-64')
+    elif platform == 'darwin':
+        if data[:8] != b'\xcf\xfa\xed\xfe\x0c\0\0\x01':
+            raise ValueError('expected macOS arm64')
+    elif platform == 'win32':
+        start = int.from_bytes(data[60:64], 'little')
+        if data[:2] != b'MZ' or start < 64 or data[start:start + 6] != b'PE\0\0\x64\x86':
+            raise ValueError('expected Windows AMD64')
+    else:
+        raise ValueError('unsupported Relay target')
+
+
 def inspect_binary(path: Path, data: bytes) -> list[str]:
     def output(*args):
         return subprocess.check_output([*args, path], text=True)
 
     if not os.access(path, os.X_OK):
         raise ValueError('Relay is not executable')
+    check_target(data, sys.platform)
     if sys.platform == 'linux':
-        if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\x3e\x00':
-            raise ValueError('expected Linux x86-64')
         return check_linux(output('readelf', '-dW'), output('readelf', '-VW'))
     if sys.platform == 'darwin':
         if output('lipo', '-archs').strip() != 'arm64':
@@ -119,9 +134,6 @@ def inspect_binary(path: Path, data: bytes) -> list[str]:
         if 'com.apple.quarantine' in output('xattr').splitlines():
             raise ValueError('quarantined Relay')
         return check_macos(output('otool', '-l'), output('otool', '-L'))
-    start = int.from_bytes(data[60:64], 'little')
-    if data[:2] != b'MZ' or data[start:start + 6] != b'PE\0\0\x64\x86':
-        raise ValueError('expected Windows AMD64')
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     tools = subprocess.check_output([vswhere, '-latest', '-products', '*', '-find',
                                      r'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe'], text=True)

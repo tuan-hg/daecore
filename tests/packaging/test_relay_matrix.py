@@ -1,0 +1,241 @@
+"""Exercise the cross-platform handoff without pretending to execute a foreign binary."""
+import argparse
+import base64
+import copy
+import csv
+import hashlib
+import io
+import shutil
+import subprocess
+import sys
+import zipfile
+
+import pytest
+import relay_artifact
+import relay_distribution
+import relay_matrix as matrix
+import relay_source
+import relay_wheel
+import release_run
+
+PROGRAMS = {
+    'win32': b'MZ' + bytes(58) + b'\x40\0\0\0PE\0\0\x64\x86',
+    'linux': b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\0',
+    'darwin': b'\xcf\xfa\xed\xfe\x0c\0\0\x01',
+}
+REVISION = 'a' * 40
+
+
+def _cases(root):
+    # Exercise the live collection, including the parametrized comparisons.
+    paths = [*matrix.CONTRACT.glob('test_*.py'), matrix.CONTRACT / 'installed.py', matrix.CONTRACT / 'portable.py']
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-p', 'no:xdist', '--collect-only', '-q', f'--basetemp={root / "collect"}', *paths,
+         '--relay-wheel=collect', '--relay-wheel-sha256=collect', '--relay-tools=collect'],
+        cwd=matrix.ROOT, capture_output=True, text=True, timeout=90, check=True,
+    )
+    return {name: [['setup', 'passed'], ['call', 'passed'], ['teardown', 'passed']]
+            for name in result.stdout.splitlines() if name.startswith('tests/relay/contract/') and '::' in name}
+
+
+def _platform_wheel(path, control, version, target):
+    """Write real wheel metadata and hashes around inert target headers."""
+    with zipfile.ZipFile(control) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    info = f'daecore-{version}.dist-info'
+    files.pop(f'{info}/RECORD')
+    files[f'{info}/WHEEL'] = (
+        f'Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {relay_wheel.wheel_tag(target)}\n'
+    ).encode()
+    program = f'daecore/_relay/{relay_wheel.program_name(target)}'
+    files[program] = PROGRAMS[target]
+    files['daecore/_relay/THIRD-PARTY.txt'] = b'notices'
+    records = io.StringIO()
+    writer = csv.writer(records)
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+            writer.writerow([name, f'sha256={digest}', len(data)])
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = (0o100755 if name == program else 0o100644) << 16
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+        writer.writerow([f'{info}/RECORD', '', ''])
+        archive.writestr(f'{info}/RECORD', records.getvalue())
+
+
+@pytest.fixture(scope='module')
+def trial(tmp_path_factory, build_release):
+    root = tmp_path_factory.mktemp('platforms')
+    source = root / 'source'
+    cores = root / 'cores'
+    runs = root / 'runs'
+    packages = source / 'packages'
+    packages.mkdir(parents=True)
+    cores.mkdir()
+    runs.mkdir()
+    inputs = relay_distribution.inputs(matrix.ROOT)
+    relay_distribution.build(matrix.ROOT, packages, inputs)
+    control, archive = build_release.select_artifacts(packages)
+    version = build_release.package_version()
+    manifest = build_release.build_manifest(
+        version=version, revision=REVISION, dirty=False, release_tag=None,
+        wheel=build_release.read_wheel(control, version),
+        sdist=build_release.read_sdist(archive, version, relay_inputs=inputs),
+    )
+    digest = matrix.write_json(source / build_release.MANIFEST_FILENAME, manifest)
+    args = argparse.Namespace(source=source, source_sha256=digest, core='built', cores=cores, runs=runs)
+    cases = _cases(root)
+    crate = relay_source.source_files(matrix.ROOT)
+    core_version = matrix.lock_runtime.core_requirement().split('==')[1]
+    for runner, (system, _) in release_run.PROFILE_RUNNERS.items():
+        target = matrix.TARGETS[system]
+        folder = runs / f'relay-check-{runner}'
+        folder.mkdir()
+        path = folder / matrix.wheel_name(version, target)
+        _platform_wheel(path, control, version, target)
+        wheel = build_release.read_wheel(path, version)
+        core = cores / f'daecore_core-{core_version}-cp314-cp314-{relay_wheel.PLATFORMS[target]}.whl'
+        with zipfile.ZipFile(core, 'w') as archive:
+            archive.writestr('daecore_core/__init__.py', b'')
+            archive.writestr('daecore_core/_native.cp314.pyd' if system == 'Windows'
+                             else 'daecore_core/_native.cp314.so', PROGRAMS[target])
+        identity = matrix.core_identity(core, 'built')
+        receipt = {
+            'source_sha256': digest,
+            'native_sha256': relay_artifact.build_identity(crate, PROGRAMS[target], b'notices', platform=target),
+            'core': identity,
+            'comparison': {
+                'system': system, 'wheel': path.name, 'sha256': wheel.sha256, 'core': identity['runtime'],
+                'installed': build_release.runtime_identity(wheel.runtime), 'cases': cases, 'collected': sorted(cases),
+            },
+        }
+        setattr(args, target, matrix.write_json(folder / matrix.RECEIPT, receipt))
+    return args, manifest
+
+
+def test_exact_union_excludes_control_wheel_and_preserves_installed_proof(trial, tmp_path):
+    args = copy.copy(trial[0])
+    args.output = tmp_path / 'complete'
+    bundle = matrix.assemble(args, REVISION)
+    record = matrix.read_json(bundle / 'rehearsal.json')
+    assert record['production_eligible'] is False
+    assert set(record['receipts']) == set(matrix.TARGETS)
+    files = {p.name: matrix.archive_identity(p)[1] for p in (bundle / 'packages').iterdir()}
+    assert record['packages'] == files and len(files) == 4
+    assert sum(name.endswith('.tar.gz') for name in files) == 1
+    assert not any(name.endswith('any.whl') for name in files)
+    with pytest.raises(ValueError, match='clean candidate'):
+        matrix.assemble(args, 'b' * 40)
+    with pytest.raises(ValueError, match='core.lock'):
+        matrix.core_set(args.cores, 'locked')
+
+
+def test_record_requires_the_installed_core_and_pins_the_matching_receipt(trial, tmp_path):
+    args = copy.copy(trial[0])
+    args.runner, = [key for key, (system, _) in release_run.PROFILE_RUNNERS.items()
+                    if system == matrix.platform.system()]
+    args.package = shutil.copytree(args.runs / f'relay-check-{args.runner}', tmp_path / 'package')
+    receipt = args.package / matrix.RECEIPT
+    data = matrix.read_json(receipt)
+    receipt.unlink()
+    args.results = tmp_path / 'results.json'
+    args.native_sha256 = data['native_sha256']
+    matrix.write_json(args.results, {**data['comparison'], 'core': '1' * 64})
+    with pytest.raises(ValueError, match='installed'):
+        matrix.record(args)
+    assert not receipt.exists()
+    args.results.unlink()
+    matrix.write_json(args.results, data['comparison'])
+    assert matrix.record(args) == getattr(args, sys.platform)
+    assert matrix.read_json(receipt) == data
+
+
+def test_missing_extra_and_swapped_platforms_cannot_supply_a_bundle(trial, tmp_path):
+    args = copy.copy(trial[0])
+    args.output = tmp_path / 'complete'
+    args.runs = tmp_path / 'runs'
+    args.runs.mkdir()
+    for runner in ('windows-latest', 'ubuntu-latest'):
+        name = f'relay-check-{runner}'
+        shutil.copytree(trial[0].runs / name, args.runs / name)
+    with pytest.raises(ValueError, match='exactly'):
+        matrix.assemble(args, REVISION)
+    shutil.copytree(args.runs / 'relay-check-windows-latest', args.runs / 'relay-check-macos-latest')
+    with pytest.raises(ValueError, match='exactly'):
+        matrix.assemble(args, REVISION)
+    (args.runs / 'extra').mkdir()
+    with pytest.raises(ValueError, match='exactly'):
+        matrix.assemble(args, REVISION)
+    assert not args.output.exists()
+
+
+def test_all_platforms_must_run_the_same_parameters(trial, tmp_path):
+    args = copy.copy(trial[0])
+    args.output = tmp_path / 'complete'
+    args.runs = shutil.copytree(args.runs, tmp_path / 'runs')
+    path = args.runs / 'relay-check-macos-latest' / matrix.RECEIPT
+    data = matrix.read_json(path)
+    result = data['comparison']
+    for name in list(result['collected']):
+        if name.endswith('-closed1]'):
+            result['collected'].remove(name)
+            result['cases'].pop(name)
+    path.unlink()
+    args.darwin = matrix.write_json(path, data)
+    with pytest.raises(ValueError, match='differed'):
+        matrix.assemble(args, REVISION)
+    assert not args.output.exists()
+
+
+@pytest.mark.parametrize('field', [
+    'source_sha256', 'native_sha256', 'core', 'system', 'wheel', 'sha256', 'installed', 'untrusted', 'changed-core',
+    'skipped', 'partial', 'deselected', 'arm', 'duplicate', 'teardown', 'wrong-pin', 'extra-file', 'other-wheel',
+])
+def test_inconsistent_receipt_is_rejected_even_after_rehash(trial, tmp_path, field):
+    args, manifest = trial
+    folder = shutil.copytree(args.runs / 'relay-check-windows-latest', tmp_path / 'one')
+    path = folder / matrix.RECEIPT
+    data = matrix.read_json(path)
+    core = dict(data['core'])
+    result = data['comparison']
+    name = next(name for name in result['cases'] if '[candidate-' in name)
+    if field in ('source_sha256', 'native_sha256'):
+        data[field] = '0' * 64
+    elif field == 'changed-core':
+        data['core']['sha256'] = '0' * 64
+    elif field == 'skipped':
+        result['cases'][name][1][1] = 'skipped'
+    elif field == 'teardown':
+        result['cases'][name].pop()
+    elif field == 'duplicate':
+        result['collected'].append(name)
+    elif field in ('partial', 'arm'):
+        result['cases'].pop(name)
+        if field == 'arm':
+            result['collected'].remove(name)
+    elif field == 'deselected':
+        missing = next(n for n in result['cases'] if '/installed.py::' in n)
+        result['cases'].pop(missing)
+        result['collected'].remove(missing)
+    elif field == 'extra-file':
+        (folder / 'other.whl').touch()
+    elif field == 'other-wheel':
+        with (folder / result['wheel']).open('ab') as stream:
+            stream.write(b'changed')
+    elif field != 'wrong-pin':
+        result[field] = '0' * 64
+    path.unlink()
+    pin = matrix.write_json(path, data)
+    with pytest.raises(ValueError):
+        matrix.check_platform(folder, args.linux if field == 'wrong-pin' else pin, 'Windows',
+                              core, manifest, args.source_sha256)
+
+
+def test_binary_headers_and_build_hashes_cannot_be_relabelled():
+    for target, program in PROGRAMS.items():
+        matrix.relay_artifact.check_target(program, target)
+        for other in set(PROGRAMS) - {target}:
+            with pytest.raises(ValueError):
+                matrix.relay_artifact.check_target(program, other)
+            assert (relay_artifact.build_identity({}, program, b'text', platform=target)
+                    != relay_artifact.build_identity({}, program, b'text', platform=other))

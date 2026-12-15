@@ -5,7 +5,6 @@ import base64
 import csv
 import hashlib
 import io
-import os
 import stat
 import sys
 import tempfile
@@ -28,14 +27,14 @@ DIRECTORY = 'daecore/_relay'
 NOTICES = 'THIRD-PARTY.txt'
 
 
-def program_name() -> str:
-    return 'daecore-relay.exe' if sys.platform == 'win32' else 'daecore-relay'
+def program_name(platform=sys.platform) -> str:
+    return 'daecore-relay.exe' if platform == 'win32' else 'daecore-relay'
 
 
-def wheel_tag() -> str:
-    if sys.platform not in PLATFORMS:
+def wheel_tag(platform=sys.platform) -> str:
+    if platform not in PLATFORMS:
         raise ValueError('unsupported Relay platform')
-    return f'py3-none-{PLATFORMS[sys.platform]}'
+    return f'py3-none-{PLATFORMS[platform]}'
 
 
 def new_output(root: Path, destination: Path) -> Path:
@@ -47,12 +46,13 @@ def new_output(root: Path, destination: Path) -> Path:
     return path
 
 
-def require_build(root: Path, files: dict[str, bytes], expected: str) -> None:
+def require_build(root: Path, files: dict[str, bytes], expected: str, *, platform=sys.platform) -> None:
     """Recheck the source when handing off the final wheel, including launcher changes."""
-    if set(files) != {f'{DIRECTORY}/{program_name()}', f'{DIRECTORY}/{NOTICES}'}:
+    program = f'{DIRECTORY}/{program_name(platform)}'
+    if set(files) != {program, f'{DIRECTORY}/{NOTICES}'}:
         raise ValueError('expected only the Relay program and its notices')
     digest = relay_artifact.build_identity(
-        relay_source.source_files(root), files[f'{DIRECTORY}/{program_name()}'], files[f'{DIRECTORY}/{NOTICES}'],
+        relay_source.source_files(root), files[program], files[f'{DIRECTORY}/{NOTICES}'], platform=platform,
     )
     if digest != expected:
         raise ValueError('Relay build digest differs from this platform, source, executable or notices')
@@ -96,14 +96,14 @@ def build(source: Path, files: dict[str, bytes], output: Path) -> Path:
     return Path(wheel)
 
 
-def verify_metadata(path: Path, version: str) -> None:
+def verify_metadata(path: Path, version: str, *, platform=sys.platform) -> None:
     """Check the tags, installed executable permissions and every RECORD row."""
-    tag = wheel_tag()
+    tag = wheel_tag(platform)
     if path.name != f'daecore-{version}-{tag}.whl':
         raise ValueError('unexpected Relay wheel filename')
     info = f'daecore-{version}.dist-info'
     record = f'{info}/RECORD'
-    program = f'{DIRECTORY}/{program_name()}'
+    program = f'{DIRECTORY}/{program_name(platform)}'
     expected = {}
     rows = ()
     with residue.bounded_zip(path) as archive:
@@ -111,7 +111,7 @@ def verify_metadata(path: Path, version: str) -> None:
             name = item.filename
             if name in expected or item.is_dir():
                 raise ValueError('unexpected Relay wheel entry')
-            if name == program and os.name != 'nt' and not (item.external_attr >> 16 & stat.S_IXUSR):
+            if name == program and platform != 'win32' and not (item.external_attr >> 16 & stat.S_IXUSR):
                 raise ValueError('missing Relay executable permission in wheel')
             if name in (record, f'{info}/WHEEL') and item.file_size > MAX_METADATA_BYTES:
                 raise ValueError('oversized Relay wheel metadata')
