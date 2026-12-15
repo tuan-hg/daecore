@@ -7,11 +7,14 @@ import time
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
 from daecore.memory.name_state import (
+    AliasListing,
+    ListingChanged,
     NameCapture,
     NameObservation,
     RoundProject,
@@ -28,8 +31,92 @@ from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.name_moves import NameMoves
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.connections import open_db_readonly
-from daecore.storage.index.name_inventory import decode_tokens, inventory_files, read_scan
+from daecore.storage.index.name_inventory import (
+    decode_tokens,
+    inventory_files,
+    inventory_path_pages,
+    inventory_signature,
+    read_scan,
+)
 from daecore.storage.index.pointer import resolve_index_path
+
+
+def _physical(signature):
+    fields = json.loads(signature)
+    if not isinstance(fields, list) or len(fields) < 2 or not isinstance(fields[1], str):
+        raise ValueError('invalid name inventory path')
+    return lexical_path(fields[1])
+
+
+def _listing_pages(index, scan, check_cancelled, size):
+    """Reopen a missing listing in short reads. The store checks every page before writing it."""
+    try:
+        with closing(open_db_readonly(index, allow_wal=True, metadata_only=True, require_current_schema=True)) as conn:
+            for rows in inventory_path_pages(conn, scan, size):
+                check_cancelled()
+                yield tuple((path, _physical(signature).as_posix()) for path, signature in rows)
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, IndexError, *DB_ERRORS) as exc:
+        raise ListingChanged('could not reread the captured listing') from exc
+
+
+class _MoveDestinations:
+    """Test physical paths in the same scan without copying every ordinary path."""
+
+    # Only a Git move needs membership. Keep a small shortcut for destinations
+    # seen through aliases, then use the snapshot even for those exceptional hits.
+    _ALIAS_LIMIT = 4096
+
+    def __init__(self, conn, scan, root, check_cancelled):
+        self.conn, self.scan, self.root = conn, scan, root
+        self.check_cancelled = check_cancelled
+        self.aliases = set()
+
+    def observe(self, logical, actual):
+        if logical != actual and self.aliases is not None:
+            self.aliases.add(actual)
+            if len(self.aliases) > self._ALIAS_LIMIT:
+                self.aliases = None
+
+    def __contains__(self, path):
+        if self.aliases is not None and path in self.aliases:
+            return True
+        signature = inventory_signature(self.conn, self.scan, path)
+        if signature is not None and _physical(signature).relative_to(self.root).as_posix() == path:
+            return True
+        # An unusually dense alias listing can still prove a destination that
+        # has no row under its own spelling. Never accept a logical hit alone.
+        if self.aliases is None:
+            for item in inventory_files(self.conn, self.scan):
+                self.check_cancelled()
+                if _physical(item.signature).relative_to(self.root).as_posix() == path:
+                    return True
+        return False
+
+
+def _match_inventory(items, root, resolved_root, matcher, matched, file_matches, destinations, check_cancelled):
+    """Match one ordered inventory as its logical and physical pairs feed the listing digest."""
+    for item in items:
+        check_cancelled()
+        physical = _physical(item.signature)
+        physical_path = physical.as_posix()
+        # A malformed cached identity outside the workspace cannot supply a witness.
+        actual = physical.relative_to(resolved_root).as_posix()
+        if destinations is not None:
+            destinations.observe(item.path, actual)
+        path = (root / item.path).as_posix()
+        path_matches = matcher.matching_references(path)
+        for reference in path_matches:
+            file_matches.setdefault(reference, set()).add(physical_path)
+        for reference in matcher.matching_references(path, decode_tokens(item.tokens)):
+            # Only one distinct physical path, never a code-only hit, can name a move.
+            witness = actual if reference in path_matches else None
+            if reference not in matched:
+                matched[reference] = witness
+            elif matched[reference] != witness:
+                matched[reference] = None
+        yield item.path, physical_path
 
 
 def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
@@ -102,7 +189,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
         for workspace_id, entry in enabled:
             check_cancelled()
             scan = by_workspace.get(workspace_id)
-            matched, eligible_paths, file_matches, aliases = {}, set(), {}, []
+            matched, file_matches = {}, {}
             reason = unscanned(scan, entry)
             if reason is None:
                 try:
@@ -115,29 +202,12 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     else:
                         root = lexical_path(entry.root_path)
                         resolved_root = lexical_path(root.resolve())
-                        for item in inventory_files(connection, scan) if tracked else ():
-                            check_cancelled()
-                            physical = lexical_path(json.loads(item.signature)[1])
-                            physical_path = physical.as_posix()
-                            aliases.append((item.path, physical_path))
-                            # Inventory producer already checked containment;
-                            # malformed cached identity cannot supply a witness.
-                            actual = physical.relative_to(resolved_root).as_posix()
-                            if capture.witnesses:
-                                eligible_paths.add(actual)
-                            path = (root / item.path).as_posix()
-                            path_matches = matcher.matching_references(path)
-                            for reference in path_matches:
-                                file_matches.setdefault(reference, set()).add(physical_path)
-                            all_matches = matcher.matching_references(path, decode_tokens(item.tokens))
-                            for reference in all_matches:
-                                # None means present as code, or several distinct
-                                # physical path witnesses: neither can name one move.
-                                witness = actual if reference in path_matches else None
-                                if reference not in matched:
-                                    matched[reference] = witness
-                                elif matched[reference] != witness:
-                                    matched[reference] = None
+                        eligible_paths = (_MoveDestinations(connection, scan, resolved_root, check_cancelled)
+                                          if capture.witnesses else None)
+                        pairs = _match_inventory(inventory_files(connection, scan) if tracked else (),
+                                                 root, resolved_root, matcher, matched, file_matches,
+                                                 eligible_paths, check_cancelled)
+                        listing = AliasListing.capture(pairs, partial(_listing_pages, opened_path, scan, check_cancelled))
                 except InterruptedError:
                     raise
                 except (OSError, ValueError, IndexError, *DB_ERRORS):
@@ -151,7 +221,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             validated.append((entry, scan))
             finished = scan.finished_at or scan.started_at
             projects.append(RoundProject(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
-                                         scan.coverage_hash, alias_paths=tuple(sorted(aliases)),
+                                         scan.coverage_hash, listing=listing,
                                          root=root.as_posix()))
             absent = NameObservation(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
                                      scan.coverage_hash, False, coverage=scan.coverage)

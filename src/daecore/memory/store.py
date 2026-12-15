@@ -5,7 +5,7 @@ import os
 import threading
 import time
 from collections.abc import Iterable
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from functools import wraps
 from itertools import batched
 from pathlib import Path
@@ -732,7 +732,6 @@ class MemoryStore:
         from dataclasses import replace
 
         from daecore.memory import name_state
-        from daecore.memory.canonical import _name_history
         from daecore.memory.canonical.access_lock import StoreAccessBusyError
         from daecore.memory.name_state import RoundReport, decide_result, decide_rows, target_key
         from daecore.name_coverage import coverage_comparison_round
@@ -753,8 +752,10 @@ class MemoryStore:
                 # A project the round could not check keeps the file listing behind the result it carries.
                 alias_map, root = capture.listings.get(project.workspace_id, (None, None))
                 if project.unchecked is None:
-                    alias_map, root = _name_history.digest(project.alias_paths), project.root
-                    maps.append((alias_map, tuple(project.alias_paths)))
+                    if project.listing is None:
+                        raise ValueError('a checked project needs its captured file listing')
+                    alias_map, root = project.listing.identity, project.root
+                    maps.append(project.listing)
                 floor = capture.floors.get(project.workspace_id)
                 latest = floor if project.unchecked is not None else max(
                     value for value in (floor, project.finished_at) if value is not None)
@@ -768,14 +769,17 @@ class MemoryStore:
             with self._name_turn(1, cancelled):
                 if not self._database.write_name_projects(*fence, stored):
                     return again
-            for alias_map, pairs in maps:
+            for listing in maps:
                 with self._observation_snapshot() as reader:
-                    whole = reader.name_alias_map_whole(alias_map)
-                for offset in range(0, 0 if whole else len(pairs), name_state.ROUND_BATCH_ROWS):
-                    with self._name_turn(offset + 1, cancelled):
-                        if not self._database.write_name_alias_pairs(
-                                *fence, alias_map, pairs[offset:offset + name_state.ROUND_BATCH_ROWS]):
-                            return again
+                    if reader.name_alias_map_whole(listing.identity):
+                        continue
+                # Fetch and verify each page before acquiring the writer lease.
+                with closing(listing.verified_pages()) as pages:
+                    for pairs in pages:
+                        with self._name_turn(1, cancelled):
+                            if not self._database.write_name_alias_pairs(*fence, listing.identity, pairs):
+                                return again
+
             def decisions():
                 descriptions = {}
                 for page in batched(capture.targets, name_state.ROUND_READ_NAMES):
@@ -814,7 +818,7 @@ class MemoryStore:
                     return again  # an erasure, or a newer round, since the last batch: an ordinary retry
                 fresh = reader.name_outcome_counts(round_id)
                 stuck = reader.name_stuck_counts(round_id)
-                broken = sum(not reader.name_alias_map_whole(alias_map) for alias_map, _pairs in maps)
+                broken = sum(not reader.name_alias_map_whole(listing.identity) for listing in maps)
                 written = {tuple(project) for project in reader.name_round_projects(round_id).values()}
                 report = _round_report(reader, round_id, capture, set_aside, checked, fresh,
                                        (set(stored), written, broken), cancelled)
@@ -828,7 +832,7 @@ class MemoryStore:
             with self._name_turn(1, None):
                 if not self._database.publish_name_round(*fence, published_at=clock()):
                     return again
-        except (StoreAccessBusyError, MemoryStoreLockTimeout):
+        except (StoreAccessBusyError, MemoryStoreLockTimeout, name_state.ListingChanged):
             return again
         try:
             self._retire_name_rounds(None)

@@ -152,6 +152,8 @@ class NameMoves:
                 if (relative in eligible_paths and self.git.repository_for(absolute, boundary=root) is repo
                         and self._clean(repo, current, root)):
                     destination = relative
+        except InterruptedError:
+            raise
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             pass
         self._moves[key] = destination

@@ -130,6 +130,43 @@ def inventory_files(conn, scan: NameScan):
         yield InventoryFile(*row)
 
 
+def inventory_path_pages(conn, scan: NameScan, size: int):
+    """Revisit one completed scan without pinning its write log through publication."""
+    if not scan.complete or size <= 0 or conn.in_transaction:
+        raise ValueError('inventory pages require a completed scan and their own bounded reads')
+    after = None
+    while True:
+        conn.execute('BEGIN')
+        try:
+            current = conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
+                                   (scan.workspace_id,)).fetchone()
+            if current is None or current[0] != scan.scan_id:
+                raise ValueError('name inventory scan is incomplete or changed')
+            query = 'SELECT path,signature FROM name_files WHERE workspace_id=? AND scan_id=?'
+            params = (scan.workspace_id, scan.scan_id)
+            if after is not None:
+                query += ' AND path>?'
+                params += (after,)
+            rows = conn.execute(query + ' ORDER BY path LIMIT ?', (*params, size)).fetchall()
+        finally:
+            conn.rollback()
+        if not rows:
+            return
+        yield rows
+        if len(rows) < size:
+            return
+        after = rows[-1][0]
+
+
+def inventory_signature(conn, scan: NameScan, path: str) -> str | None:
+    """Look up an exact logical path within the matching snapshot."""
+    if not conn.in_transaction:
+        raise ValueError('name inventory reads require one transaction snapshot')
+    row = conn.execute('SELECT signature FROM name_files WHERE workspace_id=? AND scan_id=? AND path=?',
+                       (scan.workspace_id, scan.scan_id, path)).fetchone()
+    return None if row is None else row[0]
+
+
 class ScannedFiles:
     """Which files completed scans saw, within one read snapshot.
 
@@ -272,4 +309,4 @@ class InventoryWriter:
 
 __all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens',
            'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory',
-           'ScannedFiles']
+           'ScannedFiles', 'inventory_path_pages', 'inventory_signature']

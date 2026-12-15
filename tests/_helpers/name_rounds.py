@@ -1,7 +1,15 @@
 """Run code name check rounds through the store's real round entry point, and read what they published."""
 from __future__ import annotations
 
-from daecore.memory.name_state import NameObservation, RoundProject, UncheckedReason, target_key
+from itertools import batched
+
+from daecore.memory.name_state import (
+    AliasListing,
+    NameObservation,
+    RoundProject,
+    UncheckedReason,
+    target_key,
+)
 
 
 def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='boot', coverage_hash='a' * 64,
@@ -25,8 +33,13 @@ def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='
             projects.append(RoundProject(workspace, unchecked=UncheckedReason(unchecked[workspace])))
             continue
         listed = tuple(sorted((aliases or {}).get(workspace, ())))
+
+        def pages(size, paths=listed):
+            yield from batched(paths, size)
+
+        listing = AliasListing.capture(listed, pages)
         projects.append(RoundProject(workspace, f'scan-{workspace}-{at}', boot, at, at + 1, coverage_hash,
-                                     alias_paths=listed, root=f'/{workspace}'))
+                                     listing=listing, root=f'/{workspace}'))
         checked.append(workspace)
 
     def found(target, workspace):

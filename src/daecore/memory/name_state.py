@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from itertools import batched
 from pathlib import PurePosixPath
 from typing import ClassVar, Literal
 
@@ -190,6 +192,57 @@ class NameHistory:
     coverage: NameCoverage | None = None
 
 
+def _path_bytes(page) -> bytes:
+    return json.dumps(page, separators=(',', ':')).encode('ascii')[1:-1]
+
+
+def ordered_path_digest(values, *, receipts: list[bytes] | None = None) -> str:
+    """Hash the original sorted JSON array without keeping the complete listing."""
+    checksum = hashlib.sha256(b'[')
+    for index, page in enumerate(batched(values, ROUND_BATCH_ROWS if receipts is not None else 256)):
+        if index:
+            checksum.update(b',')
+        data = _path_bytes(page)
+        checksum.update(data)
+        if receipts is not None:
+            receipts.append(hashlib.sha256(data).digest())
+    checksum.update(b']')
+    return checksum.hexdigest()
+
+
+class ListingChanged(ValueError):
+    """A missing or changed source page must stop the round before its next write."""
+
+
+type AliasPage = tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AliasListing:
+    """A path map's identity and how to read it again if the store lacks a complete copy."""
+
+    identity: str
+    receipts: tuple[bytes, ...]
+    reread: Callable[[int], Generator[AliasPage, None, None]]
+
+    @classmethod
+    def capture(cls, ordered_pairs: Iterable[tuple[str, str]], reread) -> AliasListing:
+        receipts = []
+        identity = ordered_path_digest(ordered_pairs, receipts=receipts)
+        return cls(identity, tuple(receipts), reread)
+
+    def verified_pages(self):
+        """Never stage a different pair under the captured identity, even on a failed round."""
+        with closing(self.reread(ROUND_BATCH_ROWS)) as pages:
+            for receipt in self.receipts:
+                page = next(pages, ())
+                if not page or hashlib.sha256(_path_bytes(page)).digest() != receipt:
+                    raise ListingChanged('the file listing changed before publication')
+                yield page
+            if next(pages, ()):
+                raise ListingChanged('the file listing grew before publication')
+
+
 @dataclass(frozen=True, slots=True)
 class RoundProject:
     """One project enabled when a round began: the scan the round checked there, or why it could not check it."""
@@ -203,7 +256,7 @@ class RoundProject:
     unchecked: UncheckedReason | None = None
     detail: str | None = None  # for a scan that ended incomplete, the error's name
     # Each file the scan listed, by its logical path under the root and its physical path, for named_file.
-    alias_paths: tuple[tuple[str, str], ...] = ()
+    listing: AliasListing | None = None
     root: str | None = None  # the root the scan listed those logical paths under
 
 
@@ -760,6 +813,7 @@ class NameReview:
 
 __all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis',
            'FileNameMatch', 'assertion_basis', 'NameTarget', 'current_targets',
+           'AliasListing', 'ListingChanged', 'ordered_path_digest',
            'round_batches', 'target_key', 'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'RoundProject', 'RoundReport',
            'NameDecision', 'decide_name', 'RoundRow', 'NameResult', 'decide_rows', 'decide_result', 'disappearance_id',
            'UNSTABLE_LIMIT', 'RESULT_STATES', 'FRESH_OUTCOMES', 'CARRIED', 'RETAINED',

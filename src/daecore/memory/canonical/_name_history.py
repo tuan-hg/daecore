@@ -7,11 +7,9 @@ read the published round only. Acknowledgments are live, outside every round.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from collections import defaultdict
 from contextlib import closing
-from itertools import batched
 from typing import NamedTuple
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
@@ -23,6 +21,7 @@ from daecore.memory.name_state import (
     NameReview,
     NameTarget,
     RoundRow,
+    ordered_path_digest,
 )
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
@@ -83,18 +82,7 @@ def _set_number(conn, key, value: int) -> None:
 
 def digest(values) -> str:
     """The identity of an immutable set of paths or path pairs."""
-    return _ordered_digest(sorted(values))
-
-
-def _ordered_digest(values) -> str:
-    """Hash the original JSON array in pieces so verifying a listing can stream its cursor."""
-    checksum = hashlib.sha256(b'[')
-    for index, page in enumerate(batched(values, 256)):
-        if index:
-            checksum.update(b',')
-        checksum.update(json.dumps(page, separators=(',', ':')).encode('ascii')[1:-1])
-    checksum.update(b']')
-    return checksum.hexdigest()
+    return ordered_path_digest(sorted(values))
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -161,7 +149,7 @@ def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
 def alias_map_whole(conn, alias_map: str) -> bool:
     """Whether ``alias_map`` holds exactly the files its digest names, so it is the same map whichever round
     wrote it; a partly written or altered map is not."""
-    return _ordered_digest(map(tuple, alias_pairs(conn, alias_map))) == alias_map
+    return ordered_path_digest(map(tuple, alias_pairs(conn, alias_map))) == alias_map
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:

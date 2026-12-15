@@ -1,6 +1,7 @@
 """Names use applied workspace policy and never block daemon readiness."""
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 from contextlib import closing
@@ -238,6 +239,78 @@ def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_
         assert staged.inherited == (0, 0)
 
 
+@pytest.mark.parametrize('interruption', ['cancel', 'new scan', 'altered path', 'missing page'])
+def test_streamed_listing_changes_never_reach_readers(installed_workspace, canonical_store_authority,
+                                                      monkeypatch, interruption):
+    from daecore.memory import name_state
+    from daecore.retrieval import name_history
+    from daecore.storage.index.connections import open_db
+    from daecore.workspace.registry import load_registry
+
+    config, _, entry = installed_workspace
+    root = Path(entry.root_path)
+    registry = load_registry()
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    cancelled = False
+
+    def publish(scans):
+        return name_history.reconcile_name_history(store, config, scans, registry=registry, boot_id='listing',
+                                                   cancelled=lambda: cancelled)
+
+    def scan():
+        return name_observation.observe_names(config, boot_id='listing', registry=registry)
+
+    pages = name_history.inventory_path_pages
+
+    def disturb(conn, current, size):
+        nonlocal cancelled
+        source = pages(conn, current, size)
+        yield next(source)
+        # A real writer can advance the index here. No read transaction should
+        # span the pause between canonical store writes.
+        assert not conn.in_transaction
+        assert store.database.name_published_round() == before
+        if interruption == 'cancel':
+            cancelled = True
+        elif interruption == 'new scan':
+            assert scan()[0].scan_id != current.scan_id
+        elif interruption == 'missing page':
+            return
+        else:
+            with closing(open_db(config.index_path)) as writer, writer:
+                writer.execute('UPDATE name_files SET signature=? WHERE path=?',
+                               (json.dumps(['changed', str(root / 'changed.py'), []]), 'z.py'))
+        yield from source
+
+    with closing(MemoryStore(config)) as store, operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER,
+    ):
+        store.remember('Read `code.py`.', now=datetime(2026, 10, 20, tzinfo=UTC))
+        assert publish(scan()).published
+        before = store.database.name_published_round()
+        old = store.database.name_round_projects(before)[entry.workspace_id].alias_map
+        (root / 'z.py').write_text('extra = 1')
+        monkeypatch.setattr(name_history, 'inventory_path_pages', disturb)
+        if interruption == 'cancel':
+            with pytest.raises(InterruptedError):
+                publish(scan())
+            cancelled = False
+        else:
+            assert not publish(scan()).published
+        assert store.database.name_published_round() == before
+        assert store.database.name_alias_map_whole(old)
+        monkeypatch.setattr(name_history, 'inventory_path_pages', pages)
+        assert publish(scan()).published
+        after = store.database.name_published_round()
+        new = store.database.name_round_projects(after)[entry.workspace_id].alias_map
+        assert new != old and store.database.name_alias_map_whole(new)
+        assert dict(store.database.name_alias_pairs(new))['z.py'] == (root.resolve() / 'z.py').as_posix()
+        monkeypatch.setattr(name_history, 'inventory_path_pages',
+                            lambda *_: pytest.fail('reread a complete, unchanged listing'))
+        assert publish(scan()).published
+
+
 def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
     installed_workspace, canonical_store_authority,
 ):
@@ -273,7 +346,26 @@ def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
             assert history.state == 'present' and history.witness_path is None
 
 
-@pytest.mark.parametrize('change', ['delete', 'exact_move'])
+def _move_listing(config, root, entry, change):
+    """A move needs the physical destination, even in scans with many different aliases."""
+    from daecore.storage.index.connections import open_db
+
+    with closing(open_db(config.index_path)) as conn, conn:
+        if change == 'shadowed':
+            conn.execute('UPDATE name_files SET signature=? WHERE path=?',
+                         (json.dumps(['test', str(root.resolve() / 'other.py'), []]), 'new.py'))
+        else:
+            conn.execute('UPDATE name_files SET path=? WHERE path=?', ('alias.py', 'new.py'))
+        if change == 'many_aliases':
+            conn.executemany('INSERT INTO name_files SELECT workspace_id,?,scan_id,?,code_state,content_digest,tokens '
+                             'FROM name_files WHERE workspace_id=? AND path=?',
+                             ((f'logical/{i}', json.dumps(['test', str(root / 'target' / str(i)), []]),
+                               entry.workspace_id, 'docs/guide.md') for i in range(4100)))
+            conn.execute('UPDATE name_scans SET files_seen=files_seen+4100 WHERE workspace_id=?', (entry.workspace_id,))
+        return read_scan(conn, entry.workspace_id)
+
+
+@pytest.mark.parametrize('change', ['delete', 'exact_move', 'alias_only', 'many_aliases', 'shadowed'])
 def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(installed_workspace, canonical_store_authority, change):
     from daecore.retrieval.name_history import reconcile_name_history
     from daecore.workspace.registry import load_registry
@@ -281,7 +373,7 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
     config, _, entry = installed_workspace
     instant = datetime(2026, 10, 20, tzinfo=UTC)
     root = Path(entry.root_path)
-    if change == 'exact_move':
+    if change != 'delete':
         if shutil.which('git') is None:
             pytest.skip('git is not installed')
         run_git(root, 'init', '-q')
@@ -298,13 +390,15 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
                 scans = name_observation.observe_names(config, boot_id='integration-boot', registry=registry,
                                                        clock=lambda: instant.timestamp() + at)
                 assert scans[0].complete
+                if change in {'alias_only', 'many_aliases', 'shadowed'} and 100 <= at <= 100 + ABSENCE_SECONDS:
+                    scans = [_move_listing(config, root, entry, change)]
                 assert reconcile_name_history(store, config, scans, registry=registry,
                                               boot_id='integration-boot').published
             return flags(store, record.id)
 
         assert not observe(1)
         path = root / 'code.py'
-        if change == 'exact_move':
+        if change != 'delete':
             path.rename(root / 'new.py')
             run_git(root, 'add', '-A', '--', 'code.py', 'new.py')
             run_git(root, 'commit', '-qm', 'Move code')
@@ -313,7 +407,7 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
         assert not observe(100)
         assert observe(100 + ABSENCE_SECONDS) == ('code.py',)
         history = histories(store, (record.id,))[(record.id, basis.identity, target.key)][entry.workspace_id]
-        assert history.moved_to == ('new.py' if change == 'exact_move' else None)
+        assert history.moved_to == ('new.py' if change in {'exact_move', 'alias_only', 'many_aliases'} else None)
         path.write_text('code_only_name', encoding='utf-8')
         assert not observe(200 + ABSENCE_SECONDS)
 
