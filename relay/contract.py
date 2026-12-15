@@ -1,4 +1,4 @@
-"""Export the generated Python relay's wire constants at build time."""
+"""Export the generated Python relay's wire constants and Windows label at build time."""
 import hashlib
 import importlib.util
 import json
@@ -9,7 +9,8 @@ import zlib
 from pathlib import Path
 
 crate = Path(__file__).resolve().parent
-metadata = tomllib.loads((crate / 'Cargo.toml').read_text(encoding='utf-8'))['package']['metadata']['daecore']
+package = tomllib.loads((crate / 'Cargo.toml').read_text(encoding='utf-8'))['package']
+metadata = package['metadata']['daecore']
 exported = 'snapshot' in metadata
 relative = 'mcp_relay.py' if exported else '../src/daecore/relay.py'
 print(f'cargo:rerun-if-changed={relative}')
@@ -23,6 +24,16 @@ if exported and digest != metadata['snapshot']['sha256']:
 code = compile(source, 'mcp_relay.py', 'exec', dont_inherit=True)
 relay = {'__name__': 'relay_contract', '__file__': str(bundle)}
 exec(code, relay)
+if sys.platform == 'win32':
+    print('cargo:rerun-if-changed=src/windows.rc')
+    template = (crate / 'src/windows.rc').read_text(encoding='ascii')
+    version = package['version']
+    resource = template.format(
+        product=relay['WINDOWS_SERVICE'], description=relay['WINDOWS_CONNECTION'],
+        filename=package['name'] + '.exe', version=version,
+        numbers=version.partition('-')[0].partition('+')[0].replace('.', ',') + ',0',
+    )
+    Path(sys.argv[1]).with_name('relay.rc').write_text(resource, encoding='ascii')
 packed = importlib.util.MAGIC_NUMBER + zlib.compress(marshal.dumps(code))
 Path(sys.argv[1]).with_name('launcher.bin').write_bytes(packed)
 strings = {

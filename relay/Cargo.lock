@@ -57,6 +57,7 @@ name = "daecore-relay"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "find-msvc-tools",
  "httparse",
  "libc",
  "rustls",

@@ -34,7 +34,7 @@ def test_each_build_owns_its_inputs(tree):
     assert both() == (core, relay)
     for name in ('core/Cargo.lock', 'core/src/lib.rs', 'relay/Cargo.lock', 'relay/src/main.rs',
                  'relay/Cargo.toml', 'relay/contract.py', 'relay/bootstrap.py', 'relay/build.rs',
-                 'relay/rust-toolchain.toml', 'src/daecore/relay.py', 'relay/README.md'):
+                 'relay/src/windows.rc', 'relay/rust-toolchain.toml', 'src/daecore/relay.py', 'relay/README.md'):
         path = tree / name
         content = path.read_bytes()
         path.write_bytes(content + b'\n')

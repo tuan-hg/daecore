@@ -39,7 +39,17 @@ def test_tool_install_exposes_the_verified_app_in_an_empty_home(wheel_trial, tmp
         subprocess.run([*wheel_trial.uv, 'tool', 'install', '--no-index', '--find-links', local,
                         '--link-mode', 'copy', '--python', wheel_trial.python, app],
                        env=env, cwd=box.workspace, check=True, timeout=90)
-        wheel.installed(box.venv_python)
+        program, _ = wheel.installed(box.venv_python)
+        if os.name == 'nt':
+            import win32api
+
+            # Read the installed executable through Windows, including the
+            # translation a process viewer uses to find its display name.
+            language, encoding = win32api.GetFileVersionInfo(str(program), r'\VarFileInfo\Translation')[0]
+            prefix = f'\\StringFileInfo\\{language:04x}{encoding:04x}\\'
+            assert win32api.GetFileVersionInfo(str(program), prefix + 'FileDescription') == 'Daecore Agent Connection'
+            assert win32api.GetFileVersionInfo(str(program), prefix + 'ProductName') == 'Daecore'
+            assert win32api.GetFileVersionInfo(str(program), prefix + 'OriginalFilename') == program.name
         assert box.daecore_exe.is_file()
         result = subprocess.run([box.daecore_exe, '--version'], cwd=box.workspace, capture_output=True, text=True,
                                 check=True, env=env, timeout=30)

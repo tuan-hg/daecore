@@ -10,6 +10,13 @@ the test wheel also prepares a permanent path for the Rust program.
 Only the test harness uses that path. Keep the local rehearsal wheel
 out of host configurations and public releases.
 
+Each native connection runs `daecore-relay` on Linux and macOS or
+`daecore-relay.exe` on Windows. Windows reads the description
+**Daecore Agent Connection**. Task Manager can list it separately
+from the service and workers in **Daecore (n)**. One client can open
+several connections. Use [`daecore status`](../docs/usage.md) for the
+combined RAM reading on all three platforms.
+
 ## Build and compare
 
 Use a [development environment](../CONTRIBUTING.md) and the Rust toolchain
@@ -81,7 +88,8 @@ crate directory and `PYTHON_SYS_EXECUTABLE` set to the absolute Python path.
 Cargo still needs the locked dependencies or a populated cache.
 
 The third command runs the archive's Rust tests, inspects the binary and
-gathers dependency notices. On Windows it needs Visual Studio C++ tools.
+gathers dependency notices. On Windows it needs Visual Studio C++ tools
+and the Windows SDK resource compiler (`rc.exe`) for the process name.
 On Linux build inside the manylinux 2.28 image. On Apple silicon use the
 macOS 11 deployment target. The last command checks the generated protocol
 constants and packed helper byte for byte against the checkout. Run the
