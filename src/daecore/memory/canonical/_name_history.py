@@ -46,6 +46,7 @@ _EVIDENCE_COLUMNS = tuple(col for col in _ROW_COLUMNS if col not in ('outcome', 
 _PROJECT_COLUMNS = ('workspace_id', 'scan_id', 'boot_id', 'scan_started', 'scan_finished', 'coverage_hash', 'unchecked',
                     'carried_since', 'latest_finish', 'alias_map', 'root')
 _CHUNK = 400
+_DIRECT_LOOKUP_RECORDS = 20
 
 
 class StoredProject(NamedTuple):
@@ -482,10 +483,14 @@ def round_names(conn, round_id: int | None, record_ids) -> dict[tuple[str, str],
     if round_id is None:
         return {}
     for batch in _records(record_ids):
+        # For a page of memories, start at their targets so SQLite cannot scan the entire round.
+        # For larger reads a sparse round can be cheaper to visit first. Let SQLite choose.
+        tables = ('name_targets t CROSS JOIN name_results n' if len(batch) <= _DIRECT_LOOKUP_RECORDS
+                  else 'name_results n JOIN name_targets t')
         for row in conn.execute(
                 f"SELECT {','.join('t.' + column for column in _TARGET_COLUMNS.split(','))},"
-                'n.state,n.since,n.disappearance,n.evidence_release FROM name_results n '
-                'JOIN name_targets t ON t.target_id=n.target_id WHERE n.round_id=? AND t.record_id IN '
+                f'n.state,n.since,n.disappearance,n.evidence_release FROM {tables} '
+                'ON t.target_id=n.target_id WHERE n.round_id=? AND t.record_id IN '
                 f"({','.join('?' for _ in batch)}) ORDER BY t.record_id,t.assertion_id,t.name_key",
                 (round_id, *batch)):
             target = _target(row[:8])

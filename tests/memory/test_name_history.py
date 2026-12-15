@@ -95,6 +95,43 @@ def test_stored_name_kinds_reject_empty_duplicate_unsorted_and_unknown_members(s
     assert target.reference.kinds == {'filename'}
 
 
+def test_small_name_lookups_skip_unrelated_results_in_the_published_round(store):
+    first = store.remember('Use `one.py` and `two.py`.', now=NOW).record
+    second = store.remember('See `three.py`.', now=NOW).record
+    unrelated = 1000
+    store.remember(' '.join(f'`n{i}.py`' for i in range(unrelated)), now=NOW)
+    assert publish_round(store, START + 1, True).published
+    db = store.database
+    round_id = published(store)
+    conn = db._connection()
+    count, = conn.execute('SELECT count(*) FROM name_results WHERE round_id=?', (round_id,)).fetchone()
+    assert count == unrelated + 3
+    expected = db.name_round_names(round_id, [first.id]) | db.name_round_names(round_id, [second.id])
+    values = [target.reference.value for pairs in expected.values() for target, _ in pairs]
+    assert sorted(values) == ['one.py', 'three.py', 'two.py']
+
+    def progress():
+        nonlocal steps
+        steps += 100
+        return 0
+
+    # Even one instruction per unrelated name would exceed the budget.
+    page = [second.id, first.id, second.id]
+    for ids in (page, [*page, *(f'missing{i}' for i in range(18))]):
+        steps = 0
+        conn.set_progress_handler(progress, 100)
+        try:
+            found = db.name_round_names(round_id, ids)
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert list(found.items()) == sorted(expected.items())
+        assert steps < unrelated
+
+    # Exercise a broad read and its final small batch, with a duplicate across batches.
+    ids = [first.id, *(f'missing{i}' for i in range(399)), second.id, first.id]
+    assert db.name_round_names(round_id, ids) == expected
+
+
 def test_notes_keep_the_flag_and_a_fresh_save_gets_a_new_assertion(store):
     record = store.remember('Use `old.py`.', now=NOW).record
     seed_flag(store, record.id)
