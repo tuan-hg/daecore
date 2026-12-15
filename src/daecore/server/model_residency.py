@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
+from weakref import WeakValueDictionary
 
 from daecore import exception_text
 from daecore.config import Config
@@ -42,6 +43,9 @@ class ModelResidency:
         self._model_primed = False
         self._delta_embedder = None
         self._delta_embedder_key: tuple | None = None
+        # The build lease alone owns its view. A query arriving during the
+        # first build can find it without keeping a finished build resident.
+        self._build_views = WeakValueDictionary()
         self._served_contract = served_contract
         self._fallback = ModelFallback(name='query', route=self._query_fallback_route,
                                        construct=self._construct_query_fallback, run_background=run_background,
@@ -182,7 +186,38 @@ class ModelResidency:
         ):
             if model is not None and model_key == key:
                 return model
-        return None
+        build = self._build_views.get(key)
+        # A live build can outlast a worker generation. Leave reconstruction
+        # to its owner rather than lending a retired session to a new reader.
+        return build if build is not None and build.execution_identity is not None else None
+
+    def build_embedder(self, *, model_id, providers, cpu_batch_cap=None):
+        """Give an automatic build its own plan over a compatible encoder."""
+        from daecore.inference.execution import request_lock
+        from daecore.inference.profile import ModelRole, placement, should_attempt
+        from daecore.retrieval import embedders
+
+        corpus = placement(ModelRole.CORPUS_EMBEDDING)
+        if providers is None:
+            providers = list(corpus.provider_chain)
+        options = {} if cpu_batch_cap is None else {'cpu_batch_cap': cpu_batch_cap}
+        # The build retains its own admission policy. A different placement
+        # or a paused serving role cannot lend or publish a serving peer.
+        if tuple(providers) != tuple(corpus.provider_chain) or not should_attempt(ModelRole.CORPUS_EMBEDDING):
+            return embedders.make_embedder(model_id=model_id, providers=providers, **options)
+
+        key = model_id, corpus.realization, tuple(providers)
+        with request_lock(self._model_build_lock, provider=providers[0], availability_wait=False):
+            with self._singleton_lock:
+                self._ensure_open()
+                peer = self._sharing_peer(key)
+            if peer is not None and peer.execution_identity is not None:
+                options['share_with'] = peer
+            # The managed encoder also checks the staged path, model, thread
+            # count, runtime and batch limit before accepting the peer.
+            view = embedders.make_embedder(model_id=model_id, providers=providers, **options)
+            self._build_views[key] = view
+            return view
 
     def query_model(self, *, wait: bool = False, projection: bool = False):
         """One query-provider view per foreground or background projection lane."""

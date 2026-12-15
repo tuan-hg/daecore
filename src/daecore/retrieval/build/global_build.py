@@ -40,7 +40,7 @@ def resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
         return base, True
 
 
-def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
+def _plan_build_residency(config: Config, serving: Path, *, cold: bool, embedder_factory=None):
     """The residency decision and the build's embedder lease.
 
     Choose the cold profile when no populated index serves this root or when the operator requested a cold build.
@@ -62,6 +62,7 @@ def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
         model_id=config.embedder_model,
         providers=embedder_providers,
         cpu_batch_cap=residency_decision.batch_cap,
+        embedder_factory=embedder_factory,
     )
     return residency_decision, embed_lease
 

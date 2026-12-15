@@ -192,10 +192,12 @@ def wait_for_manual_build(run_build, *, on_wait=None):
 def rebuild_index(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
                   precommit_validator=None, yield_to_manual_priority=False, persist_workspace_availability=True,
                   restore=None, documents_sealed=None, refresh_request: RefreshRequest | None = None,
-                  on_first_search=None):
+                  on_first_search=None, embedder_factory=None):
     """Dispatch a build request. All authoritative decisions are made under the generation lease."""
     options = dict(workspace_config_overrides=workspace_config_overrides, precommit_validator=precommit_validator,
                    yield_to_manual_priority=yield_to_manual_priority)
+    if embedder_factory is not None:
+        options['embedder_factory'] = embedder_factory
     if refresh_request is not None:
         options['refresh_request'] = refresh_request
     if workspace_id is not None:
@@ -298,7 +300,7 @@ def _complete_served(config, *, encryption_key=None):
 def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
                          precommit_validator=None, target_encryption_key=None, yield_to_manual_priority=False,
                          persist_workspace_availability=True, restore=None, documents_sealed=None, restore_memory_only=False,
-                         refresh_request: RefreshRequest | None = None, on_first_search=None):
+                         refresh_request: RefreshRequest | None = None, on_first_search=None, embedder_factory=None):
     """Resolve, build and publish this request under the generation lease its caller already holds."""
     import sys
     from contextlib import ExitStack, closing, nullcontext
@@ -466,10 +468,12 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
                                  memory_rows=projection.get('projected', 0), memory_projection_error_type=projection.get('error_type'))
         else:
             if scope is None:
-                decision, lease = global_build._plan_build_residency(config, serving, cold=cold)
+                decision, lease = global_build._plan_build_residency(
+                    config, serving, cold=cold, embedder_factory=embedder_factory,
+                )
             else:
                 decision = None
-                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model)
+                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model, embedder_factory=embedder_factory)
             resources.callback(lease.release)
             from daecore.retrieval.embedders import embed_passages
 
@@ -514,7 +518,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
                     raise ledger_candidate.ApprovalStale(reason)
 
             if lease is None:  # Adopted a sealed first publication after an interruption.
-                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model)
+                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model, embedder_factory=embedder_factory)
                 resources.callback(lease.release)
             with closing(connections.open_db(target, encryption_key=target_encryption_key)) as conn:
                 ledger_candidate.finish_initial_indexing(
@@ -628,7 +632,7 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
     return target.name, judgements.hexdigest()
 
 
-def rebuild_while_leased(config, registry):
+def rebuild_while_leased(config, registry, *, embedder_factory=None):
     """Run the daemon's automatic build while its caller owns the generation lease.
 
     The caller also owns residency deferral and its serving-resource lock.
@@ -636,7 +640,7 @@ def rebuild_while_leased(config, registry):
     daemon may have started on older settings, so the build takes the corpus
     policy saved in the settings file, as an operator refresh does.
     """
-    return rebuild_index_leased(config, registry, yield_to_manual_priority=True)
+    return rebuild_index_leased(config, registry, yield_to_manual_priority=True, embedder_factory=embedder_factory)
 
 
 def complete_interrupted_publication(config, registry):

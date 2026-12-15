@@ -70,12 +70,13 @@ class IndexRebuilds:
 
     def __init__(
         self, *, config: Callable[[], Config], work: ServingWork,
-        rebuild_lock: threading.Lock, retire_searcher: Callable[[], None],
+        rebuild_lock: threading.Lock, retire_searcher: Callable[[], None], build_embedder: Callable,
     ) -> None:
         self.config = config
         self._work = work
         self._rebuild_lock = rebuild_lock
         self._retire_searcher = retire_searcher
+        self.build_embedder = build_embedder
 
     def start_first_build(self) -> None:
         """Build the first valid generation on an owned background worker."""
@@ -230,6 +231,7 @@ class IndexRebuilds:
                 result = rebuild_while_leased(
                     config,
                     load_registry(),
+                    embedder_factory=self.build_embedder,
                     # This is the one build the manual-priority fence exists to
                     # displace: automatic, daemon-owned, holding the generation
                     # lease an operator refresh is waiting for.

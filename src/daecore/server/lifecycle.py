@@ -146,6 +146,7 @@ class ServingContext:
         self._index_rebuilds = IndexRebuilds(
             config=lambda: self.config(), work=self._work,
             rebuild_lock=self._rebuild_lock, retire_searcher=self._retire_searcher,
+            build_embedder=self._model_residency.build_embedder,
         )
         self._warmup = Warmup(
             self, stopping=self._work.stopping, skip_stale_check=self._skip_lazy_stale_check,

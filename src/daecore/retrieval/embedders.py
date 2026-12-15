@@ -158,12 +158,13 @@ def make_embedder(
 
 
 class BuildEmbedderLease:
-    """The build-local dense embedder session, constructed on first use with the configured providers."""
+    """Own a lazy embedding view. Only the service can offer an existing encoder."""
 
-    def __init__(self, *, model_id: str, providers=None, cpu_batch_cap: int | None = None):
+    def __init__(self, *, model_id: str, providers=None, cpu_batch_cap: int | None = None, embedder_factory=None):
         self._model_id = model_id
         self._providers = tuple(providers) if providers is not None else None
         self._cpu_batch_cap = cpu_batch_cap
+        self._embedder_factory = embedder_factory
         self._session = None
         self.constructions = 0
 
@@ -180,17 +181,9 @@ class BuildEmbedderLease:
             providers = (
                 list(self._providers) if self._providers is not None else None
             )
-            if self._cpu_batch_cap is None:
-                self._session = make_embedder(
-                    providers=providers,
-                    model_id=self._model_id,
-                )
-            else:
-                self._session = make_embedder(
-                    providers=providers,
-                    model_id=self._model_id,
-                    cpu_batch_cap=self._cpu_batch_cap,
-                )
+            factory = make_embedder if self._embedder_factory is None else self._embedder_factory
+            options = {} if self._cpu_batch_cap is None else {'cpu_batch_cap': self._cpu_batch_cap}
+            self._session = factory(providers=providers, model_id=self._model_id, **options)
             self.constructions += 1
         return self._session
 

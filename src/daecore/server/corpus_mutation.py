@@ -178,6 +178,7 @@ class CorpusMutation:
                     global_config,
                     registry,
                     workspace_id=scope,
+                    embedder_factory=self._serving.index_rebuilds.build_embedder,
                     # Automatic background work: steps aside for a live manual
                     # refresh (the BuildCancelled handler below) instead of
                     # holding the generation lease against it. Operator absorb
