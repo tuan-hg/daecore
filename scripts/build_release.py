@@ -424,7 +424,7 @@ def read_wheel(wheel: Path, version: str) -> ArchiveContents:
     )
 
 
-def read_sdist(sdist: Path, version: str) -> ArchiveContents:
+def read_sdist(sdist: Path, version: str, *, relay_inputs: dict[str, bytes] | None = None) -> ArchiveContents:
     """Read a source archive with its generated root normalized away."""
     expected_root = f'{PACKAGE_NAME}-{version}'
     try:
@@ -443,6 +443,7 @@ def read_sdist(sdist: Path, version: str) -> ArchiveContents:
     text_members = 0
     core_metadata: str | None = None
 
+    pending = dict(relay_inputs or {})
     with _archive_members(sdist, 'source') as entries:
         for name, data in entries:
             text_members += _scan_member(sdist.name, name, data, hits)
@@ -452,6 +453,10 @@ def read_sdist(sdist: Path, version: str) -> ArchiveContents:
                 runtime.append(Member(_runtime_path(name), member.sha256))
             elif name == SDIST_RUNTIME_ENTRY:
                 runtime.append(Member(RUNTIME_ENTRY, member.sha256))
+            elif name in pending:
+                if data != pending.pop(name):
+                    raise ReleaseError(f'stale Relay source input: {name}')
+                metadata_members.append(name)
             elif name in SDIST_METADATA_FILES or name.startswith(SDIST_METADATA_PREFIXES):
                 metadata_members.append(name)
                 if name == 'PKG-INFO':
@@ -463,6 +468,8 @@ def read_sdist(sdist: Path, version: str) -> ArchiveContents:
                     f'unexpected source-archive member outside the named packaging set: {name}'
                 )
 
+    if pending:
+        raise ReleaseError(f'missing Relay source inputs: {sorted(pending)}')
     size, sha256 = _artifact_identity(sdist)
     return ArchiveContents(
         path=sdist,
@@ -970,7 +977,9 @@ def validate_manifest(manifest: object) -> list[str]:
 # Bundle verification
 # ---------------------------------------------------------------------------
 
-def verify_bundle(manifest: dict, packages_dir: Path, *, require_contents: bool = True) -> list[str]:
+def verify_bundle(
+    manifest: dict, packages_dir: Path, *, require_contents: bool = True, relay: bool = False,
+) -> list[str]:
     """Re-derive every recorded fact from the artifacts on disk.
 
     Returns the list of problems; an empty list means the bytes in
@@ -995,6 +1004,12 @@ def verify_bundle(manifest: dict, packages_dir: Path, *, require_contents: bool 
         problems.append(f'unexpected file in the package directory: {extra}')
 
     readers = {'wheel': read_wheel, 'sdist': read_sdist}
+    if relay:
+        import relay_distribution
+
+        if manifest['release']['production_eligible'] or not require_contents:
+            return ['the Relay rehearsal requires a complete, non-publishable control bundle']
+        readers['sdist'] = lambda path, version: read_sdist(path, version, relay_inputs=relay_distribution.inputs(ROOT))
     reread: dict[str, ArchiveContents] = {}
     for kind in ('wheel', 'sdist'):
         entry = recorded[kind]
@@ -1078,15 +1093,15 @@ def _member_problems(
 # ---------------------------------------------------------------------------
 
 def _platform_rehearsal(
-    root: Path, files: dict[str, bytes], digest: str, manifest_path: Path, original: ArchiveContents, version: str,
+    root: Path, files: dict[str, bytes], digest: str, manifest: dict, original: ArchiveContents, version: str,
 ) -> None:
     """Build from the freshly verified app sdist. Only expose the candidate after checking it."""
+    import relay_distribution
     import relay_wheel
-    from installation_verifier import equivalence
 
     _section('Local Relay wheel rehearsal')
     with tempfile.TemporaryDirectory(dir=root) as temp:
-        source = equivalence.freeze_candidate_source(ROOT, manifest_path, Path(temp) / 'source')
+        source = relay_distribution.extract(ROOT, original.path.parent, manifest, Path(temp) / 'source')
         path = relay_wheel.build(source, files, Path(temp) / 'wheel')
         candidate = read_wheel(path, version)
         require_clean_residue(candidate.residue)
@@ -1103,6 +1118,46 @@ def _platform_rehearsal(
         path.rename(root / path.name)
     print(f'  Local Relay wheel: {candidate.filename}')
     print(f'  Local Relay wheel SHA-256: {candidate.sha256}')
+
+
+def verified_relay_source(folder: Path, expected: str, revision: str) -> dict:
+    """Every runner checks the complete shared bundle before extracting or assembling it."""
+    import relay_distribution
+
+    path = folder / MANIFEST_FILENAME
+    manifest = relay_distribution.read_manifest(path, expected, revision)
+    if not isinstance(manifest.get('package'), dict) or manifest['package'].get('version') != package_version():
+        raise ReleaseError('shared source version differs from the checkout')
+    if path.read_bytes() != serialize_manifest(manifest).encode():
+        raise ReleaseError('noncanonical shared manifest')
+    packages = folder / PACKAGES_DIRNAME
+    problems = verify_bundle(manifest, packages, relay=True)
+    if problems:
+        raise ReleaseError('invalid shared source: ' + '; '.join(problems))
+    return manifest
+
+
+def _from_relay_source(args: argparse.Namespace, revision: str) -> int:
+    import relay_distribution
+    import relay_wheel
+
+    manifest = verified_relay_source(args.relay_from, args.relay_manifest_sha256, revision)
+    packages = args.relay_from / PACKAGES_DIRNAME
+    if args.unpack_relay is not None:
+        dest = args.unpack_relay.resolve()
+        if dest.is_relative_to(ROOT):
+            raise ReleaseError('extract the shared source outside this checkout')
+        source = relay_distribution.extract(ROOT, packages, manifest, dest)
+        print(source / 'relay')
+        return 0
+    files = relay_wheel.verified_files(ROOT, args.relay_build, args.relay_sha256)
+    name = manifest['artifacts']['wheel']['filename']
+    original = read_wheel(packages / name, package_version())
+    if original.sha256 != manifest['artifacts']['wheel']['sha256']:
+        raise ReleaseError('control wheel changed after verification')
+    root = relay_wheel.new_output(ROOT, args.relay_wheel)
+    _platform_rehearsal(root, files, args.relay_sha256, manifest, original, package_version())
+    return 0
 
 
 def _is_path_indirection(path: Path) -> bool:
@@ -1144,6 +1199,8 @@ def reset_output_root(output_root: Path = DEFAULT_OUTPUT_ROOT) -> Path:
 def _build_command(args: argparse.Namespace) -> int:
     version = package_version()
     revision, dirty = git_candidate_state()
+    if args.relay_from is not None:
+        return _from_relay_source(args, revision)
     release_tag: str | None = args.release_tag
 
     _section('Candidate')
@@ -1161,26 +1218,31 @@ def _build_command(args: argparse.Namespace) -> int:
     print('  pyproject still declares every required runtime asset.')
 
     _section('Build')
-    command = [sys.executable, '-m', 'build']
-    if args.relay_wheel is not None:
+    relay_inputs = None
+    if args.relay_source is not None or args.relay_wheel is not None:
+        import relay_distribution
         import relay_wheel
 
-        files = relay_wheel.verified_files(ROOT, args.relay_build, args.relay_sha256)
-        rehearsal = relay_wheel.new_output(ROOT, args.relay_wheel)
-        packages_dir = rehearsal / 'control' / PACKAGES_DIRNAME
+        if args.relay_wheel is not None:
+            files = relay_wheel.verified_files(ROOT, args.relay_build, args.relay_sha256)
+            rehearsal = relay_wheel.new_output(ROOT, args.relay_wheel)
+            control = rehearsal / 'control'
+        else:
+            control = relay_wheel.new_output(ROOT, args.relay_source)
+        packages_dir = control / PACKAGES_DIRNAME
         packages_dir.mkdir(parents=True)
-        # Both builds must use the same installed Hatchling and metadata generator.
-        command.append('--no-isolation')
+        relay_inputs = relay_distribution.inputs(ROOT)
+        relay_distribution.build(ROOT, packages_dir, relay_inputs)
     else:
         packages_dir = reset_output_root()
-    _run([*command, '--outdir', str(packages_dir)], cwd=ROOT)
+        _run([sys.executable, '-m', 'build', '--outdir', str(packages_dir)], cwd=ROOT)
 
     _section('Artifact pair')
     wheel_path, sdist_path = select_artifacts(packages_dir)
     print(f'  Wheel:  {wheel_path.name}')
     print(f'  Sdist:  {sdist_path.name}')
     wheel = read_wheel(wheel_path, version)
-    sdist = read_sdist(sdist_path, version)
+    sdist = read_sdist(sdist_path, version, relay_inputs=relay_inputs)
 
     _section('Version identity')
     require_version_identity(version=version, wheel=wheel, sdist=sdist)
@@ -1225,14 +1287,16 @@ def _build_command(args: argparse.Namespace) -> int:
     print(f'  Runtime payload identity: {manifest["runtime_payload"]["identity"]}')
 
     _section('Bundle self-verification')
-    problems = verify_bundle(manifest, packages_dir)
+    problems = verify_bundle(manifest, packages_dir, relay=relay_inputs is not None)
     if problems:
         raise ReleaseError(
             'the emitted bundle failed its own verification: ' + '; '.join(problems)
         )
     print('  The emitted manifest verifies against the emitted bytes.')
+    if args.relay_source is not None:
+        print(f'  Relay manifest SHA-256: {_digest(manifest_path.read_bytes())}')
     if args.relay_wheel is not None:
-        _platform_rehearsal(rehearsal, files, args.relay_sha256, manifest_path, wheel, version)
+        _platform_rehearsal(rehearsal, files, args.relay_sha256, manifest, wheel, version)
 
     _section('Result')
     if manifest['release']['production_eligible']:
@@ -1305,6 +1369,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=f'Package directory to verify (default: {PACKAGES_DIRNAME}/ beside the manifest).',
     )
     pilot = parser.add_argument_group('local platform wheel rehearsal')
+    pilot.add_argument('--relay-source', type=Path, help='Create one shared source and reference bundle here.')
+    pilot.add_argument('--relay-from', type=Path, help='Use the shared bundle from this directory.')
+    pilot.add_argument('--relay-manifest-sha256', help='Manifest digest from the shared source job.')
+    pilot.add_argument('--unpack-relay', type=Path, help='Extract the checked source into a fresh directory.')
     pilot.add_argument('--relay-wheel', type=Path, help='New folder outside the checkout for a local wheel and control.')
     pilot.add_argument('--relay-build', type=Path, help='Output directory from relay_artifact.py.')
     pilot.add_argument('--relay-sha256', help='Independent Relay build digest from the trusted build job.')
@@ -1313,6 +1381,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if any(value is not None for value in inputs):
         if not all(inputs) or not _is_sha256(args.relay_sha256):
             parser.error('supply --relay-wheel, --relay-build and a valid --relay-sha256 together')
+    if args.relay_from is not None or args.relay_manifest_sha256 is not None or args.unpack_relay is not None:
+        if not args.relay_from or not _is_sha256(args.relay_manifest_sha256):
+            parser.error('supply --relay-from and --relay-manifest-sha256 together')
+        if bool(args.unpack_relay) == bool(args.relay_wheel):
+            parser.error('use shared source for either --unpack-relay or --relay-wheel')
+    if args.relay_source and (args.relay_from or args.relay_wheel):
+        parser.error('build the shared source separately')
+    if args.relay_source or args.relay_from or args.relay_wheel:
         if any(value is not None for value in (args.verify_manifest, args.packages_dir, args.release_tag)):
             parser.error('a Relay rehearsal cannot publish or verify another bundle')
     return args

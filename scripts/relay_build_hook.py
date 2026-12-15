@@ -19,3 +19,6 @@ class RelayFreshness(BuildHookInterface):
         bundle = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bundle)
         bundle.require_fresh(root)
+        if self.target_name == 'wheel' and self.config.get('platform-relay'):
+            if build_data.get('pure_python') is not False or version != 'standard':
+                raise ValueError('this source archive requires the verified Relay from the platform build')

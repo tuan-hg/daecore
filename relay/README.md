@@ -112,9 +112,31 @@ change. All other members must match the ordinary wheel byte for byte.
 
 Only the checked platform wheel appears at the top of `NEW_DIR`. Keep
 its reported SHA-256 for installation checks. This local build leaves
-`dist/` alone and refuses a release tag. The ordinary source archive
-still builds the Python wheel on its own. The Rust build is a separate
-input for this rehearsal.
+`dist/` alone and refuses a release tag.
+
+### Share one app source archive across platforms
+
+From a clean checkout, run the first command once. Give each builder
+the resulting `CONTROL` directory and send the printed manifest SHA-256
+separately. Each builder must use the same commit.
+
+```text
+python scripts/build_release.py --relay-source CONTROL
+python scripts/build_release.py --relay-from CONTROL --relay-manifest-sha256 HASH --unpack-relay SOURCE
+python SOURCE/scripts/relay_artifact.py SOURCE/relay BUILD_DIR
+python scripts/build_release.py --relay-from CONTROL --relay-manifest-sha256 HASH --relay-wheel NEW_DIR --relay-build BUILD_DIR --relay-sha256 DIGEST
+```
+
+Use fresh directories outside the checkout. Build the Linux program in
+the glibc 2.28 image as described above. Use the `Relay build SHA-256`
+from that platform's build for `DIGEST`.
+
+The shared archive includes the Rust sources, locked dependencies list,
+generated helper and program builder. The platform job verifies them
+before extraction. A plain wheel build from this archive stops to prevent
+silently dropping Relay. The ordinary wheel inside `CONTROL` is only a
+reference for comparing the shared files. The public release still uses
+its existing source archive and Python wheel.
 
 ### Test the installed wheel
 
