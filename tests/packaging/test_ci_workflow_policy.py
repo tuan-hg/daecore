@@ -444,15 +444,32 @@ def test_ci_proves_the_python_every_installation_runs_on(test_workflow, release_
         mark in str(step.get('run', '')) for mark in ('runtime.lock', 'core/smoke.py', 'check_document_formats.py'))]
     assert len(runtime_only) == 3
     assert all(step['if'] == f"matrix.python == '{DEFAULT_PYTHON}'" for step in runtime_only)
-    # The python.org macOS build cannot load SQLite extensions, and the keyword index is one.
-    assert 'bash scripts/create_ci_venv.sh' in _runs(test_workflow, 'suite')
-    setup = (REPO / 'scripts/create_ci_venv.sh').read_text(encoding='utf-8')
-    assert f'--managed-python --python {DEFAULT_PYTHON}' in setup
-    assert '--require-hashes -r src/daecore/_release/tools.lock' in setup
     pinned = (REPO / 'src/daecore/_release/python-version').read_text(encoding='utf-8').strip()
     assert pinned.rpartition('.')[0] == DEFAULT_PYTHON
     for guide in ('README.md', 'docs/quickstart.md', 'install.sh', 'install.ps1'):
         assert f'--python {DEFAULT_PYTHON}' in (REPO / guide).read_text(encoding='utf-8'), guide
+
+
+def test_source_and_installed_relay_use_the_same_private_python(test_workflow):
+    # A shared writable Python can run pytest but the relay must refuse to launch it.
+    for workflow, job in ((test_workflow, 'suite'), (_load(RELAY_WORKFLOW), 'verify')):
+        steps = workflow['jobs'][job]['steps']
+        create = _index(steps, run='bash scripts/create_ci_venv.sh')
+        assert steps[create]['run'].strip() == 'bash scripts/create_ci_venv.sh'
+        assert 'if' not in steps[create] and create < _index(steps, run='install_ci_tests.py')
+    setup = (REPO / 'scripts/create_ci_venv.sh').read_text(encoding='utf-8')
+    assert '--require-hashes -r src/daecore/_release/tools.lock' in setup
+    assert 'export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/relay-python"' in setup
+    assert '--managed-python --python "$(cat src/daecore/_release/python-version)"' in setup
+    assert 'chmod -R go-w "$UV_PYTHON_INSTALL_DIR"' in setup
+
+
+def test_suite_keeps_rust_outside_the_changing_test_homes(test_workflow):
+    steps = test_workflow['jobs']['suite']['steps']
+    suite = steps[_index(steps, run='scripts/run_full_suite.py')]
+    for name in ('CARGO_HOME', 'RUSTUP_HOME'):
+        assert re.fullmatch(r'\$\{\{ runner\.temp \}\}/[\w-]+', suite['env'][name])
+    assert suite['env']['CARGO_HOME'] != suite['env']['RUSTUP_HOME']
 
 
 def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_workflow) -> None:
@@ -492,6 +509,7 @@ def test_relay_jobs_build_and_install_from_one_app_archive(test_workflow):
     assert call['uses'] == './.github/workflows/relay.yml'
     assert call['with']['core'] == '${{ needs.preflight.outputs.core }}'
     workflow = _load(RELAY_WORKFLOW)
+    assert call['name'] == workflow['name'] == 'relay'
     jobs = workflow['jobs']
     assert set(jobs) == {'source', 'verify', 'assemble'}
     assert jobs['verify']['needs'] == 'source'

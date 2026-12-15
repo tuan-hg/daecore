@@ -1,4 +1,4 @@
-name: native relay
+name: relay
 
 # Build one app release for all supported platforms. Carry the source and receipt digests
 # separately from the files they identify. Nothing here publishes packages.
@@ -156,20 +156,8 @@ jobs:
         with:
           name: core-${{ matrix.os }}
           path: core-wheels
-      - name: Prepare a private interpreter for the connection tests
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            bash scripts/create_ci_venv.sh
-          else
-            python -m pip install --require-hashes -r src/daecore/_release/tools.lock
-            export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/relay-python"
-            mkdir "$UV_PYTHON_INSTALL_DIR"
-            uv venv --seed --managed-python --python "$(cat src/daecore/_release/python-version)" "$RUNNER_TEMP/venv"
-            # Some uv interpreters are group-writable. Only adjust this private copy.
-            chmod -R go-w "$UV_PYTHON_INSTALL_DIR"
-            echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-            echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
-          fi
+      - name: Create the test environment
+        run: bash scripts/create_ci_venv.sh
       - name: Install locked test dependencies and exercise negative fixtures
         env:
           CORE: ${{ inputs.core }}

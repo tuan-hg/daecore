@@ -219,14 +219,13 @@ feedback on the paths their change affects.
   - lint of the source and the workflow files;
   - a scan of every commit for secrets;
   - the package build, with the hash-locked tools a release build uses.
-- The [native Relay rehearsal](../../relay/README.md#verify-the-three-installations-together).
+- The [three platform wheels](../../relay/README.md#verify-the-three-installations-together).
   Windows x64, Linux x64 and macOS on Apple silicon each build a Daecore
-  wheel from the same verified source archive. Each runner installs its
-  wheel, compares the Rust and Python connections, and tests repair and
-  rollback. Linux also runs Relay in the glibc 2.28 build image. CI requires
-  all three sets of results to match the tested app and Core files before
-  it assembles the rehearsal. Setup still configures Python.
-- The install checks of the ordinary release wheel, on Linux, Windows and macOS with
+  wheel from the same verified source archive. Each runner compares direct
+  and managed launches of the Rust relay and tests repair and rollback.
+  Linux also runs Relay in the glibc 2.28 build image. CI checks each
+  result against the app and Core files it tested before assembling the release.
+- The install checks of each platform wheel on Linux, Windows and macOS with
   Python 3.12, 3.13, 3.14 and 3.15. Each one installs the wheel with only its
   locked `uv` and checks the launcher with nothing set up. With Python 3.14
   it also installs the runtime's locked list and the compiled core, and checks
@@ -241,6 +240,10 @@ feedback on the paths their change affects.
   runtime uses, through `scripts/run_full_suite.py`. On each system its main
   phase is split by test file across four machines
   (`--phases main --shard K/4`), and the `perf` phase runs on a fifth.
+  Linux and macOS use a private Python for both source and installed relay
+  tests. Each machine keeps Cargo and Rust outside the individual test homes
+  so parallel workers can use the same dependencies and Windows can find
+  deeply nested headers.
 - The one-line installers, `install.sh` on Linux and macOS and `install.ps1` on
   Windows, each run for a new account with no uv: the installer installs uv,
   then Daecore, and a new terminal finds the `daecore` command. `install.ps1`
