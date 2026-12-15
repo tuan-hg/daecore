@@ -8,3 +8,6 @@
 
 # A sixteen-digit hexadecimal test token, 0123456789abcdef, for the unreadable-file rule.
 73737138ae8d01f8747ed6680ff8d2568f52815f:tests/indexing/test_hygiene_evidence.py:generic-api-key:50
+
+# The lease retry test uses a fixed hexadecimal sequence twice as its sample key.
+ac902cf5bb3bc37241046a1aeeac2c4413a3ea2c:tests/server/test_attach_endpoints.py:generic-api-key:306
