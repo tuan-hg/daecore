@@ -4,11 +4,20 @@ import importlib.util
 import json
 import marshal
 import sys
+import tomllib
 import zlib
 from pathlib import Path
 
-bundle = Path(__file__).resolve().parents[1] / 'src' / 'daecore' / 'relay.py'
+crate = Path(__file__).resolve().parent
+metadata = tomllib.loads((crate / 'Cargo.toml').read_text(encoding='utf-8'))['package']['metadata']['daecore']
+exported = 'snapshot' in metadata
+relative = 'mcp_relay.py' if exported else '../src/daecore/relay.py'
+print(f'cargo:rerun-if-changed={relative}')
+bundle = crate / relative
 source = bundle.read_bytes()
+digest = hashlib.sha256(source).hexdigest()
+if exported and digest != metadata['snapshot']['sha256']:
+    raise ValueError('exported launcher differs from the pinned source')
 # The code object's filename travels inside the compressed program. Only
 # __file__ at execution time should name an actual installation.
 code = compile(source, 'mcp_relay.py', 'exec', dont_inherit=True)
@@ -17,7 +26,7 @@ exec(code, relay)
 packed = importlib.util.MAGIC_NUMBER + zlib.compress(marshal.dumps(code))
 Path(sys.argv[1]).with_name('launcher.bin').write_bytes(packed)
 strings = {
-    'DIGEST': hashlib.sha256(source).hexdigest(),
+    'DIGEST': digest,
     'PACKED_DIGEST': hashlib.sha256(packed).hexdigest(),
 }
 # Only read constants. The build must never inspect a user's installation.

@@ -58,6 +58,35 @@ machine. The sampled launch peak includes observed child processes and can
 miss short peaks. Linux proportional memory divides shared pages among their
 users. Private memory alone can drop when a second process shares code pages.
 
+## Build from a source archive
+
+Use Python 3.14, the pinned Rust compiler and a C toolchain including CMake.
+Run these commands in a clean checkout. Use fresh output paths outside the
+checkout and replace the placeholders with actual paths.
+
+```text
+python scripts/relay_source.py export <archive.tar>
+python scripts/relay_source.py unpack <archive.tar> <digest> <destination>
+python scripts/relay_artifact.py <crate> <output>
+python scripts/relay_source.py compare <output>
+```
+
+The first command prints the archive's SHA-256 digest. Pass that digest
+separately to the machine checking the archive. The second command compares
+the archive with the complete source from that checkout, then prints the
+extracted crate path. The crate contains the exact generated Python helper,
+its content pin, the Rust sources, build scripts, lock, license and notices.
+It can build on its own with `cargo build --release --locked` from the
+crate directory and `PYTHON_SYS_EXECUTABLE` set to the absolute Python path.
+Cargo still needs the locked dependencies or a populated cache.
+
+The third command runs the archive's Rust tests, inspects the binary and
+gathers dependency notices. On Windows it needs Visual Studio C++ tools.
+On Linux build inside the manylinux 2.28 image. On Apple silicon use the
+macOS 11 deployment target. The last command checks the generated protocol
+constants and packed helper byte for byte against the checkout. Run the
+connection and portable drills above with the resulting program.
+
 ## Check a quiet connection
 
 Run the following drill separately on a machine with prepared CPU models.
@@ -79,7 +108,8 @@ lease and shut down after the candidate closes.
 ## How the connection works
 
 - At build time, `contract.py` takes wire constants and a ticket test vector
-  from the generated Python relay. It also compiles that file once for the
+  from the generated Python relay. An exported crate verifies its pinned
+  copy first and never looks for a nearby checkout. It compiles the file for the
   launch helper. The executable pins the generated script by content.
   Changing the script requires a matching build. Moving the checkout does
   not. If Python uses a different bytecode format, the helper compiles

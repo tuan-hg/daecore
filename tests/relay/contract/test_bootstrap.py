@@ -21,6 +21,7 @@ def test_build_outputs_are_independent_of_checkout_and_interpreter_paths(tmp_pat
         contract = root / 'relay' / 'contract.py'
         contract.parent.mkdir()
         contract.write_bytes((ROOT / 'relay' / 'contract.py').read_bytes())
+        (contract.parent / 'Cargo.toml').write_bytes((ROOT / 'relay' / 'Cargo.toml').read_bytes())
         wire = root / 'wire.rs'
         subprocess.run([sys.executable, '-I', '-S', str(contract), str(wire)], cwd=tmp_path, check=True, timeout=WAIT)
         packed = (root / 'launcher.bin').read_bytes()

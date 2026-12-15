@@ -2,7 +2,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    for path in ["../src/daecore/relay.py", "contract.py", "bootstrap.py"] {
+    for path in ["Cargo.toml", "contract.py", "bootstrap.py"] {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=PYTHON_SYS_EXECUTABLE");
@@ -11,6 +11,7 @@ fn main() {
             .expect("set PYTHON_SYS_EXECUTABLE to an absolute path"),
     );
     assert!(python.is_absolute());
+    println!("cargo:rerun-if-changed={}", python.display());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("wire.rs");
     let status = Command::new(python)
         .args(["-I", "-S", "contract.py"])
