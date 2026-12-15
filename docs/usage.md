@@ -323,10 +323,17 @@ Peaks are separate because different processes can reach them at different times
 
 On Windows 11, open **Task Manager → Processes** and search for **Daecore**.
 Expand a group such as **Daecore (4)** to see the service and its active
-workers. The number changes as workers start and stop. The file watcher
-and routine scans run inside the service. **Daecore File Check** checks
-whether a workspace is reachable. Other rows can include **Daecore CPU Worker**,
-**Daecore GPU Worker**, **Daecore Document Reader** and **Daecore Runtime Check**.
+workers. The number changes as workers start and stop. If the workers
+appear on separate rows after an update, close and reopen Task Manager.
+You can leave Daecore running.
+
+**Daecore File Check** tests whether a workspace is reachable. Other
+rows can include **Daecore CPU Worker**, **Daecore GPU Worker**,
+**Daecore Document Reader** and **Daecore Runtime Check**.
+
+The file watcher and routine scans run inside the service. In a Git
+workspace, you may briefly see `git` while Daecore checks whether a
+document still matches its last commit before using that commit's date.
 
 Agent apps start their own **Daecore Agent Connection** processes. Windows
 can list them separately or under the agent app. The group total then
