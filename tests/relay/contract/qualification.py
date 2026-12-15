@@ -12,7 +12,7 @@ import pytest
 
 from tests.relay._support import ROOT
 from tests.relay.contract._peer import serving
-from tests.relay.contract._qualification import install, write_hosts
+from tests.relay.contract._qualification import install, run, write_hosts
 
 
 def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monkeypatch):
@@ -40,7 +40,9 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
             env['DAECORE_DAEMON_PORT'] = str(peer.port)
             legacy = runner.Runner(target, None)
             native = runner.Runner(target, None, managed_relay=expected)
-            write_hosts(target, env, python, native=False)
+            sandbox.write_product_authority(target)
+            files = write_hosts(target, env, python, legacy=True)
+            assert set(files) == {*host_registrations.HOSTS, 'shared'}
             assert host_wiring._codex_host_readback(legacy)[0]
             assert host_wiring.host_mcp_command(native) is None
             command, settings = host_wiring.host_mcp_command(legacy)
@@ -49,8 +51,13 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
             assert old is not None
             with closing(old):
                 assert old.answers(timeout=20)
-                files = write_hosts(target, env, python, native=True)
-                assert set(files) == {*host_registrations.HOSTS, 'shared'}
+                # Invoke the same command as post-update convergence. The
+                # verifier must reject an old entry even if Python still works.
+                setup = [python, '-I', '-B', '-m', 'daecore.cli', 'setup']
+                run([*setup, '--refresh-templates', '--yes'], target, env)
+                run([*setup, '--check'], target, env)
+                soul = host_registrations.paths(target)['hermes'][0].with_name('SOUL.md')
+                assert '# Existing Hermes instructions' in soul.read_text(encoding='utf-8')
                 assert host_wiring.host_mcp_command(legacy) is None
                 evidence = host_registrations.verify_all(native)
                 assert len(evidence['registrations']) == 8 and evidence['registrations']['copilot'] == 2
@@ -91,8 +98,8 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
         try:
             assert not daemon_readiness.stable_relay_readback(native, python)[0]
             assert host_wiring.host_mcp_command(native) is None
-            with pytest.raises(AssertionError, match='RuntimeCustodyError'):
-                write_hosts(target, env, python, native=True)
+            with pytest.raises(AssertionError, match='RelayConfigurationError'):
+                write_hosts(target, env, python)
         finally:
             aside.rename(stable)
         for name in (stable.name, 'mcp_relay.py', 'install.json', 'THIRD-PARTY.txt'):

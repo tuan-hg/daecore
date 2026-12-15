@@ -110,7 +110,7 @@ def test_readers_follow_the_installed_command_after_repair(wheel_trial, pytestco
         (box.home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
         env = sandbox.child_env(box)
         python = install(wheel_trial, box, env)
-        write_hosts(box, env, python, native=True)
+        write_hosts(box, env, python)
         expected = ManagedRelay.for_install(wheel_trial.wheel, Path(sys._base_executable))
         drive = runner.Runner(box, None, managed_relay=expected)
         first = host_registrations.verify_all(drive)['selection']

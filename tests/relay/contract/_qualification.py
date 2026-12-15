@@ -19,7 +19,8 @@ print(release_install.published_runtime({
 """
 
 _WRITE_HOSTS = """
-import json, sys
+import json, os, sys
+from dataclasses import replace
 from pathlib import Path
 import daecore
 from daecore.daemon import operation_hooks, runtime
@@ -32,12 +33,16 @@ operation_hooks.install()
 profile = Path(sys.argv[1])
 assert Path.home().resolve() == profile.resolve()
 assert Path(daecore.__file__).is_relative_to(Path(sys.prefix))
-native = sys.argv[3] == 'native'
-if not native:
+params = render.build_render_params(daecore_version=daecore.__version__, daemon_port=int(sys.argv[2]))
+if sys.argv[3] == 'legacy':
+    # Seed the older registration explicitly. The product no longer has a
+    # transport switch and the new command must come from ordinary setup.
+    from daecore.paths import relay_script_path
     with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
         runtime.publish_relay(Path(sys.prefix))
-params = render.build_render_params(daecore_version=daecore.__version__, daemon_port=int(sys.argv[2]),
-                                    managed_relay=native)
+    base = Path(sys._base_executable).resolve()
+    program = base.with_name('pythonw.exe') if os.name == 'nt' else base
+    params = replace(params, mcp_command=str(program), mcp_json_args=json.dumps([str(relay_script_path())]))
 plans = plan.build_plan(enabled_hosts={host: True for host in plan.HOST_KEYS}, render_params=params)
 assert all(p.enabled and not p.planning_error for p in plans), [(p.host, p.planning_error) for p in plans]
 files = {p.host: [str(item.target_path) for item in p.items] for p in plans}
@@ -92,11 +97,14 @@ print(Path(_handover.__file__).parent.parent)
     return python
 
 
-def write_hosts(box, env, python, *, native):
+def write_hosts(box, env, python, *, legacy=False):
     hermes = box.profile / ('Local/hermes' if os.name == 'nt' else '.hermes') / 'config.yaml'
     if not hermes.exists():
         hermes.parent.mkdir(parents=True, exist_ok=True)
         hermes.write_text('model: {}\n', encoding='utf-8')
+    soul = hermes.with_name('SOUL.md')
+    if not soul.exists():
+        soul.write_text('# Existing Hermes instructions\n', encoding='utf-8')
     text = run([python, '-I', '-B', '-c', _WRITE_HOSTS, box.profile, str(box.port),
-                'native' if native else 'python'], box, env)
+                'legacy' if legacy else 'selected'], box, env)
     return json.loads(text.splitlines()[-1])

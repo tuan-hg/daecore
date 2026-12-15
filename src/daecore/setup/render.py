@@ -22,6 +22,7 @@ from daecore.agent_use.constitution import render_constitution
 from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
 from daecore.paths import relay_script_path
+from daecore.relay_payload import RelayCommand
 from daecore.relay_support.spawn_broker import find_executable
 
 
@@ -44,6 +45,7 @@ class RenderParams:
     mcp_json_args: str
     daecore_command: str
     features: AgentFeatures = CORE_FEATURES
+    native_selection: RelayCommand | None = None
 
     @cached_property
     def _mapping(self) -> dict[str, str]:
@@ -89,7 +91,6 @@ def build_render_params(
     daemon_port: int = SetupConfig.daemon_port,
     codex_approval_mode: str = SetupConfig.codex_approval_mode,
     features: AgentFeatures | None = None,
-    managed_relay: bool = False,
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values.
 
@@ -99,14 +100,15 @@ def build_render_params(
     template. Omitted values use `SetupConfig`'s catalogue defaults.
     """
     from daecore.classifier.installation import installed
+    from daecore.daemon import runtime
 
     features = features if features is not None else AgentFeatures(classifier_installed=installed())
-    if managed_relay:
-        # Only the isolated installation rehearsal opts in. A damaged
-        # command must fail the rehearsal before any host file is written.
-        from daecore.daemon import runtime
-
-        mcp_command, *mcp_args = runtime.native_relay_command(verify_selected=True)
+    try:
+        selection = runtime.selected_native_relay()
+    except runtime.RuntimeCustodyError as exc:
+        raise RelayConfigurationError(f'Cannot verify the agent connection. Run daecore update. {exc}') from exc
+    if selection is not None:
+        mcp_command, *mcp_args = selection.command
     else:
         mcp_command, mcp_args = _mcp_invocation(_mcp_python_executable(sys.executable))
     mcp_json_args = _args_literal(mcp_args)
@@ -118,6 +120,7 @@ def build_render_params(
         mcp_json_args=mcp_json_args,
         daecore_command=_daecore_cli_command(),
         features=features,
+        native_selection=selection,
     )
 
 
@@ -179,33 +182,13 @@ def _base_python_executable() -> str | None:
 
 
 def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
-    """Return the MCP relay command/args rendered into host configs.
+    """Choose a Python command only for installations without a bundled relay.
 
-    Preferred path: a STABLE NON-VENV interpreter running the native-free relay
-    script by absolute path. The relay imports zero ``daecore`` and zero
-    third-party packages, so (a) it runs from no runtime and keeps none in use,
-    and (b) it never file-locks a runtime's ``.pyd``, so ``daecore update`` can
-    retire the old runtime while the host stays connected.
-
-    The relay is invoked by SCRIPT PATH (not ``-m daecore...``) precisely because
-    the non-venv interpreter cannot import ``daecore`` -- the standalone script
-    needs no package on the path. That path is the STABLE, version-independent
-    ``relay_script_path()`` (beside the private Python, outside the home) -- NEVER the
-    versioned runtime copy ``_resolve_relay_path`` locates, which the
-    side-by-side updater's ordinary GC can sweep once that runtime is no
-    longer current, leaving a wired host with a dangling script path ("cannot connect to Daecore MCP
-    server"). ``_resolve_relay_path`` still decides WHETHER a relay ships in
-    this runtime at all (the feature-detection gate below); once it says yes,
-    the arg baked into the config is always the stable path. Runtime custody
-    (``daecore.daemon.runtime.publish_relay``) publishes that stable copy:
-    ``daecore setup`` before any host file references it, and the candidate's
-    journaled update transaction before every runtime flip, restoring the
-    predecessor copy when it rolls back.
-
-    On POSIX, a non-venv install or unresolvable base interpreter falls back to
-    the installed ``daecore-mcp`` console script, then the Python-module launcher.
-    Windows requires the stable relay and base ``pythonw.exe``; a host cannot
-    supply no-window flags for a console fallback.
+    The standalone script imports no packages. Running it from a stable
+    interpreter keeps an open chat independent of the runtime we retire.
+    Setup and runtime switches publish the matching script before use.
+    POSIX also supports package launchers without a virtual environment.
+    Windows requires a windowless interpreter.
     """
     from daecore.relay_support import processes
 
@@ -336,25 +319,14 @@ def _args_literal(args: list[str]) -> str:
     return json.dumps(args)
 
 
-def references_stable_relay(rendered_text: str) -> bool:
-    """True when `rendered_text` -- an already-rendered template body -- launches
-    the MCP relay via the stable path (`relay_script_path()`).
+def references_stable_relay(rendered_text: str, selection: RelayCommand | None = None) -> bool:
+    """Check the exact rendered argument that points to either stable command.
 
-    `_mcp_invocation` bakes `relay_script_path()` into `mcp_json_args` /
-    `codex_args` only on the relay branch (a packaged relay script AND a
-    resolvable non-venv base interpreter -- see its own docstring);
-    otherwise it falls back to the console script or the `-m` launcher and
-    the stable path never appears in rendered output. Building the needle
-    with the same `json.dumps` escaping `_args_literal` uses means this
-    matches byte-for-byte what got rendered, on both platforms, without
-    re-deriving the branch condition from scratch. Lets a caller holding one
-    already-built `PlanItem.template_text` ask "does this item's config
-    launch the relay" precisely, without assuming which hosts happen to
-    embed it -- `daecore.setup.cli` uses this to decide which planned writes
-    a failed relay provisioning must block.
+    Both the registration and the manual connection guide carry this argument.
+    Never infer a dependency from which host happens to own the file.
     """
-    needle = json.dumps(str(relay_script_path()))
-    return needle in rendered_text
+    argument = selection.directory if selection else str(relay_script_path())
+    return json.dumps(argument) in rendered_text
 
 
 def _resolve_relay_path() -> str | None:

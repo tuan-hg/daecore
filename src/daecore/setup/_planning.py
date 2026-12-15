@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+from dataclasses import replace
 
 from daecore import file_probe, term
 from daecore.exception_text import SINCE_REVIEW
@@ -99,7 +100,7 @@ class _PlanResolution:
                 setup_hash=setup_hash,
                 advisories=advisories,
             )
-        relay_plan, relay_dependent_items = self._resolve_relay(plans)
+        relay_plan, relay_dependent_items = self._resolve_relay(plans, render_params.native_selection)
         if not self._preflight_relay(plans, relay_plan, relay_dependent_items):
             return 1
         # A run that only keeps a hand-edited file changes nothing, so there is nothing to approve.
@@ -216,7 +217,7 @@ class _PlanResolution:
             return 1
         return None
 
-    def _resolve_relay(self, plans):
+    def _resolve_relay(self, plans, selection):
         # Resolve every remaining action without mutation. Stable-relay
         # publication belongs to the unchanged plan applied below.
         relay_dependent_items = [
@@ -226,10 +227,10 @@ class _PlanResolution:
             for item in host_plan.items
             # A target setup will not write launches nothing through the relay.
             if item.merge_plan.action not in UNPLACED_ACTIONS
-            and render.references_stable_relay(item.template_text)
+            and render.references_stable_relay(item.template_text, selection)
         ]
         if relay_dependent_items:
-            relay_plan = _build_stable_relay_plan()
+            relay_plan = replace(_build_stable_relay_plan(), native_selection=selection)
         else:
             from daecore.paths import relay_script_path
 
@@ -316,6 +317,14 @@ def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
     relay = plan.relay
     if relay is None:
         return 'setup plan is missing its stable-relay preflight'
+    if relay.applicable:
+        from daecore.daemon import runtime
+
+        try:
+            if runtime.selected_native_relay() != relay.native_selection:
+                return 'the selected agent connection changed after review'
+        except runtime.RuntimeCustodyError as exc:
+            return str(exc)
     # The relay SOURCE is not re-read here: custody reads it once at
     # publication and refuses a digest that is not the approved one, which is
     # the one check that cannot be raced. Only the destination preimage is

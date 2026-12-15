@@ -133,11 +133,11 @@ def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
             True, False, f'the stable relay copy at {dest} differs from {source}',
         ), inputs
     extra = []
-    problem = _native_relay.inspect(root, source, dest.parent / 'native', extra)
-    inputs = (*inputs, *extra)
-    if problem:
-        return ArtifactState(True, False, problem), inputs
-    return ArtifactState(True, True, f'the stable relay copy matches {source}'), inputs
+    try:
+        _native_relay.inspect(root, source, dest.parent / 'native', extra)
+    except RuntimeCustodyError as exc:
+        return ArtifactState(True, False, str(exc)), (*inputs, *extra)
+    return ArtifactState(True, True, f'the stable relay copy matches {source}'), (*inputs, *extra)
 
 
 def _launcher_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:

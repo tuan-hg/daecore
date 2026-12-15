@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.relay_payload import RelayCommand
+
 from .hosts import HOST_KEYS
 from .merge.types import UNPLACED_ACTIONS, MergeAction
 from .plan import HostPlan, PlanItem
@@ -42,6 +44,7 @@ class StableRelayPlan:
     destination_exists: bool | None = None
     destination_hash: str | None = None
     applicable: bool = True
+    native_selection: RelayCommand | None = None
 
 
 

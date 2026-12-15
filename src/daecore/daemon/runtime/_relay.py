@@ -1,10 +1,8 @@
-"""The stable relay copy that every host's MCP configuration launches.
+"""Stable host commands for the selected runtime.
 
-The copy at ``daecore.paths.relay_script_path`` (``relay/mcp_relay.py`` beside the private Python) runs
-on an interpreter outside any managed runtime. It must hold the relay of the runtime the pointer selects, because that is the
-daemon hosts will reach (:func:`selected_relay_source`); only an installation with no selection yet
-publishes the relay this process runs. One rule finds a runtime root's relay (:func:`relay_source`), and
-one publisher writes only the bytes it verified.
+Bundled apps supply a verified native command. Keep the standalone script
+current for earlier registrations and for apps that ship only Python.
+Both live outside the runtime so retiring it leaves open connections alone.
 """
 from __future__ import annotations
 
@@ -152,16 +150,18 @@ def _publish_relay(
     return dest
 
 
-def native_relay_command(*, verify_selected: bool = False) -> tuple[str, ...]:
-    """Return the permanent command. Require a matching installation before setup writes it."""
+def selected_native_relay() -> relay_payload.RelayCommand | None:
+    """Bind setup to both the selected runtime and its verified relay folder."""
+    selected = _selected_runtime()
+    if selected is None:
+        return None
+    slot = _native_relay.inspect(selected, relay_source(selected), relay_script_path().parent / 'native', [])
+    return relay_payload.RelayCommand(selected, slot, native_relay_command()) if slot is not None else None
+
+
+def native_relay_command() -> tuple[str, str, str]:
+    """The stable host command. Status also recognizes it while the service is down."""
     directory = relay_script_path().parent / 'native'
-    if verify_selected:
-        selected = _selected_runtime()
-        if selected is None:
-            raise RuntimeCustodyError('no runtime selected for the bundled relay')
-        problem = _native_relay.inspect(selected, relay_source(selected), directory, [], required=True)
-        if problem:
-            raise RuntimeCustodyError(problem)
     return str(directory / 'active' / relay_payload.PROGRAM), '--managed', str(directory)
 
 

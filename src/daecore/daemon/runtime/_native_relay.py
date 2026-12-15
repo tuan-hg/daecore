@@ -195,23 +195,21 @@ def publish(runtime: Path, source: Path, root: Path) -> None:
         raise RuntimeCustodyError(f'cannot publish the bundled relay: {exc}') from exc
 
 
-def inspect(
-    runtime: Path, source: Path, root: Path, inputs: list[Path], *, required: bool = False,
-) -> str | None:
-    """Check the same installation without creating, repairing or collecting anything."""
+def inspect(runtime: Path, source: Path, root: Path, inputs: list[Path]) -> Path | None:
+    """Return the verified slot, or None only for an app without a bundled program."""
     inputs.append(source.parent / '_relay')
     try:
         expected = _expected(runtime, source, inputs)
         if expected is None:
-            return 'the selected app has no bundled relay' if required else None
+            return None
         inputs.extend((root, root / 'active', runtime / 'pyvenv.cfg', Path(expected[1]['python'])))
         with private_files.control_directory(root, private=True) as parent:
             selected = _relay_link.selected(root, parent)
             if selected is None:
-                return 'the permanent relay command is missing'
+                raise OSError('the permanent relay command is missing')
             inputs.extend((selected, *(selected / name for name in (*_FILES, _MANIFEST))))
             if _verify(selected) != expected[1]:
-                return 'the permanent relay command belongs to a different app'
+                raise OSError('the permanent relay command belongs to a different app')
+            return selected
     except (OSError, RuntimeError, ValueError) as exc:
-        return f'cannot verify the permanent relay command: {exc}'
-    return None
+        raise RuntimeCustodyError(f'cannot verify the permanent relay command: {exc}') from exc

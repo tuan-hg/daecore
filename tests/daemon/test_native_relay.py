@@ -33,8 +33,7 @@ def test_a_private_copy_alone_cannot_enable_managed_setup(apps, monkeypatch, tmp
     _, _, program = apps
     assert program.is_file()
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'unconfigured'))
-    with pytest.raises(runtime.RuntimeCustodyError, match='no runtime selected'):
-        runtime.native_relay_command(verify_selected=True)
+    assert runtime.selected_native_relay() is None
 
 
 def test_only_the_enrolled_interpreter_pair_is_eligible(apps, tmp_path):

@@ -40,6 +40,7 @@ from daecore.daemon.runtime._relay import (
     publish_selected_relay,
     relay_source,
     running_relay_source,
+    selected_native_relay,
     selected_relay_source,
 )
 from daecore.daemon.runtime._relocation import (
@@ -563,5 +564,6 @@ __all__ = [
     "remove_launcher_package",
     "running_relay_source",
     "seed_launcher_from_path",
+    "selected_native_relay",
     "selected_relay_source",
 ]

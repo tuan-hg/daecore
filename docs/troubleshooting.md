@@ -154,8 +154,8 @@ location and starts again there, and agent apps reconnect by themselves.
   folder stays in use. Once it is recorded, the move is completed rather than
   undone.
 - Agent app files you edited by hand to start Daecore from inside its folder are
-  not changed. The result lists them, so you can point them at the relay script
-  `daecore setup` installs.
+  not changed. The result lists them so you can use the connection command
+  from `daecore setup`.
 - The old folder is removed once nothing uses it; see
   [the old folder is still being removed](#the-old-folder-is-still-being-removed-after-a-move).
 

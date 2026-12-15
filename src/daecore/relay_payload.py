@@ -26,6 +26,19 @@ _MEMBERS = {PROGRAM_PATH, f'daecore/_relay/{NOTICES}', HELPER}
 _MAX_FILE = 128 * 1024 * 1024
 
 
+@dataclass(frozen=True)
+class RelayCommand:
+    """The verified host command and the installation it referred to at review."""
+
+    runtime: Path
+    slot: Path
+    command: tuple[str, str, str]
+
+    @property
+    def directory(self) -> str:
+        return self.command[-1]
+
+
 def _regular(path: Path, *, directory=False) -> os.stat_result:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG

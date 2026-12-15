@@ -1,14 +1,18 @@
-# Daecore relay pilot
+# Daecore relay
 
-This Rust project builds `daecore-relay`, a standalone program for testing the
+This Rust project builds `daecore-relay`, a standalone program for the
 MCP connection. The [compiled core](../core/README.md) is a Python extension.
 The relay needs its own process so an open chat can stay connected while
 Daecore replaces a runtime.
 
-Setup still writes the Python relay command. A managed installation of
-the test wheel also prepares a permanent path for the Rust program.
-Only the test harness uses that path. Keep the local rehearsal wheel
-out of host configurations and public releases.
+Setup uses the Rust command whenever the selected app bundles it.
+An update refreshes the saved command for new connections. Open chats
+can keep using Python until they reconnect. If the program or its
+startup helper is missing or damaged, setup stops before editing host
+files. Run `daecore update` to repair the installation.
+
+The public release workflow still produces a Python-only app. Keep
+local test wheels out of real host configurations and public releases.
 
 Each native connection runs `daecore-relay` on Linux and macOS or
 `daecore-relay.exe` on Windows. Windows reads the description
@@ -221,7 +225,8 @@ exercise two different executables. Use a trusted earlier build made
 with the same generated helper. Both programs run with your permissions.
 
 The third run keeps a Python connection open while the installed
-app writes the Rust command in a temporary profile. It reads the files
+app runs `setup --refresh-templates --yes` and `setup --check` in a
+temporary profile. It reads the files
 for all eight hosts, including both Copilot locations, and starts each
 saved command. The verifier checks the running program, its startup
 helper and the selected Python interpreter against the expected
