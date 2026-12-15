@@ -57,8 +57,8 @@ def _connection(drive, server: dict) -> tuple[tuple[tuple[str, ...], dict[str, s
     command_ok = isinstance(command, str) and bool(command)
     args_ok = isinstance(args, list) and all(isinstance(arg, str) for arg in args)
     cli = env.get('DAECORE_CLI')
-    managed = getattr(drive, 'managed_relay', None)
     try:
+        managed = getattr(drive, 'managed_relay', None)
         if managed is None:
             matches = command_ok and args_ok and _python_transport(drive, command, args)
         else:

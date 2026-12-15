@@ -66,7 +66,7 @@ jobs:
         # rather than from whatever PyPI serves that day.
         run: |
           set -euo pipefail
-          wheel=$(ls dist/packages/*.whl)
+          wheel=$(python scripts/release_run.py app-wheel --runner "${{ matrix.os }}" --dist dist/packages)
           python -m pip install --upgrade pip
           python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/tools.lock
           python -m pip install --no-deps "$wheel"

@@ -182,7 +182,9 @@ class Runner:
         managed_relay: ManagedRelay | None = None,
     ) -> None:
         self.box = box
-        self.managed_relay = managed_relay
+        self._managed_relay = managed_relay
+        self._relay_releases = {}
+        self._source_config: Path | None = None
         self.receipt = receipt
         self.allow_weak_encryption = allow_weak_encryption
         self.macos_keychain = None
@@ -205,6 +207,41 @@ class Runner:
         # They live in the sandbox, which is removed at teardown, so the
         # transcript is the only chance to keep what they said.
         self.attachments: list[tuple[str, str]] = []
+
+    def bind_releases(self, releases: list[tuple[Path, Path]], *, source_update: bool) -> None:
+        """Bind both sides of a switch independently of the command the host saved."""
+        from installation_verifier import payload_identity, relay_install
+
+        for wheel, manifest in releases:
+            identity = payload_identity.manifest_payload_identity(manifest)
+            if not identity:
+                raise ValueError('the release has no runtime identity')
+            expected = None
+            if json.loads(manifest.read_bytes())['manifest_version'] == 2:
+                expected = relay_install.RelayWheel.from_bundle(wheel, manifest)
+                if source_update and not self._relay_releases:
+                    self._source_config = expected.build_settings(self.box.root / 'verified-relay')
+            self._relay_releases[identity] = expected
+
+    @property
+    def managed_relay(self) -> ManagedRelay | None:
+        if not self._relay_releases:
+            return self._managed_relay
+        from daecore.relay_support.runtime_selection import venv_base_python
+        from installation_verifier import payload_identity
+
+        active = self.active_runtime_python()
+        identity = payload_identity.installed_payload_identity(active)
+        if active is None or identity not in self._relay_releases:
+            raise ValueError('the selected runtime is neither verified release')
+        wheel = self._relay_releases[identity]
+        if wheel is None:
+            return None
+        base = venv_base_python(active.parent.parent)
+        private = sandbox.managed_python_root(self.box)
+        if base is None or not base.resolve(strict=True).is_relative_to(private.resolve(strict=True)):
+            raise ValueError('the selected interpreter is outside the private installation')
+        return ManagedRelay.for_install(wheel, base)
 
     def open_package_index(self, wheels: list[Path]) -> None:
         """Serve these first-party wheels ahead of PyPI to every later child."""
@@ -408,6 +445,8 @@ class Runner:
         environment: dict[str, str] | None = None,
     ) -> Outcome:
         """Run one installed console command in the sandbox."""
+        if args[:2] == ('update', '--source') and self._source_config:
+            environment = {**(environment or {}), 'UV_CONFIG_FILE': str(self._source_config)}
         return self._launch(
             (str(self.box.daecore_exe), *args),
             timeout=timeout,
@@ -821,6 +860,7 @@ class Runner:
         )
         try:
             wheel_members = equivalence.manifest_payload(manifest, 'wheel')
+            shared = equivalence.common_payload(manifest, wheel_members)
             sdist_members = equivalence.manifest_payload(manifest, 'sdist')
         except (KeyError, OSError, ValueError) as exc:
             steps.append(
@@ -834,11 +874,11 @@ class Runner:
 
         comparisons = (
             (
-                ('source', source, 'source_vs_wheel', wheel_members),
+                ('source', source, 'source_vs_wheel', shared),
                 ('source', source, 'source_vs_sdist', sdist_members),
             )
             if compare_source
-            else (('wheel', wheel_members, 'wheel_vs_sdist', sdist_members),)
+            else (('wheel', shared, 'wheel_vs_sdist', sdist_members),)
         )
         for left_name, left, name, right in comparisons:
             comparison = equivalence.compare(left_name, left, name, right)

@@ -31,14 +31,14 @@ def stable_relay_readback(
     also track the promotion: a stale copy would speak an older contract to
     the daemon the pointer just selected.
     """
-    managed = getattr(drive, 'managed_relay', None)
-    if managed is not None:
-        try:
+    try:
+        managed = getattr(drive, 'managed_relay', None)
+        if managed is not None:
             if drive.active_runtime_python() != active_python:
                 raise ValueError('the runtime selection changed')
             return True, managed.verify(drive.box, active_python)
-        except (OSError, RuntimeError, ValueError) as exc:
-            return False, {'transport': 'managed', 'matches_promoted_runtime': False, 'failure': type(exc).__name__}
+    except (OSError, RuntimeError, ValueError) as exc:
+        return False, {'transport': 'managed', 'matches_promoted_runtime': False, 'failure': type(exc).__name__}
     home = drive.box.home
     stable = sandbox.stable_relay(drive.box)
     runtime_root = active_python.parent.parent

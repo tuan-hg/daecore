@@ -117,17 +117,104 @@ def test_exact_union_excludes_control_wheel_and_preserves_installed_proof(trial,
     args = copy.copy(trial[0])
     args.output = tmp_path / 'complete'
     bundle = matrix.assemble(args, REVISION)
-    record = matrix.read_json(bundle / 'rehearsal.json')
-    assert record['production_eligible'] is False
+    record = matrix.read_json(bundle / matrix.build_release.MANIFEST_FILENAME)
+    assert record['release']['production_eligible'] is False
     assert set(record['receipts']) == set(matrix.TARGETS)
     files = {p.name: matrix.archive_identity(p)[1] for p in (bundle / 'packages').iterdir()}
-    assert record['packages'] == files and len(files) == 4
+    assert {entry['filename']: entry['sha256'] for entry in record['artifacts'].values()} == files and len(files) == 4
+    assert not matrix.build_release.verify_bundle(record, bundle / 'packages')
+    verify = subprocess.run(
+        [sys.executable, '-S', matrix.ROOT / 'scripts/build_release.py', '--verify-manifest',
+         bundle / matrix.build_release.MANIFEST_FILENAME],
+        capture_output=True, text=True, check=False,
+    )
+    assert verify.returncode == 0, verify.stdout + verify.stderr
+    forged = copy.deepcopy(record)
+    forged['release'] = {'production_eligible': True, 'release_tag': f"v{record['package']['version']}",
+                         'ineligible_reason': None}
+    assert 'locked Core' in matrix.build_release.verify_bundle(forged, bundle / 'packages')[0]
+    for receipt in forged['receipts'].values():
+        receipt['core']['origin'] = 'locked'
+    assert 'core.lock' in matrix.build_release.verify_bundle(forged, bundle / 'packages')[0]
+    damaged = copy.deepcopy(record)
+    damaged['receipts']['Linux']['comparison']['collected'].pop()
+    assert matrix.build_release.verify_bundle(damaged, bundle / 'packages')
+    damaged = copy.deepcopy(record)
+    damaged['artifacts']['win32']['members'].pop()
+    assert matrix.build_release.verify_bundle(damaged, bundle / 'packages')
     assert sum(name.endswith('.tar.gz') for name in files) == 1
     assert not any(name.endswith('any.whl') for name in files)
     with pytest.raises(ValueError, match='clean candidate'):
         matrix.assemble(args, 'b' * 40)
     with pytest.raises(ValueError, match='core.lock'):
         matrix.core_set(args.cores, 'locked')
+
+
+def test_installer_checks_the_complete_bundle_and_selects_its_platform(trial, tmp_path):
+    import verify_installation
+    from installation_verifier import equivalence, relay_install
+
+    args = copy.copy(trial[0])
+    args.output = tmp_path / 'installer'
+    bundle = matrix.assemble(args, REVISION)
+    manifest = bundle / matrix.build_release.MANIFEST_FILENAME
+    wheel, sdist, payload = verify_installation._resolve_artifacts(manifest)
+    assert wheel.name == matrix.wheel_name(matrix.build_release.package_version(), sys.platform)
+    evidence = verify_installation._artifact_digests(payload, manifest_path=manifest)
+    assert matrix.archive_identity(wheel)[1] == evidence['wheel_sha256']
+    assert matrix.archive_identity(sdist)[1] == evidence['sdist_sha256']
+    expected = relay_install.RelayWheel.from_bundle(wheel, manifest)
+    assert equivalence.common_payload(manifest, expected.members) == equivalence.manifest_payload(manifest, 'sdist')
+    tools = tmp_path / 'update'
+    assert expected.build_settings(tools).is_file()
+    assert (tools / relay_wheel.program_name()).read_bytes() == PROGRAMS[sys.platform]
+    assert (tools / relay_wheel.NOTICES).read_bytes() == b'notices'
+    damaged = expected.members.copy()
+    del damaged[f'{relay_wheel.DIRECTORY}/{relay_wheel.program_name()}']
+    with pytest.raises(KeyError):
+        equivalence.common_payload(manifest, damaged)
+    foreign = next(file for file in wheel.parent.glob('*.whl') if file != wheel)
+    foreign.unlink()
+    with pytest.raises(SystemExit, match='bundle is invalid'):
+        verify_installation._resolve_artifacts(manifest)
+    wheel.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='wheel changed'):
+        expected.build_settings(tmp_path / 'changed')
+
+
+def test_an_older_platform_release_uses_its_own_sources_and_evidence(trial, tmp_path, monkeypatch):
+    import verify_installation
+
+    args = copy.copy(trial[0])
+    args.output = tmp_path / 'previous'
+    bundle = matrix.assemble(args, REVISION)
+    manifest = bundle / matrix.build_release.MANIFEST_FILENAME
+    packages = bundle / 'packages'
+    # A new checkout has different build inputs and an extra required test.
+    # None of those can furnish evidence for the earlier release.
+    checkout = tmp_path / 'other'
+    tests = checkout / 'tests/relay/contract'
+    shutil.copytree(matrix.CONTRACT, tests, ignore=shutil.ignore_patterns('__pycache__'))
+    monkeypatch.setattr(matrix, 'ROOT', checkout)
+    monkeypatch.setattr(matrix, 'CONTRACT', tests)
+    (tests / 'test_added.py').write_text('def test_new_requirement(): pass\n', encoding='utf-8')
+    with pytest.raises(SystemExit, match='invalid reference'):
+        verify_installation._resolve_artifacts(manifest)
+    wheel, _, recorded = verify_installation._resolve_artifacts(manifest, baseline=True)
+    assert wheel.name == matrix.wheel_name(recorded['package']['version'], sys.platform)
+    for defect in ('native', 'case', 'helper', 'inventory'):
+        bad = copy.deepcopy(recorded)
+        receipt = bad['receipts']['Windows']
+        if defect == 'native':
+            receipt['native_sha256'] = '0' * 64
+        elif defect == 'case':
+            result = receipt['comparison']
+            del result['cases'][result['collected'].pop()]
+        elif defect == 'helper':
+            bad['artifacts']['sdist']['sha256'] = '0' * 64
+        else:
+            bad['reference']['tests'].pop()
+        assert matrix.build_release.verify_bundle(bad, packages, require_contents=False), defect
 
 
 def test_record_requires_the_installed_core_and_pins_the_matching_receipt(trial, tmp_path):

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Carry one release build from its rehearsal to its publication.
 
-A GitHub pre-release builds each package once, rehearses it on TestPyPI and
+A GitHub pre-release takes the app files tested on main, rehearses them on TestPyPI and
 records a receipt; converting the pre-release into a release publishes exactly
 those files. The release workflows call this script between those events:
 
     gate             the commit passed ci-gate in a completed tests run on main
+    app-wheel        select this runner's tested Daecore wheel
     profile-wheel    choose the one core wheel the installed verifier must exercise
     verify-profile   the tagged files match all the installed verifier's passing CI receipts
     stable           a final release carries a plain X.Y.Z tag
@@ -197,6 +198,15 @@ def profile_wheel(core_dir: Path, runner: str) -> Path:
     return wheels[0]
 
 
+def app_wheel(dist: Path, runner: str) -> Path:
+    """Only the matching app wheel in the already verified platform bundle."""
+    wheels = [path for path in dist.glob(PROFILE_RUNNERS[runner][1])
+              if path.is_file() and path.name.startswith('daecore-')]
+    if len(wheels) != 1:
+        raise ReleaseRunError(f'expected one Daecore wheel for {runner}')
+    return wheels[0]
+
+
 def verify_profile(receipt: dict, sha: str, files: dict[str, str], system: str, core: Path) -> None:
     """Bind one receipt to the shared package and this system's released core."""
     try:
@@ -226,16 +236,25 @@ def verify_profile(receipt: dict, sha: str, files: dict[str, str], system: str, 
 def verify_profiles(receipts: Path, sha: str, dist: Path, core_dir: Path) -> None:
     """Every platform must have passed on the files being rehearsed."""
     files = distributions(dist)
+    archives = [name for name in files if name.startswith('daecore-') and name.endswith('.tar.gz')]
+    if len(archives) != 1:
+        raise ReleaseRunError('expected one shared Daecore source archive')
+    archive, = archives
+    verified = {archive}
     checked = set()
     for runner, (system, _) in PROFILE_RUNNERS.items():
         path = receipts / f'release-profile-receipt-{runner}' / 'release-receipt.json'
         core = profile_wheel(core_dir, runner)
+        wheel = app_wheel(dist, runner).name
         try:
             receipt = read_release_receipt(path)
-            verify_profile(receipt, sha, files, system, core)
+            verify_profile(receipt, sha, {name: files[name] for name in (archive, wheel)}, system, core)
         except (OSError, ValueError, ReleaseRunError) as exc:
             raise ReleaseRunError(f'{runner} verifier receipt: {exc}') from exc
         checked.add(core)
+        verified.add(wheel)
+    if len(verified) != 1 + len(PROFILE_RUNNERS) or verified != set(files):
+        raise ReleaseRunError('the tagged build contains distributions the installed verifier did not check')
     if checked != set(core_dir.rglob('*.whl')):
         raise ReleaseRunError('the tagged build contains a core wheel the installed verifier did not check')
 
@@ -357,8 +376,13 @@ def verify_receipt(receipt: dict, dest: Path, *, repo: str, package: str, tag: s
         raise ReleaseRunError(f'the downloaded files differ from the rehearsed ones: {sorted(files)} '
                               f'against {sorted(receipt["files"])}')
     manifest_path = dest / 'release-custody.json'
+    if package == 'daecore' and not manifest_path.is_file():
+        raise ReleaseRunError('missing Daecore custody manifest')
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        if package == 'daecore' and (manifest.get('manifest_version') != 2
+                                     or set(manifest.get('artifacts', {})) != {'sdist', 'linux', 'darwin', 'win32'}):
+            raise ReleaseRunError('the custody manifest must cover all three platforms and the source archive')
         release = manifest.get('release', {})
         if release.get('production_eligible') is not True or release.get('release_tag') != tag:
             raise ReleaseRunError(f'the custody manifest is not a production build of {tag}')
@@ -530,6 +554,9 @@ def main(argv: list[str] | None = None) -> int:
                          help='Also require that the run tested the released core core.lock names: '
                               'a Daecore release needs it, a core release does not.')
 
+    command = commands.add_parser('app-wheel', help='Select the app wheel for this runner.')
+    command.add_argument('--runner', choices=PROFILE_RUNNERS, required=True)
+    command.add_argument('--dist', type=Path, required=True)
     command = commands.add_parser('profile-wheel', help='Select the verifier core for this runner.')
     command.add_argument('--runner', choices=PROFILE_RUNNERS, required=True)
     command.add_argument('--core-dir', type=Path, required=True)
@@ -581,6 +608,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'gate':
             run = gate(args.repo, args.sha, token, locked_core=args.locked_core)
             _output(gate_run=run['html_url'], gate_run_id=run['id'])
+        elif args.command == 'app-wheel':
+            print(app_wheel(args.dist, args.runner).as_posix())
         elif args.command == 'profile-wheel':
             print(profile_wheel(args.core_dir, args.runner).as_posix())
         elif args.command == 'verify-profile':

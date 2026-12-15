@@ -3,8 +3,8 @@ name: publish
 # Two release events on one `v<version>` tag of the main package, over one build:
 #
 #   * publishing the GitHub release as a PRE-release checks that the tag's
-#     commit passed ci-gate with the core that core.lock names, builds the
-#     custody bundle once and keeps it for 90 days, runs release-checks.yml,
+#     commit passed ci-gate with the core that core.lock names, takes that
+#     run's exact distributions, keeps them for 90 days, runs release-checks.yml,
 #     which installs the attested wheel on every supported operating system and
 #     Python version with that core and which every push runs too, checks the
 #     files against all three passing release-profile receipts from CI, uploads
@@ -23,7 +23,7 @@ name: publish
 # no long-lived token lives in the repository. Actions are pinned by commit:
 # a tag is mutable, so a tag-pinned action could change what runs inside a job
 # that holds publishing credentials without any change here. Artifacts are
-# built only by scripts/build_release.py, which enforces exactly one wheel and
+# verified by scripts/build_release.py, which requires three platform wheels and
 # one source archive, proves version and tag identity, required payload,
 # residue and metadata, and emits the custody manifest that every consumer
 # re-verifies before use. scripts/release_run.py carries the build between the
@@ -71,8 +71,11 @@ jobs:
         run: python scripts/release_run.py gate --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --locked-core
 
   package:
-    name: package build (tagged)
+    name: verify the tagged package
     needs: gate
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -90,7 +93,14 @@ jobs:
         # than skipping metadata validation when it is absent. pip, build
         # and twine come by the hashes in .github/release-tools.lock.
         run: python -m pip install --require-hashes -r .github/release-tools.lock
-      - name: Build and verify the release pair
+      - name: Fetch the exact platform wheels and source archive from the passing run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.gate.outputs.run-id }}
+          name: release-custody
+          path: dist
+      - name: Verify the tagged release without rebuilding the tested files
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           EVENT_NAME: ${{ github.event_name }}
@@ -103,6 +113,7 @@ jobs:
             exit 1
           fi
           python scripts/build_release.py --release-tag "$RELEASE_TAG"
+          python scripts/build_release.py --verify-manifest dist/release-custody.json
       - name: Upload the custody bundle
         # The release publishes these exact bytes, so they are kept for the
         # 90 days a release may wait between its rehearsal and its conversion.

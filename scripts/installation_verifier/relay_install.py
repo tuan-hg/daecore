@@ -1,8 +1,11 @@
-"""Compare an installed Relay rehearsal with the wheel digest supplied by the build job."""
+"""Bind the installed Relay and source update to the same verified platform wheel."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +21,37 @@ class RelayWheel:
     path: Path
     sha256: str
     members: dict[str, str]
+
+    @classmethod
+    def from_bundle(cls, path: Path, manifest: Path) -> RelayWheel:
+        """The release verifier has already checked all platforms, including archive contents."""
+        payload = json.loads(manifest.read_bytes())
+        entry = equivalence.local_artifacts(payload)['wheel']
+        if (payload.get('manifest_version') != 2 or path.name != entry['filename']
+                or archive_identity(path)[1] != entry['sha256']):
+            raise ValueError('expected the verified wheel for this platform')
+        return cls(path, entry['sha256'], equivalence.manifest_payload(manifest, 'wheel'))
+
+    def build_settings(self, folder: Path) -> Path:
+        """Give a source-update drill the tested native bytes, even without a compiler.
+
+        Local compiles can differ from a release build. The regular source-build
+        qualification exercises Cargo separately. This drill must promote the
+        exact candidate or fail its full installed-payload comparison.
+        """
+        folder.mkdir(mode=0o700)
+        if archive_identity(self.path)[1] != self.sha256:
+            raise ValueError('the source update wheel changed')
+        with zipfile.ZipFile(self.path) as wheel:
+            for name in (relay_wheel.program_name(), relay_wheel.NOTICES):
+                path = f'{relay_wheel.DIRECTORY}/{name}'
+                data = wheel.read(path)
+                if hashlib.sha256(data).hexdigest() != self.members[path]:
+                    raise ValueError(f'wrong source update input: {name}')
+                (folder / name).write_bytes(data)
+        config = folder / 'uv.toml'
+        config.write_text(f'[config-settings]\ndaecore-relay-reuse = {json.dumps(str(folder))}\n', encoding='utf-8')
+        return config
 
     @classmethod
     def read(cls, path: Path, expected: str) -> RelayWheel:

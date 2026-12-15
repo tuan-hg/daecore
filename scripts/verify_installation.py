@@ -48,6 +48,7 @@ from installation_verifier import (  # noqa: E402
     classifier_switch,
     daemon_lifecycle,
     document_reader,
+    equivalence,
     lifecycle,
     measurements,
     memory_readback,
@@ -182,7 +183,9 @@ def _resolve_artifacts(manifest_path: Path, *, baseline: bool = False) -> tuple[
         if len(problems) > 8:
             summary += f'; and {len(problems) - 8} more problem(s)'
         raise SystemExit(f'custody manifest or artifact bundle is invalid: {summary}')
-    artifacts = payload.get('artifacts') or {}
+    if not baseline and payload.get('manifest_version') != 2:
+        raise SystemExit('the candidate requires all three platform wheels and one source archive')
+    artifacts = equivalence.local_artifacts(payload)
     wheel = _bound_artifact(packages, artifacts.get('wheel') or {}, 'wheel')
     sdist = _bound_artifact(packages, artifacts.get('sdist') or {}, 'source archive')
     return wheel, sdist, payload
@@ -194,7 +197,7 @@ def _artifact_digests(
     manifest_path: Path,
 ) -> dict[str, object]:
     """The custody facts the receipt must carry to be worth anything."""
-    artifacts = payload.get('artifacts') or {}
+    artifacts = equivalence.local_artifacts(payload)
     source = payload['source']
     release = payload['release']
     digests: dict[str, object] = {
@@ -366,6 +369,11 @@ def _artifacts_under_test(args) -> tuple[Path, tuple[Path, Path, dict], tuple[Pa
         if not baseline_manifest.is_file():
             raise SystemExit(f'no baseline custody manifest at {baseline_manifest}')
         baseline = _resolve_artifacts(baseline_manifest, baseline=True)
+        if args.profile == profiles.PUBLISHED:
+            try:
+                published_update.require_upgrade(baseline[2]['package']['version'], candidate[2]['package']['version'])
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
     return manifest, candidate, baseline
 
 
@@ -653,6 +661,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _prove_installed(drive, args, manifest, baseline, role=installed_role,
                              expected_version=str(install_payload['package']['version']))
+            if candidate[2].get('manifest_version') == 2:
+                releases = [(candidate[0], manifest)]
+                if baseline:
+                    releases.append((baseline[0], args.baseline_manifest.resolve()))
+                drive.bind_releases(releases, source_update=profile.name == profiles.UPDATE)
             drive.open_package_index(_first_party_wheels(args, candidate, baseline))
             _EXERCISES[profile.name](
                 drive, args, exercised, manifest=manifest, payload=candidate[2], baseline=baseline,

@@ -14,12 +14,12 @@ a receipt of what it proved. For source tests, see [tests](tests.md).
 
 ## Run a profile
 
-1. Build one custody bundle: the wheel, the source archive and a manifest that
-   binds them to one build. It is written to `dist/`, with the manifest at
-   `dist/release-custody.json`:
+1. Download `release-custody` from the full CI run for the checkout into
+   an empty `dist/` folder. Keep all three platform wheels, the source
+   archive and the manifest together. Verify the files before installation.
 
    ```text
-   python scripts/build_release.py
+   python scripts/build_release.py --verify-manifest dist/release-custody.json
    ```
 
 2. On a development machine, run the verifier through pytest, so the run stays
@@ -123,8 +123,12 @@ The Codex check does not prove a live model session in every host:
 runs the path a user takes. It installs the older release, sets it up through
 public commands, and lets a plain `daecore update` find the newer release on a
 package index on disk, reached through uv's own `UV_INDEX` setting.
-`scripts/build_update_pair.py` builds the two releases, with stable version
-numbers, from one commit.
+Give it the saved release bundles for two different stable versions,
+with the older version as the baseline. Each bundle includes its own
+`release-custody.json` and `packages/` folder. The verifier checks a
+previous platform release against its own archived Rust sources, Core
+hashes and test list. For the candidate it also checks the current
+build inputs and required tests.
 
 Along the way it checks that:
 
@@ -323,8 +327,8 @@ external migration into product code, or assume it happened.
 
 On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
 Linux x64 when the commit uses the released core. Each machine installs the
-same package with its own core wheel. Before uploading to TestPyPI, the release
-workflow compares the tagged wheel, source archive and each platform's core
+platform wheel with its own core wheel. Before uploading to TestPyPI, the release
+workflow compares each platform's app and core wheels and the shared source archive
 against the files that passed for that commit. It also checks each receipt
 against the scenarios required on that platform, including the macOS
 keychain and Linux keyring checks. Every recorded step must pass. The

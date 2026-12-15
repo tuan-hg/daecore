@@ -23,7 +23,6 @@ name: tests
 #               scripts/run_full_suite.py runs the main phase split by test
 #               file across four machines, and the timing-sensitive phase on
 #               a fifth.
-#   package     the release custody bundle, built by the canonical builder.
 #   release-checks  the exact attested wheel installed on each platform and
 #               Python 3.12 to 3.15, from release-checks.yml: the launcher
 #               everywhere, and on the runtime's Python the locked list, the
@@ -312,53 +311,14 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  package:
-    name: package build
-    needs: preflight
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # The builder proves a release tag peels to the candidate revision,
-          # which a shallow commit-only checkout cannot answer.
-          fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-          cache: pip
-      - name: Install build tooling
-        # The hashed list a release build installs, so a push proves the
-        # release's own build tools and not whatever is newest that day.
-        run: python -m pip install --require-hashes -r .github/release-tools.lock
-      - name: Build and verify the release pair
-        # No tag: a rehearsal bundle whose own manifest records that it is not
-        # publishable. The custody checks are identical either way.
-        run: python scripts/build_release.py
-      - name: The custody bundle matches its manifest
-        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: The source tree holds no stale names or private paths
-        run: python scripts/check_artifact_residue.py
-      - name: Upload the custody bundle
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: release-custody
-          path: |
-            dist/packages/
-            dist/release-custody.json
-          if-no-files-found: error
-          # Per-push rehearsal bytes only serve the jobs in this run.
-          retention-days: 1
-
   release-checks:
     name: release checks
     # A genuine data dependency, not a serialization: these jobs exercise the
-    # exact artifact the package job attested to, with the core this run
+    # exact artifact the platform jobs tested, with the core this run
     # selected, rather than rebuilding an unbound substitute. A release
     # candidate calls the same file on its tagged build.
-    needs: [preflight, package, core-build, locked-core]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.package.result == 'success' }}
+    needs: [preflight, relay, core-build, locked-core]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.relay.result == 'success' }}
     uses: ./.github/workflows/release-checks.yml
     with:
       core: ${{ needs.preflight.outputs.core }}
@@ -366,7 +326,7 @@ jobs:
 
   release-profile:
     name: installed release verifier
-    needs: [package, locked-core]
+    needs: [relay, locked-core]
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/release-profile.yml
 
@@ -457,7 +417,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, locked-core, preflight, relay, suite, package, release-checks, release-profile, install-script]
+    needs: [core-build, locked-core, preflight, relay, suite, release-checks, release-profile, install-script]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

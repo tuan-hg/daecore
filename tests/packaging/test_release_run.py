@@ -146,15 +146,17 @@ def installed_profiles(tmp_path):
     dist.mkdir()
     cores.mkdir()
     artifact = {'candidate_source_revision': SHA, 'candidate_source_dirty': False}
-    for kind, path in (('wheel', dist / 'daecore.whl'), ('sdist', dist / 'daecore.tar.gz')):
-        path.write_bytes(path.name.encode())
-        artifact[f'candidate_{kind}'] = path.name
-        artifact[f'candidate_{kind}_sha256'] = _sha(path.read_bytes())
+    source = dist / 'daecore-0.3.7.tar.gz'
+    source.write_bytes(source.name.encode())
+    artifact.update(candidate_sdist=source.name, candidate_sdist_sha256=_sha(source.read_bytes()))
     for runner, system, filename in (
         ('windows-latest', 'Windows', 'core-win_amd64.whl'),
         ('ubuntu-latest', 'Linux', 'core-manylinux_2_28_x86_64.whl'),
         ('macos-latest', 'Darwin', 'core-macosx_11_0_arm64.whl'),
     ):
+        wheel = dist / filename.replace('core-', 'daecore-0.3.7-py3-none-')
+        wheel.write_bytes(wheel.name.encode())
+        artifact.update(candidate_wheel=wheel.name, candidate_wheel_sha256=_sha(wheel.read_bytes()))
         core = cores / filename
         core.write_bytes(filename.encode())
         dependency = {'name': 'daecore-core', 'wheel': filename, 'sha256': _sha(core.read_bytes())}
@@ -326,11 +328,19 @@ WHEEL = b'wheel bytes'
 SDIST = b'sdist bytes'
 
 
+_DISTRIBUTIONS = {
+    'win32': ('daecore-0.3.1-py3-none-win_amd64.whl', WHEEL),
+    'linux': ('daecore-0.3.1-py3-none-manylinux_2_28_x86_64.whl', WHEEL + b'linux'),
+    'darwin': ('daecore-0.3.1-py3-none-macosx_11_0_arm64.whl', WHEEL + b'mac'),
+    'sdist': ('daecore-0.3.1.tar.gz', SDIST),
+}
+
+
 def _manifest(**release):
-    return {'source': {'revision': SHA, 'dirty': False},
+    return {'manifest_version': 2, 'source': {'revision': SHA, 'dirty': False},
             'release': {'production_eligible': True, 'release_tag': TAG, **release},
-            'artifacts': {'wheel': {'filename': 'daecore-0.3.1-py3-none-any.whl', 'sha256': _sha(WHEEL)},
-                          'sdist': {'filename': 'daecore-0.3.1.tar.gz', 'sha256': _sha(SDIST)}}}
+            'artifacts': {key: {'filename': name, 'sha256': _sha(data)}
+                          for key, (name, data) in _DISTRIBUTIONS.items()}}
 
 
 def _keep(net, run_id, artifacts, *, expired=False, rehearse='success'):
@@ -354,8 +364,8 @@ def _rehearsed(net, tmp_path, *, receipt_changes=(), manifest=None, runs=None, e
     """Register one rehearsal run of TAG whose artifacts hold the main package's build."""
     dist = tmp_path / 'built'
     (dist / 'packages').mkdir(parents=True)
-    (dist / 'packages' / 'daecore-0.3.1-py3-none-any.whl').write_bytes(WHEEL)
-    (dist / 'packages' / 'daecore-0.3.1.tar.gz').write_bytes(SDIST)
+    for name, data in _DISTRIBUTIONS.values():
+        (dist / 'packages' / name).write_bytes(data)
     receipt = release_run.write_receipt(tmp_path / 'receipt.json', package='daecore', tag=TAG, sha=SHA,
                                         release_id=release_id, repo=REPO, run_id=7, run_attempt=1, dist=dist)
     receipt.update(dict(receipt_changes))
@@ -365,7 +375,7 @@ def _rehearsed(net, tmp_path, *, receipt_changes=(), manifest=None, runs=None, e
     for run in runs:
         _keep(net, run['id'], {
             (100 + run['id'], 'release-custody'): {
-                'packages/daecore-0.3.1-py3-none-any.whl': WHEEL, 'packages/daecore-0.3.1.tar.gz': SDIST,
+                **{f'packages/{name}': data for name, data in _DISTRIBUTIONS.values()},
                 'release-custody.json': json.dumps(manifest or _manifest()).encode()},
             (200 + run['id'], f'rehearsal-receipt-{release_id}'): {
                 release_run.RECEIPT: json.dumps(receipt).encode()}}, expired=expired, rehearse=rehearse)
@@ -419,6 +429,7 @@ def test_a_receipt_that_does_not_match_this_release_is_refused(net, tmp_path, ch
 
 
 @pytest.mark.parametrize('manifest', [_manifest(production_eligible=False), _manifest(release_tag='v0.3.2'),
+                                      {**_manifest(), 'manifest_version': 1}, {**_manifest(), 'artifacts': {}},
                                       {**_manifest(), 'source': {'revision': 'b' * 40}}])
 def test_only_a_production_build_of_this_tag_and_commit_is_published(net, tmp_path, manifest):
     """The builder's own check accepts an internally consistent rehearsal bundle."""

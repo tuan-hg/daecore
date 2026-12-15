@@ -49,6 +49,19 @@ _HOLD_THE_UPDATE_LOCK = (
 )
 
 
+def require_upgrade(previous: str, candidate: str) -> None:
+    """A repeat install or prerelease cannot prove a plain stable update."""
+    from release_run import STABLE_TAG
+
+    def stable(version: str) -> tuple[int, ...]:
+        if not STABLE_TAG.fullmatch(f'v{version}'):
+            raise ValueError('published-update needs two stable Daecore versions')
+        return tuple(map(int, version.split('.')))
+
+    if stable(previous) >= stable(candidate):
+        raise ValueError('published-update needs a newer candidate than the baseline')
+
+
 def _establish_floor(drive: runner.Runner, accelerator: str) -> dict | None:
     """Set the floor release up as a person does, and read what it holds."""
     runner.workspace_seed(drive.box.workspace)

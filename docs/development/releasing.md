@@ -36,8 +36,9 @@ Each package is released by two GitHub release events on one tag, `v<version>`
 for Daecore and `core-v<version>` for the core, over one build:
 
 1. **Publishing the GitHub release as a pre-release** runs the rehearsal. It
-   refuses a tag whose commit has not passed `ci-gate`, builds once and keeps
-   the build for 90 days. It uploads the build to TestPyPI, reads every file
+   refuses a tag whose commit has not passed `ci-gate`. Daecore uses the
+   files that passed on that commit. Core builds during its own rehearsal.
+   Each workflow keeps its build for 90 days, uploads it to TestPyPI, reads every file
    back and compares its bytes, then records a receipt of what it proved.
 2. **Converting the pre-release into a release** publishes. It builds nothing,
    and refuses anything but a plain X.Y.Z tag and any release without a
@@ -155,7 +156,10 @@ Wait for the commit's `ci-gate` on `main`. For a Daecore release it includes
 the [installed release checks](installed-verification.md#full-release-lifecycle)
 on Windows, macOS and Linux. Each machine installs the package with its released
 core, exercises setup, use, update, backup, restore and uninstall, then keeps
-its passing receipt for 90 days.
+its passing receipt for 90 days. The same run keeps `release-custody` for
+90 days. It contains the Windows x64, Linux x64 and Apple silicon wheels
+and one source archive. Each wheel includes its own Rust connection
+program. All four files use the Daecore version and tag.
 
 Use the version's section of `CHANGELOG.md` as the notes:
 
@@ -163,11 +167,11 @@ Use the version's section of `CHANGELOG.md` as the notes:
 gh release create v<version> --target <commit> --prerelease --title "Daecore <version>" --notes-file <notes>
 ```
 
-The `publish` run checks the gate again, then runs the install checks that
-every push runs, on the tagged build and with the core `core.lock` names, on
-each tested system and launcher Python version. It checks the wheel, source
-archive and each system's core against the hashes in that CI run's three receipts
-before uploading to TestPyPI. Continue when the rehearsal succeeds.
+The `publish` run downloads the files from the passing run on that commit.
+Recompiling can change the executable even with the same source. Publication
+therefore checks the original files against all three receipts and repeats
+the install checks for every supported launcher Python. If those files have
+expired, run full CI on the release commit again before rehearsing.
 
 ### 4. Publish, core first
 

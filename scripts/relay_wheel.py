@@ -12,10 +12,8 @@ from pathlib import Path
 
 import check_artifact_residue as residue
 import relay_artifact
-import relay_build_hook
 import relay_source
 from archive_safety import MAX_MEMBER_BYTES, MAX_METADATA_BYTES
-from packaging.tags import sys_tags
 
 PLATFORMS = {
     'win32': 'win_amd64',
@@ -47,11 +45,16 @@ def new_output(root: Path, destination: Path) -> Path:
 
 def require_build(root: Path, files: dict[str, bytes], expected: str, *, platform=sys.platform) -> None:
     """Recheck the source when handing off the final wheel, including launcher changes."""
+    require_program(relay_source.source_files(root), files, expected, platform)
+
+
+def require_program(crate: dict[str, bytes], files: dict[str, bytes], expected: str, platform: str) -> None:
+    """Bind the program and notices to the exact exported crate and platform."""
     program = f'{DIRECTORY}/{program_name(platform)}'
     if set(files) != {program, f'{DIRECTORY}/{NOTICES}'}:
         raise ValueError('expected only the Relay program and its notices')
     digest = relay_artifact.build_identity(
-        relay_source.source_files(root), files[program], files[f'{DIRECTORY}/{NOTICES}'], platform=platform,
+        crate, files[program], files[f'{DIRECTORY}/{NOTICES}'], platform=platform,
     )
     if digest != expected:
         raise ValueError('Relay build digest differs from this platform, source, executable or notices')
@@ -59,6 +62,8 @@ def require_build(root: Path, files: dict[str, bytes], expected: str, *, platfor
 
 def verified_files(root: Path, native: Path, expected: str) -> dict[str, bytes]:
     """Verify against the build job's independent digest before inspecting native code."""
+    from packaging.tags import sys_tags
+
     if wheel_tag() not in {str(tag) for tag in sys_tags()}:
         raise ValueError('this machine cannot install the Relay wheel')
     program = native / program_name()
@@ -78,6 +83,8 @@ def verified_files(root: Path, native: Path, expected: str) -> dict[str, bytes]:
 
 def build(source: Path, files: dict[str, bytes], output: Path) -> Path:
     """Pass build data directly to Hatchling. No ambient switch can enable this in a release."""
+    import relay_build_hook
+
     return relay_build_hook.platform_wheel(source, files, output, tag=wheel_tag(), program=program_name())
 
 

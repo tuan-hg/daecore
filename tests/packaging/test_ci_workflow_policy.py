@@ -207,13 +207,16 @@ def test_artifacts_are_built_only_by_the_canonical_builder(test_workflow, publis
     assert not offenders, offenders
 
 
-def test_a_push_builds_with_the_release_build_tools(test_workflow, publish_workflow) -> None:
+def test_release_reuses_the_passing_push_artifacts(publish_workflow) -> None:
     """An unpinned builder on a push would first meet the release's pinned one on release day."""
     install = 'python -m pip install --require-hashes -r .github/release-tools.lock'
-    for workflow in (test_workflow, publish_workflow):
-        installs = [line.strip() for job, step in _steps(workflow) if job == 'package'
-                    for line in str(step.get('run', '')).splitlines() if 'pip install' in line]
-        assert installs == [install]
+    steps = publish_workflow['jobs']['package']['steps']
+    assert [step['run'] for step in steps if 'pip install' in step.get('run', '')] == [install]
+    download = _index(steps, uses='download-artifact')
+    assert steps[download]['with']['name'] == 'release-custody'
+    assert steps[download]['with']['run-id'] == '${{ needs.gate.outputs.run-id }}'
+    assert download < _index(steps, run='--release-tag') <= _index(steps, run='--verify-manifest')
+    assert _index(steps, run='--verify-manifest') < _index(steps, uses='upload-artifact')
 
 
 def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core_build_workflow):
@@ -398,7 +401,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
     assert set(jobs) == {
-        'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'install-script',
+        'core-build', 'locked-core', 'preflight', 'suite', 'release-checks', 'install-script',
         'release-profile', 'relay', 'ci-gate',
     }
     assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
@@ -460,12 +463,11 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     """
     allowed = {
         'core-build': {'preflight'},
-        'package': {'preflight'},
         'locked-core': {'preflight'},
         'suite': {'preflight', 'core-build', 'locked-core'},
         'relay': {'preflight', 'core-build', 'locked-core'},
-        'release-checks': {'preflight', 'package', 'core-build', 'locked-core'},
-        'release-profile': {'package', 'locked-core'},
+        'release-checks': {'preflight', 'relay', 'core-build', 'locked-core'},
+        'release-profile': {'relay', 'locked-core'},
         'install-script': {'preflight'},
     }
     coupled = {
@@ -475,12 +477,12 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
-    for name in ('core-build', 'package', 'suite', 'relay', 'install-script'):
+    for name in ('core-build', 'suite', 'relay', 'install-script'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     # Each condition holds a status function, so the job that gathers the locked
     # core may be skipped without skipping the jobs that name it.
     assert test_workflow['jobs']['release-checks']['if'] == (
-        '${{ ' + selected + " && needs.package.result == 'success' }}")
+        '${{ ' + selected + " && needs.relay.result == 'success' }}")
     assert ' '.join(test_workflow['jobs']['locked-core']['if'].split()) == (
         '${{ ' + selected + " && needs.preflight.outputs.core == 'locked' }}")
 
@@ -571,11 +573,15 @@ def test_relay_assembly_requires_independent_receipts_and_the_selected_core():
         assert verify['outputs'][key] == '${{ steps.record.outputs.' + key + ' }}'
         assert gate['env'][variable] == '${{ needs.verify.outputs.' + key + ' }}'
         assert f'--{key} "${variable}"' in gate['run']
-    assert steps[-1]['with']['name'] == 'relay-rehearsal'
+    assert steps[-1]['with']['name'] == 'release-custody'
     assert steps[-1]['with']['path'] == '${{ runner.temp }}/rehearsal'
+    assert install_upload['with']['retention-days'] == 1
+    assert steps[-1]['with']['retention-days'] == (
+        "${{ github.ref == 'refs/heads/main' && inputs.core == 'locked' && 90 || 1 }}")
+    assert gate['run'].index('--verify-manifest') > gate['run'].index('relay_matrix.py assemble')
     for upload in (install_upload, steps[-1]):
         assert 'actions/upload-artifact' in upload['uses']
-        assert upload['with']['retention-days'] == 1 and upload['with']['if-no-files-found'] == 'error'
+        assert upload['with']['if-no-files-found'] == 'error'
 
 
 def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
@@ -989,7 +995,7 @@ def test_the_wheel_and_its_uv_install_by_locked_hashes(release_checks_workflow) 
 def test_main_runs_the_release_profile_on_its_own_build(test_workflow) -> None:
     caller = test_workflow['jobs']['release-profile']
     assert caller['uses'] == './.github/workflows/release-profile.yml'
-    assert set(caller['needs']) == {'package', 'locked-core'}
+    assert set(caller['needs']) == {'relay', 'locked-core'}
     assert caller['if'] == "github.ref == 'refs/heads/main'"
     workflow = _load(RELEASE_PROFILE_WORKFLOW)
     job = workflow['jobs']['release-profile']

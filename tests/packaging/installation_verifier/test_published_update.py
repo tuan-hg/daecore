@@ -1,7 +1,6 @@
 """The published-update profile: its local index, and what its exercise accepts as success."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -18,8 +17,6 @@ from installation_verifier import (
 )
 
 from tests._helpers.wheels import minimal_wheel
-
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def _wheel(folder: Path, name: str, version: str) -> Path:
@@ -184,16 +181,13 @@ def test_a_second_update_must_say_so_and_change_nothing(monkeypatch, stdout, pay
     assert drive.steps['published_update_noop'] == expected
 
 
-def test_the_pair_builder_can_set_the_version_in_the_real_version_file() -> None:
-    spec = importlib.util.spec_from_file_location('build_update_pair', ROOT / 'scripts' / 'build_update_pair.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    text = (ROOT / 'src' / 'daecore' / '_version.py').read_text(encoding='utf-8')
-
-    updated, replaced = module._VERSION.subn('__version__ = "9.9.9"', text)
-
-    assert replaced == 1
-    assert '__version__ = "9.9.9"' in updated
+@pytest.mark.parametrize('baseline,candidate', [
+    ('0.3.6', '0.3.6'), ('0.3.6', '0.3.5'), ('0.3.6', '0.3.7rc1'), ('0.3.6rc1', '0.3.7'),
+])
+def test_the_published_drill_requires_an_actual_stable_upgrade(baseline, candidate):
+    with pytest.raises(ValueError, match='published-update'):
+        published_update.require_upgrade(baseline, candidate)
+    published_update.require_upgrade('0.3.9', '0.3.10')
 
 
 @pytest.mark.parametrize('folder', ['tools', 'uv-default', None], ids=['tool-folder', 'uv-default', 'clean'])

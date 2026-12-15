@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import tarfile
 import tomllib
 from dataclasses import dataclass
@@ -206,6 +207,26 @@ def _normalize_member(path: str) -> str | None:
     return None
 
 
+def local_artifacts(manifest: dict) -> dict:
+    """Use the platform wheel from a verified release, or the original predecessor wheel."""
+    artifacts = manifest['artifacts']
+    if manifest.get('manifest_version') == 2:
+        return {'wheel': artifacts[sys.platform], 'sdist': artifacts['sdist']}
+    return artifacts
+
+
+def common_payload(manifest_path: Path, wheel: dict[str, str]) -> dict[str, str]:
+    """Only two files are platform outputs. The full wheel still has to match the installation."""
+    if json.loads(manifest_path.read_text(encoding='utf-8')).get('manifest_version') != 2:
+        return wheel
+    import relay_wheel
+
+    shared = wheel.copy()
+    for name in (relay_wheel.program_name(), relay_wheel.NOTICES):
+        del shared[f'{relay_wheel.DIRECTORY}/{name}']
+    return shared
+
+
 def manifest_payload(manifest_path: Path, artifact: str) -> dict[str, str]:
     """Read one artifact's runtime inventory from the manifest.
 
@@ -214,11 +235,7 @@ def manifest_payload(manifest_path: Path, artifact: str) -> dict[str, str]:
     comparison is against the bytes custody actually attested to.
     """
     payload = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
-    # One shape, read strictly: `scripts/build_release.py` is the only producer
-    # of this file, and tolerating a second layout here would silently
-    # reinterpret a foreign or malformed manifest instead of refusing it — in
-    # the one comparison whose whole purpose is custody.
-    artifacts = payload['artifacts']
+    artifacts = local_artifacts(payload)
     entry = artifacts.get(artifact)
     if entry is None:
         raise KeyError(

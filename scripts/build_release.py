@@ -1,44 +1,13 @@
 #!/usr/bin/env python3
-"""Build and verify the immutable Daecore release pair, then record its custody.
+"""Build shared Daecore sources and verify the platform files that CI exercised.
 
-This script is the only release builder. It produces exactly one wheel and one
-source archive in a freshly emptied package directory, proves that both carry
-the same runtime payload, and writes a deterministic custody manifest binding
-the source revision, the package version, and the artifact digests.
-
-Custody contract:
-
-1. derive the package version once from ``src/daecore/_version.py``;
-2. on a production run, prove the supplied tag names this version, that the
-   candidate tree is clean, and that the tag exists and peels to the candidate
-   revision;
-3. require the declared wheel package data to still cover every required
-   runtime asset, so removing a declaration fails the build instead of
-   silently shipping less;
-4. build into the repository's own freshly emptied release directory and
-   accept exactly one ``.whl`` and one ``.tar.gz`` — zero, several, or
-   unexpected files fail;
-5. read both archives through one member validator that refuses duplicate,
-   traversing, absolute, or non-regular entries before anything is classified;
-6. verify the derived version against both filenames, the wheel ``METADATA``,
-   the source-archive root, and ``PKG-INFO``, including the declared name;
-7. require the runtime payload in both archives and reject forbidden
-   development or private residue in both;
-8. validate package metadata with ``python -m twine check``;
-9. compare the normalized runtime payloads of the two archives member by
-   member and hash by hash, allowing only the named packaging-format members
-   to differ; and
-10. emit a deterministic JSON manifest and immediately re-verify the emitted
-    bundle through the same verification path a later job would use.
-
-Verification validates the complete typed manifest contract before it touches
-any recorded path, then re-derives every custody assertion from the archives.
-The manifest is unsigned: it records what was checked, and never establishes
-its own origin. Independent manifest-digest custody belongs to the later
-release receipt.
-
-A run without ``--release-tag`` is a rehearsal: it may build from a dirty tree,
-and both its output and its manifest state that it is not production-eligible.
+The source job packages the shared Python files in a private reference
+wheel and exports the Rust inputs in the source archive. Each platform
+builds one real wheel. relay_matrix assembles the tested wheels and the
+archive and records their exact contents, sources and installation evidence.
+A release tag must match the clean CI commit. It verifies those same files
+without recompiling or replacing them. The workflow supplies provenance by
+retrieving the bundle from the passing run for that commit.
 
 Usage:
     python scripts/build_release.py
@@ -733,6 +702,14 @@ def _member_records(members: Iterable[Member]) -> list[dict[str, str]]:
     ]
 
 
+def artifact_record(archive: ArchiveContents) -> dict:
+    """Bind the archive and its complete inventory to the bytes that passed."""
+    return {
+        'filename': archive.filename, 'size': archive.size, 'sha256': archive.sha256,
+        'members': _member_records(archive.members),
+    }
+
+
 def build_manifest(
     *,
     version: str,
@@ -766,18 +743,8 @@ def build_manifest(
             'ineligible_reason': None if production_eligible else '; '.join(reasons),
         },
         'artifacts': {
-            'wheel': {
-                'filename': wheel.filename,
-                'size': wheel.size,
-                'sha256': wheel.sha256,
-                'members': _member_records(wheel.members),
-            },
-            'sdist': {
-                'filename': sdist.filename,
-                'size': sdist.size,
-                'sha256': sdist.sha256,
-                'members': _member_records(sdist.members),
-            },
+            'wheel': artifact_record(wheel),
+            'sdist': artifact_record(sdist),
         },
         'runtime_payload': {
             'member_count': len(wheel.runtime),
@@ -989,6 +956,16 @@ def verify_bundle(
     baseline skips those. Both modes enforce custody, archive hygiene,
     version identity and wheel/sdist parity.
     """
+    if isinstance(manifest, dict) and manifest.get('manifest_version') == 2:
+        import relay_matrix
+
+        if relay:
+            return ['a release cannot serve as its own build reference']
+        try:
+            relay_matrix.verify(manifest, packages_dir, baseline=not require_contents)
+        except (KeyError, TypeError, AttributeError, OSError, ValueError, ReleaseError, residue.ArchiveError) as exc:
+            return [f'invalid platform bundle: {exc}']
+        return []
     problems = validate_manifest(manifest)
     if problems:
         return problems
@@ -1196,6 +1173,33 @@ def reset_output_root(output_root: Path = DEFAULT_OUTPUT_ROOT) -> Path:
     return packages_dir
 
 
+def _tag_verified_bundle(folder: Path, revision: str, version: str, release_tag: str) -> int:
+    """Promote the exact CI files. Recompiling for the tag can change a Windows executable."""
+    import relay_matrix
+
+    path = folder / MANIFEST_FILENAME
+    manifest = relay_matrix.read_json(path)
+    if (manifest.get('builder_contract') != relay_matrix.CONTRACT_NAME
+            or manifest.get('source') != {'revision': revision, 'dirty': False}
+            or manifest.get('package', {}).get('version') != version
+            or manifest.get('release', {}).get('production_eligible') is not False):
+        raise ReleaseError('expected the tested three-platform bundle for this clean commit')
+    packages = folder / PACKAGES_DIRNAME
+    manifest['release'] = {
+        'production_eligible': True, 'release_tag': release_tag, 'ineligible_reason': None,
+    }
+    problems = verify_bundle(manifest, packages)
+    if problems:
+        raise ReleaseError('; '.join(problems))
+    run_twine_check(sorted(packages.iterdir()))
+    with tempfile.TemporaryDirectory(dir=folder) as temporary:
+        approved = Path(temporary) / MANIFEST_FILENAME
+        approved.write_text(serialize_manifest(manifest), encoding='utf-8', newline='\n')
+        approved.replace(path)
+    print(f'  Verified the three tested wheels and source archive for {release_tag}.')
+    return 0
+
+
 def _build_command(args: argparse.Namespace) -> int:
     version = package_version()
     revision, dirty = git_candidate_state()
@@ -1210,7 +1214,7 @@ def _build_command(args: argparse.Namespace) -> int:
     require_production_candidate(version=version, release_tag=release_tag, dirty=dirty)
     if release_tag is not None:
         require_tag_matches_head(release_tag=release_tag, revision=revision)
-        print(f'  Tag {release_tag} resolves to the candidate revision.')
+        return _tag_verified_bundle(DEFAULT_OUTPUT_ROOT, revision, version, release_tag)
 
     _section('Declared package data')
     pyproject = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
@@ -1218,24 +1222,22 @@ def _build_command(args: argparse.Namespace) -> int:
     print('  pyproject still declares every required runtime asset.')
 
     _section('Build')
-    relay_inputs = None
-    if args.relay_source is not None or args.relay_wheel is not None:
-        import relay_distribution
-        import relay_wheel
+    import relay_distribution
+    import relay_wheel
 
-        if args.relay_wheel is not None:
-            files = relay_wheel.verified_files(ROOT, args.relay_build, args.relay_sha256)
-            rehearsal = relay_wheel.new_output(ROOT, args.relay_wheel)
-            control = rehearsal / 'control'
-        else:
-            control = relay_wheel.new_output(ROOT, args.relay_source)
+    if args.relay_wheel is not None:
+        files = relay_wheel.verified_files(ROOT, args.relay_build, args.relay_sha256)
+        rehearsal = relay_wheel.new_output(ROOT, args.relay_wheel)
+        control = rehearsal / 'control'
         packages_dir = control / PACKAGES_DIRNAME
         packages_dir.mkdir(parents=True)
-        relay_inputs = relay_distribution.inputs(ROOT)
-        relay_distribution.build(ROOT, packages_dir, relay_inputs)
+    elif args.relay_source is not None:
+        packages_dir = relay_wheel.new_output(ROOT, args.relay_source) / PACKAGES_DIRNAME
+        packages_dir.mkdir()
     else:
         packages_dir = reset_output_root()
-        _run([sys.executable, '-m', 'build', '--outdir', str(packages_dir)], cwd=ROOT)
+    relay_inputs = relay_distribution.inputs(ROOT)
+    relay_distribution.build(ROOT, packages_dir, relay_inputs)
 
     _section('Artifact pair')
     wheel_path, sdist_path = select_artifacts(packages_dir)
@@ -1287,7 +1289,7 @@ def _build_command(args: argparse.Namespace) -> int:
     print(f'  Runtime payload identity: {manifest["runtime_payload"]["identity"]}')
 
     _section('Bundle self-verification')
-    problems = verify_bundle(manifest, packages_dir, relay=relay_inputs is not None)
+    problems = verify_bundle(manifest, packages_dir, relay=True)
     if problems:
         raise ReleaseError(
             'the emitted bundle failed its own verification: ' + '; '.join(problems)
@@ -1299,13 +1301,7 @@ def _build_command(args: argparse.Namespace) -> int:
         _platform_rehearsal(rehearsal, files, args.relay_sha256, manifest, wheel, version)
 
     _section('Result')
-    if manifest['release']['production_eligible']:
-        print(f'  PRODUCTION-ELIGIBLE release candidate {release_tag} at {revision}.')
-        print(f'  Publish only the contents of {packages_dir}.')
-    else:
-        print('  REHEARSAL BUILD — NOT PRODUCTION-ELIGIBLE.')
-        print(f'  Reason: {manifest["release"]["ineligible_reason"]}')
-        print('  Do not publish these artifacts.')
+    print('  Reference build only. Publish only the verified three-platform release.')
     return 0
 
 
@@ -1324,6 +1320,8 @@ def _verify_command(args: argparse.Namespace) -> int:
     print(f'  Packages: {packages_dir}')
 
     problems = verify_bundle(manifest, packages_dir)
+    if not problems and manifest['manifest_version'] != 2:
+        problems.append('a release needs the three tested platform wheels and one source archive')
     if problems:
         print(f'\nFAIL: {len(problems)} custody problem(s):', file=sys.stderr)
         for problem in problems:
@@ -1348,7 +1346,7 @@ def _verify_command(args: argparse.Namespace) -> int:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description='Build and verify the immutable Daecore release pair.',
+        description='Prepare the shared source or verify a Daecore platform release.',
     )
     parser.add_argument(
         '--release-tag',
@@ -1377,6 +1375,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     pilot.add_argument('--relay-build', type=Path, help='Output directory from relay_artifact.py.')
     pilot.add_argument('--relay-sha256', help='Independent Relay build digest from the trusted build job.')
     args = parser.parse_args(argv)
+    if args.release_tag is not None and (args.verify_manifest is not None or args.packages_dir is not None):
+        parser.error('tag only the verified CI bundle in dist')
     inputs = (args.relay_wheel, args.relay_build, args.relay_sha256)
     if any(value is not None for value in inputs):
         if not all(inputs) or not _is_sha256(args.relay_sha256):

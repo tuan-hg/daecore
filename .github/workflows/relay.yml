@@ -1,6 +1,6 @@
 name: native relay
 
-# Rehearse a single app release. Carry the source and receipt digests
+# Build one app release for all supported platforms. Carry the source and receipt digests
 # separately from the files they identify. Nothing here publishes packages.
 on:
   workflow_call:
@@ -37,6 +37,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
           export PATH="$RUNNER_TEMP/$tool:$PATH"
           cargo deny --locked check advisories licenses sources
+      - name: The source tree holds no stale names or private paths
+        run: python scripts/check_artifact_residue.py
       - name: Build one app source archive and a reference wheel
         id: source
         shell: bash
@@ -249,10 +251,11 @@ jobs:
           python scripts/relay_matrix.py assemble --source "$RUNNER_TEMP/control" --source-sha256 "$DIGEST" \
             --core "$CORE" --cores "$RUNNER_TEMP/cores" --runs "$RUNNER_TEMP/runs" \
             --win32 "$WINDOWS" --linux "$LINUX" --darwin "$MACOS" --output "$RUNNER_TEMP/rehearsal"
-      - name: Keep the verified rehearsal separate from the publisher
+          python scripts/build_release.py --verify-manifest "$RUNNER_TEMP/rehearsal/release-custody.json"
+      - name: Keep the exact app files for release checks and later tagging
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: relay-rehearsal
+          name: release-custody
           path: ${{ runner.temp }}/rehearsal
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ github.ref == 'refs/heads/main' && inputs.core == 'locked' && 90 || 1 }}

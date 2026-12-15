@@ -309,9 +309,10 @@ from the wheel and receipt. The `assemble` command needs all three
 digests and the shared source. It verifies that the machines ran the
 same cases and that each executable matches its target. The resulting
 `packages/` contains one source archive and three platform wheels.
-The accompanying `rehearsal.json` records the checks for each system.
-CI keeps the bundle as `relay-rehearsal` for one day. The public
-release workflow uses its own packages.
+The accompanying `release-custody.json` records the checks for each system.
+CI keeps the `release-custody` bundle for 90 days on `main` when the build
+uses the released Core. Other runs keep it for one day. The Daecore tag
+promotes the same wheels and source archive. Relay needs no separate tag.
 
 ## Check a quiet connection
 
