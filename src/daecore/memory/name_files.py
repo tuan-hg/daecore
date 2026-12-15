@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 
 from daecore.documents.resolution import fold_path
@@ -34,18 +35,34 @@ def _absolute(value):
 
 
 def _matching_paths(value, candidates):
-    """Exact spelling first, then a case fallback; retain every ambiguous file."""
+    """Keep only matches. An exact spelling anywhere supersedes all case fallbacks."""
     value = _path(value)
     if value == '..' or value.startswith('../'):
         return set()
     absolute = _absolute(value)
-    exact = {item for item in candidates if _path(item[1]) == value or
-             not absolute and _path(item[1]).endswith('/' + value)}
-    if exact:
-        return exact
     folded = fold_path(value)
-    return {item for item in candidates if fold_path(_path(item[1])) == folded or
-            not absolute and fold_path(_path(item[1])).endswith('/' + folded)}
+    suffix, folded_suffix = '/' + value, '/' + folded
+    exact, matches = False, {}
+    for workspace, spelling, physical in candidates:
+        check_read_budget()
+        path = _path(spelling)
+        if path == value or not absolute and path.endswith(suffix):
+            if not exact:
+                exact = True
+                matches.clear()
+        elif exact:
+            continue
+        else:
+            fallback = fold_path(path)
+            if fallback != folded and (absolute or not fallback.endswith(folded_suffix)):
+                continue
+        # A repeated normalized alias replaces its earlier destination, even if the
+        # last file has no memories. Physical candidates keep their original identity.
+        if physical is None:
+            matches[workspace, spelling] = (workspace, spelling)
+        else:
+            matches[workspace, path] = (workspace, _path(physical))
+    return set(matches.values())
 
 
 class NameFileRead:
@@ -147,28 +164,28 @@ class NameFileRead:
         self._records, self._unchecked, self._as_of = records, unchecked, as_of
 
     def _aliases(self, value, *, required):
-        if not self.workspaces:
-            return set()
-        candidates = {}
-        for workspace in self.workspaces:
-            listing = self.round.listing(workspace)
-            if listing is None:
-                if not required:
-                    continue
-                raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias, and no check '
-                                    'has listed that workspace\'s files yet; retry after its next check.')
-            # Logical paths are spelled under the root the listing check used, whatever the registry says now.
-            root, pairs = listing
-            for logical, physical in pairs:
-                check_read_budget()
-                candidates[workspace, _path(root + '/' + logical)] = (workspace, _path(physical))
-        return {candidates[key] for key in _matching_paths(value, candidates)}
+        # Check availability before reading any rows. Close even an interrupted cursor
+        # before the caller releases the snapshot.
+        with ExitStack() as stack:
+            listings = []
+            for workspace in self.workspaces:
+                listing = self.round.listing(workspace)
+                if listing is None:
+                    if not required:
+                        continue
+                    raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias, and no check '
+                                        'has listed that workspace\'s files yet; retry after its next check.')
+                # Keep the root the published listing used, even if the registry changed.
+                root, pairs = listing
+                listings.append((workspace, root, stack.enter_context(closing(pairs))))
+            return _matching_paths(value, ((workspace, root + '/' + logical, physical)
+                                           for workspace, root, pairs in listings for logical, physical in pairs))
 
     def select(self, value, match=None):
         self.prepare()
         self._match = match
         available = {file for files in self._records.values() for file in files}
-        candidates = _matching_paths(value, available)
+        candidates = _matching_paths(value, ((workspace, path, None) for workspace, path in available))
         normalized = _path(value)
         # An absolute physical path outside every selected logical root
         # cannot be an alias within those roots. Otherwise a completed

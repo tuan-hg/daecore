@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from contextlib import closing
 from itertools import batched
 from typing import NamedTuple
 
@@ -160,9 +161,7 @@ def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
 def alias_map_whole(conn, alias_map: str) -> bool:
     """Whether ``alias_map`` holds exactly the files its digest names, so it is the same map whichever round
     wrote it; a partly written or altered map is not."""
-    pairs = conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
-                         (alias_map,))
-    return _ordered_digest(map(tuple, pairs)) == alias_map
+    return _ordered_digest(map(tuple, alias_pairs(conn, alias_map))) == alias_map
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:
@@ -621,9 +620,10 @@ def match_set_paths(conn, identities) -> dict[str, tuple[str, ...]]:
 
 
 def alias_pairs(conn, alias_map: str):
-    """Each logical and physical path a project's listing held, for one alias map."""
-    return conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
-                        (alias_map,)).fetchall()
+    """Stream the listing in digest order within the caller's read snapshot."""
+    with closing(conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
+                              (alias_map,))) as rows:
+        yield from rows
 
 
 def flag_candidates(conn, round_id: int | None) -> list[str]:

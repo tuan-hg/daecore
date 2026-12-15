@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from itertools import count
 
 import pytest
 
@@ -9,8 +10,10 @@ from daecore.memory import name_state
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.name_files import NameFileError, NameFileRead
+from daecore.memory.name_round import NameRound
 from daecore.memory.name_state import outside_every_root, root_parts, target_key
 from daecore.memory.records.authorship import MemoryAuthor
+from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.name_rounds import name_view, publish_round
 
@@ -110,6 +113,61 @@ def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
     assert failure.value.code == 'ambiguous_name'
     assert '/workspace/server/config.py' in str(failure.value)
     assert '/workspace/website/config.py' in str(failure.value)
+
+
+def test_listing_streams_in_the_read_snapshot_and_a_late_exact_alias_beats_every_folded_hit(store):
+    author = MemoryAuthor(workspace_id='workspace')
+    record = store.remember('Read `config.py`.', author=author, now=NOW).record
+    server, website = '/workspace/server/config.py', '/workspace/website/config.py'
+    listing = [('A/link/NAME.py', website), *((f'B/{i:04}', website) for i in range(520)),
+               ('C/link/name.py', server), ('D/link/Name.py', website)]
+    assert _scan(store, aliases={'workspace': listing}).published
+    with store.database.query_snapshot() as reader:
+        root, rows = NameRound(reader).listing('workspace')
+        assert root == '/workspace' and iter(rows) is rows
+        assert [tuple(row) for row in rows] == listing
+        view = _view(reader)
+        assert view.select('link/name.py').files(record.id) == {server: 'possible'}
+        with pytest.raises(NameFileError) as error:
+            view.select('link/NamE.py')
+        assert error.value.code == 'ambiguous_name'
+
+
+def test_logical_aliases_keep_the_last_normalized_key_before_filtering_physical_files(store):
+    record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    server, website = '/workspace/server/config.py', '/workspace/website/config.py'
+    listing = [('a/../link.py', website), ('link.py', server),
+               ('b/../other.py', server), ('other.py', '/workspace/unreferenced.py')]
+    assert _scan(store, aliases={'workspace': listing}).published
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.select('link.py').files(record.id) == {server: 'possible'}
+        assert not view.select('other.py').matching_ids()
+
+
+def test_deadline_during_a_listing_cannot_return_a_partial_match(store, monkeypatch):
+    record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    listed = [(f'{i:04}/alias.py', '/workspace/server/config.py') for i in range(300)]
+    listed.append(('last/alias.py', '/workspace/website/config.py'))
+    assert _scan(store, aliases={'workspace': listed}).published
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        view.prepare()
+        listing, streams = view.round.listing, []
+
+        def track_listing(workspace):
+            root, pairs = listing(workspace)
+            streams.append(pairs)
+            return root, pairs
+
+        monkeypatch.setattr(view.round, 'listing', track_listing)
+        with read_budget(clock=count().__next__, within=12), pytest.raises(ReadBudgetExceeded):
+            view.select('alias.py')
+        assert len(streams) == 1 and next(streams[0], None) is None
+        with pytest.raises(NameFileError) as error:
+            view.select('alias.py')
+        assert error.value.code == 'ambiguous_name'
+        assert view.select('last/alias.py').files(record.id) == {'/workspace/website/config.py': 'possible'}
 
 
 def test_a_linked_spelling_finds_the_file_through_the_published_file_listing(store):
