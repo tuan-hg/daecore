@@ -177,13 +177,15 @@ def publish(runtime: Path, source: Path, root: Path) -> None:
         raise RuntimeCustodyError(f'cannot publish the bundled relay: {exc}') from exc
 
 
-def inspect(runtime: Path, source: Path, root: Path, inputs: list[Path]) -> str | None:
+def inspect(
+    runtime: Path, source: Path, root: Path, inputs: list[Path], *, required: bool = False,
+) -> str | None:
     """Check the same installation without creating, repairing or collecting anything."""
     inputs.append(source.parent / '_relay')
     try:
         expected = _expected(runtime, source, inputs)
         if expected is None:
-            return None
+            return 'the selected app has no bundled relay' if required else None
         inputs.extend((root, root / 'active', runtime / 'pyvenv.cfg', Path(expected[1]['python'])))
         with private_files.control_directory(root, private=True) as parent:
             selected = _relay_link.selected(root, parent)

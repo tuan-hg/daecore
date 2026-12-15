@@ -33,6 +33,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from installation_verifier import equivalence, local_index, profiles, sandbox
+from installation_verifier.managed_relay import ManagedRelay
 from installation_verifier.receipt import (
     STATUS_DEGRADED,
     STATUS_FAILED,
@@ -178,8 +179,10 @@ class Runner:
         *,
         allow_weak_encryption: bool = True,
         test_admission: dict[str, str] | None = None,
+        managed_relay: ManagedRelay | None = None,
     ) -> None:
         self.box = box
+        self.managed_relay = managed_relay
         self.receipt = receipt
         self.allow_weak_encryption = allow_weak_encryption
         self.macos_keychain = None

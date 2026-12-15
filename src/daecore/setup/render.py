@@ -89,6 +89,7 @@ def build_render_params(
     daemon_port: int = SetupConfig.daemon_port,
     codex_approval_mode: str = SetupConfig.codex_approval_mode,
     features: AgentFeatures | None = None,
+    managed_relay: bool = False,
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values.
 
@@ -100,8 +101,14 @@ def build_render_params(
     from daecore.classifier.installation import installed
 
     features = features if features is not None else AgentFeatures(classifier_installed=installed())
-    python = _mcp_python_executable(sys.executable)
-    mcp_command, mcp_args = _mcp_invocation(python)
+    if managed_relay:
+        # Only the isolated installation rehearsal opts in. A damaged
+        # command must fail the rehearsal before any host file is written.
+        from daecore.daemon import runtime
+
+        mcp_command, *mcp_args = runtime.native_relay_command(verify_selected=True)
+    else:
+        mcp_command, mcp_args = _mcp_invocation(_mcp_python_executable(sys.executable))
     mcp_json_args = _args_literal(mcp_args)
     return RenderParams(
         daecore_version=daecore_version,

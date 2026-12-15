@@ -29,6 +29,14 @@ def apps(tmp_path, runtime_replacement_authority, monkeypatch):
     return a, b, Path(binary)
 
 
+def test_a_private_copy_alone_cannot_enable_managed_setup(apps, monkeypatch, tmp_path):
+    _, _, program = apps
+    assert program.is_file()
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'unconfigured'))
+    with pytest.raises(runtime.RuntimeCustodyError, match='no runtime selected'):
+        runtime.native_relay_command(verify_selected=True)
+
+
 def test_switches_complete_pairs_and_reuses_the_original_on_rollback(apps):
     a, b, program = apps
     first = program.resolve(strict=True)

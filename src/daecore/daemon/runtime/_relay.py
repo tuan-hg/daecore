@@ -54,6 +54,17 @@ def running_relay_source() -> Path:
     return source
 
 
+def _selected_runtime() -> Path | None:
+    """Both setup paths must agree with the service, including after recovery."""
+    from daecore.paths import home
+    from daecore.relay_support.runtime_selection import DaemonRuntimeError, select_runtime
+
+    try:
+        return select_runtime(home()).require_target()
+    except DaemonRuntimeError as exc:
+        raise RuntimeCustodyError(str(exc)) from exc
+
+
 def selected_relay_source() -> Path:
     """The relay hosts must launch: the selected runtime's, else this process's.
 
@@ -62,13 +73,7 @@ def selected_relay_source() -> Path:
     happens to run setup. Only an installation without managed evidence uses
     the running package. A refused selection never publishes another relay.
     """
-    from daecore.paths import home
-    from daecore.relay_support.runtime_selection import DaemonRuntimeError, select_runtime
-
-    try:
-        target = select_runtime(home()).require_target()
-    except DaemonRuntimeError as exc:
-        raise RuntimeCustodyError(str(exc)) from exc
+    target = _selected_runtime()
     if target is not None:
         return relay_source(target)
     return running_relay_source()
@@ -147,9 +152,16 @@ def _publish_relay(
     return dest
 
 
-def native_relay_command() -> tuple[str, ...]:
-    """The same command starts each app's verified pair, even after moving the home."""
+def native_relay_command(*, verify_selected: bool = False) -> tuple[str, ...]:
+    """Return the permanent command. Require a matching installation before setup writes it."""
     directory = relay_script_path().parent / 'native'
+    if verify_selected:
+        selected = _selected_runtime()
+        if selected is None:
+            raise RuntimeCustodyError('no runtime selected for the bundled relay')
+        problem = _native_relay.inspect(selected, relay_source(selected), directory, [], required=True)
+        if problem:
+            raise RuntimeCustodyError(problem)
     return str(directory / 'active' / relay_payload.PROGRAM), '--managed', str(directory)
 
 

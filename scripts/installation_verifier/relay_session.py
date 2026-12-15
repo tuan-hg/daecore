@@ -30,6 +30,10 @@ class RelaySession:
         self._next_id = 0
         threading.Thread(target=self._read, name='relay-session-reader', daemon=True).start()
 
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
     def _read(self) -> None:
         for line in self._process.stdout:
             self._lines.put(line)

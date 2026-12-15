@@ -201,6 +201,7 @@ temporary directories and a local service that needs no models.
 ```text
 python -m pytest tests/relay/contract --managed-relay --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
 python -m pytest tests/relay/contract/managed.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+python -m pytest tests/relay/contract/qualification.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
 ```
 
 The first run compares the Python command with the permanent Rust
@@ -210,6 +211,14 @@ checks their memory accounting. By default, the two installations differ
 in their notices. Add `--relay-previous=PROGRAM` to the second run to
 exercise two different executables. Use a trusted earlier build made
 with the same generated helper. Both programs run with your permissions.
+
+The third run keeps a Python connection open while the installed
+app writes the Rust command in a temporary profile. It reads the files
+for all eight hosts, including both Copilot locations, and starts each
+saved command. The verifier checks the running program, its startup
+helper and the selected Python interpreter against the expected
+installation. A missing or damaged Rust program must fail the check
+even when the Python relay still works.
 
 Each app supplies a program, its notices and a matching startup helper.
 The installer verifies them and copies them into a private folder beside

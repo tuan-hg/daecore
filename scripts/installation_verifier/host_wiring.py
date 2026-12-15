@@ -57,9 +57,16 @@ def _connection(drive, server: dict) -> tuple[tuple[tuple[str, ...], dict[str, s
     command_ok = isinstance(command, str) and bool(command)
     args_ok = isinstance(args, list) and all(isinstance(arg, str) for arg in args)
     cli = env.get('DAECORE_CLI')
+    managed = getattr(drive, 'managed_relay', None)
     try:
-        matches = command_ok and args_ok and _python_transport(drive, command, args)
-    except (OSError, ValueError):
+        if managed is None:
+            matches = command_ok and args_ok and _python_transport(drive, command, args)
+        else:
+            matches = command_ok and args_ok and (command, *args) == managed.command(drive.box)
+            if matches:
+                active = drive.active_runtime_python()
+                matches = active is not None and bool(managed.verify(drive.box, active))
+    except (OSError, RuntimeError, ValueError):
         matches = False
     checks = {
         'mcp_command_present': command_ok,
