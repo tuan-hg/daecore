@@ -62,6 +62,9 @@ def test_matching_pin_cannot_downgrade_to_tls12(relay, monkeypatch):
     monkeypatch.setattr(daemon_tls, 'tls_context', lambda: (certificate, context))
     with serving(relay) as peer:
         client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        # Only the control client must connect with the version the relay refuses.
+        client.minimum_version = ssl.TLSVersion.TLSv1_2
+        client.maximum_version = ssl.TLSVersion.TLSv1_2
         client.check_hostname = False
         client.load_verify_locations(cadata=certificate)
         with socket.create_connection(('127.0.0.1', peer.port), WAIT) as raw, client.wrap_socket(raw) as control:
