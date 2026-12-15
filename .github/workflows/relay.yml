@@ -1,0 +1,152 @@
+name: native relay
+
+# Produce one source archive and carry its digest separately. Each runner
+# compares it with its own checkout before building in a private directory.
+on:
+  workflow_call:
+    inputs:
+      core:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.source.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Check locked sources, licenses and advisories
+        working-directory: relay
+        env:
+          DENY_VERSION: '0.22.3'
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          set -euo pipefail
+          tool="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$tool.tar.gz"
+          printf '%s  %s\n' "$DENY_SHA256" "$RUNNER_TEMP/deny.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
+          export PATH="$RUNNER_TEMP/$tool:$PATH"
+          cargo deny --locked check advisories licenses sources
+      - name: Export the standalone Relay crate
+        id: source
+        run: |
+          digest=$(python scripts/relay_source.py export "$RUNNER_TEMP/relay.tar")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload the verified Relay source archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: relay-source
+          path: ${{ runner.temp }}/relay.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    needs: source
+    name: archive and connections (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELAY_LINUX_IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the Relay source archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: relay-source
+          path: ${{ runner.temp }}/incoming
+      - name: Check every member against this commit before unpacking
+        env:
+          DIGEST: ${{ needs.source.outputs.digest }}
+        run: |
+          crate=$(python scripts/relay_source.py unpack "$RUNNER_TEMP/incoming/relay.tar" "$DIGEST" "$RUNNER_TEMP/source" | tr -d '\r')
+          toolchain=$(python scripts/relay_build.py compiler | tr -d '\r')
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt,clippy --no-self-update
+          {
+            echo "RUSTUP_TOOLCHAIN=$toolchain"
+            echo "RELAY_CRATE=$crate"
+            echo "CARGO_HOME=$RUNNER_TEMP/relay-cargo"
+          } >> "$GITHUB_ENV"
+      - name: Check the checkout and the locked Rust project
+        run: |
+          python scripts/relay_build.py check
+          cargo fetch --manifest-path "$RELAY_CRATE/Cargo.toml" --locked
+          mkdir "$RUNNER_TEMP/native"
+      - name: Build the standalone Windows or Apple silicon program
+        if: runner.os != 'Linux'
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: python scripts/relay_artifact.py "$RELAY_CRATE" "$RUNNER_TEMP/native/result"
+      - name: Build in the glibc 2.28 image without the checkout
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network=none --user "$(id -u):$(id -g)" \
+            -v "$(rustc --print sysroot):/tool:ro" -v "$CARGO_HOME:/crates" \
+            -v "$RELAY_CRATE:/source:ro" -v "$PWD/scripts/relay_artifact.py:/builder.py:ro" \
+            -v "$RUNNER_TEMP/native:/work" -e HOME=/tmp -e CARGO_HOME=/crates -e CARGO_NET_OFFLINE=true \
+            "$RELAY_LINUX_IMAGE" bash -ec 'export PATH="/tool/bin:$PATH"; python3.14 /builder.py /source /work/result'
+      - name: Compare generated inputs with the checkout
+        run: |
+          python scripts/relay_source.py compare "$RUNNER_TEMP/native/result"
+          program="$RUNNER_TEMP/native/result/daecore-relay"
+          if [[ "$RUNNER_OS" == Windows ]]; then program="$program.exe"; fi
+          echo "RELAY_PROGRAM=$program" >> "$GITHUB_ENV"
+      - name: Download the locked core wheels
+        if: inputs.core == 'locked'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
+      - name: Download this run's core wheels
+        if: inputs.core == 'built'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: core-${{ matrix.os }}
+          path: core-wheels
+      - name: Prepare a private interpreter for the connection tests
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bash scripts/create_ci_venv.sh
+          else
+            python -m pip install --require-hashes -r src/daecore/_release/tools.lock
+            export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/relay-python"
+            mkdir "$UV_PYTHON_INSTALL_DIR"
+            uv venv --seed --managed-python --python "$(cat src/daecore/_release/python-version)" "$RUNNER_TEMP/venv"
+            # Some uv interpreters are group-writable. Only adjust this private copy.
+            chmod -R go-w "$UV_PYTHON_INSTALL_DIR"
+            echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+            echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          fi
+      - name: Install locked test dependencies and exercise negative fixtures
+        env:
+          CORE: ${{ inputs.core }}
+        run: |
+          python scripts/install_ci_tests.py --core "$CORE"
+          python -m ruff check relay
+          python -m pytest tests/packaging/test_relay_build.py tests/packaging/test_relay_source.py
+      - name: Exercise the finished program in the Linux floor image
+        if: runner.os == 'Linux'
+        run: python -m pytest tests/relay/contract/linux_floor.py --native-relay="$RELAY_PROGRAM"
+      - name: Run the same scenarios on Python and the archived Rust build
+        run: python -m pytest tests/relay/contract --native-relay="$RELAY_PROGRAM"
+      - name: Exercise relocation, refusal, recovery and rollback
+        run: python -m pytest tests/relay/contract/portable.py --native-relay="$RELAY_PROGRAM"

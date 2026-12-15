@@ -1,0 +1,17 @@
+# cargo-deny evaluates the same targets the app supports.
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

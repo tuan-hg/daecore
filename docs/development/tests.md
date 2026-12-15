@@ -217,6 +217,12 @@ feedback on the paths their change affects.
   - lint of the source and the workflow files;
   - a scan of every commit for secrets;
   - the package build, with the hash-locked tools a release build uses.
+- The [native Relay checks](../../relay/README.md#build-from-a-source-archive).
+  CI checks dependencies and exports one source archive. Windows x64, Linux
+  x64 and macOS on Apple silicon verify the archive against the checkout,
+  build it, then run the Python and Rust connection tests and the portable
+  installation drills. Linux also runs the program in the glibc 2.28 build
+  image. These tests exercise a pilot. Setup still configures Python.
 - The install checks of that built wheel, on Linux, Windows and macOS with
   Python 3.12, 3.13, 3.14 and 3.15. Each one installs the wheel with only its
   locked `uv` and checks the launcher with nothing set up. With Python 3.14

@@ -5,8 +5,8 @@ lands, and how to keep a development environment in step with the source tree.
 
 ## How updates arrive
 
-Dependabot opens one grouped pull request a month for each ecosystem: Python
-packages, the compiled core's Rust crates, and GitHub Actions. **ONNX Runtime
+Dependabot groups monthly updates separately for Python packages, Core's
+Rust crates, Relay's Rust crates and GitHub Actions. **ONNX Runtime
 arrives on its own pull request**, because it cannot land without a newly
 qualified reranker score mapping ([below](#onnx-runtime)). Security updates
 follow the repository's security settings.
@@ -27,10 +27,12 @@ and fails when one is behind its release line
 | Ruff's range | A clean `ruff check src tests tools scripts core` under the new release |
 | `onnxruntime` | A qualification project, not a routine update ([below](#onnx-runtime)) |
 | Rust crates in `core/` | A rebuilt core and its checks ([below](#rust-crates)) |
+| Rust crates in `relay/` | A locked build, a dependency review and the [Relay checks](../../relay/README.md#build-and-compare) |
 | SQLCipher, its driver or OpenSSL in `core/` | New pins, a rebuilt core and its checks ([below](#the-bundled-storage-engine)) |
 | pip, build and twine in the release workflows | A regenerated tools lock ([below](#tools-dependabot-does-not-update)) |
 | cibuildwheel in the core build | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
 | gitleaks and actionlint in CI | A new version and checksum ([below](#tools-dependabot-does-not-update)) |
+| cargo-deny or the Relay build image | A verified archive checksum or image digest and a full Relay run |
 | A new Python minor | A rebuilt environment and the full suite ([below](#a-new-python-minor)) |
 
 Unknown and mixed changes get full per-push verification.
@@ -81,6 +83,12 @@ tests stop a bump that skips this:
 
 ### Rust crates
 
+For Relay, update `relay/Cargo.lock` in the Relay project. Run
+`cargo deny --locked check advisories licenses sources` from `relay/`
+with the cargo-deny version in `.github/workflows/relay.yml`. Review
+new dependencies and their license texts, including bundled native
+libraries. Keep the Core lock unchanged for Relay-only updates.
+
 A crate update keeps the core's package version, so an installer that compares
 versions keeps the old build. Rebuild the core from source, as in
 [step 1 below](#keep-your-environment-in-step). Then check that an index written
@@ -123,6 +131,10 @@ The change reaches an installation only with a core release.
   version and the Linux archive's SHA-256 from the release's checksums file.
   Then run the [before-push checks](tests.md#before-you-push) with the same
   releases.
+- **Relay tools.** In `.github/workflows/relay.yml`, update cargo-deny with
+  the SHA-256 of its Linux x64 musl archive. Pin the manylinux 2.28 x64
+  image by manifest digest. Recheck the dependency policy, imported glibc
+  symbols and execution in the pinned image when either changes.
 
 ### A new Python minor
 

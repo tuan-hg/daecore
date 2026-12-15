@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import relay_build
 
-from daecore.package_build import core_build_files, native_core_identity
+from daecore.package_build import core_build_files, native_core_identity, source_tree_hash
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,6 +51,18 @@ def test_native_toolchains_are_independent_and_aligned(tree):
     pin.write_text('[toolchain]\nchannel = "1.0.0"\n', encoding='utf-8')
     with pytest.raises(ValueError, match='toolchain'):
         relay_build.check_pins(tree)
+
+
+@pytest.mark.parametrize('shared', ['src/daecore/relay.py', 'LICENSE', 'NOTICE'])
+def test_the_app_and_relay_both_notice_a_shared_input_change(tree, shared):
+    app = source_tree_hash(str(tree))
+    relay = relay_build.identity(tree)
+    core = native_core_identity(tree / 'core')
+    path = tree / shared
+    path.write_bytes(path.read_bytes() + b'\n')
+    assert source_tree_hash(str(tree)) != app
+    assert relay_build.identity(tree) != relay
+    assert native_core_identity(tree / 'core') == core
 
 
 def test_missing_or_undeclared_build_input_fails(tree):

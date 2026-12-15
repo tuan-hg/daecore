@@ -34,6 +34,7 @@ TEST_WORKFLOW = WORKFLOWS / 'tests.yml'
 PUBLISH_WORKFLOW = WORKFLOWS / 'publish.yml'
 CORE_PUBLISH_WORKFLOW = WORKFLOWS / 'core-publish.yml'
 CORE_BUILD_WORKFLOW = WORKFLOWS / 'core-build.yml'
+RELAY_WORKFLOW = WORKFLOWS / 'relay.yml'
 RELEASE_CHECKS_WORKFLOW = WORKFLOWS / 'release-checks.yml'
 RELEASE_PROFILE_WORKFLOW = WORKFLOWS / 'release-profile.yml'
 DEPENDABOT = REPO / '.github' / 'dependabot.yml'
@@ -398,7 +399,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     jobs = test_workflow['jobs']
     assert set(jobs) == {
         'core-build', 'locked-core', 'preflight', 'suite', 'package', 'release-checks', 'install-script',
-        'release-profile', 'ci-gate',
+        'release-profile', 'relay', 'ci-gate',
     }
     assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
     # The README's Windows command eases no execution policy, and it can be
@@ -462,6 +463,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'package': {'preflight'},
         'locked-core': {'preflight'},
         'suite': {'preflight', 'core-build', 'locked-core'},
+        'relay': {'preflight', 'core-build', 'locked-core'},
         'release-checks': {'preflight', 'package', 'core-build', 'locked-core'},
         'release-profile': {'package', 'locked-core'},
         'install-script': {'preflight'},
@@ -473,7 +475,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
-    for name in ('core-build', 'package', 'suite', 'install-script'):
+    for name in ('core-build', 'package', 'suite', 'relay', 'install-script'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     # Each condition holds a status function, so the job that gathers the locked
     # core may be skipped without skipping the jobs that name it.
@@ -481,6 +483,41 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         '${{ ' + selected + " && needs.package.result == 'success' }}")
     assert ' '.join(test_workflow['jobs']['locked-core']['if'].split()) == (
         '${{ ' + selected + " && needs.preflight.outputs.core == 'locked' }}")
+
+
+def test_relay_jobs_check_the_same_standalone_source_on_every_platform(test_workflow):
+    call = test_workflow['jobs']['relay']
+    assert call['uses'] == './.github/workflows/relay.yml'
+    assert call['with']['core'] == '${{ needs.preflight.outputs.core }}'
+    workflow = _load(RELAY_WORKFLOW)
+    jobs = workflow['jobs']
+    assert set(jobs) == {'source', 'verify'}
+    assert jobs['verify']['needs'] == 'source'
+    assert jobs['verify']['strategy']['matrix']['os'] == SUITE_PLATFORMS
+    assert jobs['verify']['strategy']['fail-fast'] is False
+    source = _runs(workflow, 'source')
+    assert 'relay_source.py export' in source
+    assert 'cargo deny --locked check advisories licenses sources' in source
+    assert jobs['source']['outputs']['digest'] == '${{ steps.source.outputs.digest }}'
+    upload, = [s for s in jobs['source']['steps'] if 'actions/upload-artifact' in s.get('uses', '')]
+    assert upload['with']['retention-days'] == 1 and upload['with']['if-no-files-found'] == 'error'
+    steps = jobs['verify']['steps']
+    downloads = {s['with']['name'] for s in steps if 'actions/download-artifact' in s.get('uses', '')}
+    assert downloads == {upload['with']['name'], 'locked-core-wheels', 'core-${{ matrix.os }}'}
+    unpack = _index(steps, run='relay_source.py unpack')
+    assert steps[unpack]['env']['DIGEST'] == '${{ needs.source.outputs.digest }}'
+    assert '"$DIGEST"' in steps[unpack]['run']
+    compare = _index(steps, run='relay_source.py compare')
+    builders = [i for i, s in enumerate(steps) if 'relay_artifact.py' in s.get('run', '')]
+    assert {steps[i]['if'] for i in builders} == {"runner.os == 'Linux'", "runner.os != 'Linux'"}
+    assert all(unpack < i < compare for i in builders)
+    assert _index(steps, run='relay_build.py check') < compare
+    assert re.fullmatch(r'quay.io/pypa/manylinux_2_28_x86_64@sha256:[0-9a-f]{64}',
+                        jobs['verify']['env']['RELAY_LINUX_IMAGE'])
+    assert '--network=none' in _runs(workflow, 'verify')
+    for test in ('tests/relay/contract ', 'tests/relay/contract/portable.py', 'tests/relay/contract/linux_floor.py'):
+        step = _index(steps, run=test)
+        assert step > compare and '--native-relay' in steps[step]['run']
 
 
 def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
@@ -1013,6 +1050,7 @@ def test_dependency_updates_arrive_monthly_and_grouped() -> None:
     assert config['version'] == 2
     updates = config['updates']
     assert {entry['package-ecosystem'] for entry in updates} == {'pip', 'cargo', 'github-actions'}
+    assert {entry['directory'] for entry in updates if entry['package-ecosystem'] == 'cargo'} == {'/core', '/relay'}
     for entry in updates:
         assert entry['schedule'] == {'interval': 'monthly'}, entry
         (group,) = entry['groups'].values()

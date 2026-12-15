@@ -15,6 +15,8 @@ name: tests
 #               tested operating system.
 #   locked-core the wheels core.lock names, gathered and checked against its
 #               hashes, when the tree's core is that released core.
+#   relay       verify one standalone source archive on all three platforms,
+#               then exercise the resulting programs against the same contract.
 #   suite       the whole test suite on Linux, Windows and macOS, on
 #               Python 3.14, the Python the runtime uses (operator rulings,
 #               2026-11-04 and 2026-12-09). On each system
@@ -219,6 +221,14 @@ jobs:
           path: locked-core/
           if-no-files-found: error
           retention-days: 1
+
+  relay:
+    name: native relay
+    needs: [preflight, core-build, locked-core]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    uses: ./.github/workflows/relay.yml
+    with:
+      core: ${{ needs.preflight.outputs.core }}
 
   suite:
     needs: [preflight, core-build, locked-core]
@@ -447,7 +457,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, locked-core, preflight, suite, package, release-checks, release-profile, install-script]
+    needs: [core-build, locked-core, preflight, relay, suite, package, release-checks, release-profile, install-script]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
