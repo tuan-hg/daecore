@@ -11,7 +11,9 @@ import base64
 import csv
 import hashlib
 import io
+import os
 import re
+import stat
 import zipfile
 from dataclasses import dataclass
 from email.parser import Parser
@@ -22,6 +24,7 @@ from daecore import file_probe
 from daecore.relay_support.runtime_selection import installed_package_root
 
 _GENERATED = frozenset({'RECORD', 'INSTALLER', 'REQUESTED', 'direct_url.json', 'uv_cache.json'})
+_RELAY_PROGRAM = 'daecore/_relay/daecore-relay'
 
 
 def _hash(data: bytes) -> str:
@@ -92,6 +95,10 @@ def _members(dist):
             raise RuntimeError(f'installed package contains an unsupported external file: {name}')
         if file_probe.path_is_symlink(path) or not path.resolve().is_relative_to(base):
             raise RuntimeError(f'installed file escapes its package: {name}')
+        if os.name != 'nt' and name == _RELAY_PROGRAM:
+            mode = path.stat().st_mode
+            if not stat.S_ISREG(mode) or not mode & stat.S_IXUSR or not os.access(path, os.X_OK):
+                raise RuntimeError('the installed Daecore relay is not executable')
         algorithm, _, expected = recorded_hash.partition('=')
         if algorithm not in {'sha256', 'sha384', 'sha512'} or not expected or not recorded_size.isdigit():
             raise RuntimeError(f'installed file has no strong integrity record: {name}')
@@ -166,7 +173,13 @@ def capture_packages(runtime: Path, directory: Path) -> PackageSnapshot:
                 verifier = hashlib.new(expected[0])
                 digest = hashlib.sha256()
                 count = 0
-                with path.open('rb') as source, archive.open(member, 'w') as destination:
+                # A plain ZipFile.open(name, 'w') strips execution permission.
+                # Only the verified program needs it, never the helper or other data.
+                entry = zipfile.ZipInfo(member)
+                entry.compress_type = archive.compression
+                if os.name != 'nt' and member == _RELAY_PROGRAM:
+                    entry.external_attr = (stat.S_IFREG | 0o755) << 16
+                with path.open('rb') as source, archive.open(entry, 'w') as destination:
                     while block := source.read(1024 * 1024):
                         verifier.update(block)
                         digest.update(block)

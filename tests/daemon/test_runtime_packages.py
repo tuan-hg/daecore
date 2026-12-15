@@ -112,6 +112,43 @@ def test_snapshot_is_a_wheel_not_an_installed_environment_archive(installed):
         assert all('direct_url.json' not in name and '__pycache__' not in name for name in archive.namelist())
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX executable permissions')
+def test_profile_change_keeps_only_the_bundled_relay_executable(tmp_path, monkeypatch):
+    from daecore import package_install
+    from daecore.relay_support.runtime_selection import installed_package_root
+
+    monkeypatch.setenv('UV_LINK_MODE', 'copy')
+    runtime = tmp_path / 'runtime'
+    site = runtime / 'lib/python3/site-packages'
+    output = tmp_path / 'wheels'
+    output.mkdir()
+    member = 'daecore/_relay/daecore-relay'
+    files = {'daecore/__init__.py': b'', 'daecore/relay.py': b'helper', member: b'program',
+             'daecore/_relay/THIRD-PARTY.txt': b'license'}
+    _distribution(site, 'daecore', files)
+    _distribution(site, 'daecore_core', {'daecore_core/__init__.py': b''})
+    (site / member).chmod(0o755)
+    (site / 'daecore/relay.py').chmod(0o755)
+    snapshot = capture_packages(runtime, output)
+    candidate = tmp_path / 'restored'
+    subprocess.run([sys.executable, '-m', 'venv', '--without-pip', candidate], check=True, capture_output=True)
+    package_install.install_wheels(str(candidate / 'bin/python'), snapshot.wheels)
+    package = installed_package_root(candidate)
+    program = package / '_relay/daecore-relay'
+    assert os.access(program, os.X_OK)
+    assert not os.access(package / 'relay.py', os.X_OK)
+    assert not os.access(package / '_relay/THIRD-PARTY.txt', os.X_OK)
+    snapshot.verify_and_restore_origins(candidate)
+    program.chmod(0o600)
+    with pytest.raises(RuntimeError, match='executable'):
+        snapshot.verify_and_restore_origins(candidate)
+    (site / member).chmod(0o600)
+    second = tmp_path / 'later'
+    second.mkdir()
+    with pytest.raises(RuntimeError, match='executable'):
+        capture_packages(runtime, second)
+
+
 @pytest.mark.parametrize('namespace', ['daecore', 'daecore_core'])
 @pytest.mark.parametrize('boundary', ['capture', 'candidate'])
 def test_both_package_trees_refuse_unrecorded_content(installed, namespace, boundary):
