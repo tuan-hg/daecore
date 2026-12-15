@@ -10,7 +10,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import package_build, package_install, release_install, runtime_use, source_build
+from daecore import (
+    package_build,
+    package_install,
+    relay_payload,
+    release_install,
+    runtime_use,
+    source_build,
+)
+from daecore.relay_support.runtime_selection import installed_distribution_evidence
+from tests._helpers.relay_install import bundled_runtime
 
 HANDOVER = Path(release_install.__file__).with_name('_handover.py')
 GOLDEN = Path(__file__).parents[1] / 'fixtures' / 'update_contract'
@@ -275,15 +284,22 @@ class SourceUpdate:
         handed.request['artifact'] = {'kind': 'source', 'tree': str(self.tree)}
         self.hashes = iter(['abc', 'abc'])
         monkeypatch.setattr(package_build, 'source_tree_hash', lambda _tree: next(self.hashes))
+        self.target = bundled_runtime(handed.home / 'runtime' / f'daecore-{release_install.__version__}+srcabc',
+                                      program=b'program', helper=b'helper', notices=b'notices')
+        self.relay = relay_payload.installed(*installed_distribution_evidence(self.target))
+        self.built = source_build.SourceWheels(('a.whl',), '1', None, None, (), self.relay, 'a' * 64)
+        monkeypatch.setattr(package_build, 'native_relay_identity', lambda _: self.built.relay_key)
         monkeypatch.setattr(source_build, 'build_wheels', self._wheels)
-        monkeypatch.setattr(
-            release_install, 'build_runtime',
-            lambda _request, name, _version, *, install: handed.home / 'runtime' / f'daecore-{name}',
-        )
+        monkeypatch.setattr(release_install, 'build_runtime', self._runtime)
+
+    def _runtime(self, _request, name, _version, *, install, expected_relay):
+        assert self.target.name == f'daecore-{name}'
+        assert expected_relay == self.relay
+        return self.target
 
     def _wheels(self, *_args, **_kwargs):
         self.handed.calls.append('wheels')
-        return source_build.SourceWheels(('a.whl',), '1', None, None, ())
+        return self.built
 
 
 @pytest.fixture
@@ -293,9 +309,17 @@ def from_source(monkeypatch, handed, tmp_path):
 
 def test_the_same_tree_lets_the_current_runtime_answer(handed, from_source, monkeypatch):
     name = f'daecore-{release_install.__version__}+srcabc'
-    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / name, '1'))
+    from_source.built.record_relay(from_source.target)
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (from_source.target, '1'))
     assert release_install.update_from_source(handed.request) == 0
     assert handed.calls == [('enter', name, 'update')], 'nothing builds for a tree already installed'
+
+
+def test_same_source_without_proof_rebuilds_and_records_a_verified_relay(handed, from_source, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (from_source.target, '1'))
+    assert release_install.update_from_source(handed.request) == 0
+    assert handed.calls == ['wheels', ('enter', from_source.target.name, 'update')]
+    assert source_build.reusable_relay(from_source.target, from_source.built.relay_key).payload == from_source.relay
 
 
 def test_a_new_tree_builds_beside_the_current_runtime(handed, from_source, monkeypatch):

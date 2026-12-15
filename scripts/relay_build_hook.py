@@ -1,4 +1,4 @@
-"""Hatch build hook: refuse to package a stale generated relay.
+"""Build the Daecore platform wheel or a source archive with the same locked Relay.
 
 Every wheel and source archive must carry exactly the ``daecore/relay.py`` its source modules generate
 (``scripts/relay_bundle.py``). The hook runs the generator's check from the tree being built, which a source
@@ -11,6 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from hatchling.build import build_editable as build_editable
+from hatchling.build import get_requires_for_build_editable as get_requires_for_build_editable
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 from hatchling.builders.wheel import WheelBuilder
 
@@ -22,7 +24,9 @@ class RelayFreshness(BuildHookInterface):
         bundle = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bundle)
         bundle.require_fresh(root)
-        if self.target_name == 'wheel' and self.config.get('platform-relay'):
+        # Editable environments import the working tree for development.
+        # Only platform wheels can supply an installed runtime.
+        if self.target_name == 'wheel' and version != 'editable' and not build_data.get('reference_only'):
             if build_data.get('pure_python') is not False or version != 'standard':
                 raise ValueError('this source archive requires the verified Relay from the platform build')
 
@@ -46,26 +50,52 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
     return Path(wheel)
 
 
-def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
-    """PEP 517 entry in the native source archive only. Refuse an implicit compiler invocation."""
-    if (config_settings or {}).get('daecore-relay') != 'build':
-        raise ValueError('this source archive requires the verified Relay from the platform build')
-    import relay_artifact
+def build_sdist(sdist_directory, config_settings=None):
+    """Export only declared Rust inputs alongside the public Python sources."""
+    import relay_distribution
 
     root = Path(__file__).resolve().parents[1]
+    return relay_distribution.build_source(root, Path(sdist_directory), relay_distribution.inputs(root)).name
+
+
+def _crate(root: Path, staging: Path) -> Path:
+    """Build the exact exported crate even when the caller starts in the checkout."""
+    if (root / 'scripts/relay_source.py').is_file():
+        import relay_source
+
+        crate = staging / 'crate'
+        for name, data in relay_source.source_files(root).items():
+            target = crate / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        return crate
     crate = root / 'relay'
     if (crate / 'mcp_relay.py').read_bytes() != (root / 'src/daecore/relay.py').read_bytes():
         raise ValueError('the bundled helper differs from the app')
+    return crate
+
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    """The checkout and source archive share one platform build."""
+    import relay_artifact
+
+    root = Path(__file__).resolve().parents[1]
     # This wheel stays on the build machine. Never claim the manylinux
     # release floor for a program linked against a developer's own libc.
     platform = {'win32': 'win_amd64', 'linux': 'linux_x86_64', 'darwin': 'macosx_11_0_arm64'}[sys.platform]
     program = 'daecore-relay.exe' if sys.platform == 'win32' else 'daecore-relay'
     with tempfile.TemporaryDirectory() as directory:
-        output = Path(directory) / 'program'
-        expected = relay_artifact.build(crate, output, local=True)
+        crate = _crate(root, Path(directory))
+        reuse = (config_settings or {}).get('daecore-relay-reuse')
+        output = Path(reuse) if reuse else Path(directory) / 'program'
+        expected = None if reuse else relay_artifact.build(crate, output, local=True)
         binary = (output / program).read_bytes()
         notices = (output / 'THIRD-PARTY.txt').read_bytes()
-        if relay_artifact.build_identity(relay_artifact.crate_files(crate), binary, notices) != expected:
+        if reuse:
+            # The updater verifies these bytes against the selected installation
+            # before staging them and checks the wheel again before installing.
+            relay_artifact.check_target(binary, sys.platform)
+        elif relay_artifact.build_identity(relay_artifact.crate_files(crate), binary, notices) != expected:
             raise ValueError('the local Relay build changed before packaging')
         files = {f'daecore/_relay/{program}': binary, 'daecore/_relay/THIRD-PARTY.txt': notices}
         return platform_wheel(root, files, Path(wheel_directory), tag=f'py3-none-{platform}', program=program).name

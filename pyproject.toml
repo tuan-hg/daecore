@@ -3,7 +3,8 @@
 # MANIFEST.in side channel.
 [build-system]
 requires = ["hatchling>=1.27"]
-build-backend = "hatchling.build"
+build-backend = "relay_build_hook"
+backend-path = ["scripts"]
 
 [project]
 name = "daecore"
@@ -228,7 +229,8 @@ exclude = [
 ]
 
 [tool.hatch.build.hooks.custom]
-# Refuses to build from a stale generated relay; `python scripts/relay_bundle.py --check` is the same check.
+# Direct Hatch builds must never leave a distributable wheel without Relay.
+platform-relay = true
 path = "scripts/relay_build_hook.py"
 
 [tool.hatch.build.targets.wheel]

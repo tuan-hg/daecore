@@ -1,12 +1,13 @@
 """A damaged platform installation must never look like an older Python-only release."""
 import base64
 import hashlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from daecore import __version__, package_build, relay_payload, release_install
+from daecore import __version__, package_build, relay_payload, release_install, source_build
 from daecore.cli import update_currency
 
 
@@ -105,12 +106,51 @@ def test_ordinary_source_update_cannot_drop_the_active_relay(tmp_path, monkeypat
     (tree / 'src').mkdir(parents=True)
     (tree / 'pyproject.toml').write_text('[project]\nname = "daecore"\n', encoding='utf-8')
     request = {'home': str(tmp_path), 'artifact': {'tree': str(tree)}, 'staging': str(tmp_path)}
-    with pytest.raises(release_install.InstallFailed, match='would remove'):
+    with pytest.raises(release_install.InstallFailed, match='required Rust relay'):
         release_install.update_from_source(request)
     assert not (tmp_path / 'wheels').exists()
 
 
-def test_only_the_native_archive_tracks_relay_inputs_in_its_source_hash(tmp_path):
+@pytest.mark.parametrize('damage', ['program', 'notices', 'helper', 'receipt', 'missing', 'link', 'record-and-file'])
+def test_only_the_verified_source_installation_can_supply_relay_bytes(tmp_path, damage):
+    root = tmp_path / 'runtime'
+    package, _, record = evidence = _install(root / 'Lib/site-packages')
+    payload = relay_payload.installed(*evidence)
+    key = 'a' * 64
+    assert source_build.reusable_relay(root, key) is None
+    built = source_build.SourceWheels((), '1', None, None, (), payload, key)
+    built.record_relay(root)
+    original = source_build.reusable_relay(root, key)
+    assert original.program == b'program' and original.notices == b'notices'
+    assert source_build.reusable_relay(root, 'b' * 64) is None
+    receipt = root / 'relay-identity.sha256'
+    program = package / '_relay' / relay_payload.PROGRAM
+    if damage == 'receipt':
+        receipt.write_bytes(b'0' * 64)
+    elif damage == 'missing':
+        receipt.unlink()
+    elif damage == 'link':
+        separate = program.parent.rename(root / 'other')
+        if os.name == 'nt':
+            import _winapi
+
+            _winapi.CreateJunction(str(separate), str(program.parent))
+        else:
+            program.parent.symlink_to(separate, target_is_directory=True)
+    elif damage == 'record-and-file':
+        program.write_bytes(b'changed')
+        manifest = package.parent / f'daecore-{__version__}.dist-info/RECORD'
+        manifest.write_text(record.replace(_line(relay_payload.PROGRAM_PATH, b'program'),
+                                           _line(relay_payload.PROGRAM_PATH, b'changed')), encoding='utf-8')
+    else:
+        path = {'program': program, 'notices': program.with_name(relay_payload.NOTICES),
+                'helper': package / 'relay.py'}[damage]
+        path.write_bytes(b'x' * path.stat().st_size)
+    assert source_build.reusable_relay(root, key) is None
+    assert original.program == b'program' and original.notices == b'notices'
+
+
+def test_native_archive_tracks_relay_inputs_but_an_unrelated_folder_never_opts_in(tmp_path):
     (tmp_path / 'src').mkdir()
     (tmp_path / 'relay/src').mkdir(parents=True)
     (tmp_path / 'scripts').mkdir()

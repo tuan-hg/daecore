@@ -134,9 +134,9 @@ def first_activation(target: Path, *source: str) -> None:
         raise InstallFailed('the new runtime could not be selected; nothing was changed')
 
 
-def _update(request: dict, target: Path, *, name: str | None = None, extra: dict | None = None) -> int:
+def _update(request: dict, target: Path, *, extra: dict | None = None) -> int:
     """Let ``target`` finish the update, with what was typed so it can refuse what it does not know."""
-    plan = plan_file(request, runtime_name=name or target.name[len('daecore-'):], extra=extra)
+    plan = plan_file(request, runtime_name=target.name[len('daecore-'):], extra=extra)
     return enter_runtime(target, [*request['argv'], '--handover', plan])
 
 
@@ -317,18 +317,17 @@ def update_from_source(request: dict) -> int:
     fingerprint = package_build.source_tree_hash(str(tree))
     name = f'{__version__}+src{fingerprint}'
     current, _version = installed_runtime(home)
-    native = package_build.builds_relay(tree)
-    if current is not None and not native:
-        evidence = installed_distribution_evidence(current)
-        if evidence is not None and relay_payload.installed(*evidence) is not None:
-            raise InstallFailed('this source tree would remove the installed Rust relay; use a source archive with Relay')
-    if current is not None and current.name == f'daecore-{name}' and not native:
-        return _update(request, current, name=name)
+    native = package_build.native_relay_identity(tree)
+    if native is None:
+        raise InstallFailed('this source tree cannot build the required Rust relay; use a complete source tree')
+    if current is not None and re.fullmatch(rf'daecore-{re.escape(name)}(?:\.r[0-9]+)?', current.name):
+        if source_build.reusable_relay(current, native) is not None:
+            return _update(request, current)
     wheel_dir = Path(request['staging']) / 'wheels'
     wheel_dir.mkdir()
     with _installing(request):
         # Building the wheels is part of installing: one row covers both.
-        built = source_build.build_wheels(tree, wheel_dir, uv=request['uv'], python=request['python'],
+        built = source_build.build_wheels(tree, wheel_dir, uv=request['uv'], python=request['python'], current=current,
                                           say=lambda _step: None)
         if package_build.source_tree_hash(str(tree)) != fingerprint:
             raise InstallFailed('source files changed during the build; retry from a stable checkout')
@@ -338,16 +337,14 @@ def update_from_source(request: dict) -> int:
             if built.core_identity is not None:
                 package_build.record_core_identity(Path(runtime_python).parent.parent, built.core_identity)
 
-        if native:
-            app, = (Path(path) for path in built.wheels if Path(path).name.startswith('daecore-'))
-            expected = relay_payload.from_wheel(app)
-            target = build_runtime(request, name, __version__, install=install, expected_relay=expected)
-        else:
-            target = build_runtime(request, name, __version__, install=install)
+        if built.relay is None or built.relay_key != native:
+            raise InstallFailed('the source build omitted the required Rust relay or used different inputs')
+        target = build_runtime(request, name, __version__, install=install, expected_relay=built.relay)
+        built.record_relay(target)
     if current is None:
         first_activation(target, str(tree), fingerprint)
     return _update(request, target, extra={
-        'repair_relay': native and target != current,
+        'repair_relay': target != current,
         'wheels': list(built.wheels), 'core_identity': built.core_identity, 'core_built': built.core_built,
         'events': list(built.events),
     })

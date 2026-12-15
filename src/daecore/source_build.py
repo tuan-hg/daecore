@@ -5,6 +5,7 @@ code exists. The candidate reports what happened.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,9 +17,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from daecore import file_probe, package_build
-from daecore._atomic_file import atomic_copy_file
+from daecore import file_probe, package_build, relay_payload
+from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
 from daecore.package_install import private_uv_project
+from daecore.relay_support.runtime_selection import installed_distribution_evidence
 from daecore.subprocesses import failure_output, no_window_kwargs
 
 
@@ -30,7 +32,7 @@ class _SourceProjects:
 
 
 def _source_projects(source: Path) -> _SourceProjects:
-    projects = [('daecore', source, 'Building the Python package')]
+    projects = [('daecore', source, 'Building Daecore')]
     native = source / 'core'
     core_identity = None
     if file_probe.path_exists(native):
@@ -76,26 +78,68 @@ def _timings(path: Path, events: list[dict]) -> None:
         pass  # Optional diagnostics never replace the build's own outcome.
 
 
-def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, events: list[dict]) -> None:
+def _binding(key: str, payload: relay_payload.RelayPayload) -> bytes:
+    """Tie the source inputs to the program, licenses and exact startup helper."""
+    digests = (key, payload.program[0], payload.notices[0], payload.helper[0])
+    return hashlib.sha256(''.join(digests).encode('ascii')).hexdigest().encode('ascii')
+
+
+@dataclass(frozen=True)
+class RelayReuse:
+    """Only bytes already checked against a previous source installation."""
+
+    payload: relay_payload.RelayPayload
+    program: bytes
+    notices: bytes
+
+
+def reusable_relay(current: Path | None, key: str) -> RelayReuse | None:
+    """A missing receipt or disagreement is a cache miss. Never run the old program."""
+    if current is None:
+        return None
+    try:
+        stamp = current / 'relay-identity.sha256'
+        if not file_probe.path_is_file(stamp, follow_symlinks=False) or stamp.stat().st_size != 64:
+            return None
+        evidence = installed_distribution_evidence(current)
+        if evidence is None:
+            return None
+        payload = relay_payload.from_record(evidence[2], required=True)
+        if payload is None or stamp.read_bytes() != _binding(key, payload):
+            return None
+        program, notices, _ = payload.read(evidence[0])
+        return RelayReuse(payload, program, notices)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, events: list[dict], *,
+                   reuse: RelayReuse | None = None) -> None:
     """Build in private staging with the runtime's interpreter and keep only successful wheels."""
     name, project, label = project_spec
-    native = name == 'daecore' and package_build.builds_relay(project)
-    if native:
-        label = 'Building Daecore with its Rust relay'
+    if reuse:
+        label = 'Reusing the installed Rust relay'
     say(label)
     with (TemporaryDirectory(prefix='daecore-build-', ignore_cleanup_errors=True) as staging,
           private_uv_project() as settings, TemporaryFile() as transcript):
         env = {**os.environ, 'DAECORE_BUILD_TIMINGS': str(Path(staging) / 'components.json')}
+
+        options = []
+        if reuse:
+            folder = Path(staging) / 'verified'
+            folder.mkdir()
+            (folder / relay_payload.PROGRAM).write_bytes(reuse.program)
+            (folder / relay_payload.NOTICES).write_bytes(reuse.notices)
+            options.extend(('--config-setting', f'daecore-relay-reuse={folder}'))
         done = subprocess.run(
-            [uv, 'build', '--wheel', '--python', python,
-             *(('--config-setting', 'daecore-relay=build') if native else ()), '--out-dir', staging, str(project)],
+            [uv, 'build', '--wheel', '--python', python, *options, '--out-dir', staging, str(project)],
             cwd=settings, env=env, stdout=transcript, stderr=subprocess.STDOUT, check=False, **no_window_kwargs(),
         )
-        if name == 'daecore-core':
-            _timings(Path(staging) / 'components.json', events)
         if done.returncode:
             detail = failure_output(transcript)
             raise RuntimeError(f'failed to build {name} from {project}' + (f'\n{detail}' if detail else ''))
+        if name == 'daecore-core':
+            _timings(Path(staging) / 'components.json', events)
         for wheel in file_probe.path_glob(Path(staging), '*.whl'):
             shutil.move(wheel, wheel_dir / wheel.name)
 
@@ -117,23 +161,37 @@ class SourceWheels:
     core_identity: str | None
     core_built: str | None
     events: tuple[dict, ...]
+    relay: relay_payload.RelayPayload | None = None
+    relay_key: str | None = None
+
+    def record_relay(self, target: Path) -> None:
+        """Only called once the installer has compared this runtime to the built wheel."""
+        if self.relay is not None and self.relay_key is not None:
+            atomic_write_bytes(target / 'relay-identity.sha256', _binding(self.relay_key, self.relay))
 
 
 def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
-                 say: Callable[[str], None]) -> SourceWheels:
+                 say: Callable[[str], None], current: Path | None = None) -> SourceWheels:
     """Build ``tree`` into ``wheel_dir``, refusing anything but exactly its packages."""
-    source = _source_projects(tree.resolve())
+    tree = tree.resolve()
+    source = _source_projects(tree)
+    key = package_build.native_relay_identity(tree)
+    reuse = reusable_relay(current, key) if key else None
     events: list[dict] = []
     cached = _reuse_core(source, wheel_dir, say, events)
     for project in source.projects:
         if project[0] == 'daecore-core' and cached is not None:
             continue
-        _build_project(uv, python, project, wheel_dir, say, events)
+        _build_project(uv, python, project, wheel_dir, say, events, reuse=reuse if project[0] == 'daecore' else None)
     wheels = sorted(file_probe.path_glob(wheel_dir, '*.whl'))
     identities = {path: _project_of(path) for path in wheels}
     if sorted(name for name, _ in identities.values()) != sorted(name for name, _, _ in source.projects):
         raise RuntimeError('source build did not produce exactly the requested local packages')
-    version = next(item[1] for item in identities.values() if item[0] == 'daecore')
+    app, = (path for path, item in identities.items() if item[0] == 'daecore')
+    version = identities[app][1]
+    expected = relay_payload.from_wheel(app) if key else None
+    if reuse and expected != reuse.payload:
+        raise RuntimeError('the packaged Relay differs from the verified installation')
     built = None
     if source.core_identity is not None:
         if package_build.native_core_identity(source.native) != source.core_identity:
@@ -141,7 +199,7 @@ def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
         if cached is None:
             built = str(next(path for path, item in identities.items() if item[0] == 'daecore-core'))
     return SourceWheels(tuple(str(path) for path in wheels), version, source.core_identity, built,
-                        tuple(events))
+                        tuple(events), expected, key)
 
 
 __all__ = ['SourceWheels', 'build_wheels']

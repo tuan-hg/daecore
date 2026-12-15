@@ -515,7 +515,7 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
     return exit_codes.OK
 
 
-def _build_tree_wheels(args, plan, source_hash: str):
+def _build_tree_wheels(args, plan, source_hash: str, current: Path | None):
     """This tree's wheels, for an installed tree whose update still needs a new runtime, or an exit code.
 
     The handover builds nothing for a tree already installed, because a current one needs nothing.
@@ -529,6 +529,7 @@ def _build_tree_wheels(args, plan, source_hash: str):
         wheel_dir.mkdir()
         built = source_build.build_wheels(
             Path(plan.install_spec), wheel_dir, uv=package_install.require_uv(sys.executable), python=sys.executable,
+            current=current,
             say=lambda line: term.step('info', line, stream=sys.stdout),
         )
     except (OSError, RuntimeError) as exc:
@@ -898,7 +899,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
 def _activate_update(args, resolved, flow, update_lock) -> int | _UpdateResolution:
     """Finish one activation, returning its prepared source plan only when the GPU trial declined."""
     if resolved.source_hash is not None and not resolved.plan.wheels:
-        plan = _build_tree_wheels(args, resolved.plan, resolved.source_hash)
+        plan = _build_tree_wheels(args, resolved.plan, resolved.source_hash, resolved.installed.runtime)
         if isinstance(plan, int):
             return plan
         resolved = replace(resolved, plan=plan)

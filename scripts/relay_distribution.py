@@ -1,4 +1,4 @@
-"""Shared app source for the platform rehearsal. The control wheel is never a candidate."""
+"""Prepare the same native app sources for a checkout update and a release."""
 from __future__ import annotations
 
 import hashlib
@@ -7,29 +7,15 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-import check_artifact_residue as residue
 import relay_source
-from archive_safety import MAX_METADATA_BYTES, archive_identity
-from hatchling.builders.sdist import SdistBuilder
-from hatchling.builders.wheel import WheelBuilder
-from installation_verifier import equivalence
 
 
 def inputs(root: Path) -> dict[str, bytes]:
-    """Name every extra file and the exact build settings carried by the rehearsal."""
+    """Name every extra file and the exact build settings for the native app."""
     files = {f'relay/{name}': data for name, data in relay_source.source_files(root).items()}
     for path in ('scripts/relay_artifact.py', 'scripts/relay_build_hook.py', 'scripts/relay_bundle.py'):
         files[path] = (root / path).read_bytes()
-    project = (root / 'pyproject.toml').read_bytes()
-    section = b'[tool.hatch.build.hooks.custom]'
-    if project.count(section) != 1:
-        raise ValueError('expected one Daecore build hook')
-    # An ordinary wheel build from this archive must never silently drop the program.
-    backend = b'build-backend = "hatchling.build"'
-    if project.count(backend) != 1:
-        raise ValueError('expected the ordinary Hatchling backend')
-    project = project.replace(backend, b'build-backend = "relay_build_hook"\nbackend-path = ["scripts"]')
-    files['pyproject.toml'] = project.replace(section, section + b'\nplatform-relay = true')
+    files['pyproject.toml'] = (root / 'pyproject.toml').read_bytes()
     config = tomllib.loads(files['pyproject.toml'].decode())
     if config['tool']['hatch']['build']['hooks']['custom']['platform-relay'] is not True:
         raise ValueError('missing platform build setting')
@@ -37,7 +23,20 @@ def inputs(root: Path) -> dict[str, bytes]:
 
 
 def build(root: Path, packages: Path, files: dict[str, bytes]) -> None:
-    """Build one archive and a Python reference for checking every shared wheel member."""
+    """Compare each real wheel to a private reference built from the same checkout."""
+    from hatchling.builders.wheel import WheelBuilder
+
+    class ReferenceWheel(WheelBuilder):
+        def get_default_build_data(self):
+            return {**super().get_default_build_data(), 'reference_only': True}
+
+    build_source(root, packages, files)
+    list(ReferenceWheel(str(root)).build(directory=str(packages), versions=['standard'], clean=False))
+
+
+def build_source(root: Path, packages: Path, files: dict[str, bytes]) -> Path:
+    from hatchling.builders.sdist import SdistBuilder
+
     class SharedSource(SdistBuilder):
         def get_default_build_data(self):
             data = super().get_default_build_data()
@@ -53,12 +52,14 @@ def build(root: Path, packages: Path, files: dict[str, bytes]) -> None:
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(data)
             additions[str(path)] = name
-        list(SharedSource(str(root)).build(directory=str(packages), versions=['standard'], clean=False))
-    list(WheelBuilder(str(root)).build(directory=str(packages), versions=['standard'], clean=False))
+        archive, = SharedSource(str(root)).build(directory=str(packages), versions=['standard'], clean=False)
+        return Path(archive)
 
 
 def read_manifest(path: Path, expected: str, revision: str) -> dict:
     """Check the independent job output before trusting any paths in the handoff."""
+    from archive_safety import MAX_METADATA_BYTES, archive_identity
+
     if archive_identity(path)[0] > MAX_METADATA_BYTES:
         raise ValueError('shared manifest is too large')
     with path.open('rb') as stream:
@@ -76,6 +77,10 @@ def read_manifest(path: Path, expected: str, revision: str) -> dict:
 
 def extract(root: Path, packages: Path, manifest: dict, destination: Path) -> Path:
     """Write only matching regular files, without reopening a mutable manifest or following links."""
+    import check_artifact_residue as residue
+    from archive_safety import archive_identity
+    from installation_verifier import equivalence
+
     entry = manifest['artifacts']['sdist']
     archive = packages / entry['filename']
     if archive_identity(archive) != (entry['size'], entry['sha256']):

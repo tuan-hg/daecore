@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 import relay_build
 
-from daecore.package_build import core_build_files, native_core_identity, source_tree_hash
+from daecore.package_build import (
+    core_build_files,
+    native_core_identity,
+    native_relay_identity,
+    source_tree_hash,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -18,7 +23,9 @@ def tree(tmp_path):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
     shutil.copytree(ROOT / 'relay', tmp_path / 'relay', ignore=shutil.ignore_patterns('target', '__pycache__'))
-    for item in ('src/daecore/relay.py', 'LICENSE', 'NOTICE'):
+    for item in ('src/daecore/relay.py', 'LICENSE', 'NOTICE', 'pyproject.toml', 'scripts/relay_source.py',
+                 'scripts/relay_build.py', 'scripts/relay_artifact.py', 'scripts/relay_build_hook.py',
+                 'scripts/relay_bundle.py'):
         dest = tmp_path / item
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / item, dest)
@@ -27,21 +34,28 @@ def tree(tmp_path):
 
 def test_each_build_owns_its_inputs(tree):
     # Exercise the production source-update identity, not a second list of core inputs.
-    def both():
-        return native_core_identity(tree / 'core'), relay_build.identity(tree)
+    def identities():
+        return native_core_identity(tree / 'core'), relay_build.identity(tree), native_relay_identity(tree)
 
-    core, relay = both()
-    assert both() == (core, relay)
+    core, relay, local = identities()
+    assert local and identities() == (core, relay, local)
     for name in ('core/Cargo.lock', 'core/src/lib.rs', 'relay/Cargo.lock', 'relay/src/main.rs',
                  'relay/Cargo.toml', 'relay/contract.py', 'relay/bootstrap.py', 'relay/build.rs',
                  'relay/src/windows.rc', 'relay/rust-toolchain.toml', 'src/daecore/relay.py', 'relay/README.md'):
         path = tree / name
         content = path.read_bytes()
         path.write_bytes(content + b'\n')
-        changed_core, changed_relay = both()
+        changed_core, changed_relay, changed_local = identities()
         assert (changed_core != core) == name.startswith('core/'), name
         assert (changed_relay != relay) == (not name.startswith('core/') and not name.endswith('.md')), name
+        assert (changed_local != local) == (changed_relay != relay), name
         path.write_bytes(content)
+    for script in (tree / 'scripts').glob('*.py'):
+        content = script.read_bytes()
+        script.write_bytes(content + b'\n')
+        assert native_relay_identity(tree) != local, script.name
+        script.write_bytes(content)
+    assert identities() == (core, relay, local)
 
 
 def test_native_toolchains_are_independent_and_aligned(tree):

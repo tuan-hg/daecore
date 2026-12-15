@@ -48,6 +48,24 @@ def test_shared_source_has_a_complete_locked_crate_and_never_builds_a_plain_whee
     assert not list(project.rglob('*.whl'))
 
 
+def test_checkout_and_release_export_the_same_native_project(source, tmp_path):
+    import relay_build_hook
+
+    from daecore import package_build
+
+    assert package_build.native_relay_identity(ROOT)
+    output = tmp_path / 'developer'
+    output.mkdir()
+    archive = output / relay_build_hook.build_sdist(str(output))
+    assert archive.read_bytes() == source[1].read_bytes()
+    with tarfile.open(archive, 'r:gz') as stream:
+        stream.extractall(tmp_path / 'archive', filter='data')
+    staged, = (tmp_path / 'archive').iterdir()
+    assert package_build.native_relay_identity(staged)
+    assert (staged / 'pyproject.toml').read_bytes() == (ROOT / 'pyproject.toml').read_bytes()
+    assert relay_artifact.crate_files(staged / 'relay') == relay_source.source_files(ROOT)
+
+
 def test_wrong_manifest_and_stale_build_inputs_are_rejected(source, build_release, tmp_path):
     folder, archive, manifest = source
     version = manifest['package']['version']

@@ -1,11 +1,11 @@
-"""Reuse of the compiled core across source updates.
+"""Source fingerprints and reuse of compiled components across updates.
 
 A source update compiles ``daecore-core`` from ``core/``. While the files that
 ``core/pyproject.toml`` declares as its build inputs are unchanged, the wheel an
 earlier update built and a selected runtime recorded is reused instead. The
-cache lives under the Daecore home and the artifact janitor bounds it. This module also owns the two fingerprints an
-update derives from build inputs: the source tree hash that names runtime
-directories and the native identity that names cache entries.
+cache lives under the Daecore home and the artifact janitor bounds it.
+Relay ships inside the app. Its inputs identify the program we can reuse
+from the selected installation without keeping another copy.
 """
 from __future__ import annotations
 
@@ -74,20 +74,42 @@ def digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
     return digest.hexdigest()
 
 
-def builds_relay(root: Path) -> bool:
-    """The native source distribution explicitly opts into the compiler backend."""
+def native_relay_identity(root: Path) -> str | None:
+    """The same inputs determine whether an installed relay is reusable on this machine."""
+    files = _relay_files(root)
+    seed = f'{sys.platform}\0{platform.machine()}\0'.encode()
+    return digest_inputs(files, root=root, seed=seed) if files else None
+
+
+def _relay_files(root: Path) -> list[Path]:
     project = root / 'pyproject.toml'
     if not file_probe.path_is_file(project):
-        return False
+        return []
     text = project.read_text(encoding='utf-8')
-    if 'platform-relay' not in text and 'relay_build_hook"' not in text:
-        return False
+    if 'platform-relay' not in text and 'relay_build_hook' not in text:
+        return []
     config = tomllib.loads(text)
     settings = config.get('tool', {}).get('hatch', {}).get('build', {}).get('hooks', {}).get('custom', {})
-    requested = settings.get('platform-relay') is True
-    if requested != (config.get('build-system', {}).get('build-backend') == 'relay_build_hook'):
+    if (settings.get('platform-relay') is not True
+            or config.get('build-system', {}).get('build-backend') != 'relay_build_hook'):
         raise RuntimeError('the source package has an incomplete relay build configuration')
-    return requested
+    scripts = root / 'scripts'
+    files = [scripts / name for name in ('relay_build_hook.py', 'relay_artifact.py', 'relay_bundle.py')]
+    crate = root / 'relay'
+    # The source distribution ships the exact standalone crate. In a
+    # checkout, only Cargo's declared inputs reach that export.
+    if not file_probe.path_is_file(scripts / 'relay_source.py'):
+        return [*files, *build_inputs(crate, output=crate / 'target')]
+    files.extend((scripts / 'relay_source.py', scripts / 'relay_build.py',
+                  root / 'src/daecore/relay.py', root / 'LICENSE', root / 'NOTICE'))
+    manifest = crate / 'Cargo.toml'
+    try:
+        declared = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']['metadata']['daecore']['build-inputs']
+    except (KeyError, TypeError, ValueError, FileNotFoundError):
+        declared = None
+    if not isinstance(declared, list) or 'Cargo.toml' not in declared:
+        raise RuntimeError(f'compiled source is incomplete: {manifest} declares no Relay build inputs')
+    return [*files, *_declared_files(manifest, declared)]
 
 
 def source_tree_hash(install_spec: str) -> str | None:
@@ -113,14 +135,12 @@ def source_tree_hash(install_spec: str) -> str | None:
         return None
     native = root / 'core'
     files = [*build_inputs(src), *build_inputs(native, output=native / 'target')]
-    if builds_relay(root):
-        files.extend(build_inputs(root / 'relay', output=root / 'relay/target'))
-        files.extend(root / 'scripts' / name for name in ('relay_build_hook.py', 'relay_artifact.py', 'relay_bundle.py'))
+    files.extend(_relay_files(root))
     files.extend(
         root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
         if file_probe.path_is_file(root / name)
     )
-    return digest_inputs(files, root=root)
+    return digest_inputs(list(set(files)), root=root)
 
 
 @dataclass(frozen=True)
@@ -148,18 +168,23 @@ def core_build_files(native: Path) -> list[Path]:
     file escapes the key. A tree that declares nothing or lacks a declared
     file cannot be built, and is refused before any compiling starts.
     """
-    import tomllib
-
     project = native / 'pyproject.toml'
     try:
         declared = tomllib.loads(project.read_text(encoding='utf-8'))['tool']['daecore-core']['build-inputs']
     except (KeyError, TypeError, ValueError):
         declared = None
+    return _declared_files(project, declared)
+
+
+def _declared_files(project: Path, declared: object) -> list[Path]:
+    """Expand the build inputs in each project's own manifest, including directory entries."""
     if not isinstance(declared, list) or not all(isinstance(entry, str) and entry for entry in declared):
         raise RuntimeError(f'compiled source is incomplete: {project} declares no build inputs')
     files: list[Path] = []
     for entry in declared:
-        path = native / entry
+        if ('\\' in entry or ':' in entry or any(part in {'', '.', '..'} for part in entry.removesuffix('/').split('/'))):
+            raise RuntimeError(f'compiled source is incomplete: invalid input in {project}')
+        path = project.parent / entry
         if entry.endswith('/') and file_probe.path_is_dir(path):
             files.extend(child for child in file_probe.path_rglob(path, '*') if file_probe.path_is_file(child))
         elif not entry.endswith('/') and file_probe.path_is_file(path):

@@ -8,8 +8,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import relay_build_hook
 from hatchling.builders.sdist import SdistBuilder
-from hatchling.builders.wheel import WheelBuilder
 from packaging.requirements import Requirement
 from packaging.version import Version
 
@@ -229,7 +229,11 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
         path.write_text(content, encoding='utf-8')
     _copy_relay_build_inputs(tmp_path, relay_bundle)
 
-    wheel, = WheelBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
+    program = 'daecore-relay'
+    wheel = relay_build_hook.platform_wheel(
+        tmp_path, {'daecore/_relay/daecore-relay': b'fixture', 'daecore/_relay/THIRD-PARTY.txt': b'licenses'},
+        tmp_path / 'dist', tag='py3-none-linux_x86_64', program=program,
+    )
     sdist, = SdistBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
     with zipfile.ZipFile(wheel) as archive:
         wheel_names = archive.namelist()

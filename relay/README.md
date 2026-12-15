@@ -150,19 +150,20 @@ silently dropping Relay. The ordinary wheel inside `CONTROL` is only a
 reference for comparing the shared files. The public release still uses
 its existing source archive and Python wheel.
 
-### Build the pilot from the source archive
+### Build from a checkout or source archive
 
-The shared archive includes an explicit developer build. The source
-installer passes `--config-setting daecore-relay=build` to `uv build`
-for this archive. The build runs the locked Rust tests, checks the
-program and packages it with its notices. On Linux this local wheel
-targets the build machine. Only the release builder can claim the
-manylinux compatibility level.
+`daecore update --source <checkout>` builds the app with Relay.
+The checkout and the source archive use the same build backend. It
+runs the locked Rust tests, checks the program and packages it with
+its notices. A Linux developer wheel targets the build machine. Only
+the release builder checks the manylinux compatibility level.
 
 Use the pinned Rust compiler, Python 3.14 and the build tools above.
-The ordinary checkout still builds the Python app. The installer
-refuses a source update that would drop an installed Rust relay.
-Installing a prebuilt wheel requires no Rust compiler.
+After the first source update, Daecore can reuse the installed program
+when the inputs, platform, startup helper, notices and program all
+match. A missing or stale verification record triggers a new build.
+Core has its own build inputs. Installing a prebuilt wheel requires
+no Rust compiler.
 
 To test the developer build in isolation, prepare a local directory
 with this platform's wheels from `runtime.lock`, `core.lock` and the

@@ -91,8 +91,10 @@ script should finish without errors.
 
 ## Update Daecore from source
 
-`daecore update --source <checkout>` builds both local packages and installs
-their wheels together. It needs no published `daecore-core` when the source is
+`daecore update --source <checkout>` builds the app with its
+[Rust relay](../relay/README.md#build-from-a-checkout-or-source-archive)
+and installs the app and Core wheels together. It needs no published
+`daecore-core` when the source is
 under `core/`, but it needs the same build tools as above. Third-party
 dependencies resolve normally, the OpenSSL cache stays reusable, and temporary
 wheels are removed when the update finishes or fails.
