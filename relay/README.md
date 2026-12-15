@@ -116,6 +116,37 @@ its reported SHA-256 for installation checks. This local build leaves
 still builds the Python wheel on its own. The Rust build is a separate
 input for this rehearsal.
 
+### Test the installed wheel
+
+Use a trusted `uv` on PATH. Download its locked wheel for the current
+platform to a separate directory. The tests install that dependency
+and the exact Daecore wheel offline into temporary environments. They
+use private copies so tests can safely replace a damaged file.
+
+```text
+python -m pip download --no-deps --only-binary=:all: --require-hashes -r src/daecore/_release/tools.lock -d TOOLS
+```
+
+Use the absolute path to the platform wheel and the `Local Relay wheel
+SHA-256` printed by the trusted release builder. A digest calculated
+from an unverified download cannot establish its origin. Run the three
+checks separately.
+
+```text
+python -m pytest tests/relay/contract/installed.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+python -m pytest tests/relay/contract --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+python -m pytest tests/relay/contract/portable.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+```
+
+The first drill checks the command installed by `uv tool install` in an
+isolated profile. It also checks changed files, unexpected links and
+repair at the same version. The second compares the installed
+executable and helper with the Python relay over real pipes. The third
+copies the installed files into temporary runtime layouts for startup
+and rollback checks. These checks leave the user's host commands alone.
+They cover the launcher environment. Full setup, managed runtime updates
+and the public release verifier remain separate checks.
+
 ## Check a quiet connection
 
 Run the following drill separately on a machine with prepared CPU models.

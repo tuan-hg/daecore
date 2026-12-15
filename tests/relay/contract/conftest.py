@@ -11,9 +11,13 @@ from daecore.subprocesses import WINDOWS_RELAY_LOADER
 from tests.relay._support import RELAY_FILE
 from tests.relay.contract._native import native_command
 from tests.relay.contract._process import Relay
+from tests.relay.contract._wheel import WheelInstall
 
 
 def pytest_addoption(parser):
+    parser.addoption('--relay-wheel', metavar='PATH', help='Install and test a trusted Relay rehearsal wheel offline.')
+    parser.addoption('--relay-wheel-sha256', metavar='DIGEST', help='Independent platform wheel SHA-256 from the builder.')
+    parser.addoption('--relay-tools', metavar='DIR', help='Local directory containing the locked uv wheel.')
     parser.addoption('--native-relay', metavar='PATH', help='Test the Rust pilot with its installation arguments.')
     parser.addoption('--relay-models', metavar='DIR', help='Prepared models for the explicit quiet search drill.')
     parser.addoption('--relay-previous', metavar='PATH', help='Trusted older Python relay for the quiet search drill.')
@@ -57,8 +61,36 @@ def _commands(config):
 
 def pytest_generate_tests(metafunc):
     if 'relay' in metafunc.fixturenames:
-        commands = _commands(metafunc.config)
-        metafunc.parametrize('relay', list(commands.values()), ids=list(commands), indirect=True)
+        arms = list(_commands(metafunc.config))
+        if _using_wheel(metafunc.config):
+            arms.append('candidate')
+        metafunc.parametrize('relay', arms, indirect=True)
+
+
+def _using_wheel(config):
+    options = [config.getoption(arg) for arg in ('--relay-wheel', '--relay-wheel-sha256', '--relay-tools')]
+    if all(value is None for value in options):
+        return False
+    if not all(options) or config.getoption('--native-relay') or config.getoption('--relay-executable'):
+        raise pytest.UsageError('use --relay-wheel, --relay-wheel-sha256 and --relay-tools with no other candidate')
+    return True
+
+
+@pytest.fixture
+def wheel_trial(pytestconfig, tmp_path):
+    if not _using_wheel(pytestconfig):
+        raise pytest.UsageError('this drill requires a platform wheel')
+    return WheelInstall(pytestconfig, tmp_path)
+
+
+@pytest.fixture(scope='session')
+def comparison_commands(pytestconfig, tmp_path_factory):
+    commands = _commands(pytestconfig)
+    if _using_wheel(pytestconfig):
+        install = WheelInstall(pytestconfig, tmp_path_factory.mktemp('wheel'))
+        install.install()
+        commands['candidate'] = install.command()
+    return commands
 
 
 @pytest.fixture
@@ -78,13 +110,12 @@ def reference_command():
 
 
 @pytest.fixture
-def relay_commands(pytestconfig):
-    commands = _commands(pytestconfig)
-    if 'candidate' not in commands:
-        raise pytest.UsageError('The comparison requires --relay-executable or --native-relay')
-    return commands
+def relay_commands(comparison_commands):
+    if 'candidate' not in comparison_commands:
+        raise pytest.UsageError('The comparison requires --relay-executable, --native-relay or --relay-wheel')
+    return comparison_commands
 
 
 @pytest.fixture
-def relay(request, tmp_path):
-    return Relay(request.param, tmp_path)
+def relay(request, tmp_path, comparison_commands):
+    return Relay(comparison_commands[request.param], tmp_path)

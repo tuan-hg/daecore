@@ -15,6 +15,8 @@ Modules:
   ``daecore.installation-verification.v1`` evidence contract;
 * :mod:`~installation_verifier.equivalence` — exact source/wheel/source-archive/
   installed payload comparison;
+* :mod:`~installation_verifier.relay_install` — the separate opt-in comparison
+  for a local platform wheel bound to the build job's digest;
 * :mod:`~installation_verifier.profiles` — closed quick, update, and release
   obligation sets;
 * :mod:`~installation_verifier.release_evidence` — the release workflow's
@@ -30,6 +32,6 @@ Modules:
   `payload_identity`, `update_pipeline` and `measurements`.
 
 This package builds nothing. ``scripts/build_release.py`` remains the only
-release builder, and every artifact this package consumes arrives with the
-custody manifest that binds it.
+release builder. Release profiles require the custody manifest. The local
+Relay exercise cannot issue release receipts.
 """

@@ -24,8 +24,8 @@ from tests.relay.contract._process import WAIT, Relay, result
 
 @pytest.fixture
 def installed(tmp_path, pytestconfig, relay_commands, monkeypatch, runtime_replacement_authority):
-    if not pytestconfig.getoption('--native-relay'):
-        raise pytest.UsageError('The portable relay drill requires --native-relay')
+    if not (pytestconfig.getoption('--native-relay') or pytestconfig.getoption('--relay-wheel')):
+        raise pytest.UsageError('The portable relay drill requires --native-relay or --relay-wheel')
     source = Path(relay_commands['candidate'][0])
     private = tmp_path / 'private β'
     for key in ('LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
@@ -35,16 +35,16 @@ def installed(tmp_path, pytestconfig, relay_commands, monkeypatch, runtime_repla
     binary = launcher.with_name(source.name)
     relay = Relay(native_command(binary, launcher), tmp_path)
     monkeypatch.setenv('DAECORE_HOME', str(relay.home))
-    target = _target(relay, 'daecore-first')
+    target = _target(relay, 'daecore-first', Path(relay_commands['candidate'][-1]))
     assert runtime.publish_relay(target) == launcher
     runtime.flip_to(target)
     shutil.copy2(source, binary)
     return relay, launcher
 
 
-def _target(relay, name):
+def _target(relay, name, helper):
     target = make_runtime_target(relay.home, name)
-    shutil.copyfile(RELAY_FILE, site_packages(target) / 'daecore' / 'relay.py')
+    shutil.copyfile(helper, site_packages(target) / 'daecore' / 'relay.py')
     return target
 
 
@@ -108,11 +108,11 @@ def test_repair_rechecks_the_installed_launcher_before_switching_homes(installed
         assert [frame['id'] for frame in peer.matching('tools/call')] == [3]
 
 
-def test_compatible_update_and_rollback_keep_open_pipes(installed, reference_command):
+def test_compatible_update_and_rollback_keep_open_pipes(installed, reference_command, relay_commands):
     relay, launcher = installed
     old = runtime.current_target()
     assert old is not None
-    new = _target(relay, 'daecore-next')
+    new = _target(relay, 'daecore-next', Path(relay_commands['candidate'][-1]))
     python_command = [*reference_command[:-1], str(launcher)]
     with serving(relay) as peer, relay.connect(url=peer.url, command=python_command) as original:
         assert original.call('tools/list', 1) == result(1, {'echo': 1})
