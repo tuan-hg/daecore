@@ -1,1 +1,1 @@
-Daecore gives searches priority while preparing documents for indexing. In Windows tests, preparing Markdown files used 25–27% less peak RAM and searches during that work took 45–47% less time on average.
+Daecore uses less RAM to prepare documents for indexing. Searches take priority and finish faster, though frequent searches can slow file preparation.

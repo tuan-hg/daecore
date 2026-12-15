@@ -1,7 +1,7 @@
 # Release notes in progress
 
-Write for someone deciding whether to upgrade. Describe a problem they would
-recognize, when it happens and what changes for them.
+Write for someone deciding whether to upgrade. Lead with what changes for
+them and when they will notice it.
 
 ## Decide what belongs
 
@@ -11,15 +11,28 @@ revise the existing note. Keep separate outcomes separate, even when they
 ship in the same commit.
 
 Include new or changed behavior, bug fixes, security fixes, removed features
-and noticeable changes in speed or disk use. A rare bug deserves a note if
-it can lose data, prevent startup or require action. Leave implementation
-details, refactors, tests, CI, typos and routine dependency updates to Git.
-Omit fixes to problems that never shipped.
+and noticeable changes in speed, memory or disk use. A rare bug deserves a
+note if it can lose data, prevent startup or require action. Leave
+implementation details, refactors, tests, CI, typos and routine dependency
+updates to Git. Omit fixes to problems that never shipped.
 
 Keep exact commands, option names, settings, JSON fields and exit codes when
 readers need them. Give changes that require scripts or agents to adapt
 their own note. Combine cosmetic command screen changes into one note in
 `system/+command-screens.changed.md`.
+
+## Describe performance changes
+
+Name the operation that gets faster or uses less RAM, GPU memory or disk
+space. Explain how it works only if that clarifies the benefit or when it
+applies. Mention tradeoffs readers may notice, such as slower file
+processing while searches take priority.
+
+Leave benchmark figures out by default. Keep measurements and test details
+in the commit or engineering records. For a major improvement, include a
+figure only if a representative comparison helps readers decide whether to
+upgrade. Name the workload and test conditions, and report the result once
+even if several changes contributed.
 
 ## Choose the area and type
 
@@ -43,8 +56,9 @@ issue. For example, use `memory/+sync-warnings.fixed.md` or
 
 ## Write and check the note
 
-Use one or two sentences and keep the entire note on one line.
-Let your editor wrap long lines on screen. Aim for 200 characters or fewer.
+Prefer one sentence. Add a second for context or an action the reader
+needs to take. Keep the entire note on one line and let your editor wrap
+it on screen. Aim for 200 characters or fewer.
 The limit is 300, including any action the reader needs to take. Leave out
 headings, bullet markers and area labels. For example, a note about memory
 sync could read
