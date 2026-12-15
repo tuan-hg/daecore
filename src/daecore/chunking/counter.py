@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from itertools import accumulate
@@ -80,6 +83,7 @@ class CompositeTotalTokenCounter:
         if not encoders or set(encoders) != set(artifact_sha256):
             raise ValueError("encoders and tokenizer identities must be nonempty and aligned")
         self._encoders = dict(encoders)
+        self._from_files = False
         self._artifact_sha256 = dict(artifact_sha256)
         # Counter identity depends on the artifacts, regardless of their consumer labels.
         self._offset_tokenizer = min(
@@ -113,10 +117,25 @@ class CompositeTotalTokenCounter:
             if path not in loaded:
                 loaded[path] = load_untruncated_tokenizer(path)
             encoders[str(name)], identities[str(name)] = loaded[path]
-        return cls(
+        counter = cls(
             encoders=encoders,
             artifact_sha256=identities,
         )
+        counter._from_files = True
+        return counter
+
+    def document_encoders(self, verified: frozenset[str]) -> tuple:
+        """Only the known deterministic, unpadded artifact readers support counting without offsets."""
+        if not self._from_files or not verified.issuperset(self._artifact_sha256.values()):
+            return ()
+        from tokenizers import Tokenizer
+
+        encoders = tuple({id(e): e for e in self._encoders.values()}.values())
+        if any(type(e) is not Tokenizer or e.padding is not None or e.truncation is not None
+               or getattr(e, 'encode_special_tokens', None) is not False or getattr(e.model, 'dropout', None)
+               or not callable(getattr(e, 'encode_batch_fast', None)) for e in encoders):
+            return ()
+        return encoders
 
     @property
     def artifact_sha256(self) -> dict[str, str]:
@@ -184,4 +203,50 @@ class CompositeTotalTokenCounter:
         return TokenBatch(tuple(totals), None if offsets is None else tuple(offsets))
 
 
-__all__ = ["CompositeTotalTokenCounter", "TOKEN_COUNT_CACHE_SIZE", "TokenBatch", "TokenOffsets"]
+_CountGroup = Callable[[list[str]], list[int]]
+
+
+class DocumentCounter:
+    """Reuse exact totals only while packing one file. The packer can request a map separately for a cut."""
+
+    _LIMIT = 8 << 20
+    _ENTRY_BYTES = 160  # Allow for the entry, links and integer as well as the string.
+
+    def __init__(self, counter: CompositeTotalTokenCounter,
+                 turn: Callable[[], AbstractContextManager[_CountGroup]]):
+        self.offset_tokenizer = counter.offset_tokenizer
+        self._counter = counter
+        self._turn = turn
+        self._totals: OrderedDict[str, int] = OrderedDict()
+        self._size = 0
+
+    def clear(self) -> None:
+        # Packing callbacks can form a reference cycle. Never wait for GC to release the text.
+        self._totals.clear()
+        self._size = 0
+
+    def measure_batch(self, texts: Sequence[str], *, offset_tokenizer=None, parallel=True) -> TokenBatch:
+        if offset_tokenizer is not None or not parallel or isinstance(texts, str):
+            with self._turn():
+                return self._counter.measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=False)
+        missing = list(dict.fromkeys(t for t in texts if t not in self._totals))
+        counted = {}
+        for start in range(0, len(missing), 64):
+            group = missing[start:start + 64]
+            with self._turn() as count:
+                counted.update(zip(group, count(group), strict=True))
+        # Resolve the entire batch before evicting an earlier hit that also appears in this request.
+        totals = tuple(counted[t] if t in counted else self._totals[t] for t in texts)
+        for text, total in counted.items():
+            size = sys.getsizeof(text) + self._ENTRY_BYTES
+            if size > self._LIMIT // 4:
+                continue
+            while self._size + size > self._LIMIT:
+                old, _ = self._totals.popitem(last=False)
+                self._size -= sys.getsizeof(old) + self._ENTRY_BYTES
+            self._totals[text] = total
+            self._size += size
+        return TokenBatch(totals, None)
+
+
+__all__ = ["CompositeTotalTokenCounter", "DocumentCounter", "TOKEN_COUNT_CACHE_SIZE", "TokenBatch", "TokenOffsets"]

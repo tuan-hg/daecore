@@ -1,13 +1,23 @@
-"""RAM-aware ingest throttling.
+"""Resource limits for document packing and embedding.
 
-Reactive governor that sizes and paces the embed segment of an index build
-against a system-RAM soft cap, so a large ingest degrades to a
-slow build instead of a frozen machine. Degrades to a no-op when psutil is
-unavailable or the cap is out of range.
+Document readers share a CPU and memory ceiling. The embedder's existing
+emergency RAM guard acts independently on model batches.
 """
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
+
 from daecore import envconf
+from daecore.chunking.counter import CompositeTotalTokenCounter, DocumentCounter
+from daecore.cpu_capacity import available_cpu_count
+from daecore.inference.passage_geometry import document_tokenizer_digests
+from daecore.input_budget import charge
+from daecore.retrieval.resource_budget import ram_reserve_bytes
 
 
 def _default_ram_pct_fn():
@@ -138,3 +148,151 @@ class IngestRamGovernor:
             self._emit_note('')  # healthy RAM: clear any throttle notice
             return self.batch_size
         return self.batch_size
+
+
+_MIB = 1 << 20
+_FILE_YIELD_SECONDS = 0.25
+_QUIET_SECONDS = 0.15
+
+
+class WorkerLimit:
+    """Samples belong to the process. A temporary request never changes its memory ceiling."""
+
+    def __init__(self):
+        self.width = None
+        self.sampled = float('-inf')
+        self.low = self.high = 0
+
+    def current(self) -> int:
+        now = time.monotonic()
+        if now - self.sampled >= 1:
+            try:
+                import psutil
+
+                memory = psutil.virtual_memory()
+                total, available = int(memory.total), int(memory.available)
+                cpus = available_cpu_count()
+                reserve = ram_reserve_bytes()
+            except Exception:  # noqa: BLE001 - unavailable machine readings select one worker
+                self.update(now, 1, 0, 0, 0)
+            else:
+                self.update(now, cpus, total, available, reserve)
+        return self.width
+
+    def update(self, now: float, cpus: int, total: int, available: int, reserve: int) -> None:
+        """Shrink promptly but grow just one step at a time after sustained headroom."""
+        if now - self.sampled > 2.5:
+            self.high = self.low = 0
+        self.sampled = now
+        ceiling = 1 if cpus < 4 else 2 if cpus < 8 else 4
+        headroom = max(reserve, min(2048 * _MIB, max(512 * _MIB, total // 16)))
+        spare = available - headroom
+        target = min(ceiling, 1 if spare < 512 * _MIB else 2 if spare < 1024 * _MIB else 4)
+        if self.width is None or total <= 0 or spare < 0 or ceiling < self.width:
+            self.width = 1 if total <= 0 else target
+            self.high = self.low = 0
+            return
+        self.low = self.low + 1 if target < self.width else 0
+        roomy = spare >= (512 * self.width + 256) * _MIB
+        self.high = self.high + 1 if target > self.width and roomy else 0
+        if self.low >= 3 or self.high >= 30:
+            self.width = target if self.low else self.width * 2
+            self.low = self.high = 0
+
+
+def _count(encoders, rows):
+    results = []
+    for index, text in rows:
+        # The batch calls release the GIL. Keeping just one encoding at a time bounds temporary storage.
+        total = 0
+        for encode in encoders:
+            item, = encode([text], add_special_tokens=True)
+            total = max(total, len(item))
+        results.append((index, total))
+    return results
+
+
+class DocumentWorkers:
+    """One caller plus at most three helpers. Only document counts enter this lock."""
+
+    def __init__(self):
+        self._turn = threading.Lock()
+        self._limit = WorkerLimit()
+        self._pool = None
+        self._width = 1
+        self.quiet_seconds: Callable[[float], float] | None = None
+
+    def _resize(self, width):
+        if self._pool is not None and width != self._width:
+            self._pool.shutdown()
+            self._pool = None
+        self._width = width
+
+    def _totals(self, encoders, width, texts):
+        size = min(width, len(texts))
+        if size == 1 or sum(map(len, texts)) < 256:
+            return [value for _, value in _count(encoders, enumerate(texts))]
+
+        # Start with the longest strings and give each to the least loaded thread.
+        parts = [[] for _ in range(size)]
+        loads = [0] * size
+        for index, text in sorted(enumerate(texts), key=lambda pair: -len(pair[1])):
+            lane = loads.index(min(loads))
+            parts[lane].append((index, text))
+            loads[lane] += len(text) + 16
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(max_workers=width - 1, thread_name_prefix='document-count')
+        pending = []
+        totals = [0] * len(texts)
+        try:
+            for part in parts[1:]:
+                pending.append(self._pool.submit(_count, encoders, part))
+            for i, value in _count(encoders, parts[0]):
+                totals[i] = value
+            for future in pending:
+                for i, value in future.result():
+                    totals[i] = value
+        except BaseException:
+            self._pool.shutdown(cancel_futures=True)
+            self._pool = None
+            raise
+        return totals
+
+    @contextmanager
+    def for_file(self, counter):
+        """Use only verified readers. All waits and helper work spend the original file deadline."""
+        if type(counter) is not CompositeTotalTokenCounter:
+            yield counter
+            return
+        encoders = counter.document_encoders(document_tokenizer_digests())
+        if not encoders:
+            yield counter
+            return
+        methods = tuple(e.encode_batch_fast for e in encoders)
+        remaining = _FILE_YIELD_SECONDS
+
+        @contextmanager
+        def turn():
+            nonlocal remaining
+            charge()
+            quiet = self.quiet_seconds
+            # Wait outside the worker lock. Recheck after admission in case another request arrived.
+            if quiet is not None and remaining > 0 and quiet(0) == 0:
+                start = time.monotonic()
+                quiet(remaining)
+                remaining -= time.monotonic() - start
+            with self._turn:
+                self._resize(self._limit.current())
+                width = 1 if quiet is not None and quiet(0) < _QUIET_SECONDS else self._width
+                charge()
+                yield partial(self._totals, methods, width)
+                charge()
+
+        scoped = DocumentCounter(counter, turn)
+        try:
+            yield scoped
+        finally:
+            scoped.clear()
+
+
+DOCUMENT_WORKERS = DocumentWorkers()

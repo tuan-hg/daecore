@@ -12,6 +12,19 @@ class PassageGeometryError(ValueError):
     """Raised when passage geometry cannot be constructed consistently for the active models."""
 
 
+def document_tokenizer_digests() -> frozenset[str]:
+    """Artifact identities qualified for exact document counts without character positions."""
+    from daecore.inference.model.registry import EMBEDDING_QUERY_VIEW
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.model_ids import RERANKER_MODEL_ID
+
+    spec = RERANK_BUNDLE_SPECS.get(RERANKER_MODEL_ID)
+    hashes = {EMBEDDING_QUERY_VIEW[0]}
+    if spec is not None:
+        hashes.update(a.installed_sha256 or a.source_sha256 for a in spec.artifacts if a.local_path == 'tokenizer.json')
+    return frozenset(hashes)
+
+
 def stage_embedder_bundle(model_id: str) -> Path:
     """Stage registered artifacts without constructing an inference session."""
     from daecore.inference.model.registry import register_embed_model
@@ -207,6 +220,7 @@ def passage_geometry_for_config(
 
 __all__ = [
     "PassageGeometryError",
+    "document_tokenizer_digests",
     "passage_geometry_for_config",
     "prepared_retrieval_tokenizer",
     "resolve_staged_embedder_bundle",

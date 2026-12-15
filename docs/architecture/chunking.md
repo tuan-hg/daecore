@@ -26,7 +26,18 @@ embedding model and the reranker and uses the larger count, so a passage fits
 both. Characters and tokens are different units: a character estimate cannot
 prove that a passage fits.
 [Counting](https://github.com/tuan-hg/daecore/blob/main/src/daecore/chunking/counter.py)
-reads tokenizer data; it does not run a model.
+uses the tokenizer files alone.
+
+With the bundled tokenizers, Daecore can reuse a count when the exact same
+text occurs again in one file. It releases those counts when it finishes
+with the file. For a paragraph that fits whole, it can skip calculating
+where each token starts and ends. If the paragraph needs a cut, Daecore
+gets those positions and checks the finished passage against both models.
+
+Document counting uses up to four threads, depending on available CPU and
+memory. While the service answers a search, it can briefly pause counting
+and then continue with one thread. These limits leave the passage size and
+the number of search candidates unchanged.
 
 ## Text files
 

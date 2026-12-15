@@ -9,7 +9,7 @@ from pathlib import PurePath
 
 from daecore.chunk_identity import section_passage_id, section_passage_target, sha256_text
 from daecore.chunking._packing_fit import Fit, split_unit
-from daecore.chunking.counter import CompositeTotalTokenCounter
+from daecore.chunking.counter import CompositeTotalTokenCounter, DocumentCounter
 from daecore.documents.model import ReaderResult
 from daecore.documents.ranges import Passage
 from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
@@ -119,13 +119,18 @@ class _Units:
             self.gaps.append(between)
             self.parts.append(_unit_text(document, unit))
             previous = hi
-        self.batch = fit.measure([p.text for p in self.parts], offset_tokenizer=fit.name)
+        # Only a unit that cannot fit on its own needs character positions.
+        offsets = None if isinstance(fit.counter, DocumentCounter) else fit.name
+        self.batch = fit.measure([p.text for p in self.parts], offset_tokenizer=offsets)
         self.packing = UnitPacking(reader, fit, self.batch.totals, self.parts.__getitem__, self.gaps.__getitem__,
                                    self.fragments)
 
     def fragments(self, index, body, frame):
-        for fragment, end in split_unit(self.fit, self.reader.units[index], body, self.batch.offsets[index],
-                                        frame.before, self.suffix):
+        if self.batch.offsets is None:
+            offsets, = self.fit.measure([body.text], offset_tokenizer=self.fit.name).offsets
+        else:
+            offsets = self.batch.offsets[index]
+        for fragment, end in split_unit(self.fit, self.reader.units[index], body, offsets, frame.before, self.suffix):
             yield PackingLimit(end) if fragment is None else fragment
 
     def together(self, first, stop):
@@ -246,7 +251,7 @@ def _unit_text(document, unit) -> Passage:
     return Passage.join(*parts)
 
 
-def pack_text(reader: ReaderResult, *, counter: CompositeTotalTokenCounter,
+def pack_text(reader: ReaderResult, *, counter: CompositeTotalTokenCounter | DocumentCounter,
               max_total_tokens: int, workspace_id: str, source_path: str) -> PackedFile:
     """Pack a parsed or empty prose capture using the source path spelling from the ledger.
 

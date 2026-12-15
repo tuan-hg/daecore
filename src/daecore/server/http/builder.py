@@ -25,9 +25,11 @@ def wrap_http_app(app):
     """
     from starlette.routing import Route
 
+    from daecore.retrieval.file_ingest import DOCUMENT_WORKERS
     from daecore.server.http import admin, retrieval, routes
     from daecore.server.http.middleware import ClientLeftASGI, DrainGateMiddleware, RequestSpanASGI
 
+    DOCUMENT_WORKERS.quiet_seconds = _request_quiet
     maintenance_cache = server_http_admission.MaintenanceAdmissionCache(
         server_maintenance.maintenance_admission_refusal,
     )
@@ -59,6 +61,11 @@ def wrap_http_app(app):
         RequestSpanASGI(app),
         verify_ticket=_verify_ticket,
     )
+
+
+def _request_quiet(timeout: float) -> float:
+    registry = server_attachments.attachment_registry()
+    return registry.wait_for_quiet(timeout) if registry is not None else float('inf')
 
 
 def _verify_ticket(ticket: str) -> bool:

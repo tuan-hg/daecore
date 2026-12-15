@@ -7,7 +7,7 @@ from itertools import accumulate
 from pathlib import PurePath
 
 from daecore.chunking._packing_fit import Fit
-from daecore.chunking.counter import CompositeTotalTokenCounter
+from daecore.chunking.counter import CompositeTotalTokenCounter, DocumentCounter
 from daecore.chunking.packer import PackedFile, PackingLimit, UnitPacking, pack_sections
 from daecore.documents.csv_records import csv_row_limit
 from daecore.documents.model import ReaderResult
@@ -253,7 +253,7 @@ class _Records:
             yield framed if fit.count(framed.text) <= fit.limit else body
 
 
-def pack_records(reader: ReaderResult, *, counter: CompositeTotalTokenCounter,
+def pack_records(reader: ReaderResult, *, counter: CompositeTotalTokenCounter | DocumentCounter,
                  max_total_tokens: int, workspace_id: str, source_path: str, record_overlap: bool = False,
                  csv_rows_per_chunk: int | None = None) -> PackedFile:
     """Pack CSV, JSON, JSON Lines or logs. Unit ranges index the source-ordered reader units."""

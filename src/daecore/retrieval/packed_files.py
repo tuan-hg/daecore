@@ -30,6 +30,7 @@ from daecore.input_budget import DocumentLimitExceeded, charge, parsing_budget
 from daecore.retrieval.build.source import source_path_to_abs
 from daecore.retrieval.corpus_date import GitState, resolve_corpus_date
 from daecore.retrieval.document_projection import CorpusPass, document_for_reader
+from daecore.retrieval.ingest_governor import DOCUMENT_WORKERS
 from daecore.stage_timings import stage
 from daecore.storage.index.document_writers import IndexedDocument
 from daecore.storage.index.schema import (
@@ -188,12 +189,13 @@ def _decoded(extracted, *, sha256: str, source_path: str, options) -> ReaderResu
 def _pack(reader: FileReader, result: ReaderResult, source, geometry, *, workspace_id: str,
           source_path: str) -> PackedFile:
     """Records by record, keeping a CSV source's rows per passage; any other format section by section."""
-    shared = {'counter': geometry.counter, 'max_total_tokens': geometry.max_total_tokens,
-              'workspace_id': workspace_id, 'source_path': source_path}
-    if reader.records:
-        return pack_records(result, **shared,
-                            csv_rows_per_chunk=(source.parser_options or {}).get('csv_rows_per_chunk'))
-    return pack_text(result, **shared)
+    with DOCUMENT_WORKERS.for_file(geometry.counter) as counter:
+        shared = {'counter': counter, 'max_total_tokens': geometry.max_total_tokens,
+                  'workspace_id': workspace_id, 'source_path': source_path}
+        if reader.records:
+            return pack_records(result, **shared,
+                                csv_rows_per_chunk=(source.parser_options or {}).get('csv_rows_per_chunk'))
+        return pack_text(result, **shared)
 
 
 def _raise_limit(source_path: str, cause: str | None, reason: str | None):

@@ -36,6 +36,7 @@ from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.document_projection import CorpusPass
+from daecore.retrieval.ingest_governor import DOCUMENT_WORKERS
 from daecore.source_capture import (
     SourceTooLarge,
     capture_source,
@@ -697,5 +698,5 @@ def withdraw_file(conn, workspace_id: str, key: str) -> None:
     file_ledger.delete_file(conn, workspace_id, key)
 
 
-__all__ = ['CRASHES_TO_LEAVE_OUT', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ReadFailed',
+__all__ = ['CRASHES_TO_LEAVE_OUT', 'DOCUMENT_WORKERS', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ReadFailed',
            'ingest_file', 'is_moment', 'read_document', 'retry_wait', 'withdraw_file']

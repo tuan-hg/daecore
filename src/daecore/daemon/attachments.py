@@ -295,6 +295,18 @@ class AttachmentRegistry:
 
     # ----------------------------------------------------------- observing
 
+    def _quiet_seconds(self, now: float) -> float | None:
+        if self._active_requests or self._closed:
+            return None
+        return max(0.0, now - self._last_demand)
+
+    def wait_for_quiet(self, timeout: float) -> float:
+        """Give active requests a bounded head start. Idle sessions never hold up background work."""
+        with self._cond:
+            if timeout > 0 and self._active_requests:
+                self._cond.wait_for(lambda: self._closed or not self._active_requests, timeout)
+            return self._quiet_seconds(self._monotonic()) or 0.0
+
     def request_quiet(self) -> tuple[float, bool] | None:
         """Time since a session opened or a call finished, and whether a session is live.
 
@@ -302,11 +314,11 @@ class AttachmentRegistry:
         calls keeps it attached without resetting the quiet period.
         """
         with self._cond:
-            if self._active_requests or self._closed:
-                return None
             now = self._monotonic()
-            return max(0.0, now - self._last_demand), any(
-                lease['deadline'] > now for lease in self._leases.values())
+            quiet = self._quiet_seconds(now)
+            if quiet is None:
+                return None
+            return quiet, any(lease['deadline'] > now for lease in self._leases.values())
 
     def snapshot(self) -> dict:
         """Content-free lifetime facts for /health and status."""

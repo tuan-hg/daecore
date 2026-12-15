@@ -22,6 +22,37 @@ from daecore.daemon_process import stop as daemon_stop
 from tests._helpers.broken_stream import BrokenStream
 
 
+def test_background_wait_releases_only_after_the_last_request(monkeypatch):
+    clock = _Clock()
+    registry = AttachmentRegistry(monotonic=clock)
+    registry.begin_request()
+    registry.begin_request()
+    waiting = threading.Event()
+    observed = []
+    wait = registry._cond.wait
+
+    def observe(timeout):
+        waiting.set()
+        notified = wait(timeout)
+        assert notified, 'the last completed request must wake waiting work'
+        return notified
+
+    monkeypatch.setattr(registry._cond, 'wait', observe)
+    worker = threading.Thread(target=lambda: observed.append(registry.wait_for_quiet(5)))
+    worker.start()
+    try:
+        assert waiting.wait(5)
+        registry.end_request(content_call=True)
+        clock.now += 3
+        assert registry.wait_for_quiet(0) == 0
+        assert registry.request_quiet() is None
+    finally:
+        registry.end_request()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert observed == [3]
+
+
 class _Clock:
     """Injected monotonic clock so grace and expiry are deterministic."""
 

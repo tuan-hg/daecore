@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 
-from daecore.chunking.counter import CompositeTotalTokenCounter, TokenOffsets
+from daecore.chunking.counter import CompositeTotalTokenCounter, DocumentCounter, TokenOffsets
 from daecore.chunking.structural import continuation_layout
 from daecore.documents.model import DocumentUnit, FencedCodeUnit
 from daecore.documents.ranges import DocumentText, Passage
@@ -23,7 +23,8 @@ class Frame:
 
 
 class Fit:
-    def __init__(self, counter: CompositeTotalTokenCounter, limit: int, document: DocumentText, *, parallel: bool = True):
+    def __init__(self, counter: CompositeTotalTokenCounter | DocumentCounter, limit: int, document: DocumentText,
+                 *, parallel: bool = True):
         self.counter = counter
         self.parallel = parallel
         self.name = counter.offset_tokenizer

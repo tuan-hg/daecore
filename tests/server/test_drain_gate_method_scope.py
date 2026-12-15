@@ -20,6 +20,7 @@ import pytest
 
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.daemon.drain import get_controller
+from daecore.retrieval.file_ingest import DOCUMENT_WORKERS
 from daecore.server import attachments as server_attachments
 from daecore.server import maintenance as server_maintenance
 from daecore.server.http import builder as server_http
@@ -37,6 +38,7 @@ def _build_wrapped_app(monkeypatch, observed: dict):
             registry.snapshot()['active_requests'] if registry else None
         )
         observed['drain_in_flight'] = get_controller().active_request_count
+        observed['packing_quiet'] = DOCUMENT_WORKERS.quiet_seconds(0)
 
     async def _get_stream(_request):
         _observe()
@@ -134,16 +136,20 @@ def test_a_get_stream_holds_neither_lifetime_nor_drain(monkeypatch):
 def test_new_sessions_and_completed_calls_restart_the_quiet_period(monkeypatch):
     clock = 1000.0
     registry = _authenticated_registry(AttachmentRegistry(monotonic=lambda: clock))
-    app = _build_wrapped_app(monkeypatch, {})
+    observed = {}
+    app = _build_wrapped_app(monkeypatch, observed)
     clock += 80
     assert _status(_drive(app, 'GET', '/mcp')) == 200
     assert registry.request_quiet() == (80, False)
+    assert observed['packing_quiet'] == 80
     assert _status(_drive(app, 'POST', '/mcp')) == 200
+    assert observed['packing_quiet'] == 0
     assert registry.request_quiet() == (0, False)
     clock += 12
     lease = registry.acquire('conversation')
     assert registry.request_quiet() == (0, True)
     clock += 5
+    assert DOCUMENT_WORKERS.quiet_seconds(0) == 5
     assert registry.release(lease['attachment_id'])
     assert registry.request_quiet() == (5, False)
 
