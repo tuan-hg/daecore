@@ -1,4 +1,5 @@
 """Native inference keeps role prefixes and limits isolated on one session."""
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -112,6 +113,41 @@ def test_role_inputs_include_prefix_and_special_tokens_in_total_budget(embedding
         list(embedding.embed([text], input_role='query'))
     assert embedding.model.tokenize([text], input_role='passage')[0].ids == [1, 4, 5, 5, 5, 5, 5, 5, 2]
     np.testing.assert_array_equal(list(embedding.embed([text])), [[37.0]])
+
+
+def test_managed_encoder_shares_the_verified_counter_but_keeps_its_own_limits(embedding, tmp_path, monkeypatch):
+    from tokenizers import Tokenizer
+
+    from daecore.inference.roles import embedding as roles
+    from daecore.tokenizer_assets import load_untruncated_tokenizer
+
+    spec = embedding.input_spec
+    text = ' '.join(['x'] * 20)
+    baseline = list(embedding.embed([text]))
+    embedding.close()
+
+    # Register the miniature model with the same special tokens in the file and sidecar.
+    path = tmp_path / 'tokenizer.json'
+    tokenizer = Tokenizer.from_file(str(path))
+    tokenizer.add_special_tokens(['[UNK]', '[CLS]', '[SEP]'])
+    tokenizer.save(str(path))
+    counter, digest = load_untruncated_tokenizer(path)
+    proof = digest, hashlib.sha256(counter.to_str().encode()).hexdigest()
+    monkeypatch.setattr(roles, 'EMBEDDING_QUERY_VIEW', proof)
+    shared = roles.ManagedTextEmbedding(
+        spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path),
+    )
+    try:
+        np.testing.assert_array_equal(list(shared.embed([text])), baseline)
+        with pytest.raises(QueryWindowExceeded) as caught:
+            list(shared.embed([text], input_role='query'))
+        assert (caught.value.tokens, caught.value.limit) == (23, 5)
+        assert len(counter.encode(text)) == 22
+        # Detect a loader that silently allocated another equivalent vocabulary.
+        shared.model.tokenizer.model.unk_token = 'x'
+        assert counter.model.unk_token == 'x'
+    finally:
+        shared.close()
 
 
 @pytest.mark.parametrize('direction,multiple', [('right', None), ('left', 4)])

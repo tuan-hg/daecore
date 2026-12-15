@@ -12,33 +12,82 @@ _tokenizer_lock = threading.Lock()
 
 def load_untruncated_tokenizer(path: Path):
     """Reuse an unpadded encoder while a consumer holds these exact artifact bytes."""
-    from tokenizers import Tokenizer
-
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     with _tokenizer_lock:
-        tokenizer = _untruncated_tokenizers.get(digest)
-        if tokenizer is None:
-            tokenizer = Tokenizer.from_buffer(raw)
-            tokenizer.no_padding()
-            tokenizer.no_truncation()
-            try:
-                ref(tokenizer)
-            except TypeError:
-                # The 0.22 evaluation binding cannot be weakly referenced.
-                # Share its Python owner without copying the native vocabulary.
-                from tokenizers.implementations import BaseTokenizer
-
-                tokenizer = BaseTokenizer(tokenizer)
-            _untruncated_tokenizers[digest] = tokenizer
-    return tokenizer, digest
+        return _from_artifact(raw, digest), digest
 
 
-def query_tokenizer_for_bundle(bundle: Path, configured):
-    """Share the artifact encoder unless FastEmbed added or reconfigured special tokens."""
+def _remember(tokenizer, digest):
+    try:
+        ref(tokenizer)
+    except TypeError:
+        # The 0.22 evaluation binding cannot be weakly referenced.
+        # Share its Python owner without copying the native vocabulary.
+        from tokenizers.implementations import BaseTokenizer
+
+        tokenizer = BaseTokenizer(tokenizer)
+    _untruncated_tokenizers[digest] = tokenizer
+    return tokenizer
+
+
+def _from_artifact(raw, digest):
     from tokenizers import Tokenizer
 
-    tokenizer, _ = load_untruncated_tokenizer(bundle / "tokenizer.json")
+    tokenizer = _untruncated_tokenizers.get(digest)
+    if tokenizer is not None:
+        return tokenizer
+    tokenizer = Tokenizer.from_buffer(raw)
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
+    return _remember(tokenizer, digest)
+
+
+def _query_view(configured, expected_digest):
+    """Keep the native vocabulary, giving queries their own length and padding policy."""
+    from tokenizers import Tokenizer
+
+    # The native serialization omits this run-time switch. A freshly loaded
+    # artifact treats special tokens as such, so do not copy a changed switch.
+    if getattr(configured, 'encode_special_tokens', None) is not False:
+        return None
+    try:
+        view = Tokenizer(configured.model)
+        for field in ('normalizer', 'pre_tokenizer', 'post_processor', 'decoder'):
+            value = getattr(configured, field)
+            if value is not None:
+                setattr(view, field, value)
+        view.add_tokens([token for _, token in sorted(configured.get_added_tokens_decoder().items())])
+    except (AttributeError, TypeError, ValueError):
+        return None
+    # Check the complete pipeline, including token IDs, special-token flags and
+    # post-processing, before letting this view supply counts for the disk file.
+    if hashlib.sha256(view.to_str().encode('utf-8')).hexdigest() == expected_digest:
+        return view
+    return None
+
+
+def query_tokenizer_for_bundle(bundle: Path, configured, *, verified_view: tuple[str, str] | None = None):
+    """Share the verified vocabulary without ever changing a published reader's settings."""
+    from tokenizers import Tokenizer
+
+    raw = (bundle / "tokenizer.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if verified_view is not None and digest == verified_view[0]:
+        view = _query_view(configured, verified_view[1])
+        if view is not None:
+            with _tokenizer_lock:
+                existing = _untruncated_tokenizers.get(digest)
+                if existing is None:
+                    return _remember(view, digest)
+                # A counter or another session loaded first. Only the private,
+                # not-yet-published passage encoder may change its model handle.
+                configured.model = existing.model
+                return existing
+
+    # Unknown bundles and sidecar changes retain the original FastEmbed behavior.
+    with _tokenizer_lock:
+        tokenizer = _from_artifact(raw, digest)
     if tokenizer.get_added_tokens_decoder() == configured.get_added_tokens_decoder():
         return tokenizer
     tokenizer = Tokenizer.from_str(configured.to_str())

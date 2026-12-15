@@ -21,7 +21,7 @@ from daecore.inference.batch_geometry import (
 )
 from daecore.inference.execution import inference_batch, request_lock
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
-from daecore.inference.model.registry import EmbedModelSpec
+from daecore.inference.model.registry import EMBEDDING_QUERY_VIEW, EmbedModelSpec
 from daecore.inference.profile import ModelRole
 from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.inference.sequence_budget import QueryWindowExceeded
@@ -59,7 +59,7 @@ class _RoleEncoder(CustomTextEmbedding):
             tokenizer.enable_padding(
                 **{**tokenizer.padding, "pad_to_multiple_of": PAD_MULTIPLE}
             )
-        query = query_tokenizer_for_bundle(Path(model_dir), tokenizer), tokenizer.padding
+        query = query_tokenizer_for_bundle(Path(model_dir), tokenizer, verified_view=EMBEDDING_QUERY_VIEW), tokenizer.padding
         # Prepare all fallible tokenizer state before allocating a replacement.
         # A failed reload must not leave an unowned native session behind.
         self.model_path = Path(model_dir) / model_file

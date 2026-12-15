@@ -76,6 +76,20 @@ class EmbedModelSpec:
             raise ValueError("query token budget must fit the model sequence limit")
 
 
+_GEMMA_TOKENIZER = ArtifactFile(
+    'tokenizer.json', 'tokenizer.json',
+    '216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503', 33385262,
+)
+
+# Optional shortcut only. The second digest is SHA-256 of the pinned file's
+# Tokenizer.to_str() in UTF-8 after no_padding() and no_truncation(). A new
+# serialization or a different artifact takes the ordinary loading path.
+EMBEDDING_QUERY_VIEW = (
+    _GEMMA_TOKENIZER.source_sha256,
+    'c9db8dce004da967b5b6d5afd17e47c354c4b1944df07b8aa7c6d66519fa17e0',
+)
+
+
 EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
     EMBEDDER_MODEL_ID: EmbedModelSpec(
         model_id=EMBEDDER_MODEL_ID,
@@ -101,10 +115,7 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
                 'serving.json', 'serving.json',
                 '17cf2e92caa17ad8fdd3ff37b24afe148c8bea2ecd4724e084565387ae7cd668', 804,
             ),
-            ArtifactFile(
-                'tokenizer.json', 'tokenizer.json',
-                '216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503', 33385262,
-            ),
+            _GEMMA_TOKENIZER,
             ArtifactFile(
                 'tokenizer_config.json', 'tokenizer_config.json',
                 '5cf4fdd1d8d40f8107f3fb5e3e92449c039c835d9c32e578443347a2183bc338', 861682,
