@@ -361,6 +361,29 @@ def publish(conn, round_id: int, before: int | None, removals: int, *, published
     return True
 
 
+def _retire_aliases(conn, limit: int) -> int:
+    """Seek past an entire live map, including a partially staged one.
+
+    The project check and deletes share the caller's immediate transaction.
+    The primary key orders all paths of one map together.
+    """
+    removed = 0
+    after = ''  # Every map identity is a nonempty digest.
+    while removed < limit:
+        row = conn.execute('SELECT alias_map FROM name_alias_maps WHERE alias_map>? '
+                           'ORDER BY alias_map LIMIT 1', (after,)).fetchone()
+        if row is None:
+            break
+        after = row[0]
+        if conn.execute('SELECT 1 FROM name_round_projects WHERE alias_map=? LIMIT 1', (after,)).fetchone():
+            continue
+        removed += conn.execute(
+            'DELETE FROM name_alias_maps WHERE alias_map=? AND logical IN '
+            '(SELECT logical FROM name_alias_maps WHERE alias_map=? ORDER BY logical LIMIT ?)',
+            (after, after, limit - removed)).rowcount
+    return removed
+
+
 def retire_step(conn, limit: int) -> int:
     """Delete up to ``limit`` rows of retired rounds, then what no kept round refers to; how many went."""
     row = conn.execute("SELECT round_id FROM name_rounds WHERE state='retired' ORDER BY round_id LIMIT 1").fetchone()
@@ -375,10 +398,7 @@ def retire_step(conn, limit: int) -> int:
     removed = conn.execute(
         'DELETE FROM name_match_sets WHERE (match_set,path) IN (SELECT m.match_set,m.path FROM name_match_sets m '
         'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.match_set=m.match_set) LIMIT ?)', (limit,)).rowcount
-    removed += conn.execute(
-        'DELETE FROM name_alias_maps WHERE (alias_map,logical) IN (SELECT a.alias_map,a.logical FROM name_alias_maps a '
-        'WHERE NOT EXISTS (SELECT 1 FROM name_round_projects p WHERE p.alias_map=a.alias_map) LIMIT ?)',
-        (limit,)).rowcount
+    removed += _retire_aliases(conn, limit)
     removed += conn.execute(
         'DELETE FROM name_coverage WHERE coverage_hash IN (SELECT c.coverage_hash FROM name_coverage c '
         'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.coverage_hash=c.coverage_hash) LIMIT ?)',
