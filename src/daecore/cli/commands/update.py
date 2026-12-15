@@ -330,7 +330,7 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
         published_target_version = plan.version
         if not release_notices.version_is_newer(published_target_version, active_version):
             published_target_version = active_version
-        code_current = update_currency.published_code_current(published_target_version, current_rt)
+        code_current = not plan.repair_relay and update_currency.published_code_current(published_target_version, current_rt)
 
     runtime_repair_detail: str | None = None
     if code_current:

@@ -35,6 +35,7 @@ class UpdatePlan:
     core_identity: str | None = None
     core_built: str | None = None
     events: tuple[dict, ...] = ()
+    repair_relay: bool = False
 
 
 def build_plan(args) -> UpdatePlan:
@@ -56,6 +57,7 @@ def build_plan(args) -> UpdatePlan:
             core_identity=payload.get('core_identity'),
             core_built=payload.get('core_built'),
             events=tuple(payload.get('events', ())),
+            repair_relay=payload.get('repair_relay') is True,
         )
     except (OSError, KeyError, TypeError) as exc:
         raise ValueError(f'the update plan could not be read: {exc}') from exc

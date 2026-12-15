@@ -83,7 +83,12 @@ def install_runtime(python_executable: str, *, requirement: str | None = None, w
     if wheels:
         install_wheels(python_executable, wheels, uv=uv)
     else:
-        install_packages(python_executable, ('--no-deps', requirement), compile=True, uv=uv)
+        # A platform app needs its compiled relay. Never build a missing
+        # wheel from source or link its program to the installer cache.
+        options = ('--only-binary', 'daecore', '--link-mode', 'copy') if file_probe.path_is_dir(
+            lists.parent / '_relay'
+        ) else ()
+        install_packages(python_executable, ('--no-deps', *options, requirement), compile=True, uv=uv)
 
 
 def install_overlay(python_executable: str, mode: str, *, timeout: float | None = None) -> None:

@@ -133,7 +133,7 @@ class CmdUpdateFlowTests:
                   runtime_mode_error=None,
                   provider_results=((True, ''), (True, '')), run_override=None,
                   current_runtime_name=None, occupied_target_name=None, occupied_target_tracked=False,
-                  latest_version='9.9.9', active_version='9.9.8',
+                  latest_version='9.9.9', active_version='9.9.8', relay_repair=False,
                   served_compat_contract='__active__', profile_record=True,
                   status='committed', notes=(), reused_existing=False, repair=False,
                   maintenance_payload='__default__'):
@@ -228,7 +228,7 @@ class CmdUpdateFlowTests:
                     'daecore.daemon.runtime.publish_seed_launcher', return_value=None,
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'published_code_current', return_value=repair,
+                    update_currency, 'published_code_current', return_value=repair or relay_repair,
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.runtime_install.default_runtime_root',
@@ -242,7 +242,9 @@ class CmdUpdateFlowTests:
                     side_effect=lambda: promoted_target[0],
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'build_plan', return_value=_plan(latest_version, current=latest_version),
+                    update_currency, 'build_plan', return_value=_plan(
+                        latest_version, current=latest_version, repair_relay=relay_repair,
+                    ),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.inference.hardware.inspect_runtime_identity',
@@ -362,6 +364,13 @@ class CmdUpdateFlowTests:
         assert self._install_versions == ['9.9.9+cuda']
         assert self._install_requirements == ['9.9.9']
         assert self._requests[0].requested_mode == 'cuda'
+
+    def test_same_version_relay_repair_still_runs_the_update_transaction(self):
+        rc, _ = self._run_full(active_version='9.9.9', current_runtime_name='daecore-9.9.9+cpu',
+                               relay_repair=True)
+        assert rc == 0
+        assert self._install_versions == ['9.9.9']
+        assert self._install_requirements == ['9.9.9']
 
     def test_matching_accelerator_does_not_suffix_the_target(self):
         # cuda requested while the runtime already serves cuda: nothing is

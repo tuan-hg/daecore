@@ -73,6 +73,7 @@ LEAF_FOUNDATIONS = {
     # Extraction leaves Daecore's own record ids out of the code names it finds.
     'named_references': {'document_formats', 'evidence_identity'},
     'private_files': {'file_probe'},
+    'relay_payload': {'file_probe'},
     'relay_support': {'file_probe', 'runtime_use'},
     'sqlite_space': {'sqlite_identity'},
 }

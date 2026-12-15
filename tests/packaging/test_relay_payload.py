@@ -1,0 +1,97 @@
+"""A damaged platform installation must never look like an older Python-only release."""
+import base64
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import __version__, relay_payload, release_install
+from daecore.cli import update_currency
+
+
+def _line(name, data):
+    key = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+    return f'{name},sha256={key},{len(data)}\n'
+
+
+def _install(site, program=b'program'):
+    files = {relay_payload.PROGRAM_PATH: program, 'daecore/_relay/THIRD-PARTY.txt': b'notices',
+             'daecore/relay.py': b'helper', 'daecore/__init__.py': b''}
+    for name, data in files.items():
+        path = site / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (site / relay_payload.PROGRAM_PATH).chmod(0o700)
+    info = site / f'daecore-{__version__}.dist-info'
+    info.mkdir()
+    (info / 'WHEEL').write_text('Root-Is-Purelib: false\n', encoding='utf-8')
+    (info / 'METADATA').write_text(f'Version: {__version__}\n', encoding='utf-8')
+    record = ''.join(_line(name, data) for name, data in files.items())
+    (info / 'RECORD').write_text(record, encoding='utf-8')
+    return site / 'daecore', __version__, record
+
+
+def test_only_the_exact_record_and_actual_bytes_pass(tmp_path):
+    expected = relay_payload.installed(*_install(tmp_path / 'staged'))
+    installed = _install(tmp_path / 'managed')
+    assert relay_payload.installed(*installed, expected=expected) == expected
+    assert relay_payload.from_record('daecore/relay.py,sha256=legacy,1\n') is None
+    for name in ('relay.py', '_relay/THIRD-PARTY.txt', f'_relay/{relay_payload.PROGRAM}'):
+        file = installed[0] / name
+        data = file.read_bytes()
+        file.write_bytes(b'x' * len(data))
+        with pytest.raises(RuntimeError, match='differs'):
+            relay_payload.installed(*installed, expected=expected)
+        file.write_bytes(data)
+    with pytest.raises(RuntimeError, match='staged release'):
+        relay_payload.installed(*_install(tmp_path / 'rewritten', b'altered'), expected=expected)
+
+
+def test_partial_duplicate_and_unexpected_relay_files_are_refused(tmp_path):
+    package, version, record = _install(tmp_path)
+    program, notices, helper, _ = record.splitlines(keepends=True)
+    for bad in (program, program + helper, program + notices, record + program,
+                record + _line('daecore/_relay/extra', b'other'),
+                record.replace('sha256=', 'md5='), record.replace(',7\n', ',0\n')):
+        with pytest.raises(RuntimeError):
+            relay_payload.from_record(bad)
+    (package / '_relay/extra').touch()
+    with pytest.raises(RuntimeError, match='unexpected'):
+        relay_payload.installed(package, version, record)
+    (package / '_relay').rename(package / 'unrelated')
+    with pytest.raises(RuntimeError, match='incomplete'):
+        relay_payload.installed(package, version, helper)
+
+
+def test_recovery_checks_bytes_before_restoring_the_original_record(tmp_path):
+    target = tmp_path / 'target'
+    package, _, record = _install(target / 'Lib/site-packages')
+    info = f'daecore-{__version__}.dist-info'
+    kit = tmp_path / 'kit'
+    (kit / info).mkdir(parents=True)
+    (kit / info / 'RECORD').write_text(record + 'old-origin,,\n', encoding='utf-8')
+    (package / 'relay.py').write_bytes(b'broken')
+    with pytest.raises(RuntimeError, match='differs'):
+        release_install.restore_install_record(target, kit)
+    assert (package.parent / info / 'RECORD').read_text(encoding='utf-8') == record
+
+
+def test_a_changed_record_at_the_same_version_reaches_the_repair_plan(tmp_path, monkeypatch):
+    package, _, _ = _install(tmp_path / 'stage')
+    monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
+    first = tmp_path / 'runtime' / f'daecore-{__version__}'
+    _install(first / 'Lib/site-packages', program=b'altered')
+    repaired = first.with_name(first.name + '.r1')
+    _install(repaired / 'Lib/site-packages')
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda home: (first, __version__))
+    monkeypatch.setattr(release_install, 'published_runtime', lambda request: repaired)
+    entries = []
+    monkeypatch.setattr(release_install, 'enter_runtime', lambda root, argv: entries.append((root, argv)))
+    request = {'home': str(tmp_path), 'artifact': {'kind': 'index'}, 'staging': str(tmp_path), 'argv': ['update']}
+    release_install.update(request)
+    target, argv = entries.pop()
+    assert target == repaired
+    plan = update_currency.build_plan(SimpleNamespace(handover=argv[-1]))
+    assert plan.runtime_name == f'{__version__}.r1' and plan.repair_relay
+    assert Path(argv[-1]).is_file()

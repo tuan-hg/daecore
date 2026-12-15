@@ -28,6 +28,7 @@ from daecore import (
     file_probe,
     package_build,
     package_install,
+    relay_payload,
     runtime_enrollment,
     runtime_use,
     source_build,
@@ -76,7 +77,15 @@ def reusable(target: Path, root: Path, version: str) -> bool:
         return False
 
 
-def build_runtime(request: dict, name: str, version: str, *, install) -> Path:
+def _matches_relay(target: Path, expected: relay_payload.RelayPayload) -> bool:
+    try:
+        evidence = installed_distribution_evidence(target)
+        return evidence is not None and relay_payload.installed(*evidence, expected=expected) == expected
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def build_runtime(request: dict, name: str, version: str, *, install, expected_relay=None) -> Path:
     """Reuse this release's runtime, or build one beside anything an earlier attempt left."""
     root = Path(request['home']) / 'runtime'
     root.mkdir(parents=True, exist_ok=True)
@@ -85,7 +94,9 @@ def build_runtime(request: dict, name: str, version: str, *, install) -> Path:
         target = root / f'daecore-{name}{f".r{ordinal}" if ordinal else ""}'
         if not file_probe.path_exists(target, follow_symlinks=False):
             break
-        if reusable(target, root, version):
+        if reusable(target, root, version) and (
+            expected_relay is None or _matches_relay(target, expected_relay)
+        ):
             return target
         ordinal += 1
     try:
@@ -93,6 +104,8 @@ def build_runtime(request: dict, name: str, version: str, *, install) -> Path:
             target, initialize=runtime_enrollment.enroll_runtime, python=request['python'], uv=request['uv'],
         )
         install(str(package_install.runtime_executable(target, 'python')))
+        if expected_relay is not None and not _matches_relay(target, expected_relay):
+            raise InstallFailed('the installed relay differs from the staged release')
     except (OSError, RuntimeError) as exc:
         raise InstallFailed(f'{exc}. Installation folder: {target}') from exc
     return target
@@ -143,15 +156,23 @@ def _package_files(record: str) -> list[str]:
     return sorted(line for line in record.splitlines() if line.startswith(('daecore/', '_daecore_entry.py,')))
 
 
+def _staged_package() -> tuple[str, relay_payload.RelayPayload | None]:
+    package = Path(__file__).resolve().parent
+    staged = package.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
+    record = staged.read_text(encoding='utf-8')
+    return record, relay_payload.installed(package, __version__, record)
+
+
 def published_runtime(request: dict) -> Path:
+    record, expected = _staged_package()
+
     def install(runtime_python: str) -> None:
         package_install.install_runtime(runtime_python, requirement=f'daecore=={__version__}', uv=request['uv'])
 
     with _installing(request):
-        target = build_runtime(request, __version__, __version__, install=install)
-    staged = Path(__file__).resolve().parent.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
+        target = build_runtime(request, __version__, __version__, install=install, expected_relay=expected)
     evidence = installed_distribution_evidence(target)
-    if evidence is None or _package_files(evidence[2]) != _package_files(staged.read_text(encoding='utf-8')):
+    if evidence is None or _package_files(evidence[2]) != _package_files(record):
         raise InstallFailed(f'the package index served different files for Daecore {__version__}')
     return target
 
@@ -244,6 +265,7 @@ def restore_install_record(target: Path, kit: Path) -> None:
     record = (kept / 'RECORD').read_text(encoding='utf-8')
     if _package_files(evidence[2]) != _package_files(record):
         raise InstallFailed('the rebuilt candidate differs from the one the update prepared')
+    relay_payload.installed(*evidence, expected=relay_payload.from_record(record))
     info = evidence[0].parent / kept.name
     (info / 'RECORD').write_text(record, encoding='utf-8')
     origin = kept / 'direct_url.json'
@@ -279,6 +301,11 @@ def update(request: dict) -> int:
         first_activation(target)
         return _update(request, target)
     if version is not None and (version == __version__ or release_numbers(__version__) < release_numbers(version)):
+        # A local build can deliberately differ at the same version.
+        if version == __version__ and '+src' not in current.name:
+            _, expected = _staged_package()
+            if expected is not None and not _matches_relay(current, expected):
+                return _update(request, published_runtime(request), extra={'repair_relay': True})
         return _update(request, current)
     return _update(request, published_runtime(request))
 

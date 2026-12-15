@@ -114,8 +114,14 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     would not prove that the promoted runtime can serve the installation it is
     about to own.
     """
+    from daecore import relay_payload
     from daecore.package_install import require_uv
     from daecore.paths import home
+    from daecore.relay_support.runtime_selection import installed_distribution_evidence
+
+    evidence = installed_distribution_evidence(venv_dir)
+    if evidence is not None:
+        relay_payload.installed(*evidence)
 
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''

@@ -177,6 +177,12 @@ def test_a_lost_runtime_is_built_selected_and_converged(handed, monkeypatch):
 
 @pytest.mark.parametrize('installed', [release_install.__version__, '999.0.0'])
 def test_nothing_newer_lets_the_current_runtime_answer(handed, monkeypatch, installed):
+    package = handed.home.parent / 'staged' / 'daecore'
+    package.mkdir(parents=True)
+    info = package.parent / f'daecore-{release_install.__version__}.dist-info'
+    info.mkdir()
+    (info / 'RECORD').write_text('daecore/a.py,sha256=one,1\n', encoding='utf-8')
+    monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
     monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-now', installed))
     assert release_install.update(handed.request) == 0
     assert handed.calls == [('enter', 'daecore-now', 'update')], 'an update never moves to an older release'
