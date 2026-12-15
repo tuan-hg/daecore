@@ -481,9 +481,35 @@ def _require_windows_control_custody(handle, path: Path, *, directory: bool = Fa
         raise ControlCustodyError('control path has untrusted write access', path, 'write', directory=directory)
 
 
-def read_control_bytes(path: Path, *, max_bytes: int) -> bytes:
+@contextmanager
+def private_windows_link_handle(path: Path, *, writable: bool):
+    """Check the directory entry itself while denying rename. Never open its target."""
+    import pywintypes
+    import win32con
+    import win32file
+
+    try:
+        handle = win32file.CreateFile(
+            str(path), win32con.GENERIC_READ | (win32con.GENERIC_WRITE if writable else 0),
+            win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None, win32con.OPEN_EXISTING,
+            win32file.FILE_FLAG_BACKUP_SEMANTICS | win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+        try:
+            if not win32file.GetFileInformationByHandle(handle)[0] & win32con.FILE_ATTRIBUTE_DIRECTORY:
+                raise OSError(f'not a directory entry: {path}')
+            _require_windows_control_custody(handle, path, directory=True, private=True)
+            yield handle
+        finally:
+            handle.Close()
+    except pywintypes.error as exc:
+        if exc.winerror in {2, 3}:
+            raise FileNotFoundError(str(path)) from exc
+        raise OSError(f'cannot access the private directory entry: {path}: {exc}') from exc
+
+
+def read_control_bytes(path: Path, *, max_bytes: int, private: bool = False) -> bytes:
     """Read bounded recovery authority only from an owned, non-writable namespace."""
-    with control_descriptor(path, share_delete=True) as fd:
+    with control_descriptor(path, share_delete=True, private=private) as fd:
         before = os.fstat(fd)
         if before.st_size > max_bytes:
             raise OSError(f'control file exceeds {max_bytes} bytes: {path}')

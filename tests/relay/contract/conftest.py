@@ -16,13 +16,14 @@ from tests.relay.contract._wheel import WheelInstall
 
 
 def pytest_addoption(parser):
+    parser.addoption('--managed-relay', action='store_true', help='Run the installed wheel through its permanent path.')
     parser.addoption('--relay-evidence', metavar='FILE', help='Require a complete installed run and save its results.')
     parser.addoption('--relay-wheel', metavar='PATH', help='Install and test a trusted Relay rehearsal wheel offline.')
     parser.addoption('--relay-wheel-sha256', metavar='DIGEST', help='Independent platform wheel SHA-256 from the builder.')
     parser.addoption('--relay-tools', metavar='DIR', help='Local directory containing the locked uv wheel.')
     parser.addoption('--native-relay', metavar='PATH', help='Test the Rust pilot with its installation arguments.')
     parser.addoption('--relay-models', metavar='DIR', help='Prepared models for the explicit quiet search drill.')
-    parser.addoption('--relay-previous', metavar='PATH', help='Trusted older Python relay for the quiet search drill.')
+    parser.addoption('--relay-previous', metavar='PATH', help='Trusted previous Python (quiet) or Rust (managed) relay.')
     parser.addoption(
         '--relay-executable', metavar='PATH',
         help='Also exercise this trusted, absolute relay executable or standalone Python script.',
@@ -31,6 +32,8 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     destination = config.getoption('--relay-evidence')
+    if config.getoption('--managed-relay') and (not _using_wheel(config) or destination):
+        raise pytest.UsageError('--managed-relay requires a wheel and its own run without --relay-evidence')
     if destination is not None:
         if not _using_wheel(config) or config.option.collectonly:
             raise pytest.UsageError('--relay-evidence requires running the installed wheel suite')
@@ -100,6 +103,19 @@ def comparison_commands(pytestconfig, tmp_path_factory):
         install = WheelInstall(pytestconfig, tmp_path_factory.mktemp('wheel'))
         install.install()
         commands['candidate'] = install.command()
+        if pytestconfig.getoption('--managed-relay'):
+            from daecore.daemon import runtime
+            from daecore.operations.contract import Initiator
+            from daecore.operations.runtime import operation_scope
+
+            with pytest.MonkeyPatch.context() as patch:
+                for key in ('LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
+                    patch.setenv(key, str(install.root))
+                command = runtime.native_relay_command()
+                assert Path(command[0]).is_relative_to(install.root)
+                with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+                    runtime.publish_native_relay(install.python.parent.parent)
+                commands['candidate'] = list(command)
         evidence = pytestconfig.pluginmanager.get_plugin('relay-results')
         if evidence is not None:
             evidence.installation = install

@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.daemon.runtime import _native_relay
 from daecore.daemon.runtime._custody import RuntimeCustodyError, site_package_dirs
 from daecore.daemon.runtime._relay import relay_source
 from daecore.daemon.runtime._seed_launcher import (
@@ -131,6 +132,11 @@ def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
         return ArtifactState(
             True, False, f'the stable relay copy at {dest} differs from {source}',
         ), inputs
+    extra = []
+    problem = _native_relay.inspect(root, source, dest.parent / 'native', extra)
+    inputs = (*inputs, *extra)
+    if problem:
+        return ArtifactState(True, False, problem), inputs
     return ArtifactState(True, True, f'the stable relay copy matches {source}'), inputs
 
 

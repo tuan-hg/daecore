@@ -33,6 +33,9 @@ from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.runtime._currency import ArtifactState, RuntimeArtifacts, artifact_currency
 from daecore.daemon.runtime._custody import RuntimeCustodyError
 from daecore.daemon.runtime._relay import (
+    matches_native_relay,
+    native_relay_command,
+    publish_native_relay,
     publish_relay,
     publish_selected_relay,
     relay_source,
@@ -548,6 +551,9 @@ __all__ = [
     "inspect_seed_launcher",
     "launcher_conflict_hint",
     "launcher_removal_command",
+    "matches_native_relay",
+    "native_relay_command",
+    "publish_native_relay",
     "publish_relay",
     "publish_seed_launcher",
     "publish_selected_relay",

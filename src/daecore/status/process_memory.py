@@ -98,7 +98,7 @@ def _workers(service) -> list | None:
 
 
 def _connections() -> tuple[list, bool]:
-    """The relay each agent app starts, found by this account's relay script.
+    """The relay each agent app starts, found by this account's script or managed executable.
 
     Relays are children of the agent apps, not of the service, which keeps no
     record of them. Read only Python and named relay command lines. A
@@ -119,6 +119,12 @@ def _connections() -> tuple[list, bool]:
             continue
         try:
             arguments = process.cmdline()[1:]
+            if name == RELAY_IMAGE and arguments[:1] == ['--managed']:
+                from daecore.daemon import runtime
+
+                if runtime.matches_native_relay(process.exe(), arguments):
+                    found.append(process)
+                continue
         except psutil.NoSuchProcess:
             continue
         except (psutil.Error, OSError):

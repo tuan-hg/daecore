@@ -38,14 +38,23 @@ accelerator.ensure_runtime_provider = lambda *a, **kw: None
 from daecore.inference import model_preparation
 model_preparation.prepare_models = lambda _config, **_kw: model_preparation.PrepareResult(tuple(
     model_preparation.RolePrepareOutcome(role, 'ready', role + ' proof') for role in ('embedder', 'reranker')))
-runtime.publish_relay = lambda _: None
+if sys.argv[1].startswith('bundled'):
+    from daecore.testing.crashpoints import crashpoint
+    publish = runtime.publish_relay
+    def publish_then_stop(target):
+        result = publish(target)
+        crashpoint("drill-relay-before-pointer")
+        return result
+    runtime.publish_relay = publish_then_stop
+else:
+    runtime.publish_relay = lambda _: None
 key_material.provisioning_order = tuple
 from daecore.daemon.maintenance import identity as maintenance_identity
 maintenance_identity._runtime_fingerprint = lambda: 'c' * 32
 original_read = update_journal.read_request
 update_journal.read_request = lambda journal_id=None, **kw: original_read(journal_id, executing=False)
 request, directory = update_journal.read_request()
-if sys.argv[1] == 'fail':
+if sys.argv[1] in ('fail', 'bundled-fail'):
     update_convergence._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
 if sys.argv[1] == 'stuck-after-reopening':
     from daecore.daemon.update import completion as update_completion
@@ -299,6 +308,27 @@ def test_a_starting_service_rolls_back_an_undecided_update_instead_of_finishing_
     assert not read_maintenance_status().active
     assert not update_journal.active_path().exists()
     assert update_artifacts.last_update_problem(item.home)["detail"] == result["detail"]
+
+
+@pytest.mark.parametrize('installation', ['bundled'], indirect=True)
+@pytest.mark.parametrize('recover', ['bundled', 'bundled-fail'])
+def test_recover_between_relay_publication_and_pointer_switch(installation, recover):
+    from daecore.daemon import runtime
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    binary = Path(runtime.native_relay_command()[0])
+    assert binary.read_bytes() == b'old'
+    crashed = run(item, 'bundled', boundary='drill-relay-before-pointer')
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    assert runtime.current_target() == item.old and binary.read_bytes() == b'new'
+    assert read_maintenance_status().active
+    recovered = run(item, recover)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    target, status = ((item.old, 'failed-restored') if recover == 'bundled-fail' else (item.candidate, 'committed'))
+    assert json.loads((item.directory / 'result.json').read_text())['status'] == status
+    assert runtime.current_target() == target and runtime.artifact_currency(target).relay.current
+    assert not read_maintenance_status().active
 
 
 def test_failed_forward_recovery_selects_a_new_rollback_adjudication(installation):

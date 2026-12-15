@@ -6,6 +6,7 @@ import os
 import secrets
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 
@@ -163,7 +164,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             self.dispatch()
         except Exception as exc:  # noqa: BLE001 - propagate handler failures to the pytest thread
-            self.peer.errors.append(exc)
+            # Thread exceptions otherwise reach pytest as a bare AssertionError().
+            # Preserve the failed check without including request data or tickets.
+            frames = traceback.extract_tb(exc.__traceback__)
+            self.peer.errors.append((type(exc).__name__, [(frame.name, frame.lineno) for frame in frames]))
             self.close_connection = True
 
     def dispatch(self):

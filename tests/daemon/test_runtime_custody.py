@@ -773,7 +773,7 @@ class ArtifactCurrencyTests:
         report = runtime.artifact_currency(root)
 
         assert set(report.inputs) == {
-            stable, source, root, root / 'lib', root / 'lib64', root / 'Lib',
+            stable, source, source.parent / '_relay', root, root / 'lib', root / 'lib64', root / 'Lib',
             root / 'Lib/site-packages', tmp_path / 'plain/pipx_metadata.json',
             tmp_path / 'plain/uv-receipt.toml',
         }

@@ -5,10 +5,10 @@ MCP connection. The [compiled core](../core/README.md) is a Python extension.
 The relay needs its own process so an open chat can stay connected while
 Daecore replaces a runtime.
 
-Setup still writes the Python relay command. The Rust pilot can run with
-a different installation on the same platform. Only the test harness
-supplies its launch arguments. Keep the local rehearsal wheel out of
-host configurations and public releases.
+Setup still writes the Python relay command. A managed installation of
+the test wheel also prepares a permanent path for the Rust program.
+Only the test harness uses that path. Keep the local rehearsal wheel
+out of host configurations and public releases.
 
 ## Build and compare
 
@@ -189,8 +189,40 @@ repair at the same version. The second compares the installed
 executable and helper with the Python relay over real pipes. The third
 copies the installed files into temporary runtime layouts for startup
 and rollback checks. These checks leave the user's host commands alone.
-They cover the launcher environment. Full setup, managed runtime updates
-and the public release verifier remain separate checks.
+They cover the launcher environment. Full setup and the public release
+verifier remain separate checks.
+
+### Test the permanent command during updates
+
+Use the same wheel and digest. For the managed install drill, also put
+the platform's locked runtime and Core wheels in `TOOLS`. The tests use
+temporary directories and a local service that needs no models.
+
+```text
+python -m pytest tests/relay/contract --managed-relay --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+python -m pytest tests/relay/contract/managed.py --relay-wheel=WHEEL --relay-wheel-sha256=DIGEST --relay-tools=TOOLS
+```
+
+The first run compares the Python command with the permanent Rust
+command. The second exercises first activation, repair, profile changes
+and launches during an update. It keeps chats open through rollback and
+checks their memory accounting. By default, the two installations differ
+in their notices. Add `--relay-previous=PROGRAM` to the second run to
+exercise two different executables. Use a trusted earlier build made
+with the same generated helper. Both programs run with your permissions.
+
+Each app supplies a program, its notices and a matching startup helper.
+The installer verifies them and copies them into a private folder beside
+the managed Python. The folder name identifies those files and the base
+interpreter. A directory junction on Windows or a symbolic link on Linux
+and macOS selects the folder for new chats. The macOS path still needs
+testing on Apple silicon.
+
+An open connection holds its original files while the command switches.
+The next publication can remove unused copies after checking their
+contents and taking an exclusive lock. It skips the folder it just
+replaced, damaged folders and files still in use. App rollback selects
+the previous app's files through the same command.
 
 ### Verify the three installations together
 
@@ -240,12 +272,14 @@ lease and shut down after the candidate closes.
   Changing the script requires a matching build. Moving the checkout does
   not. If Python uses a different bytecode format, the helper compiles
   the verified source.
-- The test harness supplies the absolute base Python path, its SHA-256
+- For a standalone test the harness supplies the absolute base Python path, its SHA-256
   digest and the absolute launcher path. These arguments carry the same
   trust as the host command. Use a trusted Python installation. The digest
   covers the executable alone. Before each helper runs, Rust checks the
   paths and the interpreter against the original arguments. A replacement
-  interpreter with different bytes needs an updated command.
+  interpreter with different bytes needs an updated command. A managed
+  launch reads those settings from the verified folder of the running
+  program. A later switch cannot redirect an open chat to another helper.
 - At startup, the executable gives the helper its own input pipe. The helper
   verifies both the embedded program and the generated file before loading
   code. It resolves the home, workspace switch and endpoint, then exits.

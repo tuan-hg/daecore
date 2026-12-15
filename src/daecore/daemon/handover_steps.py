@@ -29,6 +29,7 @@ def activate(source_path: str | None = None, source_hash: str | None = None) -> 
     target = Path(sys.prefix).resolve()
     candidate_checks.validate_runtime_candidate(target)
     with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        runtime.publish_native_relay(target)
         runtime.flip_to(target)
         update_state.write_update_state(update_state.UpdateState(
             source_kind='local' if source_path else 'published', installed_version=__version__,

@@ -11,8 +11,9 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import file_probe, relay_payload
 from daecore._atomic_file import publish_bytes
+from daecore.daemon.runtime import _native_relay, _relay_link
 from daecore.daemon.runtime._custody import RuntimeCustodyError, site_package_dirs
 from daecore.operation_files import PreimageChanged
 from daecore.paths import relay_script_path
@@ -146,6 +147,30 @@ def _publish_relay(
     return dest
 
 
+def native_relay_command() -> tuple[str, ...]:
+    """The same command starts each app's verified pair, even after moving the home."""
+    directory = relay_script_path().parent / 'native'
+    return str(directory / 'active' / relay_payload.PROGRAM), '--managed', str(directory)
+
+
+def matches_native_relay(image: str, arguments: list[str]) -> bool:
+    """Status may see the original command or the physical program of an older live connection."""
+    command, flag, directory = native_relay_command()
+    if len(arguments) != 2 or arguments[0] != flag or Path(arguments[1]) != Path(directory):
+        return False
+    path = Path(image)
+    return path.is_absolute() and (path == Path(command) or (
+        path.parent.parent == Path(directory) and _relay_link.slot_name(path.parent.name)
+        and path.name == relay_payload.PROGRAM
+    ))
+
+
+def publish_native_relay(root: Path) -> None:
+    """Prepare the bundled command on first activation, independently of host setup."""
+    _require_publication_authority()
+    _native_relay.publish(root, relay_source(root), relay_script_path().parent / 'native')
+
+
 def publish_relay(root: Path) -> Path:
     """Publish the runtime root's relay to the stable path hosts launch.
 
@@ -156,14 +181,14 @@ def publish_relay(root: Path) -> Path:
     the same way; ``daecore update`` republishes the selected runtime's relay
     when the copy fell behind.
 
-    The write is atomic (:func:`daecore._atomic_file.publish_bytes`): a
-    host reading the stable path mid-publication sees the previous file or the
-    new one, never a partial one, and a failed publication leaves the previous
-    copy serving. Raises :class:`RuntimeCustodyError` when the root has no
-    relay or the write fails; the runtime pointer is never touched here.
+    The script and the bundled command each switch as a unit. The update
+    journal reconciles both with the runtime after an interruption between
+    writes. This function never changes the runtime pointer.
     """
     _require_publication_authority()
-    return _publish_relay(relay_source(root))
+    source = relay_source(root)
+    _native_relay.publish(root, source, relay_script_path().parent / 'native')
+    return _publish_relay(source)
 
 
 def publish_selected_relay(

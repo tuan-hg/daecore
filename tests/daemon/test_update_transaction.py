@@ -71,7 +71,7 @@ def _both_models_ready(_config, **_kwargs):
 
 
 @pytest.fixture
-def installation(tmp_path, monkeypatch):
+def installation(tmp_path, monkeypatch, request):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -100,11 +100,20 @@ def installation(tmp_path, monkeypatch):
         "daecore.inference.accelerator.ensure_runtime_provider", lambda *a, **kw: None
     )
     monkeypatch.setattr("daecore.inference.model_preparation.prepare_models", _both_models_ready)
-    monkeypatch.setattr(runtime, "publish_relay", lambda _: None)
+    bundled = getattr(request, 'param', None) == 'bundled'
+    if bundled:
+        from tests._helpers.relay_install import bundled_runtime
+
+        for target, version in ((old, b'old'), (candidate, b'new')):
+            bundled_runtime(target, program=version, helper=version, notices=version)
+    else:
+        monkeypatch.setattr(runtime, "publish_relay", lambda _: None)
     selected = profile.profile_for_mode('cpu')
     with operation_scope(
         'daecore.cli.update', initiator=Initiator.CLI
     ):
+        if bundled:
+            runtime.publish_relay(old)
         runtime.flip_to(old)
         record = profile.write_activation(
             requested_mode="cpu",
@@ -139,6 +148,33 @@ def installation(tmp_path, monkeypatch):
         directory=directory,
     )
     endpoint.close()
+
+
+@pytest.mark.parametrize('installation', ['bundled'], indirect=True)
+@pytest.mark.parametrize('fail_after_switch', [True, False])
+def test_bundled_relay_follows_the_transaction_decision(installation, monkeypatch, fail_after_switch):
+    item = installation
+    command = runtime.native_relay_command()
+    program = Path(command[0])
+    assert program.read_bytes() == b'old'
+    observed = []
+    verify = update_convergence.verify_candidate
+
+    def check(*args, **kwargs):
+        observed.append((runtime.current_target(), program.read_bytes()))
+        if fail_after_switch:
+            raise RuntimeError('injected failure after the switch')
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(update_convergence, 'verify_candidate', check)
+    transaction._execute(item.payload, item.directory)
+    assert (item.candidate, b'new') in observed
+    target, data, status = ((item.old, b'old', 'failed-restored') if fail_after_switch
+                            else (item.candidate, b'new', 'committed'))
+    assert json.loads((item.directory / 'result.json').read_text())['status'] == status
+    assert runtime.current_target() == target and runtime.native_relay_command() == command
+    assert runtime.artifact_currency(target).relay.current
+    assert program.read_bytes() == program.with_name('mcp_relay.py').read_bytes() == data
 
 
 def test_a_directml_request_is_refused(installation):

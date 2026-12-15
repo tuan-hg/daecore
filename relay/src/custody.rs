@@ -13,6 +13,15 @@ pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
     platform::installation_file(path)
 }
 
+// The managed manifest introduces the interpreter and its digest, so it
+// cannot rely on the owner reported by that interpreter for admission.
+pub fn managed_file(path: &Path) -> Option<(Vec<File>, File)> {
+    let (held, file) = installation_file(path)?;
+    #[cfg(windows)]
+    platform::require_owned(&held, &file)?;
+    Some((held, file))
+}
+
 // The location record can be absent. An alias or unreadable record must
 // never mean "keep using the last home".
 pub fn pointer(path: &Path) -> std::io::Result<File> {
@@ -153,6 +162,44 @@ mod platform {
         ok != 0
             && info.nNumberOfLinks == 1
             && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    pub fn require_owned(held: &[File], file: &File) -> Option<()> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Security::{GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+        let mut raw = null_mut();
+        // SAFETY: the token is closed exactly once. Aligned storage contains
+        // TOKEN_USER and the SID it references until we copy it to a string.
+        let user = unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) == 0 {
+                return None;
+            }
+            let token = OwnedHandle::from_raw_handle(raw);
+            let mut data = [0usize; 32];
+            let mut len = 0;
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                data.as_mut_ptr().cast(),
+                size_of_val(&data) as u32,
+                &mut len,
+            ) == 0
+            {
+                return None;
+            }
+            let id = (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            sid(std::slice::from_raw_parts(
+                id.cast(),
+                GetLengthSid(id) as usize,
+            ))?
+        };
+        for entry in [held.last()?, file] {
+            let (owner, grants) = security(entry)?;
+            trusted(&owner, &grants, &user)?;
+        }
+        Some(())
     }
     fn directories(path: &Path) -> Option<Vec<File>> {
         let home = path.parent()?;

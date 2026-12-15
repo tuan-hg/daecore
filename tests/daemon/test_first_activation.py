@@ -13,12 +13,13 @@ from daecore.daemon.update import dispatch as update_dispatch
 from daecore.daemon.update import state as update_state
 from daecore.paths import home
 from daecore.setup import uninstall_execution
-from tests._helpers.runtime_targets import make_runtime_target
+from tests._helpers.runtime_targets import make_runtime_target, site_packages
 
 
 @pytest.fixture
 def built(monkeypatch):
     target = make_runtime_target(home())
+    (site_packages(target) / 'daecore' / 'relay.py').write_text('# installed relay\n')
     monkeypatch.setattr(sys, 'prefix', str(target))
     monkeypatch.setattr(candidate_checks, 'validate_runtime_candidate', lambda _target: None)
     return target

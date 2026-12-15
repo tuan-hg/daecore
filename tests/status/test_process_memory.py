@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import psutil
@@ -173,6 +174,25 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
         partial = measure_process_memory(1, tmp_path)
         assert partial['total']['private_bytes'] is None and not partial['total']['enumerated']
         assert partial['total']['measured_bytes'] == 7 << 20
+    with monkeypatch.context() as patch:
+        from daecore.daemon import runtime
+
+        native = runtime.native_relay_command()
+        binary = Path(native[0])
+        physical = binary.parent.parent / ('a' * 64) / binary.name
+        candidates = []
+        for pid, image, args in (
+            (7, binary, native), (8, physical, native), (9, tmp_path / binary.name, native),
+            (10, physical, [*native, 'extra']), (11, physical, [*native[:-1], str(tmp_path)]),
+            (12, binary.parent.parent / 'fake' / binary.name, native),
+        ):
+            candidate = Fake(pid, processes.RELAY_IMAGE, cmdline=args)
+            candidate.exe = lambda path=image: str(path)
+            candidates.append(candidate)
+        patch.setattr(psutil, 'process_iter', lambda attrs=None: candidates)
+        assert measure_process_memory(1, tmp_path)['connections']['private_bytes'] == 15 << 20
+        candidates[0].exe = denied
+        assert not measure_process_memory(1, tmp_path)['total']['enumerated']
     # A relay can be seen by both enumerators. A denied process cannot be counted as zero.
     with monkeypatch.context() as patch:
         patch.setattr(service, 'children', lambda recursive: [worker, worker, relay, console])

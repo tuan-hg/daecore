@@ -1,0 +1,174 @@
+"""Exercise real private files and platform links through runtime publication."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import _daecore_entry
+from daecore import held_lock, relay_payload
+from daecore.daemon import runtime
+from daecore.paths import relay_script_path
+from tests._helpers.relay_install import bundled_runtime
+
+
+@pytest.fixture
+def apps(tmp_path, runtime_replacement_authority, monkeypatch):
+    for key in ('LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
+        monkeypatch.setenv(key, str(tmp_path))
+    a, b = [bundled_runtime(tmp_path / name, program=b'program ' + name.encode(), helper=name.encode(),
+                            notices=b'notices') for name in ('first', 'second')]
+    binary, flag, folder = runtime.native_relay_command()
+    assert Path(binary).is_relative_to(tmp_path) and flag == '--managed'
+    assert Path(folder).parent == relay_script_path().parent
+    assert not Path(folder).exists()
+    runtime.publish_relay(a)
+    return a, b, Path(binary)
+
+
+def test_switches_complete_pairs_and_reuses_the_original_on_rollback(apps):
+    a, b, program = apps
+    first = program.resolve(strict=True)
+    command = runtime.native_relay_command()
+    for app, name in ((b, 'second'), (a, 'first')):
+        runtime.publish_relay(app)
+        assert runtime.native_relay_command() == command
+        assert program.read_bytes() == b'program ' + name.encode()
+        assert program.with_name('mcp_relay.py').read_text() == name
+        assert runtime.artifact_currency(app).relay.current
+        assert first.is_file()
+    assert program.resolve(strict=True) == first
+
+
+@pytest.mark.parametrize('name', [relay_payload.PROGRAM, relay_payload.NOTICES, 'mcp_relay.py', 'install.json'])
+def test_repair_never_patches_a_running_or_damaged_copy_in_place(apps, name):
+    a, _, program = apps
+    old = program.resolve().with_name(name)
+    expected = old.read_bytes()
+    old.write_bytes(b'?' * len(expected))
+    report = runtime.artifact_currency(a)
+    assert report.stale == ('relay',) and old in report.inputs
+    runtime.publish_relay(a)
+    assert old.read_bytes() != expected
+    actual = program.with_name(name).read_bytes()
+    if name == 'install.json':
+        assert hashlib.sha256(actual).hexdigest() == program.resolve().parent.name
+        manifest = json.loads(actual)
+        assert len(manifest.pop('instance')) == 32
+        assert manifest == json.loads(expected)
+    else:
+        assert actual == expected
+    assert runtime.artifact_currency(a).relay.current
+
+
+def test_broken_update_and_competing_publisher_leave_the_first_command_intact(apps):
+    a, b, program = apps
+    lock = held_lock.acquire_held_lock(program.parent.parent / 'publish.lock')
+    assert lock
+    with lock, pytest.raises(runtime.RuntimeCustodyError, match='in progress'):
+        runtime.publish_relay(b)
+    (runtime.relay_source(b).parent / '_relay' / relay_payload.PROGRAM).write_bytes(b'damaged')
+    with pytest.raises(runtime.RuntimeCustodyError, match='installed relay'):
+        runtime.publish_relay(b)
+    assert runtime.artifact_currency(a).relay.current
+    assert program.read_bytes() == b'program first'
+
+
+def _link(path, target):
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize('attack', ['foreign', 'indirect', 'regular', 'linked-root', 'linked-slot'])
+def test_never_follows_or_replaces_foreign_commands(apps, tmp_path, attack):
+    a, b, program = apps
+    active, folder = program.parent, program.parent.parent
+    original = active.resolve(strict=True)
+    if attack == 'linked-slot':
+        original.rename(folder / 'saved')
+    elif os.name == 'nt':
+        active.rmdir()
+    else:
+        active.unlink()
+    foreign = tmp_path / 'unrelated'
+    foreign.mkdir()
+    untouched = foreign / relay_payload.PROGRAM
+    untouched.write_bytes(b'leave this alone')
+    if attack == 'linked-slot':
+        _link(original, foreign)
+    elif attack == 'linked-root':
+        folder.rename(folder.with_name('saved'))
+        _link(folder, foreign)
+    elif attack == 'regular':
+        active.mkdir()
+    elif attack == 'indirect':
+        _link(folder / 'alias', original)
+        _link(active, folder / 'alias')
+    else:
+        _link(active, foreign)
+    assert not runtime.artifact_currency(a).relay.current
+    with pytest.raises(runtime.RuntimeCustodyError):
+        runtime.publish_relay(b)
+    assert untouched.read_bytes() == b'leave this alone' and list(foreign.iterdir()) == [untouched]
+    if attack != 'linked-root':
+        assert active.is_dir() and original.is_dir()
+
+
+def test_collection_preserves_unknown_directories_links_and_hardlinked_files(apps, tmp_path):
+    a, b, program = apps
+    first = program.resolve(strict=True)
+    root = program.parent.parent
+    foreign = tmp_path / 'unrelated'
+    foreign.mkdir()
+    marker = foreign / 'install.json'
+    marker.write_bytes(b'sentinel')
+    _link(root / ('a' * 64), foreign)
+    (root / ('b' * 64)).mkdir()
+    (root / ('b' * 64) / 'other').touch()
+    alias = tmp_path / 'alias'
+    alias.hardlink_to(first)
+    assert not runtime.artifact_currency(a).relay.current
+    runtime.publish_relay(b)
+    runtime.publish_relay(b)
+    assert first.samefile(alias) and marker.read_bytes() == b'sentinel'
+    assert (root / ('b' * 64) / 'other').is_file()
+
+
+def test_rolling_back_to_python_retires_only_the_command(apps, tmp_path):
+    a, _, program = apps
+    first = program.resolve(strict=True)
+    old = tmp_path / 'old'
+    script = old / 'Lib/site-packages/daecore/relay.py'
+    script.parent.mkdir(parents=True)
+    script.write_bytes(b'old')
+    runtime.publish_relay(old)
+    assert not program.parent.exists()
+    assert first.exists() and relay_script_path().read_bytes() == b'old'
+    runtime.publish_relay(a)
+    assert program.samefile(first)
+
+
+def test_managed_python_purge_never_descends_into_a_substituted_relay_target(apps, tmp_path):
+    _, _, program = apps
+    python = _daecore_entry.managed_python_root() / 'runtime'
+    assert python.is_relative_to(tmp_path)
+    python.mkdir(parents=True)
+    foreign = tmp_path / 'unrelated'
+    foreign.mkdir()
+    marker = foreign / 'keep'
+    marker.write_bytes(b'leave this alone')
+    if os.name == 'nt':
+        program.parent.rmdir()
+    else:
+        program.parent.unlink()
+    _link(program.parent, foreign)
+    assert _daecore_entry.remove_managed_python(python) is None
+    assert not python.exists() and not program.parent.parent.exists()
+    assert marker.read_bytes() == b'leave this alone'

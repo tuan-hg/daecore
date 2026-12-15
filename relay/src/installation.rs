@@ -21,11 +21,26 @@ pub struct Installation {
     python: PathBuf,
     python_sha256: String,
     launcher: PathBuf,
+    _pin: Option<File>,
 }
 
 impl Installation {
     pub fn from_host() -> Option<(Self, Value)> {
-        let mut args = env::args_os().skip(1);
+        let mut args = env::args_os().skip(1).peekable();
+        if args.peek()? == "--managed" {
+            args.next()?;
+            let root = PathBuf::from(args.next()?);
+            if args.next().is_some() || !local(&root) {
+                return None;
+            }
+            let entry = crate::managed::load(&root)?;
+            return Self::load(
+                entry.python,
+                entry.python_sha256,
+                entry.launcher,
+                Some(entry.pin),
+            );
+        }
         let mut value = |name: &str| {
             if args.next()? != name {
                 return None;
@@ -35,11 +50,19 @@ impl Installation {
         let python = PathBuf::from(value("--python")?);
         let python_sha256 = value("--python-sha256")?.into_string().ok()?;
         let launcher = PathBuf::from(value("--launcher")?);
-        if args.next().is_some()
-            || !local(&python)
-            || !local(&launcher)
-            || python_sha256.len() != 64
-        {
+        if args.next().is_some() {
+            return None;
+        }
+        Self::load(python, python_sha256, launcher, None)
+    }
+
+    fn load(
+        python: PathBuf,
+        python_sha256: String,
+        launcher: PathBuf,
+        pin: Option<File>,
+    ) -> Option<(Self, Value)> {
+        if !local(&python) || !local(&launcher) || python_sha256.len() != 64 {
             return None;
         }
         #[cfg(windows)]
@@ -50,6 +73,7 @@ impl Installation {
             python,
             python_sha256,
             launcher,
+            _pin: pin,
         };
         let plan = installation.plan()?;
         Some((installation, plan))
@@ -103,21 +127,24 @@ impl Installation {
             return None;
         }
         let (directories, mut python) = installation_file(&self.python)?;
-        let mut check = Context::new(&SHA256);
-        let mut buffer = [0; 32768];
-        loop {
-            let count = python.read(&mut buffer).ok()?;
-            if count == 0 {
-                break;
-            }
-            check.update(&buffer[..count]);
-        }
-        if hex(check.finish().as_ref()) != self.python_sha256 {
+        if file_hash(&mut python)? != self.python_sha256 {
             return None;
         }
         held.extend(directories);
         held.extend([python, launcher]);
         Some(held)
+    }
+}
+
+pub fn file_hash(file: &mut File) -> Option<String> {
+    let mut check = Context::new(&SHA256);
+    let mut buffer = [0; 32768];
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            return Some(hex(check.finish().as_ref()));
+        }
+        check.update(&buffer[..count]);
     }
 }
 
