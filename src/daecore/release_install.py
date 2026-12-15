@@ -357,7 +357,7 @@ def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
     """Remove each managed Python nothing still uses, and return the names of those removed.
 
     A Python is in use while this install runs on it, a runtime's ``pyvenv.cfg`` names it, a
-    host configuration Daecore wrote names its interpreter, or a program started from it is
+    host configuration or a retained relay names it, or a program started from it is
     running. Nothing is removed while an update is pending or an old runtime is still being
     retired, since a rollback can bring that runtime back, or when any of that cannot be read.
     A folder is moved aside before it is deleted, as a purge does, so a delete that a program
@@ -402,6 +402,7 @@ def _named_interpreters(home: Path, running_on: tuple[str, ...]) -> tuple[list[P
     paths = [Path(path) for path in running_on if path]
     runtimes = home / 'runtime'
     try:
+        paths.extend(relay_payload.retained_interpreters(managed_python_root()))
         for runtime in runtimes.iterdir() if file_probe.path_is_dir(runtimes) else ():
             config = runtime / 'pyvenv.cfg'
             if file_probe.path_is_file(config):

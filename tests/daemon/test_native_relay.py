@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import _daecore_entry
-from daecore import held_lock, relay_payload
+from daecore import held_lock, relay_payload, release_install
 from daecore.daemon import runtime
 from daecore.paths import relay_script_path
 from tests._helpers.relay_install import bundled_runtime
@@ -36,8 +36,7 @@ def test_a_private_copy_alone_cannot_enable_managed_setup(apps, monkeypatch, tmp
     assert runtime.selected_native_relay() is None
 
 
-def test_only_the_enrolled_interpreter_pair_is_eligible(apps, tmp_path):
-    app, _, program = apps
+def _private_python(app, tmp_path):
     root = _daecore_entry.managed_python_root()
     assert root.is_relative_to(tmp_path)
     folder = root / 'cpython-3.14.10-test-x86_64-none'
@@ -50,6 +49,45 @@ def test_only_the_enrolled_interpreter_pair_is_eligible(apps, tmp_path):
         python.write_bytes(b'windowless interpreter')
     python.chmod(0o700)
     (app / 'pyvenv.cfg').write_text(f'home = {binary}\nversion = 3.14.10\n', encoding='utf-8')
+    return folder, python
+
+
+def test_retire_python_only_after_the_last_relay_releases_it(apps, tmp_path):
+    old, current, program = apps
+    folder, python = _private_python(old, tmp_path)
+    runtime.publish_relay(old)
+    slot = program.resolve(strict=True).parent
+    # Neither the old app nor a Python process needs to be present. Rust
+    # still needs this exact interpreter if the background service stops.
+    home = tmp_path / 'empty'
+    with (slot / 'install.json').open('rb') as pin, held_lock.hold_file_lock(pin):
+        runtime.publish_relay(current)
+        runtime.publish_relay(current)
+        assert slot.is_dir() and program.resolve().parent != slot
+        assert release_install.retire_unused_pythons(home, ()) == []
+        assert python.is_file()
+    assert release_install.retire_unused_pythons(home, ()) == []
+    runtime.publish_relay(current)
+    assert not slot.exists()
+    assert release_install.retire_unused_pythons(home, ()) == [folder.name]
+    assert not folder.exists()
+
+
+def test_damaged_relay_metadata_postpones_python_cleanup(apps, tmp_path):
+    old, current, program = apps
+    _, python = _private_python(old, tmp_path)
+    runtime.publish_relay(old)
+    manifest = program.resolve(strict=True).with_name('install.json')
+    runtime.publish_relay(current)
+    manifest.write_bytes(b'{}')
+    assert release_install.retire_unused_pythons(tmp_path / 'empty', ()) == []
+    assert python.is_file()
+
+
+def test_only_the_enrolled_interpreter_pair_is_eligible(apps, tmp_path):
+    app, _, program = apps
+    folder, python = _private_python(app, tmp_path)
+    binary = python.parent
     alias = binary / relay_payload.PROGRAM
     # Windows normally labels a copy. A signed interpreter uses a hard link.
     alias.hardlink_to(python)

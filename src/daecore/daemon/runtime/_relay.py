@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore import file_probe, relay_payload
 from daecore._atomic_file import publish_bytes
-from daecore.daemon.runtime import _native_relay, _relay_link
+from daecore.daemon.runtime import _native_relay
 from daecore.daemon.runtime._custody import RuntimeCustodyError, site_package_dirs
 from daecore.operation_files import PreimageChanged
 from daecore.paths import relay_script_path
@@ -172,7 +172,7 @@ def matches_native_relay(image: str, arguments: list[str]) -> bool:
         return False
     path = Path(image)
     return path.is_absolute() and (path == Path(command) or (
-        path.parent.parent == Path(directory) and _relay_link.slot_name(path.parent.name)
+        path.parent.parent == Path(directory) and relay_payload.slot_name(path.parent.name)
         and path.name == relay_payload.PROGRAM
     ))
 

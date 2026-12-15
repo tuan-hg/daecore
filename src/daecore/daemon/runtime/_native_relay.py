@@ -11,12 +11,12 @@ from daecore import file_probe, held_lock, private_files, relay_payload
 from daecore.daemon.runtime import _relay_link
 from daecore.daemon.runtime._custody import RuntimeCustodyError
 from daecore.operation_files import sync_parent
+from daecore.relay_payload import MANIFEST
 from daecore.relay_support.runtime_selection import (
     installed_distribution_evidence,
     venv_base_python,
 )
 
-_MANIFEST = 'install.json'
 _FILES = {relay_payload.PROGRAM: 'program', relay_payload.NOTICES: 'notices', 'mcp_relay.py': 'helper'}
 
 
@@ -76,14 +76,9 @@ def _expected(
 def _verify(slot: Path) -> dict:
     """Do not take the name of a directory, or the contents of a receipt, as proof."""
     with private_files.control_directory(slot, private=True):
-        if {item.name for item in slot.iterdir()} != {*_FILES, _MANIFEST}:
+        if {item.name for item in slot.iterdir()} != {*_FILES, MANIFEST}:
             raise OSError('unexpected files in the relay folder')
-        raw = private_files.read_control_bytes(slot / _MANIFEST, max_bytes=65536, private=True)
-        if _digest(raw) != slot.name:
-            raise OSError('the relay manifest changed')
-        record = json.loads(raw)
-        if not isinstance(record, dict):
-            raise OSError('invalid relay manifest')
+        record = relay_payload.read_manifest(slot)
         relay_payload.require_executable(slot / relay_payload.PROGRAM)
         for name, key in _FILES.items():
             data = private_files.read_control_bytes(slot / name, max_bytes=128 * 1024 * 1024, private=True)
@@ -115,7 +110,7 @@ def _prepare(root: Path, current: Path | None, package: Path, payload: relay_pay
     files = dict(zip(_FILES, payload.read(package), strict=True))
     private_files.create_private_directory(slot)
     with private_files.control_directory(slot, private=True) as parent:
-        for name, data in {**files, _MANIFEST: raw}.items():
+        for name, data in {**files, MANIFEST: raw}.items():
             mode = 0o700 if name == relay_payload.PROGRAM else 0o600
             if os.name == 'nt':
                 fd = private_files.open_private(slot / name)
@@ -125,7 +120,7 @@ def _prepare(root: Path, current: Path | None, package: Path, payload: relay_pay
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-        sync_parent(slot / _MANIFEST)
+        sync_parent(slot / MANIFEST)
     sync_parent(slot)
     if _verify(slot) != expected:
         raise OSError('the staged relay differs from the app')
@@ -135,16 +130,16 @@ def _prepare(root: Path, current: Path | None, package: Path, payload: relay_pay
 def _collect(root: Path, parent: int | None, keep: set[Path | None]) -> None:
     """Only reclaim intact, idle copies. A launch may still be opening the previous command."""
     for slot in root.iterdir():
-        if slot in keep or not _relay_link.slot_name(slot.name):
+        if slot in keep or not relay_payload.slot_name(slot.name):
             continue
         try:
             _verify(slot)
             with private_files.control_directory(slot, private=True) as folder, (
-                private_files.control_descriptor(slot / _MANIFEST, share_delete=True)
+                private_files.control_descriptor(slot / MANIFEST, share_delete=True)
             ) as fd, os.fdopen(fd, 'rb', closefd=False) as pin, held_lock.hold_file_lock(pin):
                 # The running relay holds a shared lock until its pipe closes.
                 # Unlink the program first so a Windows image lock stops collection.
-                for name in (*_FILES, _MANIFEST):
+                for name in (*_FILES, MANIFEST):
                     if os.name == 'nt':
                         (slot / name).unlink()
                     else:
@@ -207,7 +202,7 @@ def inspect(runtime: Path, source: Path, root: Path, inputs: list[Path]) -> Path
             selected = _relay_link.selected(root, parent)
             if selected is None:
                 raise OSError('the permanent relay command is missing')
-            inputs.extend((selected, *(selected / name for name in (*_FILES, _MANIFEST))))
+            inputs.extend((selected, *(selected / name for name in (*_FILES, MANIFEST))))
             if _verify(selected) != expected[1]:
                 raise OSError('the permanent relay command belongs to a different app')
             return selected

@@ -8,10 +8,7 @@ import uuid
 from pathlib import Path
 
 from daecore import private_files
-
-
-def slot_name(value: str) -> bool:
-    return bool(re.fullmatch('[0-9a-f]{64}', value))
+from daecore.relay_payload import slot_name
 
 
 def _junction(target: Path) -> bytes:

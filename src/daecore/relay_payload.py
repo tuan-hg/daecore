@@ -9,6 +9,7 @@ import base64
 import csv
 import hashlib
 import io
+import json
 import os
 import re
 import stat
@@ -16,12 +17,13 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import file_probe, private_files
 
 PROGRAM = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
 PROGRAM_PATH = f'daecore/_relay/{PROGRAM}'
 NOTICES = 'THIRD-PARTY.txt'
 HELPER = 'daecore/relay.py'
+MANIFEST = 'install.json'
 _MEMBERS = {PROGRAM_PATH, f'daecore/_relay/{NOTICES}', HELPER}
 _MAX_FILE = 128 * 1024 * 1024
 
@@ -37,6 +39,41 @@ class RelayCommand:
     @property
     def directory(self) -> str:
         return self.command[-1]
+
+
+def slot_name(value: str) -> bool:
+    return bool(re.fullmatch('[0-9a-f]{64}', value))
+
+
+def read_manifest(slot: Path) -> dict:
+    """The private directory name binds the connection to one startup interpreter."""
+    raw = private_files.read_control_bytes(slot / MANIFEST, max_bytes=65536, private=True)
+    if hashlib.sha256(raw).hexdigest() != slot.name:
+        raise OSError('the relay manifest changed')
+    record = json.loads(raw)
+    python = record.get('python') if isinstance(record, dict) else None
+    if not isinstance(python, str) or not Path(python).is_absolute():
+        raise OSError('invalid relay manifest')
+    return record
+
+
+def retained_interpreters(python_root: Path) -> list[Path]:
+    """Keep the startup interpreter until the publisher can retire the relay folder.
+
+    Only the publisher knows when a connection has released its lock. A
+    process listing misses the Python needed by an idle Rust connection.
+    """
+    native = python_root.with_name('relay') / 'native'
+    if not file_probe.path_exists(native, follow_symlinks=False):
+        return []
+    keep = []
+    with private_files.control_directory(native, private=True):
+        for slot in native.iterdir():
+            if slot_name(slot.name):
+                python = Path(read_manifest(slot)['python'])
+                if python.is_relative_to(python_root):
+                    keep.append(python)
+    return keep
 
 
 def _regular(path: Path, *, directory=False) -> os.stat_result:
