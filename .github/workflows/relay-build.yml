@@ -1,0 +1,199 @@
+name: relay build
+
+# Build one app release for all supported platforms. Carry each file's digest
+# separately from the file itself. Nothing here publishes packages.
+#
+# relay.yml tests these wheels and assembles the release from them. The installed
+# verifier starts from the candidate below, so it doesn't wait for those tests.
+# ci-gate needs both to pass, and a release compares the two sets of files.
+on:
+  workflow_call:
+    outputs:
+      source:
+        description: SHA-256 of the shared source manifest
+        value: ${{ jobs.source.outputs.digest }}
+      win32:
+        description: SHA-256 of the Windows wheel, then of its relay build
+        value: ${{ jobs.wheel.outputs.win32 }}
+      linux:
+        description: The same two digests for Linux
+        value: ${{ jobs.wheel.outputs.linux }}
+      darwin:
+        description: The same two digests for macOS
+        value: ${{ jobs.wheel.outputs.darwin }}
+      linux-image:
+        description: The glibc 2.28 image that built the Linux relay
+        value: ${{ jobs.wheel.outputs.linux-image }}
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.source.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Check locked sources, licenses and advisories
+        working-directory: relay
+        env:
+          DENY_VERSION: '0.22.3'
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          set -euo pipefail
+          tool="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$tool.tar.gz"
+          printf '%s  %s\n' "$DENY_SHA256" "$RUNNER_TEMP/deny.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
+          export PATH="$RUNNER_TEMP/$tool:$PATH"
+          cargo deny --locked check advisories licenses sources
+      - name: The source tree holds no stale names or private paths
+        run: python scripts/check_artifact_residue.py
+      - name: Build one app source archive and a reference wheel
+        id: source
+        shell: bash
+        run: |
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          python scripts/build_release.py --relay-source "$RUNNER_TEMP/control" | tee "$RUNNER_TEMP/control.log"
+          digest=$(awk '/Relay manifest SHA-256:/ {print $NF}' "$RUNNER_TEMP/control.log")
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload the verified Relay source archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: relay-source
+          path: ${{ runner.temp }}/control
+          if-no-files-found: error
+          retention-days: 1
+
+  wheel:
+    needs: source
+    name: wheel (${{ matrix.os }})
+    outputs:
+      win32: ${{ steps.package.outputs.win32 }}
+      linux: ${{ steps.package.outputs.linux }}
+      darwin: ${{ steps.package.outputs.darwin }}
+      linux-image: ${{ env.RELAY_LINUX_IMAGE }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      DIGEST: ${{ needs.source.outputs.digest }}
+      RELAY_LINUX_IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the Relay source archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: relay-source
+          path: ${{ runner.temp }}/incoming
+      - name: Check every member against this commit before unpacking
+        run: |
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          crate=$(python scripts/build_release.py --relay-from "$RUNNER_TEMP/incoming" \
+            --relay-manifest-sha256 "$DIGEST" --unpack-relay "$RUNNER_TEMP/source" | tr -d '\r')
+          toolchain=$(python scripts/relay_build.py compiler | tr -d '\r')
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt,clippy --no-self-update
+          {
+            echo "RUSTUP_TOOLCHAIN=$toolchain"
+            echo "RELAY_CRATE=$crate"
+            echo "CARGO_HOME=$RUNNER_TEMP/relay-cargo"
+          } >> "$GITHUB_ENV"
+      - name: Check the checkout and the locked Rust project
+        run: |
+          python scripts/relay_build.py check
+          cargo fetch --manifest-path "$RELAY_CRATE/Cargo.toml" --locked
+          mkdir "$RUNNER_TEMP/native"
+      - name: Build the standalone Windows or Apple silicon program
+        if: runner.os != 'Linux'
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          python "$RUNNER_TEMP/source/scripts/relay_artifact.py" "$RELAY_CRATE" "$RUNNER_TEMP/native/result" \
+            | tee "$RUNNER_TEMP/native.log"
+      - name: Build in the glibc 2.28 image without the checkout
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network=none --user "$(id -u):$(id -g)" \
+            -v "$(rustc --print sysroot):/tool:ro" -v "$CARGO_HOME:/crates" \
+            -v "$RELAY_CRATE:/source:ro" -v "$RUNNER_TEMP/source/scripts/relay_artifact.py:/builder.py:ro" \
+            -v "$RUNNER_TEMP/native:/work" -e HOME=/tmp -e CARGO_HOME=/crates -e CARGO_NET_OFFLINE=true \
+            "$RELAY_LINUX_IMAGE" bash -ec 'export PATH="/tool/bin:$PATH"; python3.14 /builder.py /source /work/result' \
+            | tee "$RUNNER_TEMP/native.log"
+      - name: Compare generated inputs with the checkout
+        run: python scripts/relay_source.py compare "$RUNNER_TEMP/native/result"
+      - name: Build the platform wheel from the same source
+        id: package
+        run: |
+          native=$(awk '/^Relay build SHA-256:/ {print $NF}' "$RUNNER_TEMP/native.log" | tr -d '\r')
+          python scripts/build_release.py --relay-from "$RUNNER_TEMP/incoming" --relay-manifest-sha256 "$DIGEST" \
+            --relay-wheel "$RUNNER_TEMP/package" --relay-build "$RUNNER_TEMP/native/result" --relay-sha256 "$native" \
+            | tee "$RUNNER_TEMP/package.log"
+          sha=$(awk '/Local Relay wheel SHA-256:/ {print $NF}' "$RUNNER_TEMP/package.log" | tr -d '\r')
+          [[ "$sha" =~ ^[0-9a-f]{64}$ && "$native" =~ ^[0-9a-f]{64}$ ]]
+          target=$(python -c 'import sys; print(sys.platform)' | tr -d '\r')
+          echo "$target=$sha $native" >> "$GITHUB_OUTPUT"
+      - name: Hand over the new wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: relay-build-${{ matrix.os }}
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 1
+
+  candidate:
+    needs: [source, wheel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the original source and reference
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: relay-source
+          path: ${{ runner.temp }}/control
+      - name: Download each new wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: relay-build-*
+          path: ${{ runner.temp }}/builds
+      - name: Bundle the untested wheels for the installed verifier
+        env:
+          DIGEST: ${{ needs.source.outputs.digest }}
+          WINDOWS: ${{ needs.wheel.outputs.win32 }}
+          LINUX: ${{ needs.wheel.outputs.linux }}
+          MACOS: ${{ needs.wheel.outputs.darwin }}
+        run: |
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          python scripts/relay_matrix.py candidate --source "$RUNNER_TEMP/control" --source-sha256 "$DIGEST" \
+            --builds "$RUNNER_TEMP/builds" --win32 "$WINDOWS" --linux "$LINUX" --darwin "$MACOS" \
+            --output "$RUNNER_TEMP/candidate"
+      - name: Keep the untested bundle for this run only
+        # Its own name and contract keep it out of every release step.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-candidate
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+          retention-days: 1

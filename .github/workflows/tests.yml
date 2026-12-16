@@ -16,8 +16,8 @@ name: tests
 #   locked-core the app's pinned Core wheels, checked against core.lock.
 #   core-compatibility  when Core source has moved past that pin, exercise
 #               its wheels separately against Daecore's storage and search.
-#   relay       build three platform wheels from one app source archive,
-#               test each installation and verify the assembled set.
+#   relay-build build three platform wheels from one app source archive.
+#   relay       test each wheel's installation and assemble the release.
 #   suite       the whole test suite on Linux, Windows and macOS, on
 #               Python 3.14, the Python the runtime uses (operator rulings,
 #               2026-11-04 and 2026-12-09). On each system
@@ -44,7 +44,8 @@ name: tests
 # and a line in the job's summary (operator ruling, 2026-12-03).
 #
 # On main, all three systems exercise the installed lifecycle with the
-# locked core. A release checks its files against this run's receipts.
+# locked core. They start once the wheels are built, beside the relay tests;
+# ci-gate needs both. A release checks its files against this run's receipts.
 #
 # Core wheels are cached by their exact core build inputs, so an unchanged core
 # costs no build; a core change rebuilds all three, and macOS runners bill at a
@@ -264,13 +265,24 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  relay-build:
+    name: relay build
+    needs: preflight
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    uses: ./.github/workflows/relay-build.yml
+
   relay:
     name: relay
-    needs: [preflight, core-build, locked-core]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    needs: [preflight, relay-build, core-build, locked-core]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.relay-build.result == 'success' }}
     uses: ./.github/workflows/relay.yml
     with:
       core: ${{ needs.preflight.outputs.core }}
+      source: ${{ needs.relay-build.outputs.source }}
+      win32: ${{ needs.relay-build.outputs.win32 }}
+      linux: ${{ needs.relay-build.outputs.linux }}
+      darwin: ${{ needs.relay-build.outputs.darwin }}
+      linux-image: ${{ needs.relay-build.outputs.linux-image }}
 
   suite:
     needs: [preflight, core-build, locked-core]
@@ -377,8 +389,10 @@ jobs:
 
   release-profile:
     name: installed release verifier
-    needs: [relay, locked-core]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.relay.result == 'success' && needs.locked-core.result == 'success' }}
+    # Started from the untested bundle, beside the relay tests. ci-gate needs
+    # both, and a release compares these receipts with the tested files.
+    needs: [relay-build, locked-core]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.relay-build.result == 'success' && needs.locked-core.result == 'success' }}
     uses: ./.github/workflows/release-profile.yml
 
   install-script:
@@ -468,7 +482,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # or core may report skipped; every required job must succeed.
     if: always()
-    needs: [core-build, core-compatibility, locked-core, preflight, relay, suite, release-checks, release-profile, install-script]
+    needs: [core-build, core-compatibility, locked-core, preflight, relay-build, relay, suite, release-checks, release-profile, install-script]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

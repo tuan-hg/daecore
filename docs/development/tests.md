@@ -221,10 +221,11 @@ feedback on the paths their change affects.
   - the package build, with the hash-locked tools a release build uses.
 - The [three platform wheels](../../relay/README.md#verify-the-three-installations-together).
   Windows x64, Linux x64 and macOS on Apple silicon each build a Daecore
-  wheel from the same verified source archive. Each runner compares direct
-  and managed launches of the Rust relay and tests repair and rollback.
-  Linux also runs Relay in the glibc 2.28 build image. CI checks each
-  result against the app and Core files it tested before assembling the release.
+  wheel from the same verified source archive. A second job on each system
+  compares direct and managed launches of the Rust relay and tests repair
+  and rollback. Linux also runs Relay in the glibc 2.28 build image. CI checks
+  each result against the app and Core files it tested before assembling the
+  release.
 - The install checks of each platform wheel on Linux, Windows and macOS with
   Python 3.12, 3.13, 3.14 and 3.15. Each one installs the wheel with only its
   locked `uv` and checks the launcher with nothing set up. With Python 3.14

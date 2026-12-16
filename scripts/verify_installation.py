@@ -170,14 +170,15 @@ def _resolve_artifacts(manifest_path: Path, *, baseline: bool = False) -> tuple[
 
     A baseline skips this release's required runtime payload and build
     inputs; both are held to custody, archive hygiene, version identity and
-    wheel/sdist parity.
+    wheel/sdist parity. A candidate may still be waiting for its Relay tests:
+    a release compares its tested files with this run's receipt.
     """
     try:
         payload = json.loads(manifest_path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
         raise SystemExit(f'custody manifest is unreadable: {exc}') from exc
     packages = manifest_path.parent / 'packages'
-    problems = release_custody.verify_bundle(payload, packages, require_contents=not baseline)
+    problems = release_custody.verify_bundle(payload, packages, require_contents=not baseline, untested=not baseline)
     if problems:
         summary = '; '.join(problems[:8])
         if len(problems) > 8:

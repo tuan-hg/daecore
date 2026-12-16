@@ -940,6 +940,7 @@ def validate_manifest(manifest: object) -> list[str]:
 
 def verify_bundle(
     manifest: dict, packages_dir: Path, *, require_contents: bool = True, relay: bool = False,
+    untested: bool = False,
 ) -> list[str]:
     """Re-derive every recorded fact from the artifacts on disk.
 
@@ -949,6 +950,9 @@ def verify_bundle(
     and build inputs this release requires; an update rehearsal's
     baseline skips those. Both modes enforce custody, archive hygiene,
     version identity and wheel/sdist parity.
+
+    ``untested`` also accepts the bundle CI makes before its Relay tests
+    finish. Only the installed verifier may ask for it: a release never does.
     """
     if isinstance(manifest, dict) and manifest.get('manifest_version') == 2:
         import relay_matrix
@@ -956,7 +960,10 @@ def verify_bundle(
         if relay:
             return ['a release cannot serve as its own build reference']
         try:
-            relay_matrix.verify(manifest, packages_dir, baseline=not require_contents)
+            if untested and manifest.get('builder_contract') == relay_matrix.CANDIDATE_CONTRACT:
+                relay_matrix.verify_candidate(manifest, packages_dir)
+            else:
+                relay_matrix.verify(manifest, packages_dir, baseline=not require_contents)
         except (KeyError, TypeError, AttributeError, OSError, ValueError, ReleaseError, residue.ArchiveError) as exc:
             return [f'invalid platform bundle: {exc}']
         return []

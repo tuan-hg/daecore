@@ -85,7 +85,7 @@ tests stop a bump that skips this:
 
 For Relay, update `relay/Cargo.lock` in the Relay project. Run
 `cargo deny --locked check advisories licenses sources` from `relay/`
-with the cargo-deny version in `.github/workflows/relay.yml`. Review
+with the cargo-deny version in `.github/workflows/relay-build.yml`. Review
 new dependencies and their license texts, including bundled native
 libraries. Keep the Core lock unchanged for Relay-only updates.
 
@@ -131,7 +131,7 @@ The change reaches an installation only with a core release.
   version and the Linux archive's SHA-256 from the release's checksums file.
   Then run the [before-push checks](tests.md#before-you-push) with the same
   releases.
-- **Relay tools.** In `.github/workflows/relay.yml`, update cargo-deny with
+- **Relay tools.** In `.github/workflows/relay-build.yml`, update cargo-deny with
   the SHA-256 of its Linux x64 musl archive. Pin the manylinux 2.28 x64
   image by manifest digest. Recheck the dependency policy, imported glibc
   symbols and execution in the pinned image when either changes.

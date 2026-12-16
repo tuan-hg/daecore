@@ -195,6 +195,94 @@ def test_installer_checks_the_complete_bundle_and_selects_its_platform(trial, tm
         expected.build_settings(tmp_path / 'changed')
 
 
+def _untested(trial, folder):
+    """The same wheels as the tested bundle, named by the digests each build job reports."""
+    args = copy.copy(trial[0])
+    args.builds = folder / 'builds'
+    args.output = folder / 'untested'
+    for runner, (system, _) in release_run.PROFILE_RUNNERS.items():
+        receipt = matrix.read_json(args.runs / f'relay-check-{runner}' / matrix.RECEIPT)
+        wheel = receipt['comparison']['wheel']
+        build = args.builds / f'relay-build-{runner}'
+        build.mkdir(parents=True)
+        shutil.copyfile(args.runs / f'relay-check-{runner}' / wheel, build / wheel)
+        setattr(args, matrix.TARGETS[system], f"{receipt['comparison']['sha256']} {receipt['native_sha256']}")
+    return args
+
+
+def test_the_verifier_can_start_before_the_relay_tests_but_a_release_cannot(trial, tmp_path):
+    import verify_installation
+
+    builder = matrix.build_release
+    folder = matrix.candidate(_untested(trial, tmp_path), REVISION)
+    manifest, packages = folder / matrix.CANDIDATE_FILENAME, folder / 'packages'
+    wheel, sdist, payload = verify_installation._resolve_artifacts(manifest)
+    assert wheel.name == matrix.wheel_name(builder.package_version(), sys.platform)
+
+    # Publishing compares these digests with the tested bundle's files.
+    args = copy.copy(trial[0])
+    args.output = tmp_path / 'tested'
+    tested = matrix.assemble(args, REVISION)
+    evidence = verify_installation._artifact_digests(payload, manifest_path=manifest)
+    for file, key in ((wheel, 'wheel_sha256'), (sdist, 'sdist_sha256')):
+        assert matrix.archive_identity(tested / 'packages' / file.name)[1] == evidence[key]
+
+    assert builder.verify_bundle(payload, packages)
+    assert builder.verify_bundle(payload, packages, require_contents=False)
+    with pytest.raises(SystemExit, match='bundle is invalid'):
+        verify_installation._resolve_artifacts(manifest, baseline=True)
+    renamed = manifest.rename(folder / builder.MANIFEST_FILENAME)
+    checked = subprocess.run(
+        [sys.executable, '-S', matrix.ROOT / 'scripts/build_release.py', '--verify-manifest', renamed],
+        capture_output=True, text=True, check=False,
+    )
+    assert checked.returncode != 0 and 'invalid platform bundle' in checked.stdout + checked.stderr
+    version = builder.package_version()
+    with pytest.raises(builder.ReleaseError, match='tested three-platform bundle'):
+        builder._tag_verified_bundle(folder, REVISION, version, f'v{version}')
+    # Claiming the release contract does not supply the missing test receipts.
+    claimed = {**payload, 'builder_contract': matrix.CONTRACT_NAME}
+    assert builder.verify_bundle(claimed, packages, untested=True)
+    renamed.unlink()
+    matrix.write_json(renamed, claimed)
+    with pytest.raises(builder.ReleaseError, match='installed platforms'):
+        builder._tag_verified_bundle(folder, REVISION, version, f'v{version}')
+
+
+@pytest.mark.parametrize('defect', ['program', 'wheel', 'missing', 'swapped', 'extra', 'inventory', 'release', 'receipts'])
+def test_an_untested_bundle_still_proves_each_build(trial, tmp_path, defect):
+    args = _untested(trial, tmp_path)
+    windows = args.builds / 'relay-build-windows-latest'
+    if defect == 'program':
+        args.win32 = f"{args.win32.split()[0]} {'0' * 64}"
+    elif defect == 'wheel':
+        with next(windows.iterdir()).open('ab') as stream:
+            stream.write(b'changed')
+    elif defect == 'missing':
+        shutil.rmtree(windows)
+    elif defect == 'swapped':
+        shutil.rmtree(windows)
+        shutil.copytree(args.builds / 'relay-build-macos-latest', windows)
+    elif defect == 'extra':
+        (windows / 'other.whl').touch()
+    else:
+        folder = matrix.candidate(args, REVISION)
+        bundle = matrix.read_json(folder / matrix.CANDIDATE_FILENAME)
+        assert not matrix.build_release.verify_bundle(bundle, folder / 'packages', untested=True)
+        if defect == 'inventory':
+            bundle['artifacts']['win32']['members'].pop()
+        elif defect == 'release':
+            bundle['release'] = {'production_eligible': True, 'release_tag': f"v{bundle['package']['version']}",
+                                 'ineligible_reason': None}
+        else:
+            bundle['receipts'] = {}
+        assert matrix.build_release.verify_bundle(bundle, folder / 'packages', untested=True)
+        return
+    with pytest.raises(ValueError):
+        matrix.candidate(args, REVISION)
+    assert not (args.output / matrix.CANDIDATE_FILENAME).exists()
+
+
 def test_an_older_platform_release_uses_its_own_sources_and_evidence(trial, tmp_path, monkeypatch):
     import verify_installation
 

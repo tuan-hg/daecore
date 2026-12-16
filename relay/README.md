@@ -298,8 +298,9 @@ clients that reuse a background process separately.
 
 ### Verify the three installations together
 
-The [full CI workflow](../.github/workflows/relay.yml) runs this rehearsal
-on Windows x64, Linux x64 and Apple silicon. For a combined run on one
+CI [builds the three wheels](../.github/workflows/relay-build.yml), then
+[runs this rehearsal](../.github/workflows/relay.yml) on Windows x64,
+Linux x64 and Apple silicon. For a combined run on one
 machine, pass every `tests/relay/contract/test_*.py` file plus
 `installed.py`, `portable.py`, `managed.py` and `qualification.py` from
 the same folder in one pytest command. Add

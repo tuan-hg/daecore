@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FULL_JOBS = frozenset({'core-build', 'relay', 'suite', 'release-checks', 'install-script'})
+FULL_JOBS = frozenset({'core-build', 'relay-build', 'relay', 'suite', 'release-checks', 'install-script'})
 # The app always uses its pinned wheels when hashes are available.
 LOCKED_CORE_JOB = 'locked-core'
 COMPATIBILITY_JOB = 'core-compatibility'

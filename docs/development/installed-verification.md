@@ -328,7 +328,12 @@ external migration into product code, or assume it happened.
 On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
 Linux x64. Each machine installs the platform wheel with the Core wheel
 that `core.lock` pins for that system. Changes under `core/` are tested
-separately until the app adopts them. Before uploading to TestPyPI, the release
+separately until the app adopts them.
+
+The profile starts as soon as the three wheels are built, beside the relay
+tests. It installs them from `release-candidate`, a bundle without relay
+results that only this verifier accepts. `ci-gate` still requires the relay
+tests to pass. Before uploading to TestPyPI, the release
 workflow compares each platform's app and core wheels and the shared source archive
 against the files that passed for that commit. It also checks each receipt
 against the scenarios required on that platform, including the macOS

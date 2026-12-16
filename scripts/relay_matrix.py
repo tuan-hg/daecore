@@ -30,6 +30,10 @@ INSTALLATION_TESTS = ('installed.py', 'portable.py', 'managed.py', 'qualificatio
 TARGETS = {'Windows': 'win32', 'Darwin': 'darwin', 'Linux': 'linux'}
 RECEIPT = 'receipt.json'
 CONTRACT_NAME = 'daecore-release-custody/2'
+# The same files before their Relay tests. Only the installed verifier accepts this
+# bundle, so CI can run both at once. A release needs CONTRACT_NAME and its receipts.
+CANDIDATE_CONTRACT = 'daecore-release-candidate/1'
+CANDIDATE_FILENAME = 'release-candidate.json'
 
 
 def write_json(path: Path, data: dict) -> str:
@@ -207,23 +211,28 @@ class PreviousRelease:
 def check_wheel(path: Path, receipt: dict, system: str, core: dict, manifest: dict, source: str,
                 *, previous: PreviousRelease | None = None):
     """Recheck the platform against the common app, including when a tag reuses a CI build."""
-    version = manifest['package']['version']
-    target = TARGETS[system]
     if (receipt.keys() != {'source_sha256', 'core', 'native_sha256', 'comparison'}
             or receipt['source_sha256'] != source or receipt['core'] != core):
         raise ValueError('wrong shared source or Core in the Relay receipt')
-    wheel = build_release.read_wheel(path, version)
+    wheel = build_release.read_wheel(path, manifest['package']['version'])
     compare_run(receipt['comparison'], system, core, wheel, required=previous.tests if previous else None)
+    check_build(path, wheel, TARGETS[system], receipt['native_sha256'], manifest, previous=previous)
+    return wheel
+
+
+def check_build(path: Path, wheel: build_release.ArchiveContents, target: str, native: str, manifest: dict,
+                *, previous: PreviousRelease | None = None) -> None:
+    """Check one platform's wheel against the common app and its own compiled program."""
+    version = manifest['package']['version']
     build_release.require_clean_residue(wheel.residue)
     if previous is None:
         build_release.require_runtime_payload('Relay wheel', wheel.runtime)
     crate = previous.crate() if previous else relay_source.source_files(ROOT)
-    files = check_program(path, target, version, receipt['native_sha256'], crate)
+    files = check_program(path, target, version, native, crate)
     relay_wheel.compare_members(
         {item['path']: item['sha256'] for item in manifest['artifacts']['wheel']['members']},
         {item.path: item.sha256 for item in wheel.members}, version, files, platform=target,
     )
-    return wheel
 
 
 def core_set(folder: Path, origin: str) -> dict[str, dict]:
@@ -243,36 +252,44 @@ def core_set(folder: Path, origin: str) -> dict[str, dict]:
     return identities
 
 
-def _manifest(control: dict, receipts: dict, packages: Path) -> dict:
-    """Keep the reference inventory private. Only tested distributions go in packages."""
+def _manifest(control: dict, packages: Path) -> dict:
+    """Keep the reference inventory private. Only the platform distributions go in packages."""
     version = control['package']['version']
     artifacts = {'sdist': control['artifacts']['sdist']}
     for target in TARGETS.values():
         path = packages / wheel_name(version, target)
         artifacts[target] = build_release.artifact_record(build_release.read_wheel(path, version))
     return {
-        **control, 'builder_contract': CONTRACT_NAME, 'manifest_version': 2,
-        'artifacts': artifacts, 'receipts': receipts,
-        'reference': {'wheel': control['artifacts']['wheel'], 'release': control['release'], 'tests': required_tests()},
+        **control, 'manifest_version': 2, 'artifacts': artifacts,
+        'reference': {'wheel': control['artifacts']['wheel'], 'release': control['release']},
     }
 
 
-def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
-    """Reproduce the source and platform checks without rebuilding any distribution."""
-    import relay_distribution
+def _tested_manifest(control: dict, receipts: dict, packages: Path) -> dict:
+    bundle = _manifest(control, packages)
+    return {**bundle, 'builder_contract': CONTRACT_NAME, 'receipts': receipts,
+            'reference': {**bundle['reference'], 'tests': required_tests()}}
 
-    fields = {'builder_contract', 'manifest_version', 'source', 'package', 'release', 'artifacts',
-              'runtime_payload', 'reference', 'receipts'}
-    if (bundle.keys() != fields or bundle['builder_contract'] != CONTRACT_NAME
+
+def _candidate_manifest(control: dict, builds: dict, packages: Path) -> dict:
+    return {**_manifest(control, packages), 'builder_contract': CANDIDATE_CONTRACT, 'builds': builds}
+
+
+_FIELDS = frozenset({'builder_contract', 'manifest_version', 'source', 'package', 'release', 'artifacts',
+                     'runtime_payload', 'reference'})
+
+
+def _require_shape(bundle: dict, contract: str, evidence: str) -> None:
+    """One source archive, all three platforms and the evidence this kind of bundle carries."""
+    if (bundle.keys() != _FIELDS | {evidence} or bundle['builder_contract'] != contract
             or bundle['manifest_version'] != 2 or bundle['source']['dirty'] is not False
-            or set(bundle['receipts']) != set(TARGETS) or set(bundle['artifacts']) != {'sdist', *TARGETS.values()}):
+            or set(bundle[evidence]) != set(TARGETS) or set(bundle['artifacts']) != {'sdist', *TARGETS.values()}):
         raise ValueError('expected one source archive and all three installed platforms')
-    reference = bundle['reference']
-    if (reference.keys() != {'wheel', 'release', 'tests'} or reference['release']['production_eligible'] is not False
-            or not isinstance(reference['tests'], list) or not reference['tests']
-            or (not baseline and reference['tests'] != required_tests())):
-        raise ValueError('invalid reference for the shared build')
-    artifacts = bundle['artifacts']
+
+
+def _control(bundle: dict) -> tuple[dict, str]:
+    """Rebuild the shared source's own manifest, and return it with its digest."""
+    reference, artifacts = bundle['reference'], bundle['artifacts']
     control = {
         'builder_contract': build_release.BUILDER_CONTRACT, 'manifest_version': build_release.MANIFEST_VERSION,
         'package': bundle['package'], 'source': bundle['source'], 'release': reference['release'],
@@ -283,11 +300,18 @@ def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
         problems = build_release.validate_manifest({**control, 'release': release})
         if problems:
             raise ValueError('; '.join(problems))
-    source = hashlib.sha256(build_release.serialize_manifest(control).encode()).hexdigest()
+    return control, hashlib.sha256(build_release.serialize_manifest(control).encode()).hexdigest()
+
+
+def _verify_archive(control: dict, packages: Path, *, tests: list[str] | None = None):
+    """Check the files present and the source archive. ``tests`` reads it as an earlier release."""
+    import relay_distribution
+
+    artifacts = control['artifacts']
     version = control['package']['version']
     archive = f'daecore-{version}.tar.gz'
     require_entries(packages, {archive, *(wheel_name(version, target) for target in TARGETS.values())})
-    previous = PreviousRelease.read(packages / archive, reference['tests']) if baseline else None
+    previous = None if tests is None else PreviousRelease.read(packages / archive, tests)
     inputs = previous.inputs if previous else relay_distribution.inputs(ROOT)
     sdist = build_release.read_sdist(packages / archive, version, relay_inputs=inputs)
     if (build_release.artifact_record(sdist) != artifacts['sdist']
@@ -298,6 +322,32 @@ def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
         build_release.require_runtime_payload('source archive', sdist.runtime)
         build_release.require_sdist_build_inputs(sdist)
     build_release.require_clean_residue(sdist.residue)
+    return sdist, previous
+
+
+def _verify_platform(bundle: dict, system: str, wheel: build_release.ArchiveContents,
+                     sdist: build_release.ArchiveContents) -> None:
+    """The recorded inventory and the shared app files must match this platform's wheel."""
+    target = TARGETS[system]
+    if bundle['artifacts'][target] != build_release.artifact_record(wheel):
+        raise ValueError(f'the {system} wheel differs from its verified inventory')
+    build_release.require_version_identity(version=bundle['package']['version'], wheel=wheel, sdist=sdist)
+    common = tuple(item for item in wheel.runtime if not item.path.startswith('daecore/_relay/'))
+    expected = relay_wheel.platform_payload({item.path: item.sha256 for item in sdist.runtime}, target)
+    if common != tuple(item for item in sdist.runtime if item.path in expected):
+        raise ValueError(f'the {system} wheel differs from the source archive')
+
+
+def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
+    """Reproduce the source and platform checks without rebuilding any distribution."""
+    _require_shape(bundle, CONTRACT_NAME, 'receipts')
+    reference = bundle['reference']
+    if (reference.keys() != {'wheel', 'release', 'tests'} or reference['release']['production_eligible'] is not False
+            or not isinstance(reference['tests'], list) or not reference['tests']
+            or (not baseline and reference['tests'] != required_tests())):
+        raise ValueError('invalid reference for the shared build')
+    control, source = _control(bundle)
+    sdist, previous = _verify_archive(control, packages, tests=reference['tests'] if baseline else None)
     if bundle['release']['production_eligible']:
         cores = [item['core'] for item in bundle['receipts'].values()]
         if any(core['origin'] != 'locked' for core in cores):
@@ -309,20 +359,65 @@ def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
     collection = None
     for system, target in TARGETS.items():
         receipt = bundle['receipts'][system]
-        core = receipt['core']
-        path = packages / wheel_name(version, target)
-        wheel = check_wheel(path, receipt, system, core, control, source, previous=previous)
-        if artifacts[target] != build_release.artifact_record(wheel):
-            raise ValueError(f'the {system} wheel differs from its verified inventory')
-        build_release.require_version_identity(version=version, wheel=wheel, sdist=sdist)
-        common = tuple(item for item in wheel.runtime if not item.path.startswith('daecore/_relay/'))
-        expected = relay_wheel.platform_payload({item.path: item.sha256 for item in sdist.runtime}, target)
-        if common != tuple(item for item in sdist.runtime if item.path in expected):
-            raise ValueError(f'the {system} wheel differs from the source archive')
+        path = packages / wheel_name(control['package']['version'], target)
+        wheel = check_wheel(path, receipt, system, receipt['core'], control, source, previous=previous)
+        _verify_platform(bundle, system, wheel, sdist)
         cases = receipt['comparison']['collected']
         if collection is not None and collection != cases:
             raise ValueError('the Relay suites differed across platforms')
         collection = cases
+
+
+def verify_candidate(bundle: dict, packages: Path) -> None:
+    """Check every build in an untested bundle, which can never become a release."""
+    _require_shape(bundle, CANDIDATE_CONTRACT, 'builds')
+    if bundle['reference'].keys() != {'wheel', 'release'} or any(
+            part['release']['production_eligible'] is not False for part in (bundle, bundle['reference'])):
+        raise ValueError('an untested bundle cannot be released')
+    control, _ = _control(bundle)
+    sdist, _ = _verify_archive(control, packages)
+    for system, target in TARGETS.items():
+        path = packages / wheel_name(control['package']['version'], target)
+        wheel = build_release.read_wheel(path, control['package']['version'])
+        check_build(path, wheel, target, bundle['builds'][system], control)
+        _verify_platform(bundle, system, wheel, sdist)
+
+
+def _write_bundle(output: Path, artifacts: dict[Path, str], filename: str, describe, check) -> Path:
+    """Copy the checked files, then describe and verify the copies."""
+    # Leave no partial package directory for a later upload to mistake for a complete run.
+    root = relay_wheel.new_output(ROOT, output)
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        packages = Path(temp) / build_release.PACKAGES_DIRNAME
+        packages.mkdir()
+        for file, digest in artifacts.items():
+            copy = packages / file.name
+            shutil.copyfile(file, copy)
+            if archive_identity(copy)[1] != digest:
+                raise ValueError('artifact changed during assembly')
+        require_entries(packages, {file.name for file in artifacts})
+        bundle = describe(packages)
+        check(bundle, packages)
+        write_json(root / filename, bundle)
+        packages.rename(root / build_release.PACKAGES_DIRNAME)
+    return root
+
+
+def candidate(args: argparse.Namespace, revision: str) -> Path:
+    """Bundle the three new wheels for the installed verifier while their Relay tests run."""
+    manifest = build_release.verified_relay_source(args.source, args.source_sha256, revision)
+    version = manifest['package']['version']
+    runners = release_run.PROFILE_RUNNERS
+    require_entries(args.builds, {f'relay-build-{runner}' for runner in runners})
+    archive = manifest['artifacts']['sdist']
+    artifacts = {args.source / build_release.PACKAGES_DIRNAME / archive['filename']: archive['sha256']}
+    builds = {}
+    for runner, (system, _) in runners.items():
+        path = args.builds / f'relay-build-{runner}' / wheel_name(version, TARGETS[system])
+        require_entries(path.parent, {path.name})
+        artifacts[path], builds[system] = getattr(args, TARGETS[system]).split()
+    return _write_bundle(args.output, artifacts, CANDIDATE_FILENAME,
+                         lambda packages: _candidate_manifest(manifest, builds, packages), verify_candidate)
 
 
 def assemble(args: argparse.Namespace, revision: str) -> Path:
@@ -345,32 +440,19 @@ def assemble(args: argparse.Namespace, revision: str) -> Path:
         collection = comparison['collected']
         artifacts[wheel] = comparison['sha256']
         receipts[system] = receipt
-
-    # Leave no partial package directory for a later upload to mistake for a complete run.
-    root = relay_wheel.new_output(ROOT, args.output)
-    with tempfile.TemporaryDirectory(dir=root) as temp:
-        packages = Path(temp) / build_release.PACKAGES_DIRNAME
-        packages.mkdir()
-        for file, digest in artifacts.items():
-            copy = packages / file.name
-            shutil.copyfile(file, copy)
-            if archive_identity(copy)[1] != digest:
-                raise ValueError('artifact changed during assembly')
-        require_entries(packages, {file.name for file in artifacts})
-        bundle = _manifest(manifest, receipts, packages)
-        verify(bundle, packages)
-        write_json(root / build_release.MANIFEST_FILENAME, bundle)
-        packages.rename(root / build_release.PACKAGES_DIRNAME)
-    return root
+    return _write_bundle(args.output, artifacts, build_release.MANIFEST_FILENAME,
+                         lambda packages: _tested_manifest(manifest, receipts, packages), verify)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    untested = commands.add_parser('candidate')
     evidence = commands.add_parser('record')
     bundle = commands.add_parser('assemble')
-    for command in (evidence, bundle):
+    for command in (untested, evidence, bundle):
         command.add_argument('--source-sha256', required=True)
+    for command in (evidence, bundle):
         command.add_argument('--core', choices=('locked', 'built'), required=True)
         command.add_argument('--cores', type=Path, required=True)
     evidence.add_argument('--runner', choices=release_run.PROFILE_RUNNERS, required=True)
@@ -378,16 +460,22 @@ def main() -> None:
     evidence.add_argument('--results', type=Path, required=True)
     evidence.add_argument('--native-sha256', required=True)
     for target in TARGETS.values():
+        untested.add_argument(f'--{target}', required=True, help='independent wheel and Relay build digests, in that order')
         bundle.add_argument(f'--{target}', required=True, help='independent installation receipt digest')
-    bundle.add_argument('--source', type=Path, required=True)
+    for command in (untested, bundle):
+        command.add_argument('--source', type=Path, required=True)
+        command.add_argument('--output', type=Path, required=True)
+    untested.add_argument('--builds', type=Path, required=True)
     bundle.add_argument('--runs', type=Path, required=True)
-    bundle.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.command == 'record':
         print(f'{sys.platform}={record(args)}')
     else:
         revision, _ = build_release.git_candidate_state()
-        print(f'Non-publishable Relay rehearsal: {assemble(args, revision)}')
+        if args.command == 'candidate':
+            print(f'Untested candidate: {candidate(args, revision)}')
+        else:
+            print(f'Non-publishable Relay rehearsal: {assemble(args, revision)}')
 
 
 if __name__ == '__main__':

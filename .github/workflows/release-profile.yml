@@ -42,13 +42,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - name: Download the custody bundle
+      - name: Download the untested bundle
+        # The verifier checks every file against the manifest before it installs one.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: release-custody
+          name: release-candidate
           path: dist
-      - name: The custody bundle matches its manifest
-        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
       - name: Download the gathered core wheels
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -68,7 +67,7 @@ jobs:
           PROFILE_RUNNER: ${{ matrix.os }}
         run: |
           wheel=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir locked-core)
-          verify=(python scripts/verify_installation.py --profile release --manifest dist/release-custody.json)
+          verify=(python scripts/verify_installation.py --profile release --manifest dist/release-candidate.json)
           case "$RUNNER_OS" in
             macOS) verify+=(--macos-keychain) ;;
             Linux) verify=(dbus-run-session -- "${verify[@]}" --linux-keyring) ;;
