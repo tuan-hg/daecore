@@ -1,1 +1,1 @@
-`daecore update --source` builds the Rust relay on the first update and reuses it while the build inputs and installed files still match. Prebuilt wheels need no Rust compiler.
+`daecore update --source` finds the Rust compiler installed by rustup or Core even when it is missing from PATH. Prebuilt wheels need no Rust compiler.

@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tomllib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ from daecore import file_probe, package_build, relay_payload
 from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
 from daecore.package_install import private_uv_project
 from daecore.relay_support.runtime_selection import installed_distribution_evidence
+from daecore.relay_support.spawn_broker import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
 
 
@@ -113,6 +116,46 @@ def reusable_relay(current: Path | None, key: str) -> RelayReuse | None:
         return None
 
 
+def _rust_environment(crate: Path, env: dict[str, str], *, required: bool) -> None:
+    """Expose an installed compiler to this wheel build only. Never trigger a download here."""
+    manifest = crate / 'rust-toolchain.toml'
+    if not file_probe.path_is_file(manifest):
+        return  # No native build declared. The backend validates incomplete crates.
+    pin = tomllib.loads(manifest.read_text(encoding='utf-8'))['toolchain']['channel']
+    if not isinstance(pin, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', pin):
+        raise RuntimeError('expected a pinned Rust release')
+    target = {'win32': 'x86_64-pc-windows-msvc', 'linux': 'x86_64-unknown-linux-gnu',
+              'darwin': 'aarch64-apple-darwin'}[sys.platform]
+    home = Path.home()
+    roots = [Path(env.get('RUSTUP_HOME', home / '.rustup'))]
+    if 'RUSTUP_HOME' not in env:
+        # The isolated Core backend can have prepared Rust with puccinialin
+        # even when the account has no rustup proxies on PATH.
+        if sys.platform == 'win32':
+            cache = Path(env.get('LOCALAPPDATA', home / 'AppData/Local')) / 'puccinialin/puccinialin/Cache'
+        elif sys.platform == 'darwin':
+            cache = home / 'Library/Caches/puccinialin'
+        else:
+            cache = Path(env.get('XDG_CACHE_HOME', home / '.cache')) / 'puccinialin'
+        roots.append(cache / 'rustup')
+
+    path = env.get('PATH', '')
+    bins = [root / 'toolchains' / f'{pin}-{target}' / 'bin' for root in roots]
+    bins.extend(Path(entry) for entry in path.split(os.pathsep))
+    bins.append(Path(env.get('CARGO_HOME', home / '.cargo')) / 'bin')
+    for folder in bins:
+        if not folder.is_absolute() or os.pathsep in str(folder):
+            continue
+        if all(find_executable(name, path=str(folder)) for name in ('rustc', 'cargo')):
+            # Keep the pair together, including when PATH had only one tool.
+            if Path(path.split(os.pathsep, 1)[0]) != folder:
+                env['PATH'] = str(folder) + (os.pathsep + path if path else '')
+            return
+    if required:
+        raise RuntimeError(f'Building the relay requires Rust {pin} for {target}. '
+                           'Install the pinned toolchain with rustc and cargo, or use a prebuilt Daecore wheel.')
+
+
 def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, events: list[dict], *,
                    reuse: RelayReuse | None = None) -> None:
     """Build in private staging with the runtime's interpreter and keep only successful wheels."""
@@ -131,6 +174,11 @@ def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, eve
             (folder / relay_payload.PROGRAM).write_bytes(reuse.program)
             (folder / relay_payload.NOTICES).write_bytes(reuse.notices)
             options.extend(('--config-setting', f'daecore-relay-reuse={folder}'))
+        else:
+            # Core retains its own standard build-cache setup when no pair
+            # exists. A later Relay build can discover the newly cached pair.
+            app = name == 'daecore'
+            _rust_environment(project / 'relay' if app else project, env, required=app)
         done = subprocess.run(
             [uv, 'build', '--wheel', '--python', python, *options, '--out-dir', staging, str(project)],
             cwd=settings, env=env, stdout=transcript, stderr=subprocess.STDOUT, check=False, **no_window_kwargs(),
