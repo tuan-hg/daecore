@@ -19,16 +19,20 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     from daecore import paths
     from daecore.daemon import replacement, trust
     from daecore.relay_support import identity
+    from daecore.setup.bootstrap import doctor
 
     session = mcp.ClientSession
     transport = streamable_http.streamable_http_client
     trusted = trust.daemon_trusted
     endpoint = identity.endpoint_identity
+    await_record = doctor.await_health_record
     commands = request.getfixturevalue('install_commands')
     monkeypatch.setattr(mcp, 'ClientSession', session)
     monkeypatch.setattr(streamable_http, 'streamable_http_client', transport)
     monkeypatch.setattr(trust, 'daemon_trusted', trusted)
     monkeypatch.setattr(identity, 'endpoint_identity', endpoint)
+    # This daemon is real and creates its own health record.
+    monkeypatch.setattr(doctor, 'await_health_record', await_record)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]

@@ -163,6 +163,9 @@ def install_commands(monkeypatch, setup_passage_geometry):
         prepare_models=command("models"), refresh=command("refresh"),
     )
     monkeypatch.setattr("daecore.doctor.session.run_doctor", campaign)
+    # The simulated daemon never creates its health record, so setup would wait
+    # out the whole limit. test_install_doctor.py covers the wait itself.
+    monkeypatch.setattr('daecore.setup.bootstrap.doctor.await_health_record', lambda _config: None)
     monkeypatch.setattr('daecore.doctor.render.render_human', lambda result, **_kw: state['rendered'].append(result))
     monkeypatch.setattr(
         "daecore.inference.accelerator.verify_runtime_provider", lambda *_a, **_kw: (True, "CPU")
