@@ -128,7 +128,8 @@ def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, 
 
     def refuse(_python, requirements, **_kwargs):
         if '--no-deps' in requirements:
-            copies.extend(Path(item) for item in requirements[1:])
+            copies.extend(Path(item) for item in requirements if item.endswith('.whl'))
+            assert all(copy.is_file() for copy in copies), 'the installer reads existing wheel files'
             raise RuntimeError('resolution failed')
 
     monkeypatch.setattr(package_install, 'install_packages', refuse)
@@ -137,6 +138,7 @@ def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, 
     venv.mkdir()
     with pytest.raises(RuntimeError, match='resolution failed'):
         update._runtime_pip_install(wheels)(venv, '0.1.0')
-    assert len(copies) == 2 and not any(copy.exists() for copy in copies)
+    assert [copy.name for copy in copies] == [Path(wheel).name for wheel in wheels]
+    assert not any(copy.exists() for copy in copies), 'the copies are gone even though the install failed'
     assert list(venv.iterdir()) == []
     assert all(Path(wheel).is_file() for wheel in wheels), 'the shared wheels are untouched'
