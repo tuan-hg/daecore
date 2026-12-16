@@ -139,6 +139,7 @@ _NEVER_TOUCH_NAMES = frozenset({
     'store.enc-wal',
     'store.enc-shm',
     '.store.lock',
+    '.store.stopped.json',
     'daemon.pid',
     '.daemon.pid.publish.lock',
     'daemon.lock',

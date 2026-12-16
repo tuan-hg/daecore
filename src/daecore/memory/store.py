@@ -237,6 +237,7 @@ class MemoryStore:
         encryption_key: bytes | None = None,
         create: bool = True,
         recovery_ro: bool = False,
+        after_planned_stop: bool = False,
     ) -> None:
         """Open the canonical SQLCipher store.
 
@@ -256,6 +257,9 @@ class MemoryStore:
         never creates). ``encryption_key`` is an explicit test/recovery
         injection; ordinary callers resolve the governed master key and derive
         the fixed memory-store key.
+
+        ``after_planned_stop=True`` lets a starting service read at once a store that its last planned stop
+        left checked and unchanged. Its caller then owes :meth:`finish_check`, which every write waits for.
 
         Tier-1 invariant: the lock at ``MemoryStore._locked`` is the
         single coordination point for multi-write transactions. SQLCipher's
@@ -278,12 +282,18 @@ class MemoryStore:
             )
         elif not create and not file_probe.path_exists(store_dir / 'store.enc'):
             raise StoreNotProvisionedError(str(store_dir))
+        stopped = None
+        if after_planned_stop:
+            from daecore.memory.canonical import planned_stop
+
+            stopped = planned_stop.take(store_dir / 'store.enc')
         self._database = CanonicalDatabase(
             store_dir,
             encryption_key,
             mode='recovery-ro' if recovery_ro else 'active',
             repo_root=location.repo_root,
             writer_lock=self._locked,
+            stopped=stopped,
         )
         self._writer = MemoryWriter(self)
         self._thread_lock = threading.RLock()
@@ -337,6 +347,7 @@ class MemoryStore:
 
         if not erasure_convergence_required(config, store=self):
             return
+        self._database.finish_check()
         with due_forget_mutation_unit() as admitted:
             if not admitted:
                 raise MemoryStoreWriteError(
@@ -348,6 +359,28 @@ class MemoryStore:
     def close(self) -> None:
         """Release database-owned database resources."""
         self._database.close()
+
+    @property
+    def check_owed(self) -> bool:
+        """Whether this store is being read before its own process has checked every row."""
+        return self._database.check_owed
+
+    def abandon_check(self) -> None:
+        """Let a stopping service leave a check unfinished; its next start then checks first."""
+        self._database.abandon_check()
+
+    def finish_check(self) -> None:
+        """Wait until every row is checked, for no longer than the current tool call may wait."""
+        try:
+            self._database.finish_check(timeout_seconds=wait_allowance())
+        except TimeoutError as exc:
+            raise MemoryStoreLockTimeout('the memory store is still being checked after this start') from exc
+
+    def record_planned_stop(self) -> None:
+        """Leave the next start what :mod:`daecore.memory.canonical.planned_stop` describes; the store is closed."""
+        from daecore.memory.canonical import planned_stop
+
+        planned_stop.record(self._database.store_path, owner_home=self._access_home)
 
     def link_replayed_projects(self, registry, manifest, digest, observation, pairs):
         with self._locked():
@@ -431,7 +464,10 @@ class MemoryStore:
 
         Inside a tool call the three waits share one deadline, the call's
         own less its reply reserve; outside one, each has its own limit.
+        A check the store still owes is waited for before any of them, so a
+        waiting writer holds no lock.
         """
+        self.finish_check()
         allowance = wait_allowance()
         if allowance is not None:
             timeout_seconds = allowance if timeout_seconds is None else min(timeout_seconds, allowance)

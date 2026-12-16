@@ -105,6 +105,7 @@ def record_against_current_corpus(
     from daecore.storage.index import connections
     from daecore.storage.index import generations as gens
 
+    store.finish_check()  # Wait here: others refuse at once while the lease below is held.
     with gens.generation_lease(index_path):
         if not gens.index_exists(index_path):
             raise RuntimeError("cannot record source return without a current index generation")

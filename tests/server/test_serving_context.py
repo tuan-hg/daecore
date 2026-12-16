@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -368,19 +369,29 @@ def test_failed_resource_close_keeps_the_handle_for_an_explicit_retry(tmp_path, 
     closes = 0
 
     class Store:
+        database = SimpleNamespace(checked=True)
+
+        def abandon_check(self):
+            pass
+
         def close(self):
             nonlocal closes
             closes += 1
             if closes == 1:
                 raise OSError('connection close interrupted')
 
+        def record_planned_stop(self):
+            stops.append(closes)
+
+    stops = []
     monkeypatch.setattr(store, 'MemoryStore', lambda *_a, **_kw: Store())
     serving = ServingContext(_config(tmp_path))
     serving.memory_store(prepare=False)
     with pytest.raises(ExceptionGroup, match='could not all close'):
         serving.close()
+    assert stops == []
     serving.close()
-    assert closes == 2
+    assert closes == 2 and stops == [2]  # Nothing is said about the store until it has closed.
 
 
 def test_health_observation_does_not_initialize_a_store(tmp_path, monkeypatch):

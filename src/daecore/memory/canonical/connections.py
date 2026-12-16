@@ -61,6 +61,7 @@ class StoreConnections(RecordReads, HistoryReads):
         mode: str = 'active',
         repo_root: Path | str | None = None,
         writer_lock=nullcontext,
+        stopped: tuple[int, int] | None = None,
     ):
         self.memory_dir = Path(memory_dir)
         self.repo_root = Path(repo_root) if repo_root is not None else None
@@ -80,7 +81,10 @@ class StoreConnections(RecordReads, HistoryReads):
         from daecore.memory.canonical.admission import CanonicalAdmission
         from daecore.storage.database import ReadPool
 
-        self._admission = CanonicalAdmission()
+        self._admission = CanonicalAdmission(stopped)
+        self._owns_admission = True
+        # A connection opened before this process has checked the rows itself only reads.
+        self._awaiting_check = False
         self._pooled_admission = None
         self._opened_file_identity = None
         self._query_readers = ReadPool(self._open_query_reader)
@@ -100,10 +104,17 @@ class StoreConnections(RecordReads, HistoryReads):
         invocation = current_invocation(self)
         if invocation is not None:
             return invocation.connection
-        if self._conn is not None and (not self._open_maintenance_pending or read_posture.active()):
+        if (self._conn is not None and not self._awaiting_check
+                and (not self._open_maintenance_pending or read_posture.active())):
             return self._conn
         with self._conn_lock:
             if self._conn is not None:
+                if self._awaiting_check:
+                    if self._admission.vouched:
+                        return self._conn
+                    self.finish_check()  # Already passed, or it failed and fails here again.
+                    self._conn.execute('PRAGMA query_only=OFF')
+                    self._awaiting_check = False
                 if self._open_maintenance_pending and not read_posture.active():
                     with self._private_writer() as maintenance:
                         revalidate_stale_holds(maintenance)
@@ -129,11 +140,48 @@ class StoreConnections(RecordReads, HistoryReads):
                 self._conn = self._open_validated(store_existed)
         return self._conn
 
+    @property
+    def check_owed(self) -> bool:
+        """Whether reads are served before this process has checked every row itself."""
+        return self._admission.owed
+
+    @property
+    def checked(self) -> bool:
+        return self._admission.proven
+
+    def abandon_check(self) -> None:
+        self._admission.abandon()
+
+    def finish_check(self, *, timeout_seconds: float | None = None) -> None:
+        """Check every row that readers were let in before; nothing to do for a store opened the ordinary way.
+
+        Every write waits for this first. The check reads through a connection of its own, so other reads go on
+        beside it. Whoever comes first runs it, and the rest wait for at most ``timeout_seconds``.
+        """
+        import time
+
+        from daecore.memory.canonical.admission import file_identity
+        from daecore.storage.database import DB_ERRORS, is_database_interruption
+
+        admission = self._admission
+        if not admission.owed:
+            return
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+        with closing(open_encrypted_db(self.store_path, self._key, mode='recovery-ro')) as conn:
+            conn.set_progress_handler(lambda: int(admission.abandoned), 1000)
+            try:
+                admission.verify(conn, file_identity(self.store_path), deadline=deadline)
+            except DB_ERRORS as exc:
+                if admission.abandoned and is_database_interruption(exc):
+                    raise InterruptedError('the memory store closed before its check finished') from exc
+                raise
+
     @contextmanager
     def _private_writer(self):
         from daecore.memory.canonical.admission import file_identity
         from daecore.operations.runtime import domain_authority_scope
 
+        self.finish_check()  # Unlike the proof below, a closing store can end this wait.
         identity = file_identity(self.store_path)
         with domain_authority_scope(internal_operation_type=_DIRECT_STORE_MUTATION,
                                     authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE), closing(
@@ -201,6 +249,10 @@ class StoreConnections(RecordReads, HistoryReads):
 
             with sql_read_budget((conn,)):
                 self._finish_admission(conn, identity, provision=provision)
+                self._awaiting_check = self._mode == 'active' and self._admission.owed
+                if self._awaiting_check:
+                    # SQLite itself then refuses a write that did not wait for the check.
+                    conn.execute('PRAGMA query_only=ON')
                 self._settle_open(conn, store_existed)
         except BaseException:
             conn.close()
@@ -229,7 +281,7 @@ class StoreConnections(RecordReads, HistoryReads):
             else:
                 if file_identity(self.store_path) != identity:
                     raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
-                self._admission.verify(connection, identity)
+                self._admission.admit_reader(connection, identity)
                 if file_identity(self.store_path) != identity:
                     raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
         except EncryptedSchemaMismatchError:
@@ -266,7 +318,7 @@ class StoreConnections(RecordReads, HistoryReads):
             return
         # These projections can wait; schema and erasure checks cannot.
         # Retry on the same cached database's first writable access.
-        self._open_maintenance_pending = read_posture.active()
+        self._open_maintenance_pending = read_posture.active() or self._awaiting_check
         if not self._open_maintenance_pending:
             if store_existed:
                 revalidate_stale_holds(conn)
@@ -283,7 +335,10 @@ class StoreConnections(RecordReads, HistoryReads):
             # close. Existing leases stay with the retired pool until release.
             self._query_readers = ReadPool(self._open_query_reader)
             self._health_readers = ReadPool(self._open_query_reader, capacity=1)
-            self._admission = CanonicalAdmission()
+            if self._owns_admission:
+                self._admission.abandon()
+            self._admission, self._owns_admission = CanonicalAdmission(), True
+            self._awaiting_check = False
             try:
                 retired.close()
             finally:
@@ -321,7 +376,7 @@ class StoreConnections(RecordReads, HistoryReads):
 
     def _verify_pooled_reader(self, connection) -> None:
         self._check_reader_file()
-        self._pooled_admission.verify(connection, self._opened_file_identity)
+        self._pooled_admission.admit_reader(connection, self._opened_file_identity)
         self._check_reader_file()
 
     def _provision_snapshot_source(self):
@@ -354,7 +409,7 @@ class StoreConnections(RecordReads, HistoryReads):
         """
         self._connection()
         worker = type(self)(self.memory_dir, self._key, mode=self._mode)
-        worker._admission = self._admission
+        worker._admission, worker._owns_admission = self._admission, False
         return worker
 
     @contextmanager
@@ -538,7 +593,7 @@ class StoreConnections(RecordReads, HistoryReads):
             with sql_read_budget((conn,), until=deadline):
                 conn.execute('BEGIN')
                 if prove_rows:
-                    self._admission.verify(conn, identity, deadline=deadline)
+                    self._admission.admit_reader(conn, identity, deadline=deadline)
                 else:
                     validate_encrypted_structure(conn)
                 yield conn

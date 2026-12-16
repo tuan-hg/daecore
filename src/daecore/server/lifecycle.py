@@ -116,6 +116,7 @@ class ServingContext:
         self._searcher_generation_token: tuple[int, float, int] | None = None
         self._singleton_lock: threading.RLock = threading.RLock()
         self._memory_store = None
+        self._checked_store = None
         self._outbox_drainer = None
         self._labeler = None
         self._rebuild_lock: threading.Lock = threading.Lock()
@@ -430,6 +431,9 @@ class ServingContext:
             return
         self._work.stop_admission()
         self._readiness.stop()
+        store = self._memory_store
+        if store is not None:
+            store.abandon_check()
         failures = []
         try:
             self._watchers.close(timeout=max(0.0, deadline - time.monotonic()))
@@ -476,6 +480,8 @@ class ServingContext:
                 self._outbox_drainer = None
         with self._rebuild_lock, self._model_build_lock, self._singleton_lock:
             if not self._closed:
+                store = self._memory_store
+                self._checked_store = store if store is not None and store.database.checked else None
                 seen = set()
                 for resource in (
                     self._decoder, self.file_turns, self._searcher, self._reranker, self._memory_store,
@@ -502,6 +508,12 @@ class ServingContext:
         self._pending_close = pending
         if failures:
             raise ExceptionGroup('serving resources could not all close', failures)
+        checked, self._checked_store = self._checked_store, None
+        if checked is not None:
+            try:
+                checked.record_planned_stop()
+            except OSError as exc:
+                stderr_note(f'daecore: the next start checks memory before its first read ({exc})')
 
     def __enter__(self):
         self._ensure_open()
@@ -541,8 +553,11 @@ class ServingContext:
             return self._config
 
 
-    def memory_store(self, *, prepare: bool = True):
-        """Open canonical memory; queryless reads neither provision nor prepare projection."""
+    def memory_store(self, *, prepare: bool = True, after_planned_stop: bool = False):
+        """Open canonical memory; queryless reads neither provision nor prepare projection.
+
+        Only a starting service passes ``after_planned_stop``, and it finishes the check the store then owes.
+        """
         prepare = prepare and not read_posture.active()
         from daecore.security.lock_state import assert_unlocked
 
@@ -553,7 +568,7 @@ class ServingContext:
                 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
                 cfg = self.config()
                 try:
-                    ms = MemoryStore(cfg, create=prepare)
+                    ms = MemoryStore(cfg, create=prepare, after_planned_stop=after_planned_stop)
                 except StoreNotProvisionedError:
                     if not prepare:
                         return None
@@ -604,6 +619,19 @@ class ServingContext:
                     self._labeler.start()
             return self._memory_store
 
+    def discard_store(self, store) -> None:
+        """Let go of a store whose check failed after the start, as if it had never opened.
+
+        Each later call opens it again, and is refused with the reason while the damage remains.
+        """
+        with self._singleton_lock:
+            if self._closed or self._memory_store is not store:
+                return
+            workers = [worker for worker in (self._outbox_drainer, self._labeler) if worker is not None]
+            self._memory_store = self._outbox_drainer = self._labeler = None
+        for worker in workers:
+            worker.stop(timeout=None)
+        store.close()
 
     def notify_projection(self, *, index: bool = True, labels: bool = True) -> bool:
         """Wake derived-data workers without changing canonical write truth."""

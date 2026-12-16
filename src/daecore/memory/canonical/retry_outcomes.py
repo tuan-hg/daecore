@@ -296,6 +296,7 @@ class MutationInvocation:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
             if current_invocation() is not None:
                 raise RuntimeError('memory mutation invocations cannot be nested')
+            self.store.finish_check()  # Wait before taking the retry slot, which another edit may need.
             self.database._connection()  # provision/validate before opening a private handle
             stripe = int(self.request_digest[:2], 16) % _LEASE_STRIPES
             _enter_slot(self._resources, self.store._access_home / '.mutation-requests' / f'{stripe:02x}.lock')

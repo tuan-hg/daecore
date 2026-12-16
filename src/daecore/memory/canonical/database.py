@@ -102,6 +102,7 @@ def _requires_store_effect(effect: Effect):
         @wraps(method)
         def guarded(self, *args, **kwargs):
             require_operation_authority(Authority.CANONICAL_STORE, effect)
+            self.finish_check()
             return method(self, *args, **kwargs)
 
         return guarded

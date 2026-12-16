@@ -8,8 +8,8 @@ from daecore.server.lifecycle import get_context
 
 def isolated_content_plane(monkeypatch):
     serving = get_context()
-    store = SimpleNamespace(list_records=lambda **_kwargs: [])
-    monkeypatch.setattr(serving, 'memory_store', lambda: store)
+    store = SimpleNamespace(check_owed=False, list_records=lambda **_kwargs: [])
+    monkeypatch.setattr(serving, 'memory_store', lambda **_kwargs: store)
     monkeypatch.setattr(serving.readiness, 'begin', lambda **_kwargs: None)
     monkeypatch.setattr(serving, 'run_background', lambda _name, _operation: None)
     return serving

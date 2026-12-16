@@ -122,6 +122,11 @@ accepted work to finish, then stops the publication worker and closes what it
 owns. A failure while closing is reported and kept for another attempt, never
 treated as a completed shutdown.
 
+A start checks every row of saved memory before anything uses it. After a
+normal stop, if neither the file nor Daecore's version has changed since, reads
+begin at once and the same check runs beside them. Saves wait for it to finish.
+After a crash or any change to the file, the check comes first.
+
 ## An update never pulls a runtime from under a process
 
 An update installs a new managed runtime beside the running one. The `daecore`

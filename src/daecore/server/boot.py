@@ -61,6 +61,33 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
     _run_boot_housekeeping(_profile)
 
 
+def _read_every_memory(store) -> None:
+    """Decode each memory once, so a damaged one is set aside before anything relies on it."""
+    with boot_profile.timed('memory_store_validate'):
+        store.list_records(include_inactive=True)
+
+
+def _finish_store_check(store) -> None:
+    """After a planned stop: check every row beside the first reads. Writes wait for it."""
+    from daecore.daemon.quiescence import background_mutation_unit
+
+    try:
+        with boot_profile.timed('memory_store_check'):
+            store.finish_check()
+    except InterruptedError:
+        return  # The service is stopping; its next start checks first.
+    except Exception as exc:  # noqa: BLE001 - every later call opens the store again and reports what it meets
+        stderr_note(f'daecore: the memory store failed its check after this start ({exc})')
+        get_context().discard_store(store)
+        return
+    try:
+        with background_mutation_unit('memory-store-initialize') as admitted:
+            if admitted:
+                _read_every_memory(store)
+    except Exception as exc:  # noqa: BLE001 - a read that meets a damaged memory still sets it aside itself
+        stderr_note(f'daecore: reading every memory after this start stopped early ({exc})')
+
+
 def _run_boot_housekeeping(profile) -> None:
     """Converge erasure and drift evidence off the listener bind path.
 
@@ -174,9 +201,11 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
             )
             if admitted:
                 with boot_profile.timed('memory_store_open'):
-                    store = get_context().memory_store()
-                with boot_profile.timed('memory_store_validate'):
-                    store.list_records(include_inactive=True)
+                    store = get_context().memory_store(after_planned_stop=start_lifecycle_services)
+                if store.check_owed:
+                    get_context().run_background('daecore-store-check', lambda: _finish_store_check(store))
+                else:
+                    _read_every_memory(store)
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
         stderr_note(f"daecore: memory store initialization skipped ({exc})")
 

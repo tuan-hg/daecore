@@ -706,9 +706,10 @@ def validate_encrypted_structure(conn: Any) -> None:
     """Validate the current store's versions, tables, columns, indexes and triggers without
     proving its rows, which takes longer as the store grows.
 
-    Two readers call this alone: counts shown at a glance, and the background service's
-    five-minute memory inspection, beside its hourly proof of every row. Every other reader
-    is admitted by :func:`validate_encrypted_schema`.
+    Three readers call this alone: counts shown at a glance, the background service's
+    five-minute memory inspection, beside its hourly proof of every row, and the first reads
+    after a planned stop, beside the proof they run ahead of. Every other reader is admitted
+    by :func:`validate_encrypted_schema`.
     """
     tables, indexes, triggers, views = _schema_inventory(conn)
     # Serving and checkpoint inspection admit the same current schema.

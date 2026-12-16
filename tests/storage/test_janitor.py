@@ -259,6 +259,7 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
         'store.enc-wal',
         'store.enc-shm',
         '.store.lock',
+        '.store.stopped.json',
         'daemon.pid',
         'daemon.lock',
         'update.lock',

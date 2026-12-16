@@ -593,6 +593,7 @@ class OutboxDrainer:
 
         from daecore.daemon.quiescence import background_mutation_unit
 
+        self.database.finish_check()  # Before any lease a drain takes: others refuse at once while one is held.
         with background_mutation_unit("projection-outbox") as admitted:
             return self.drain_once() if admitted else 0
 

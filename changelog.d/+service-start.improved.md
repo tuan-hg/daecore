@@ -1,1 +1,1 @@
-Improved how fast Daecore's service starts with a large memory store. It now checks the store once instead of two or three times at the same moment.
+Improved how soon agents can read after Daecore's service starts with a large memory store. After a normal stop, reads start at once while the store is checked in the background, and saves wait for that check.

@@ -22,6 +22,8 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
         locked = False
 
     class _Store:
+        check_owed = False
+
         def list_records(self, **_kwargs):
             return []
 
@@ -39,7 +41,7 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
     monkeypatch.setattr(profile, 'active_profile', lambda: profile.ActiveProfile(
         profile.FLOOR_PROFILE, 'unconfigured', None, None,
     ))
-    monkeypatch.setattr(serving_context(), 'memory_store', lambda: _Store())
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: _Store())
     monkeypatch.setattr(
         'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
     )
@@ -71,6 +73,8 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
         locked = False
 
     class _Store:
+        check_owed = False
+
         def list_records(self, **_kwargs):
             return []
 
@@ -83,7 +87,7 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
     monkeypatch.setattr(profile, 'active_profile', lambda: profile.ActiveProfile(
         profile.FLOOR_PROFILE, 'unconfigured', None, None,
     ))
-    monkeypatch.setattr(serving_context(), 'memory_store', lambda: _Store())
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: _Store())
     monkeypatch.setattr(
         'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
     )
@@ -327,8 +331,8 @@ def test_common_boot_times_each_step_before_the_listener(monkeypatch):
     """The memory store's admission wait, open and validation read are timed apart."""
     validated = []
     serving = isolated_content_plane(monkeypatch)
-    store = SimpleNamespace(list_records=lambda **kwargs: validated.append(kwargs) or [])
-    monkeypatch.setattr(serving, 'memory_store', lambda: store)
+    store = SimpleNamespace(check_owed=False, list_records=lambda **kwargs: validated.append(kwargs) or [])
+    monkeypatch.setattr(serving, 'memory_store', lambda **_kwargs: store)
 
     server_boot.common_boot(start_lifecycle_services=False)
 
