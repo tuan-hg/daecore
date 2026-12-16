@@ -171,36 +171,30 @@ def health(
         description='Use the cursor from next with the same queue. Omit to start again.')] = None,
     ctx: Context | None = None,
 ) -> HealthPacket:
-    """Report whether Daecore can serve: memory and document search
-    readiness, content counts, pending search updates, models and problems
-    found. On request it adds the two review queues and the operator's
-    figures. Read-only; no model runs.
+    """Report memory and document search readiness, content counts, pending
+    search updates, model status and problems. Optionally include review
+    queues and usage figures. Read-only. Runs no models.
 
-    Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
-    a write could not confirm its outcome, and to find memories whose
-    citations need rechecking or whose code references disappeared. A missing
-    reference is evidence, not a verdict: dated reports and still-valid history
-    often name code that later moved. It is not a routine check or a
-    prerequisite for recall, and a healthy report does not prove that relevant
-    evidence exists. Not for counting memory or passages by filters
-    (`fetch_stats`); the operator's `daecore doctor` checks integrity.
+    Use for unexpectedly empty, incomplete, slow or refused retrieval,
+    unconfirmed writes, or to review citations and missing code references.
+    Historical reports can still be accurate when the code they name moves.
+    Recall needs no routine health check. Use `fetch_stats` for filtered
+    counts and `daecore doctor` for integrity checks.
 
-    Effective use: after an empty or failed recall, read `readiness`,
-    `memory_search` and `notices` before concluding that nothing relevant
-    exists. Health diagnoses the service, not one write: to learn a lost
-    write's result, repeat the identical call within the hour, which replays
-    it; a code reference acknowledgment or its withdrawal runs again
-    against current state instead. To work through
-    `recheck`, read each memory's claim, unless you
-    already reviewed it, and the cited source: correct a claim that no longer
-    holds; otherwise call the named repair tool with the given tokens.
-    These are indexed support judgments, within this reader's visibility.
+    After an empty or failed recall, check `readiness`, `memory_search` and
+    `notices`. Service health alone cannot establish whether relevant
+    evidence exists. To recover a lost write result, repeat the identical
+    call within the hour. Code reference acknowledgments and withdrawals
+    run again against current state instead of replaying.
+
+    For `recheck`, read each claim unless already reviewed, then check its
+    cited source. Correct a claim that no longer holds. Otherwise use the
+    named repair tool and supplied tokens. Flags reflect the index and
+    this reader's access.
 
     Reading the reply:
-    - Only what can change your next step appears: a problem count only
-      when not zero, totals always, null for a count that could not be
-      read. Durations are whole milliseconds; one that rounds to 0 is left
-      out.
+    - Totals always appear. Zero problem counts are omitted. An unreadable
+      count is null. Durations are whole milliseconds, omitted if rounded to 0.
     - `outcome` is `healthy`, `degraded`, or `unavailable` when neither
       memory nor the document index can serve; `notices` name each problem.
       It describes the service, not the review queues.
@@ -221,8 +215,9 @@ def health(
       attempts and milliseconds until the next use retries.
       `semantic_retrieval` and `calibrated_reranking` appear, as false, only
       while recall lacks that complete result.
-      After successful CUDA reranking, `models.reranker.scorer` shows
-      `fused_cuda` for the faster operations or `original` for the original model graph.
+      After successful CUDA reranking, `models.reranker.scorer` names
+      the path used (`fused_cuda` for fused operations or `original` for
+      the original model graph).
     - `citations` counts current memory citations needing rechecking
       (`gone`, `changed`, probably `moved`, or `unresolved`: missing or
       hidden here, so check before removing; `pending` is not yet judged).
