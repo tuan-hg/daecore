@@ -19,6 +19,22 @@ def _fingerprint():
     return result
 
 
+def test_changing_the_windows_cuda_file_reader_invalidates_model_evidence(tmp_path, monkeypatch):
+    # The scorer opens its model and library through pywin32. Test the
+    # distribution metadata on every platform without importing Windows code.
+    def fingerprint(version):
+        site = tmp_path / version
+        info = site / f'pywin32-{version}.dist-info'
+        info.mkdir(parents=True)
+        (info / 'METADATA').write_text(
+            f'Metadata-Version: 2.1\nName: pywin32\nVersion: {version}\n', encoding='utf-8')
+        with monkeypatch.context() as patch:
+            patch.syspath_prepend(str(site))
+            return _fingerprint()
+
+    assert fingerprint('311') != fingerprint('312')
+
+
 def test_only_release_numbers_in_the_metadata_only_module_share_evidence(monkeypatch):
     version = Path(daecore.__file__).with_name('_version.py')
     read = Path.read_bytes

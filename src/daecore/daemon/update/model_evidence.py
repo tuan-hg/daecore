@@ -17,9 +17,10 @@ from daecore.daemon.update import protocol as update_protocol
 
 # Distributions the inference code imports to load and run models: the ONNX
 # runtimes and NVIDIA libraries, the embedding and tokenizer libraries, and
-# what they read models and devices through.
+# what they read models and devices through. The CUDA scorer holds its
+# input files open through pywin32 on Windows.
 MODEL_PACKAGES = ('onnxruntime', 'nvidia', 'pynvml', 'fastembed', 'tokenizers', 'numpy',
-                  'huggingface-hub', 'transformers', 'torch', 'psutil')
+                  'huggingface-hub', 'transformers', 'torch', 'psutil', 'pywin32')
 
 
 def _model_packages() -> list[tuple[str, str]]:

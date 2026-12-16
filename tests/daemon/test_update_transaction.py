@@ -2038,9 +2038,11 @@ def test_the_model_fingerprint_covers_every_package_the_inference_code_imports()
     third_party = {name for name in imported
                    if name not in sys.stdlib_module_names and name not in {'daecore', '__future__'}}
     assert {'onnxruntime', 'fastembed', 'tokenizers'} <= third_party
-    # A new import there must name its distribution among the fingerprint's roots.
-    assert [name for name in sorted(third_party)
-            if not re.sub(r'[-_.]+', '-', name).lower().startswith(model_evidence.MODEL_PACKAGES)] == []
+    # The import scan includes Windows branches on every host, including
+    # those where the pywin32 distribution cannot be installed.
+    distributions = dict.fromkeys(('pywintypes', 'win32con', 'win32file'), 'pywin32')
+    roots = {distributions.get(name, re.sub(r'[-_.]+', '-', name).lower()) for name in third_party}
+    assert sorted(name for name in roots if not name.startswith(model_evidence.MODEL_PACKAGES)) == []
 
 
 def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypatch):
