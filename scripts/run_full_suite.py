@@ -19,7 +19,7 @@ passes is listed as flaky and does not fail the phase.
 
 Continuous integration spreads the suite over several machines: ``--phases``
 picks the phases one machine runs, and ``--shard K/N`` gives it shard K of N of
-the main phase, split by test file.
+the main phase, split by test file so that the shards take about equally long.
 """
 from __future__ import annotations
 
@@ -29,11 +29,15 @@ import os
 import subprocess
 import sys
 import time
-import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PHASES = ('main', 'perf')
+# Seconds the slow test files took on CI's Windows runner, the slowest system.
+# An old or missing entry only leaves the shards less even.
+TIMINGS = ROOT / 'scripts/suite_timings.json'
+# What a file without an entry took on average.
+UNLISTED_SECONDS = 4
 
 
 def phases(workers: int) -> list[tuple[str, list[str]]]:
@@ -47,16 +51,25 @@ def phases(workers: int) -> list[tuple[str, list[str]]]:
 def main_phase_files(shard: int, shards: int) -> list[str]:
     """The main phase's test files in shard ``shard`` of ``shards``.
 
-    Each path hashes to one shard, the same on every machine, so the shards
-    together run the whole phase once. Like pytest here, it skips hidden
-    directories.
+    The slowest files are placed first, each in the shard with the least work
+    so far. Every machine works out the same split, so the shards together run
+    the whole phase once. Like pytest here, it skips hidden directories.
     """
     tests = ROOT / 'tests'
-    files = sorted(
+    files = [
         path.relative_to(ROOT).as_posix() for path in tests.rglob('test_*.py')
         if not any(part.startswith('.') for part in path.relative_to(tests).parts)
-    )
-    return [name for name in files if zlib.crc32(name.encode('utf-8')) % shards == shard - 1]
+    ]
+    timings = json.loads(TIMINGS.read_text(encoding='utf-8'))
+    seconds = {name: timings.get(name, UNLISTED_SECONDS) for name in files}
+    loads = [0] * shards
+    chosen = []
+    for name in sorted(files, key=lambda name: (-seconds[name], name)):
+        target = loads.index(min(loads))
+        loads[target] += seconds[name]
+        if target == shard - 1:
+            chosen.append(name)
+    return sorted(chosen)
 
 
 def main(argv: list[str] | None = None) -> int:

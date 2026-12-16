@@ -22,8 +22,8 @@ name: tests
 #               Python 3.14, the Python the runtime uses (operator rulings,
 #               2026-11-04 and 2026-12-09). On each system
 #               scripts/run_full_suite.py runs the main phase split by test
-#               file across four machines, and the timing-sensitive phase on
-#               a fifth.
+#               file across four machines, three on macOS, and the
+#               timing-sensitive phase on one more.
 #   release-checks  the exact attested wheel installed on each platform and
 #               Python 3.12 to 3.15, from release-checks.yml: the launcher
 #               everywhere, and on the runtime's Python the locked list, the
@@ -275,25 +275,19 @@ jobs:
   suite:
     needs: [preflight, core-build, locked-core]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
-    name: full suite (${{ matrix.os }}, ${{ matrix.part }})
+    name: full suite (${{ matrix.os }}, ${{ matrix.part }}${{ matrix.part != 'perf' && (matrix.os == 'macos-latest' && ' of 3' || ' of 4') || '' }})
     strategy:
       fail-fast: false
       matrix:
         # A system joins once its whole suite has passed twice in a row on a
         # hosted runner.
         os: [windows-latest, ubuntu-latest, macos-latest]
-        part: [main 1 of 4, main 2 of 4, main 3 of 4, main 4 of 4, perf]
-        include:
-          - part: main 1 of 4
-            arguments: --phases main --shard 1/4
-          - part: main 2 of 4
-            arguments: --phases main --shard 2/4
-          - part: main 3 of 4
-            arguments: --phases main --shard 3/4
-          - part: main 4 of 4
-            arguments: --phases main --shard 4/4
-          - part: perf
-            arguments: --phases perf
+        part: [main 1, main 2, main 3, main 4, perf]
+        # GitHub runs at most five macOS jobs at once. A fourth shard would
+        # keep the relay build, which other jobs wait for, in the queue.
+        exclude:
+          - os: macos-latest
+            part: main 4
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -349,12 +343,16 @@ jobs:
           RUSTUP_HOME: ${{ runner.temp }}/relay-rustup
           # Hosted Windows and Linux runners have four processors, macOS ones three.
           WORKERS: ${{ matrix.os == 'macos-latest' && '3' || '4' }}
+          PART: ${{ matrix.part }}
+          SHARDS: ${{ matrix.os == 'macos-latest' && '3' || '4' }}
         run: |
-          # Resolve the pinned toolchain once before parallel workers need it.
-          if [[ "${{ matrix.part }}" != perf ]]; then
+          phases=(--phases perf)
+          if [[ "$PART" != perf ]]; then
+            phases=(--phases main --shard "${PART#main }/$SHARDS")
+            # Resolve the pinned toolchain once before parallel workers need it.
             (cd relay && cargo fetch --locked)
           fi
-          python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers "$WORKERS" ${{ matrix.arguments }}
+          python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers "$WORKERS" "${phases[@]}"
       - name: Keep pytest failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

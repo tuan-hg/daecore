@@ -64,10 +64,28 @@ def test_main_phase_shards_run_each_file_once() -> None:
     """CI splits the main phase across machines; no file may run twice or never."""
     runner = _load_runner()
     whole = runner.main_phase_files(1, 1)
-    shards = [runner.main_phase_files(index, 4) for index in range(1, 5)]
-    assert all(shards)
-    assert sorted(name for shard in shards for name in shard) == whole
     assert whole
+    for count in (3, 4):
+        shards = [runner.main_phase_files(index, count) for index in range(1, count + 1)]
+        assert all(shards)
+        assert sorted(name for shard in shards for name in shard) == whole
+
+
+def test_shards_share_the_slow_files_evenly(monkeypatch, tmp_path) -> None:
+    """One shard holding several slow files would keep the whole run waiting."""
+    runner = _load_runner()
+    (tmp_path / 'tests/.hidden').mkdir(parents=True)
+    for name in ('a', 'b', 'c', 'd', 'new', '.hidden/test_x'):
+        (tmp_path / f'tests/test_{name}.py' if '/' not in name else tmp_path / f'tests/{name}.py').touch()
+    timings = tmp_path / 'timings.json'
+    # A file that is gone changes nothing, and a new one counts as a quick one.
+    timings.write_text('{"tests/test_a.py": 90, "tests/test_b.py": 80, "tests/test_c.py": 70, "tests/gone.py": 500}',
+                       encoding='utf-8')
+    monkeypatch.setattr(runner, 'ROOT', tmp_path)
+    monkeypatch.setattr(runner, 'TIMINGS', timings)
+    assert [runner.main_phase_files(index, 2) for index in (1, 2)] == [
+        ['tests/test_a.py', 'tests/test_d.py', 'tests/test_new.py'], ['tests/test_b.py', 'tests/test_c.py'],
+    ]
 
 
 def test_a_machine_runs_only_its_phases_and_shard(monkeypatch, tmp_path) -> None:

@@ -435,10 +435,18 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     assert suite['runs-on'] == '${{ matrix.os }}'
     assert suite['strategy']['fail-fast'] is False
     assert suite['strategy']['matrix']['os'] == SUITE_PLATFORMS
-    assert [part['arguments'] for part in suite['strategy']['matrix']['include']] == [
-        *(f'--phases main --shard {shard}/4' for shard in range(1, 5)), '--phases perf',
-    ]
-    assert '--workers "$WORKERS" ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
+    matrix = suite['strategy']['matrix']
+    assert set(matrix) == {'os', 'part', 'exclude'}
+    run = suite['steps'][_index(suite['steps'], run='run_full_suite.py')]
+    assert run['env']['PART'] == '${{ matrix.part }}'
+    assert run['env']['SHARDS'] == "${{ matrix.os == 'macos-latest' && '3' || '4' }}"
+    for system in SUITE_PLATFORMS:
+        parts = [part for part in matrix['part'] if {'os': system, 'part': part} not in matrix['exclude']]
+        shards = 3 if system == 'macos-latest' else 4
+        assert parts == [*(f'main {shard}' for shard in range(1, shards + 1)), 'perf'], system
+    assert 'phases=(--phases perf)' in run['run']
+    assert 'phases=(--phases main --shard "${PART#main }/$SHARDS")' in run['run']
+    assert '--workers "$WORKERS" "${phases[@]}"' in run['run']
     for name, job in jobs.items():
         if 'uses' in job or name in {'suite', 'install-script', 'core-compatibility'}:
             continue

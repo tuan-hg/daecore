@@ -238,8 +238,10 @@ feedback on the paths their change affects.
   exact build inputs, so only a change to those inputs costs a build.
 - The whole suite on Windows, Linux and macOS with Python 3.14, the Python the
   runtime uses, through `scripts/run_full_suite.py`. On each system its main
-  phase is split by test file across four machines
-  (`--phases main --shard K/4`), and the `perf` phase runs on a fifth.
+  phase is split by test file across four machines, or three on macOS
+  (`--phases main --shard K/N`), and the `perf` phase runs on one more.
+  `scripts/suite_timings.json` lists the slow files so that the shards take
+  about equally long.
   Linux and macOS use a private Python for both source and installed relay
   tests. Each machine keeps Cargo and Rust outside the individual test homes
   so parallel workers can use the same dependencies and Windows can find
