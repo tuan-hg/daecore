@@ -58,6 +58,31 @@ def test_writer_preflight_and_readers_share_one_integrity_admission(store, integ
         assert len(integrity_checks) == 1
 
 
+def test_a_worker_shares_its_owners_proof_even_after_the_owner_closes(store, integrity_checks):
+    with closing(CanonicalDatabase(store.memory_dir, KEY)) as owner, closing(owner.projection_worker_database()) as worker:
+        assert worker.has_records() and len(integrity_checks) == 1
+        owner.close()
+        worker.close()
+        assert owner.has_records() and len(integrity_checks) == 2
+
+
+def test_a_worker_proves_a_replaced_file_itself(store, integrity_checks, tmp_path):
+    from daecore.sqlite_identity import DatabaseIntegrityError
+
+    with closing(CanonicalDatabase(store.memory_dir, KEY)) as owner, closing(owner.projection_worker_database()) as worker:
+        proof = worker._admission
+        owner.close()
+        with closing(CanonicalDatabase(tmp_path / 'replacement', KEY)) as writer:
+            connection = writer._connection()
+            connection.execute('PRAGMA ignore_check_constraints=ON')
+            connection.execute("INSERT INTO projection_outbox(record_id,op,enqueued_at) VALUES ('untyped','upsert','t')")
+            connection.commit()
+        (tmp_path / 'replacement' / 'store.enc').replace(store.store_path)
+        assert worker._admission is proof
+        with pytest.raises(DatabaseIntegrityError, match='CHECK constraint failed'):
+            worker.has_records()
+
+
 def test_publication_checks_share_admission_but_read_each_committed_floor(store, integrity_checks):
     from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 

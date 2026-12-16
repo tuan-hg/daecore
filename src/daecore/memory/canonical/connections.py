@@ -348,9 +348,14 @@ class StoreConnections(RecordReads, HistoryReads):
         encapsulated inside this database boundary. Provision the canonical
         connection first so a fresh store's schema cannot be observed halfway
         through creation by the worker's independent connection.
+
+        The worker shares this owner's proof of the file, so one service reads
+        every row once. A replaced file or changed schema still needs its own.
         """
         self._connection()
-        return type(self)(self.memory_dir, self._key, mode=self._mode)
+        worker = type(self)(self.memory_dir, self._key, mode=self._mode)
+        worker._admission = self._admission
+        return worker
 
     @contextmanager
     def query_snapshot(self, *, include_activity: bool = False, frozen: bool = False,
