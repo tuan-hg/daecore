@@ -11,3 +11,9 @@
 
 # The lease retry test uses a fixed hexadecimal sequence twice as its sample key.
 ac902cf5bb3bc37241046a1aeeac2c4413a3ea2c:tests/server/test_attach_endpoints.py:generic-api-key:306
+
+# SHA-256 checksums of the ONNX Runtime 1.24.4 C, C++ and execution provider
+# API headers. The CUDA scorer checks these files before compiling.
+fb9b3f9528e0577d6215efbda7ed820b3128eca8:scripts/cuda_scorer/build.py:generic-api-key:20
+fb9b3f9528e0577d6215efbda7ed820b3128eca8:scripts/cuda_scorer/build.py:generic-api-key:21
+fb9b3f9528e0577d6215efbda7ed820b3128eca8:scripts/cuda_scorer/build.py:generic-api-key:23
