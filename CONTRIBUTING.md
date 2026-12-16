@@ -52,7 +52,7 @@ exercise both in the same venv. On a CPU-only machine it checks CPU inference.
   [release note](changelog.d/README.md) in the same commit.
 
 Releases are numbered 0.3.N; a breaking change can ship in any of them and is
-listed first in the changelog.
+marked `(breaking)` in the changelog.
 
 History before the first public release was cleaned up: abandoned prototypes
 and some sample data were removed, so older commits may not build.

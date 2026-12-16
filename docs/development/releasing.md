@@ -8,9 +8,9 @@ This guide is the procedure for publishing Daecore and its compiled core,
 ## Version numbers
 
 Releases are numbered 0.3.N, and the last number may pass 99; the middle number
-moves only for groundbreaking work. A breaking change can ship in any 0.3.N and
-is listed first in the changelog, under Breaking. A number is never reused once
-any file was uploaded under it, on TestPyPI too.
+moves only for groundbreaking work. A breaking change can ship in any 0.3.N. The
+changelog lists it first under Improved and marks it `(breaking)`. A number is
+never reused once any file was uploaded under it, on TestPyPI too.
 
 The core keeps its own numbers. Each Daecore release requires one exact core
 version:
@@ -79,7 +79,7 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
 
    ```text
    python -m pytest -q tests/packaging/test_release_notes.py
-   towncrier build --draft --version "$(python -m hatchling version)"
+   towncrier build --draft --version "$(python -m hatchling version)" --date "$(date '+%B %-d, %Y')"
    ```
 
    Combine notes that describe the same outcome. Check each section for
@@ -87,18 +87,23 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
    agent tools. Edit the source notes and preview again, then build the entry.
 
    ```text
-   towncrier build --yes --version "$(python -m hatchling version)"
+   towncrier build --yes --version "$(python -m hatchling version)" --date "$(date '+%B %-d, %Y')"
    ```
 
    **Pass the version every time.** Without it, Towncrier trusts an installed
    copy's metadata, which can still name the previous release.
 
-3. Commit with a message such as `release: 0.3.4`. A release commit changes only
+3. Put the most important notes first under each heading of the new entry in
+   `CHANGELOG.md`. Towncrier sorts them alphabetically. Keep the marked
+   `(breaking)` and `(security)` notes at the top, then lead with what affects
+   the most people or could lose data. Run the test from step 2 again, which also
+   checks the finished entry.
+4. Commit with a message such as `release: 0.3.4`. A release commit changes only
    the version, `CHANGELOG.md` and the notes it consumed.
-4. Run the [before-push checks](tests.md#before-you-push), push, and wait for the
+5. Run the [before-push checks](tests.md#before-you-push), push, and wait for the
    commit's tests run to finish. A newer push to `main` cancels the older run, so
    push nothing else until it does.
-5. Check that the commit may be released:
+6. Check that the commit may be released:
 
    ```text
    GH_TOKEN=$(gh auth token) python scripts/release_run.py gate --repo tuan-hg/daecore --sha <commit> --locked-core

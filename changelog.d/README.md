@@ -1,7 +1,7 @@
 # Release notes in progress
 
-Write for someone deciding whether to upgrade. Lead with what changes for
-them and when they will notice it.
+Write for someone deciding whether to upgrade. Start each note with a verb
+that says what kind of change it is, then name what they will notice and when.
 
 ## Decide what belongs
 
@@ -14,19 +14,66 @@ Include new or changed behavior, bug fixes, security fixes, removed features
 and noticeable changes in speed, memory or disk use. A rare bug deserves a
 note if it can lose data, prevent startup or require action. Leave
 implementation details, refactors, tests, CI, typos and routine dependency
-updates to Git. Omit fixes to problems that never shipped.
+updates to Git. Omit fixes to problems that never shipped. If the problem came
+with a feature that is still unreleased, update that feature's note instead.
 
 Keep exact commands, option names, settings, JSON fields and exit codes when
 readers need them. Give changes that require scripts or agents to adapt
-their own note. Combine cosmetic command screen changes into one note in
-`system/+command-screens.changed.md`.
+their own note. Combine cosmetic command screen changes into one note,
+`+command-screens.improved.md`.
+
+## Choose the type
+
+The type decides where the note appears and which verb it starts with.
+
+| Type | Use it when | Appears under | Starts with |
+|---|---|---|---|
+| `new` | Users can do something they could not do before | New | Added |
+| `improved` | Something that worked now works differently, faster or with less | Improved | Changed, Improved, Reduced or Removed |
+| `breaking` | A script, setting or agent call that worked will stop working | Improved, first, marked `(breaking)` | Changed or Removed |
+| `fixed` | Something behaved wrongly in a released version | Fixed | Fixed |
+| `security` | A released version protected something less than it should | Fixed, first, marked `(security)` | Fixed |
+
+Put the file directly in `changelog.d/`. Name it `+<short-name>.<type>.md`, or
+`<issue>.<type>.md` for a linked issue. For example, use
+`+sync-warnings.fixed.md` or `123.improved.md`.
+
+## Write the note
+
+Name the command, tool or feature right after the verb, because notes have no
+product area headings.
+
+- **Fixed** names what went wrong and when. Add a sentence starting with "It
+  now" only if the new behavior is not obvious.
+- **Changed** says what happens now, then what to do if the reader must act.
+  A breaking change always says what to do.
+- **Improved** and **Reduced** name the task that got better. Mention a
+  tradeoff readers may notice.
+- **Added** says what readers can do with it.
+- **Removed** names the replacement, if there is one.
+
+For example, this note leaves readers to work out what was broken
+
+```markdown
+On Windows, Daecore can read PDF, Word, PowerPoint and HTML files again after an update to 0.3.5 left the document reader paused even after a restart.
+```
+
+and this one tells them at once
+
+```markdown
+Fixed PDF, Word, PowerPoint and HTML files not being read on Windows after an update to 0.3.5, even after a restart.
+```
+
+Prefer one sentence and aim for 200 characters or fewer. The limit is 300,
+including any action the reader needs to take. Keep the entire note on one
+line and let your editor wrap it on screen. Leave out headings, bullet markers
+and the `(breaking)` and `(security)` marks, which the release adds.
 
 ## Describe performance changes
 
 Name the operation that gets faster or uses less RAM, GPU memory or disk
 space. Explain how it works only if that clarifies the benefit or when it
-applies. Mention tradeoffs readers may notice, such as slower file
-processing while searches take priority.
+applies.
 
 Leave benchmark figures out by default. Keep measurements and test details
 in the commit or engineering records. For a major improvement, include a
@@ -34,45 +81,10 @@ figure only if a representative comparison helps readers decide whether to
 upgrade. Name the workload and test conditions, and report the result once
 even if several changes contributed.
 
-## Choose the area and type
+## How a release uses the notes
 
-Put the file under `changelog.d/<area>/`. Choose the area where the user
-experiences the change. A faster search belongs in `search/`, even if
-the implementation changed how a model loads. Create the folder if needed.
-
-| Folder | Covers |
-|---|---|
-| `installation/` | Setup, updates, uninstall, recovery and device selection |
-| `memory/` | Saved memories, imports from agent apps, corrections, citations and forgetting |
-| `documents/` | Workspaces, file discovery, parsing, indexing and document sync |
-| `search/` | Recall, ranking, relevance and search speed |
-| `system/` | The service, resource use, diagnostics and general reliability |
-| `integrations/` | Agent connections, tools, MCP and compatibility with scripts |
-
-Name the file `+<short-name>.<type>.md` or `<issue>.<type>.md` for a linked
-issue. For example, use `memory/+sync-warnings.fixed.md` or
-`search/123.changed.md`. Choose one of `breaking`, `security`, `added`,
-`changed`, `removed` and `fixed`. A breaking change must say what to do.
-
-## Write and check the note
-
-Prefer one sentence. Add a second for context or an action the reader
-needs to take. Keep the entire note on one line and let your editor wrap
-it on screen. Aim for 200 characters or fewer.
-The limit is 300, including any action the reader needs to take. Leave out
-headings, bullet markers and area labels. For example, a note about memory
-sync could read
-
-```markdown
-If a Claude Code memory file becomes readable again, its warning clears as soon as Daecore syncs that file. You no longer have to wait for the next daily check.
-```
-
-Towncrier groups notes by change type in [CHANGELOG.md](../CHANGELOG.md).
-A type with several product areas gets a subheading for each. A type
-with one area lists its notes directly, even when it has several. Empty
-types and areas disappear. Within a group, linked issues come first by
-number, followed by the other notes in alphabetical order.
-
-Read the [release preview](../docs/development/releasing.md#1-prepare-the-commit)
-as a whole before building the release. Towncrier formats the notes and
-removes the files it consumes. Authors decide which changes belong together.
+Towncrier assembles the notes into [CHANGELOG.md](../CHANGELOG.md) and removes
+the files it consumed. It lists linked issues first and the rest in
+alphabetical order, so the person releasing then
+[puts the most important notes first](../docs/development/releasing.md#1-prepare-the-commit).
+Authors decide which changes belong together.
