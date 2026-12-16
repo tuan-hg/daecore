@@ -1,0 +1,1 @@
+The hourly check of code names now saves only the files that changed since the last one. It used to save a project's whole file list again after any change, which wrote far more to disk and left empty space in the memory store.

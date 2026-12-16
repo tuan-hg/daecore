@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 from collections.abc import Callable, Generator, Iterable, Mapping
@@ -9,6 +10,7 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import batched
+from operator import itemgetter
 from pathlib import PurePosixPath
 from typing import ClassVar, Literal
 
@@ -37,6 +39,9 @@ ASSERTION_BASIS_EVENT_TYPES = ASSERTION_EVENT_TYPES | {
 # waiting write never gives up, however many workspaces saw a name or names one
 # record holds.
 ROUND_BATCH_ROWS = 1024
+# The most files of one project that the publishing transaction changes in its stored listing. A larger change
+# writes a whole new listing in batches first.
+LISTING_CHANGE_FILES = 8 * ROUND_BATCH_ROWS
 # Maximum names whose predecessor or staged evidence is decoded at once.
 ROUND_READ_NAMES = 256
 # Rereading a record to confirm it still says what the round saw costs about
@@ -233,6 +238,8 @@ class AliasListing:
 
     def verified_pages(self):
         """Never stage a different pair under the captured identity, even on a failed round."""
+        if not self.receipts:
+            return  # Nothing is tracked, so no file was captured although the scan may list some.
         with closing(self.reread(ROUND_BATCH_ROWS)) as pages:
             for receipt in self.receipts:
                 page = next(pages, ())
@@ -241,6 +248,52 @@ class AliasListing:
                 yield page
             if next(pages, ()):
                 raise ListingChanged('the file listing grew before publication')
+
+    def stored_as(self, workspace_id: str, round_id: int) -> str:
+        """The name of a whole copy that round ``round_id`` writes for a project. Never the content's own identity:
+        later rounds change the copy in place, and a version that names copies by content must not take it for one."""
+        return hashlib.sha256(json.dumps(['listing', workspace_id, round_id, self.identity]).encode('ascii')).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ListingChange:
+    """The files that turn a project's stored listing into the one its round checked."""
+
+    alias_map: str
+    gone: tuple[str, ...]
+    written: tuple[tuple[str, str], ...]
+
+    @classmethod
+    def between(cls, alias_map: str, stored, listing: AliasListing, *, limit: int) -> ListingChange | None:
+        """Compare two lists in path order; None once more than ``limit`` files differ."""
+        gone, written = [], []
+        kept = iter(stored)
+        old = next(kept, None)
+        with closing(listing.verified_pages()) as pages:
+            for page in pages:
+                for new in page:
+                    while old is not None and old[0] < new[0]:
+                        gone.append(old[0])
+                        old = next(kept, None)
+                    if old is not None and old[0] == new[0]:
+                        if old[1] != new[1]:
+                            written.append(new)
+                        old = next(kept, None)
+                    else:
+                        written.append(new)
+                    if len(gone) + len(written) > limit:
+                        return None
+        while old is not None:
+            gone.append(old[0])
+            if len(gone) + len(written) > limit:
+                return None
+            old = next(kept, None)
+        return cls(alias_map, tuple(gone), tuple(written))
+
+    def applied(self, stored):
+        """The stored files in path order as they will be once this change is made."""
+        changed = {*self.gone, *(logical for logical, _physical in self.written)}
+        return heapq.merge((pair for pair in stored if pair[0] not in changed), self.written, key=itemgetter(0))
 
 
 @dataclass(frozen=True, slots=True)
@@ -811,9 +864,9 @@ class NameReview:
     model: str | None
 
 
-__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis',
+__all__ = ['ABSENCE_SECONDS', 'LISTING_CHANGE_FILES', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis',
            'FileNameMatch', 'assertion_basis', 'NameTarget', 'current_targets',
-           'AliasListing', 'ListingChanged', 'ordered_path_digest',
+           'AliasListing', 'ListingChange', 'ListingChanged', 'ordered_path_digest',
            'round_batches', 'target_key', 'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'RoundProject', 'RoundReport',
            'NameDecision', 'decide_name', 'RoundRow', 'NameResult', 'decide_rows', 'decide_result', 'disappearance_id',
            'UNSTABLE_LIMIT', 'RESULT_STATES', 'FRESH_OUTCOMES', 'CARRIED', 'RETAINED',

@@ -829,11 +829,13 @@ class CanonicalDatabase(StoreConnections):
 
     @_requires_store_effect(Effect.MUTATE)
     def publish_name_round(self, round_id: int, before: int | None, removals: int, *,
-                           published_at: float) -> bool:
-        """Make a sealed round the one readers see, in one short transaction; False when its predecessor no
-        longer stands or a memory's names left the store since it captured them."""
+                           published_at: float, listing_changes=()) -> bool:
+        """Make a sealed round the one readers see, with the changes to its projects' stored listings, in one
+        short transaction; False when its predecessor no longer stands or a memory's names left the store since
+        it captured them."""
         with self._worker_transaction() as conn:
-            return _name_history.publish(conn, round_id, before, removals, published_at=published_at)
+            return _name_history.publish(conn, round_id, before, removals, published_at=published_at,
+                                         listing_changes=listing_changes)
 
     @_requires_store_effect(Effect.MUTATE)
     def retire_name_rounds(self, limit: int) -> int:

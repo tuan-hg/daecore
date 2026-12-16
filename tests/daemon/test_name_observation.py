@@ -281,9 +281,10 @@ def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_
         assert staged.inherited == (0, 0)
 
 
+@pytest.mark.parametrize('in_place', [True, False])
 @pytest.mark.parametrize('interruption', ['cancel', 'new scan', 'altered path', 'missing page'])
 def test_streamed_listing_changes_never_reach_readers(installed_workspace, canonical_store_authority,
-                                                      monkeypatch, interruption):
+                                                      monkeypatch, interruption, in_place):
     from daecore.memory import name_state
     from daecore.retrieval import name_history
     from daecore.storage.index.connections import open_db
@@ -294,6 +295,8 @@ def test_streamed_listing_changes_never_reach_readers(installed_workspace, canon
     registry = load_registry()
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    if not in_place:
+        monkeypatch.setattr(name_state, 'LISTING_CHANGE_FILES', 0)
     cancelled = False
 
     def publish(scans):
@@ -332,6 +335,7 @@ def test_streamed_listing_changes_never_reach_readers(installed_workspace, canon
         assert publish(scan()).published
         before = store.database.name_published_round()
         old = store.database.name_round_projects(before)[entry.workspace_id].alias_map
+        listed = store.database.name_listing_identity(old)
         (root / 'z.py').write_text('extra = 1')
         monkeypatch.setattr(name_history, 'inventory_path_pages', disturb)
         if interruption == 'cancel':
@@ -341,12 +345,12 @@ def test_streamed_listing_changes_never_reach_readers(installed_workspace, canon
         else:
             assert not publish(scan()).published
         assert store.database.name_published_round() == before
-        assert store.database.name_alias_map_whole(old)
+        assert store.database.name_listing_identity(old) == listed
         monkeypatch.setattr(name_history, 'inventory_path_pages', pages)
         assert publish(scan()).published
         after = store.database.name_published_round()
         new = store.database.name_round_projects(after)[entry.workspace_id].alias_map
-        assert new != old and store.database.name_alias_map_whole(new)
+        assert (new == old) is in_place and store.database.name_listing_identity(new) != listed
         assert dict(store.database.name_alias_pairs(new))['z.py'] == (root.resolve() / 'z.py').as_posix()
         monkeypatch.setattr(name_history, 'inventory_path_pages',
                             lambda *_: pytest.fail('reread a complete, unchanged listing'))

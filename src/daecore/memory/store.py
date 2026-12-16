@@ -717,6 +717,29 @@ class MemoryStore:
                     return
             position += 1
 
+    def _stored_listing(self, project, kept: str | None, round_id: int):
+        """Where a checked project's listing is stored, and the change that brings it up to date, if any.
+
+        A listing that differs in a few files changes in place when the round publishes. Any other is written
+        whole, under the name :meth:`AliasListing.stored_as` gives it. A copy an earlier version wrote is named
+        by its content, so it is kept only while nothing changed.
+        """
+        from daecore.memory import name_state
+
+        listing = project.listing
+        if kept is not None:
+            with self._observation_snapshot() as reader:
+                identity = reader.name_listing_identity(kept)
+                if identity == listing.identity:
+                    return kept, None
+                if identity != kept:
+                    with closing(reader.name_alias_pairs(kept)) as pairs:
+                        change = name_state.ListingChange.between(
+                            kept, pairs, listing, limit=name_state.LISTING_CHANGE_FILES)
+                    if change is not None:
+                        return kept, change
+        return listing.stored_as(project.workspace_id, round_id), None
+
     @_canonical_store_mutation
     def publish_name_round(self, capture, projects, observations, *, started_at: float, authorities: dict,
                            set_aside=frozenset(), still_valid=lambda: True, cancelled=None, clock=time.time):
@@ -747,15 +770,18 @@ class MemoryStore:
             enabled = {project.workspace_id for project in projects}
             checked = {project.workspace_id for project in projects if project.unchecked is None}
             fence = (round_id, before, capture.removals)
-            stored, maps = [], []
+            stored, listings, unwritten = [], [], []
             for project in projects:
                 # A project the round could not check keeps the file listing behind the result it carries.
                 alias_map, root = capture.listings.get(project.workspace_id, (None, None))
                 if project.unchecked is None:
                     if project.listing is None:
                         raise ValueError('a checked project needs its captured file listing')
-                    alias_map, root = project.listing.identity, project.root
-                    maps.append(project.listing)
+                    kept, root = alias_map, project.root
+                    alias_map, change = self._stored_listing(project, kept, round_id)
+                    listings.append((project.listing, alias_map, change))
+                    if alias_map != kept:
+                        unwritten.append((project.listing, alias_map))
                 floor = capture.floors.get(project.workspace_id)
                 latest = floor if project.unchecked is not None else max(
                     value for value in (floor, project.finished_at) if value is not None)
@@ -764,20 +790,17 @@ class MemoryStore:
                                None if project.unchecked is None else str(project.unchecked),
                                capture.carried.get(project.workspace_id) if project.unchecked is not None else None,
                                latest, alias_map, root))
-            # The project rows name each alias map first, so no cleanup takes a map that is still being written;
+            # The project rows name each listing first, so no cleanup takes one that is still being written;
             # the seal checks every one is whole.
             with self._name_turn(1, cancelled):
                 if not self._database.write_name_projects(*fence, stored):
                     return again
-            for listing in maps:
-                with self._observation_snapshot() as reader:
-                    if reader.name_alias_map_whole(listing.identity):
-                        continue
+            for listing, alias_map in unwritten:
                 # Fetch and verify each page before acquiring the writer lease.
                 with closing(listing.verified_pages()) as pages:
                     for pairs in pages:
                         with self._name_turn(1, cancelled):
-                            if not self._database.write_name_alias_pairs(*fence, listing.identity, pairs):
+                            if not self._database.write_name_alias_pairs(*fence, alias_map, pairs):
                                 return again
 
             def decisions():
@@ -818,7 +841,8 @@ class MemoryStore:
                     return again  # an erasure, or a newer round, since the last batch: an ordinary retry
                 fresh = reader.name_outcome_counts(round_id)
                 stuck = reader.name_stuck_counts(round_id)
-                broken = sum(not reader.name_alias_map_whole(listing.identity) for listing in maps)
+                broken = sum(reader.name_listing_identity(alias_map, change) != listing.identity
+                             for listing, alias_map, change in listings)
                 written = {tuple(project) for project in reader.name_round_projects(round_id).values()}
                 report = _round_report(reader, round_id, capture, set_aside, checked, fresh,
                                        (set(stored), written, broken), cancelled)
@@ -830,7 +854,9 @@ class MemoryStore:
             if not still_valid():
                 return again
             with self._name_turn(1, None):
-                if not self._database.publish_name_round(*fence, published_at=clock()):
+                if not self._database.publish_name_round(
+                        *fence, published_at=clock(),
+                        listing_changes=tuple(change for *_, change in listings if change is not None)):
                     return again
         except (StoreAccessBusyError, MemoryStoreLockTimeout, name_state.ListingChanged):
             return again

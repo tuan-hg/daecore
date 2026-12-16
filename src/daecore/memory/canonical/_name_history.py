@@ -147,10 +147,10 @@ def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
             and removal_revision(conn) == removals)
 
 
-def alias_map_whole(conn, alias_map: str) -> bool:
-    """Whether ``alias_map`` holds exactly the files its digest names, so it is the same map whichever round
-    wrote it; a partly written or altered map is not."""
-    return ordered_path_digest(map(tuple, alias_pairs(conn, alias_map))) == alias_map
+def listing_identity(conn, alias_map: str, change=None) -> str:
+    """The identity of the files stored as ``alias_map``, as they will be once ``change`` is made."""
+    stored = map(tuple, alias_pairs(conn, alias_map))
+    return ordered_path_digest(stored if change is None else change.applied(stored))
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:
@@ -349,13 +349,21 @@ def seal(conn, round_id: int) -> None:
     conn.execute("UPDATE name_rounds SET state='sealed' WHERE round_id=? AND state='staging'", (round_id,))
 
 
-def publish(conn, round_id: int, before: int | None, removals: int, *, published_at: float) -> bool:
+def publish(conn, round_id: int, before: int | None, removals: int, *, published_at: float,
+            listing_changes=()) -> bool:
     """Make sealed round ``round_id`` the one readers see, if its predecessor still stands and no memory's
     names left the store since it captured them; the round it replaces, and a converted baseline, are retired
-    at once."""
+    at once. A listing both rounds name changes in the same transaction, so no reader pairs either round with
+    the other's files."""
     row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
     if row is None or row[0] != 'sealed' or predecessor(conn) != before or removal_revision(conn) != removals:
         return False
+    for change in listing_changes:
+        conn.executemany('DELETE FROM name_alias_maps WHERE alias_map=? AND logical=?',
+                         ((change.alias_map, logical) for logical in change.gone))
+        conn.executemany('INSERT INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?) '
+                         'ON CONFLICT(alias_map,logical) DO UPDATE SET physical=excluded.physical',
+                         ((change.alias_map, logical, physical) for logical, physical in change.written))
     conn.execute("UPDATE name_rounds SET state='retired' WHERE state IN ('published','baseline')")
     conn.execute("UPDATE name_rounds SET state='published',published_at=? WHERE round_id=?", (published_at, round_id))
     _set_number(conn, _PUBLISHED_KEY, round_id)

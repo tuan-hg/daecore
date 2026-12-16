@@ -34,13 +34,14 @@ def _stored_sets(store):
 
 
 @pytest.mark.parametrize('count', [0, 256, 257])
-def test_published_listing_keeps_its_existing_content_identity(store, count):
+def test_a_published_listing_holds_exactly_the_captured_files(store, count):
     pairs = [(f'café/{n}.py', f'/workspace/"é"/{n}.py') for n in reversed(range(count))]
     expected = hashlib.sha256(json.dumps(sorted(pairs), separators=(',', ':')).encode()).hexdigest()
     assert publish_round(store, NOW.timestamp(), aliases={'workspace': pairs}).published
     project = store.database.name_round_projects(store.database.name_published_round())['workspace']
-    assert project.alias_map == expected
-    assert store.database.name_alias_map_whole(expected)
+    assert store.database.name_listing_identity(project.alias_map) == expected
+    # Another version names a copy by its content, and would take one changed in place for a whole one.
+    assert project.alias_map != expected
 
 
 def test_files_change_together_with_the_published_check(store):

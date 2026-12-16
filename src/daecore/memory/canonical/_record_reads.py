@@ -513,8 +513,8 @@ class RecordReads:
     def name_floors(self, round_id):
         return _name_history.floors(self._connection(), round_id)
 
-    def name_alias_map_whole(self, alias_map) -> bool:
-        return _name_history.alias_map_whole(self._connection(), alias_map)
+    def name_listing_identity(self, alias_map, change=None) -> str:
+        return _name_history.listing_identity(self._connection(), alias_map, change)
 
     def name_round_staging(self, round_id, before, removals) -> bool:
         return _name_history.staging(self._connection(), round_id, before, removals)

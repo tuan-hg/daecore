@@ -31,13 +31,18 @@ def test_cleanup_skips_the_contents_of_a_live_listing(store):
     assert steps < len(listed)
 
 
-def test_cleanup_stays_bounded_across_live_shared_and_abandoned_listings(store):
+def test_cleanup_stays_bounded_across_live_and_abandoned_listings(store):
     listed = (('path.py', '/workspace/path.py'),)
     assert publish_round(store, START, workspaces=('a', 'b'), aliases={'a': listed, 'b': listed}).published
     rid = store.database.name_published_round()
-    projects = store.database.name_round_projects(rid)
-    live = projects['a'].alias_map
-    assert live == projects['b'].alias_map
+    live = {project.alias_map for project in store.database.name_round_projects(rid).values()}
+    # Each project owns its listing, so a change to one never reaches another with the same files.
+    assert len(live) == 2
+
+    def kept():
+        return {alias_map for alias_map in live if list(map(tuple, store.database.name_alias_pairs(alias_map)))
+                == list(listed)}
+
     conn = store.database._connection()
     with conn:
         conn.executemany('INSERT INTO name_alias_maps VALUES(?,?,?)',
@@ -45,11 +50,12 @@ def test_cleanup_stays_bounded_across_live_shared_and_abandoned_listings(store):
     removed = []
     while count := store.database.retire_name_rounds(3):
         assert 1 <= count <= 3
-        assert store.database.name_alias_map_whole(live)
+        assert kept() == live
         removed.append(count)
     assert sum(removed) == 10
-    assert store.database.name_alias_map_whole(live)
+    assert kept() == live
     assert publish_round(store, START + 2, workspaces=('b',), aliases={'b': listed}).published
-    assert store.database.name_alias_map_whole(live)
+    remaining = store.database.name_round_projects(store.database.name_published_round())['b'].alias_map
+    assert kept() == {remaining}
     assert publish_round(store, START + 4, workspaces=()).published
-    assert not list(store.database.name_alias_pairs(live))
+    assert not kept()
