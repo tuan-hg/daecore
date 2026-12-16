@@ -717,6 +717,23 @@ class MemoryStore:
                     return
             position += 1
 
+    def _return_empty_space(self) -> None:
+        """Give the disk what deleted rows left empty, in short steps, until only room for growth is left."""
+        from daecore.storage.database import is_database_interruption
+
+        position = 0
+        while True:
+            try:
+                with self._name_turn(position, None):
+                    step = self._database.reclaim_space()
+            except Exception as exc:
+                if is_database_interruption(exc):
+                    return  # another connection is using the store; the next round continues
+                raise
+            if step.status != 'pending' or step.after.free_pages >= step.before.free_pages:
+                return
+            position += 1
+
     def _stored_listing(self, project, kept: str | None, round_id: int):
         """Where a checked project's listing is stored, and the change that brings it up to date, if any.
 
@@ -862,9 +879,20 @@ class MemoryStore:
             return again
         try:
             self._retire_name_rounds(None)
+            self._return_empty_space()
         except (StoreAccessBusyError, MemoryStoreLockTimeout):
             pass  # what the replaced round left goes at the start of the next round
         return replace(report, published=True, stuck=stuck)
+
+    @_canonical_store_mutation
+    def compact(self, *, on_start=lambda: None) -> tuple[int, int] | None:
+        """Rewrite the store file once without its empty space: its bytes before and after, None when already done.
+
+        For a caller that has stopped every other user of the store, as an update has. ``on_start`` runs only
+        before a rewrite.
+        """
+        with self._locked():
+            return self._database.compact(on_start=on_start)
 
     @_canonical_store_mutation
     def repair_word_index(self, *, rebuild: bool) -> dict[str, Any]:

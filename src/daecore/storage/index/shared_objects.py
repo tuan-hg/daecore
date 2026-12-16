@@ -198,11 +198,9 @@ class SharedObjects:
             if create and not self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
             ).fetchone():
-                self._conn.execute('PRAGMA auto_vacuum=INCREMENTAL')
-                # SQLCipher has already initialized its encrypted header. An
-                # empty-database vacuum installs SQLite's pointer map before
-                # any payload exists; later reclamation stays incremental.
-                self._conn.execute('VACUUM')
+                from daecore.sqlite_space import install_pointer_map
+
+                install_pointer_map(self._conn)
             self._conn.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
             layout = "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             rows = self._conn.execute(layout).fetchall()
@@ -566,8 +564,7 @@ class SharedObjects:
 
     def reclaim_space(self, *, deadline: float | None = None):
         """Yield to active users; reclaim excess free pages in bounded SQL steps."""
-        from daecore.disk_capacity import free_bytes
-        from daecore.sqlite_space import reclaim_pages
+        from daecore.sqlite_space import reclaim_for_owner
 
         if not self._lock.acquire(blocking=False):
             raise LockHeldError('shared retrieval connection is in use')
@@ -576,20 +573,7 @@ class SharedObjects:
                 raise RuntimeError('shared retrieval catalog is not writable')
             if self._leases:
                 raise LockHeldError('shared retrieval connection has active root users')
-            try:
-                available = free_bytes(self.path.parent)
-            except OSError:
-                available = None
-            timeout = int(self._conn.execute('PRAGMA busy_timeout').fetchone()[0])
-            checkpoint = int(self._conn.execute('PRAGMA wal_autocheckpoint').fetchone()[0])
-            self._conn.execute('PRAGMA busy_timeout=0')
-            self._conn.execute('PRAGMA wal_autocheckpoint=0')
-            try:
-                return reclaim_pages(self._conn, deadline=time.monotonic() + .1 if deadline is None else deadline,
-                                     available_bytes=available)
-            finally:
-                self._conn.execute(f'PRAGMA busy_timeout={timeout}')
-                self._conn.execute(f'PRAGMA wal_autocheckpoint={checkpoint}')
+            return reclaim_for_owner(self._conn, self.path.parent, deadline=deadline)
         finally:
             self._lock.release()
 

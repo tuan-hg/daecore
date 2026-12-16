@@ -617,12 +617,17 @@ its own storage budget and disk reserve. A later shortage fails
 - Database files can keep free pages for later writes. `daecore status --json -v`
   lists dated page counts and the main, WAL and SHM sizes of each database;
   reusable pages are not necessarily space that can be freed.
-- Only shared payload catalogs shrink automatically,
-  in small maintenance steps with reusable headroom. Readers, writers, an unusually
-  large write log or an oversized payload can defer those steps, and the
-  housekeeping logs record why. Saved-memory and assurance databases are never
-  rewritten automatically; when their format changes, old saved observations are
-  unavailable until the next refresh.
+- Shared payload catalogs and the saved-memory database shrink automatically, in
+  small maintenance steps that keep some free pages for later writes. Readers,
+  writers, an unusually large write log or an oversized payload can defer those
+  steps, and the housekeeping logs record why for shared payload catalogs.
+- A saved-memory database made by an earlier version cannot shrink this way.
+  `daecore update` rewrites it once, after saving its recovery copy, and compares
+  every row before it replaces the old file. If the rewrite cannot finish, for
+  example because the disk is full or another program has the database open, the
+  update keeps the old file and continues. The next update tries again.
+- Assurance databases are never rewritten automatically. When their format
+  changes, old saved observations are unavailable until the next refresh.
 - Routine maintenance keeps retrying obsolete numbered index files, even without
   another rebuild. Active readers, the selected index, its next build and retained
   snapshots stay protected, and one blocked folder does not stop the others being

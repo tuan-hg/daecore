@@ -166,3 +166,28 @@ def test_unknown_database_allocation_is_never_recorded_as_zero(tmp_path):
     # status --json -v carries this record; an unmeasured allocation stays unknown, not zero.
     main = build_observation((item,), budget=ObservationBudget())['items'][0]['database']['main']
     assert main['logical'] == 40960 and main['allocated'] is None
+
+
+def test_a_memory_store_is_reported_as_the_layout_it_has(tmp_path, monkeypatch):
+    """A store an earlier version made names what will let it shrink."""
+    from contextlib import closing
+
+    from daecore.security.key_material import derive_project_key
+    from daecore.storage.database import open_encrypted_db
+
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    master = bytes(resolve_master(home=home).key)
+    store = home / 'projects' / 'default' / 'store.enc'
+    store.parent.mkdir(parents=True)
+
+    def observed(layout):
+        with closing(open_encrypted_db(store, derive_project_key(master, 'default'))) as connection:
+            connection.execute(f'PRAGMA auto_vacuum={layout}')
+            connection.execute('VACUUM')
+        item, = observe_databases(SimpleNamespace(index_path=home / 'index.db'), home, _empty_observation())['items']
+        return item['database']['reclamation'], item['database']['detail']
+
+    assert observed('INCREMENTAL')[0] == 'incremental'
+    reclamation, detail = observed('NONE')
+    assert reclamation == 'reuse-only' and 'the next update rewrites this database once' in detail

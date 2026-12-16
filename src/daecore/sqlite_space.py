@@ -166,3 +166,35 @@ def reclaim_pages(connection, *, deadline: float, available_bytes: int | None,
     if after.free_pages > retained_pages(after, available_bytes):
         return PageReclamation('pending', 'free-page backlog will continue in a later maintenance pass', before, after)
     return PageReclamation('complete', 'remaining free pages are retained for ordinary reuse', before, after)
+
+
+def reclaim_for_owner(connection, directory: Path, *, deadline: float | None = None) -> PageReclamation:
+    """One pass of :func:`reclaim_pages`, 100 ms unless told otherwise, on a connection its owner lends while idle.
+
+    The connection's own waiting and checkpoint settings return afterwards. ``directory`` names the volume.
+    """
+    from daecore.disk_capacity import free_bytes
+
+    try:
+        available = free_bytes(directory)
+    except OSError:
+        available = None
+    waits = int(connection.execute('PRAGMA busy_timeout').fetchone()[0])
+    checkpoint = int(connection.execute('PRAGMA wal_autocheckpoint').fetchone()[0])
+    connection.execute('PRAGMA busy_timeout=0')
+    connection.execute('PRAGMA wal_autocheckpoint=0')
+    try:
+        return reclaim_pages(connection, deadline=time.monotonic() + .1 if deadline is None else deadline,
+                             available_bytes=available)
+    finally:
+        connection.execute(f'PRAGMA busy_timeout={waits}')
+        connection.execute(f'PRAGMA wal_autocheckpoint={checkpoint}')
+
+
+def install_pointer_map(connection) -> None:
+    """Let a new database return its empty pages in small steps from the start; run before anything is stored.
+
+    SQLCipher has already initialized its encrypted header, so an empty-database vacuum installs the pointer map.
+    """
+    connection.execute('PRAGMA auto_vacuum=INCREMENTAL')
+    connection.execute('VACUUM')

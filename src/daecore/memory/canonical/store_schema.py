@@ -871,6 +871,10 @@ def init_encrypted_schema(conn: Any) -> None:
 def _initialize_schema(conn: Any) -> None:
     """Provision or validate the connection admitted by its live or disposable writer."""
     from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
+    from daecore.sqlite_space import install_pointer_map
+
+    if conn.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone() is None:
+        install_pointer_map(conn)
     conn.execute('BEGIN IMMEDIATE')
     try:
         tables, indexes, triggers, views = _schema_inventory(conn)

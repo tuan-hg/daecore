@@ -1,0 +1,1 @@
+Daecore's memory storage now gives unused space back to the disk. The first update rewrites it once, which usually takes a few seconds, and compares every row before replacing the old file. After that, unused space beyond a small reserve is returned in short steps.

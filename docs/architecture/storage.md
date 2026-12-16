@@ -91,10 +91,10 @@ corruption.
 
 ## Reusable database space
 
-Only shared payload catalogs shrink automatically, using incremental vacuum
-where their layout supports it:
+Shared payload catalogs and the saved-memory database shrink automatically,
+using incremental vacuum:
 
-- Each catalog retains 16–64 MiB of reusable pages for ordinary churn, dropping
+- Each of them retains 16–64 MiB of reusable pages for ordinary churn, dropping
   to 1 MiB when volume free space falls below 512 MiB.
 - Vacuum runs in bounded steps (at most 256 pages per statement, 4,096 pages
   per quantum). Catalog deletion bounds payload bytes per transaction and yields
@@ -111,8 +111,19 @@ where their layout supports it:
   deletable payload above 32 MiB stays retained with a reason; shared bodies do
   not block reference release.
 
-Saved-memory, assurance and erasure databases keep their free pages for reuse
-and are never rewritten automatically. Background observations record page
+The saved-memory database returns its free pages after each hourly check of code
+references. One made by an earlier version has a layout without incremental
+vacuum, so `daecore update` rewrites it once:
+
+- The update saves its recovery copy first and refuses the rewrite while any
+  other process has the database open.
+- It writes a compact encrypted copy, compares the schema and every row with the
+  original and runs the full integrity check before the copy replaces it.
+- If any of that fails, the original stays in use and the next update tries
+  again.
+
+Assurance and erasure databases keep their free pages for reuse and are never
+rewritten automatically. Background observations record page
 counts, vacuum mode and main/WAL/SHM sizes in the resource cache that
 `daecore status` reads without opening checkpoints or running compaction.
 

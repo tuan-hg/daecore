@@ -17,6 +17,7 @@ from daecore.artifact_observation import (
 from daecore.sqlite_space import observe_pages
 
 _INDEX_ROLES = {'active_index', 'retained_generation', 'shared_payloads'}
+_SHRINKING_ROLES = {'shared_payloads', 'saved_memory_database'}
 _MAX_DATABASES = 32
 
 
@@ -37,10 +38,12 @@ def _page_evidence(item, key, *, budget):
         after = path.lstat()
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
             raise OSError('database identity changed during page observation')
-        incremental = usage.auto_vacuum == 2 and item.role == 'shared_payloads'
+        incremental = usage.auto_vacuum == 2 and item.role in _SHRINKING_ROLES
         return DatabaseObservation(
             usage, 'incremental' if incremental else 'reuse-only',
             'Incremental cleanup retains reusable headroom and waits for readers and writers.' if incremental else
+            'Free pages remain reusable; the next update rewrites this database once so that they can be returned.'
+            if item.role == 'saved_memory_database' else
             'Free pages remain reusable; this owner does not automatically rewrite or compact this database.',
         )
     except Exception as exc:  # noqa: BLE001 - optional evidence stays explicitly unknown without dropping other owners
