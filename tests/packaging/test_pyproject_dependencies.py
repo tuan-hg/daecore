@@ -1,7 +1,6 @@
 """Package metadata checks for runtime dependencies."""
 from __future__ import annotations
 
-import importlib.util
 import tarfile
 import tomllib
 import zipfile
@@ -86,12 +85,13 @@ def test_compiled_core_is_one_pinned_runtime_dependency() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     deps = {Requirement(raw).name: Requirement(raw) for raw in data['dependency-groups']['runtime']}
-    native = tomllib.loads((ROOT / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))
-    # The pin names the wheel version, which spells a release candidate the Python way.
-    spec = importlib.util.spec_from_file_location('core_check_release', ROOT / 'core' / 'check_release.py')
-    check_release = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(check_release)
-    assert str(deps['daecore-core'].specifier) == f"=={check_release.python_version(native['package']['version'])}"
+    core = deps['daecore-core']
+    (pin,) = core.specifier
+    assert pin.operator == '==' and pin.version == str(Version(pin.version))
+    assert core.marker is None and not core.extras
+    lock = (ROOT / 'src/daecore/_release/core.lock').read_text(encoding='utf-8')
+    assert lock.split()[0] == str(core)
+    assert not core.specifier.contains('0.1.0'), 'the predecessor has an incompatible native API'
     assert {'sqlcipher3', 'sqlcipher3-wheels', 'tantivy'}.isdisjoint(deps)
 
 

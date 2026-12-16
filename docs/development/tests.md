@@ -252,19 +252,23 @@ feedback on the paths their change affects.
   scripts from the checkout. They install the newest Daecore on PyPI. The wheel
   install checks above exercise the package built from this commit.
 
-**Which compiled core the jobs install** depends on whether the commit's core
-is a released one. `python scripts/lock_runtime.py --core-state` prints the
-answer:
+**Which Core the jobs test.** The app suite, relay, wheel checks and
+installed verifier use the Core version and wheel hashes the app pins.
+On `main`, the [installed verifier](installed-verification.md#full-release-lifecycle)
+must pass on all three platforms for an app release. Run
+`python scripts/lock_runtime.py --core-state` to compare the checkout
+with that pin.
 
-| State | Meaning | The test and install jobs use |
+| State | App checks | Core checks |
 |---|---|---|
-| `locked` | `core.lock` has its hashes, and no core build input differs from the core's release tag. | The wheels `core.lock` names, checked by hash. On `main`, the [installed release checks](installed-verification.md#full-release-lifecycle) must also pass on Windows, macOS and Linux before `ci-gate` can pass. |
-| `changed` | `core.lock` has its hashes, but a core build input differs from that tag. | The core this run built. |
-| `pin-only` | `core.lock` has no hashes yet: a core release is being prepared. | The core this run built. |
+| `locked` | Pinned wheels | The checkout matches the pinned tag. CI checks the Core build. |
+| `changed` | Same pinned wheels | CI also tests the checkout's wheels with the app on all three systems. |
+| `pin-only` | No hashes. The source build cannot qualify an app release. | The build must match the declared version. |
 
-Only a `locked` commit can be released as Daecore. A run in another state
-carries a notice that says so, and [the release gate](releasing.md) refuses it
-before a tag exists. The core's own release is cut from a `pin-only` commit.
+The separate Core compatibility jobs check the installed native libraries,
+encrypted storage, keyword search and vector data. A failure blocks
+`ci-gate`. A pass cannot substitute for verification of the pinned app.
+Keep the current app pin while [preparing a Core release](releasing.md#2-rehearse-a-changed-core).
 
 **Routine Dependabot Python pull requests:**
 
@@ -318,9 +322,8 @@ here, so a warning that comes back on every run points at shared state.
 
 `ci-gate` is the one aggregator: a branch rule that requires anything should
 require only that name. Cheap preflight checks must pass before expensive jobs
-start, and the gate requires every job the preflight selected. Only jobs left
-out on purpose may be skipped: those outside the lightweight tier, and the job
-that gathers the locked core when the commit's core is not a released one.
+start. The gate checks every job against the coverage tier, Core selection
+and branch. It rejects a skipped job whenever the run required it.
 
 > [!NOTE]
 > Dependency resolution proves that version constraints can be satisfied, not
@@ -328,10 +331,11 @@ that gathers the locked core when the commit's core is not a released one.
 > expose a runtime or platform regression on `main` after merge, so these
 > updates are not approved for automatic merging.
 
-Per-push runs keep their core wheels, source archive and rehearsal custody
-bundle for one day, to pass exact build bytes between jobs; they are not a
-release archive. Direct core builds and release callers keep the repository's
-default retention unless they ask otherwise. The release workflow's own
+Per-push runs keep the Core build for one day to pass files between jobs.
+On `main`, CI keeps the app bundle tested with the pinned Core and its
+passing verifier receipts for 90 days. Direct core builds and release
+callers keep the repository's default retention unless they ask otherwise.
+The release workflow's own
 retention is separate.
 
 ## Test-only controls

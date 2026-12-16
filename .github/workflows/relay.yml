@@ -140,10 +140,10 @@ jobs:
             echo "WHEEL_SHA=$sha"
             echo "NATIVE_SHA=$native"
           } >> "$GITHUB_ENV"
-          # The offline installer needs the released runtime (including uv)
-          # and its pinned Core, even when the comparison tests a new Core.
+          # Use the same verified Core for the offline installer and the
+          # comparison, including rehearsed wheels still absent from PyPI.
           python -m pip download --no-deps --only-binary=:all: --require-hashes \
-            -r src/daecore/_release/runtime.lock -r src/daecore/_release/core.lock -d "$RUNNER_TEMP/tools"
+            -r src/daecore/_release/runtime.lock -d "$RUNNER_TEMP/tools"
       - name: Download the locked core wheels
         if: inputs.core == 'locked'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -163,6 +163,12 @@ jobs:
           CORE: ${{ inputs.core }}
         run: |
           python scripts/install_ci_tests.py --core "$CORE"
+          if [[ "$CORE" == locked ]]; then
+            python -m pip download --no-deps --only-binary=:all: --require-hashes --no-index \
+              --find-links locked-core -r src/daecore/_release/core.lock -d "$RUNNER_TEMP/tools"
+          else
+            cp core-wheels/*.whl "$RUNNER_TEMP/tools/"
+          fi
           python -m ruff check relay
           python -m pytest tests/packaging/test_relay_*.py
       - name: Exercise the finished program in the Linux floor image

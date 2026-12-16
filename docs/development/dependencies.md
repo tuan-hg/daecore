@@ -155,20 +155,23 @@ installed core was built from crates that `core/Cargo.lock` no longer names. To
 bring an environment back in line, run from the repository root, naming your
 development interpreter:
 
-1. Build and install the core from source; the prerequisites are in
+1. Install the locked runtime and development dependencies.
+
+   ```text
+   uv pip install --python <interpreter> --require-hashes -r src/daecore/_release/runtime.lock -r .github/ci-dev.lock
+   ```
+
+2. Build and install Core from source. The prerequisites are in
    [core/README.md](../../core/README.md). uv always rebuilds a directory named
    on its command line, so the same command refreshes the core after a crate
    update:
 
    ```text
-   uv pip install --python <interpreter> ./core
+   uv pip install --python <interpreter> --no-deps ./core
    ```
 
-2. Install the `runtime` and `dev` dependency groups:
-
-   ```text
-   uv pip install --python <interpreter> --group runtime --group dev
-   ```
+   The runtime group pins the Core that the app ships. Installing that group
+   afterwards can replace your source build with the pinned release.
 
 3. Prepare acceleration and check the providers in that same environment:
 

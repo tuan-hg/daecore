@@ -64,8 +64,8 @@ jobs:
           python-version: '3.12'
       - name: The tag's commit passed ci-gate on main
         id: ci
-        # With the released core: a commit whose core changed since its release
-        # passes ci-gate, but a Daecore release of it would ship the old core.
+        # Only the app's pinned wheels and its three installed profiles
+        # qualify this commit. A separate Core build cannot replace them.
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/release_run.py gate --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --locked-core

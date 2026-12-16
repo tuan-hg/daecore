@@ -18,6 +18,10 @@ version:
 - the `daecore-core==` pin in `pyproject.toml`'s `runtime` group;
 - the hashes of its three wheels in `src/daecore/_release/core.lock`.
 
+Keep the pin and hashes in place while developing Core. You can release Daecore
+with those wheels even if the checkout builds a newer Core. Change the
+app pin and hashes together when you decide to ship the new Core.
+
 A release candidate is spelled differently in each place:
 
 | Where | Spelling |
@@ -101,11 +105,9 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
    ```
 
    It prints `gate_run=` and the passing run's address. Otherwise it names the
-   run that failed or says there is none yet. `--locked-core` also refuses a
-   commit whose core is not the released core that `core.lock` names: such a
-   commit passes its tests with the core it builds, but a release of it would
-   ship the older, locked core. Leave the option out only for the commit of a
-   core release in step 2, which is such a commit by design.
+   run that failed or says there is none yet. For Daecore, `--locked-core`
+   requires the pinned wheels and all three installed verifier jobs to
+   have passed on this commit. Only the Core release in step 2 omits it.
 
 > [!CAUTION]
 > A tag can never be moved or deleted, so a tag the release refuses uses up that
@@ -113,8 +115,8 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
 
 ### 2. Rehearse a changed core
 
-Skip this step when the core is unchanged: Daecore's release then uses the core
-version already on PyPI.
+Skip this step if Daecore will keep its pinned Core. If you are adopting
+a new Core, rehearse it before tagging Daecore.
 
 1. Set the version in `core/Cargo.toml`, then record it in `Cargo.lock`, which
    the core build refuses to change:
@@ -123,9 +125,8 @@ version already on PyPI.
    (cd core && cargo update --workspace)
    ```
 
-2. Set the matching `daecore-core==` pin in `pyproject.toml`, and replace the
-   contents of `core.lock` with that pin alone; its hashes come in step 4. Add the
-   version's entry to `core/CHANGELOG.md`, then check the lock:
+2. Add the version's entry to `core/CHANGELOG.md`. Leave the app's
+   `daecore-core==` pin and `core.lock` intact. Check the current locks.
 
    ```text
    python scripts/lock_runtime.py --check
@@ -138,8 +139,9 @@ version already on PyPI.
    gh release create core-v<version> --target <commit> --prerelease --latest=false --title "daecore-core <version>" --notes-file <notes>
    ```
 
-4. When its `core publish` run succeeds, write `core.lock` from the rehearsed
-   wheels:
+4. When its `core publish` run succeeds, set the `daecore-core==` pin in
+   `pyproject.toml` to the rehearsed wheel version. Write `core.lock` from
+   those wheels.
 
    ```text
    gh run download <run-id> --pattern 'core-*' --dir <new-folder>
@@ -147,8 +149,9 @@ version already on PyPI.
    python scripts/lock_runtime.py --core-wheels <new-folder>/wheels --require-all-platforms
    ```
 
-5. Commit `core.lock`, push, and check the gate on that commit with
-   `--locked-core`. Daecore's release is tagged on this commit.
+5. Commit `pyproject.toml` and `core.lock` together, push, and check the gate
+   on that commit with `--locked-core`. CI can use the rehearsed wheels
+   before they reach PyPI. Tag Daecore only after that check passes.
 
 ### 3. Rehearse Daecore
 
@@ -175,7 +178,7 @@ expired, run full CI on the release commit again before rehearsing.
 
 ### 4. Publish, core first
 
-1. If the core changed, convert its pre-release, and wait until its
+1. If the app adopted a new Core, convert its pre-release and wait until its
    `core publish` run succeeds. GitHub shows the release as final as soon as you
    convert it, before PyPI has the files.
 
@@ -196,10 +199,9 @@ expired, run full CI on the release commit again before rehearsing.
 ## When something fails
 
 - **The gate refused the tag.** Re-run the commit's tests run until it passes,
-  then re-run the release run with `gh run rerun <run-id>`. If it refused
-  because the commit did not use the locked core, no re-run helps: that tag
-  cannot be released. Release the core first (step 2), then release the next
-  version number from the commit that holds the new `core.lock`.
+  then re-run the release run with `gh run rerun <run-id>`. If the tag
+  lacks a valid Core pin or any platform hash, fix the pin and lock together
+  and release the next version from a passing commit.
 - **A rehearsal failed after its build.** Re-run the failed jobs with
   `gh run rerun <run-id> --failed`; they reuse the same build. If the build
   itself is wrong, fix it and release the next version number.

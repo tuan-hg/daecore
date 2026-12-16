@@ -108,9 +108,23 @@ def runtime_group(root: Path = ROOT) -> list[str]:
 def core_requirement(root: Path = ROOT) -> str:
     """The one exact core version the runtime group pins."""
     pins = [raw for raw in runtime_group(root) if requirement_name(raw) == CORE]
-    if len(pins) != 1 or '==' not in pins[0]:
+    if len(pins) != 1 or not re.fullmatch(r'daecore-core==\d+\.\d+\.\d+(?:rc\d+)?', pins[0].strip()):
         raise LockError(f'the runtime group must pin {CORE} to one exact version')
     return pins[0].strip()
+
+
+def source_core_requirement(root: Path = ROOT) -> str:
+    """The wheel version built from the checkout, independent of the app's runtime group."""
+    from release_run import core_python_version
+
+    version = tomllib.loads((root / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    return f'{CORE}=={core_python_version(version)}'
+
+
+def source_runtime_group(root: Path = ROOT) -> list[str]:
+    """Requirements for tests that install the checkout's own Core."""
+    pin = core_requirement(root)
+    return [source_core_requirement(root) if raw.strip() == pin else raw for raw in runtime_group(root)]
 
 
 def locked_versions(text: str) -> dict[str, str]:
@@ -239,11 +253,15 @@ def core_lock_text(wheels: list[Path], requirement: str, *, require_all_platform
 
 def core_lock_problems(text: str, requirement: str, *, require_hashes: bool) -> list[str]:
     """Why ``text`` is not the core lock this tree must carry; empty when it is."""
-    if locked_versions(text) != locked_versions(requirement + '\n'):
+    parts = text.replace('\\\n', ' ').split()
+    if not parts or parts[0] != requirement:
         return [f'core.lock does not pin {requirement}']
-    count = text.count('--hash=sha256:')
+    hashes = parts[1:]
+    count = len(hashes)
     if require_hashes and count != len(CORE_PLATFORMS):
         return [f'core.lock names {count} wheels, not one for each of {len(CORE_PLATFORMS)} platforms']
+    if len(set(hashes)) != count or any(not re.fullmatch(r'--hash=sha256:[0-9a-f]{64}', h) for h in hashes):
+        return ['core.lock needs a distinct SHA-256 hash for each platform wheel']
     return []
 
 
@@ -257,40 +275,55 @@ def core_build_inputs(root: Path = ROOT) -> list[str]:
 
 
 def core_tag(root: Path = ROOT) -> str:
-    """The release tag of the core version this tree declares."""
-    version = tomllib.loads((root / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    """Compare the checkout to the app's pin, even after the crate version advances."""
+    version = re.sub(r'rc(\d+)$', r'-rc.\1', core_requirement(root).split('==')[1])
     return f'core-v{version}'
 
 
+def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess:
+    # A rebase step can point git at a different repository.
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
+    return subprocess.run(['git', '-C', str(root), *arguments], capture_output=True, text=True,
+                          encoding='utf-8', env=environment, check=False)
+
+
+def require_core_tag(root: Path = ROOT) -> str:
+    """Require the tag for the app's pin, regardless of what this checkout builds."""
+    tag = core_tag(root)
+    if _git(root, 'rev-parse', '--verify', '--quiet', f'refs/tags/{tag}^{{commit}}').returncode != 0:
+        raise LockError(f'core.lock has hashes, but the tag {tag} is not in this clone; fetch the tags')
+    return tag
+
+
 def core_state(root: Path = ROOT) -> tuple[str, list[str]]:
-    """Whether this tree's core is the released core that ``core.lock`` names.
+    """Identify which Core source needs compatibility tests alongside the app.
 
     ``pin-only``  the lock has no hash: a core release is being prepared, and only a core
                   built from the tree exists;
     ``locked``    the lock has its hashes, and no core build input differs from the core's
                   release tag: the locked wheels are this tree's core;
-    ``changed``   the lock has its hashes, and the returned build inputs differ from that
-                  tag: tests would run one core and a release would ship another.
+    ``changed``   the app still uses the pinned wheels. Test these changed inputs separately.
 
     A hashed lock is written from a core pre-release, so its tag exists; a clone that lacks
     it has not fetched the tags, which is an error and not a state.
     """
-    if '--hash=sha256:' not in CORE_LOCK.read_text(encoding='utf-8'):
+    text = CORE_LOCK.read_text(encoding='utf-8')
+    requirement = core_requirement(root)
+    # A local test can write a lock for just its platform. CI must never
+    # mistake that partial set for a release or fall back to a source build.
+    pin_only = text.strip() == requirement
+    problems = core_lock_problems(text, requirement, require_hashes=not pin_only)
+    if problems:
+        raise LockError(problems[0])
+    if pin_only:
+        if requirement != source_core_requirement(root):
+            raise LockError('a pin without wheel hashes must match the Core built from source')
         return 'pin-only', []
-    tag = core_tag(root)
-    # A caller such as a rebase step exports GIT_DIR, which would point git at another repository.
-    environment = {name: value for name, value in os.environ.items()
-                   if name not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
-
-    def git(*arguments: str) -> subprocess.CompletedProcess:
-        return subprocess.run(['git', '-C', str(root), *arguments], capture_output=True, text=True,
-                              encoding='utf-8', env=environment, check=False)
-
-    if git('rev-parse', '--verify', '--quiet', f'refs/tags/{tag}^{{commit}}').returncode != 0:
-        raise LockError(f'core.lock has hashes, but the tag {tag} is not in this clone; fetch the tags')
+    tag = require_core_tag(root)
     inputs = core_build_inputs(root)
-    tracked = git('diff', '--name-only', f'refs/tags/{tag}', '--', *inputs)
-    untracked = git('ls-files', '--others', '--exclude-standard', '--', *inputs)
+    tracked = _git(root, 'diff', '--name-only', f'refs/tags/{tag}', '--', *inputs)
+    untracked = _git(root, 'ls-files', '--others', '--exclude-standard', '--', *inputs)
     for result in (tracked, untracked):
         if result.returncode != 0:
             raise LockError(f'git could not compare the core with {tag}: {result.stderr.strip()}')

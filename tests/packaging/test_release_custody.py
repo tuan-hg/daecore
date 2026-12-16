@@ -329,33 +329,32 @@ def test_production_candidate_accepts_a_complete_core_lock(build_release, tmp_pa
         encoding='utf-8',
     )
     monkeypatch.setattr(lock_runtime, 'CORE_LOCK', core_lock)
-    monkeypatch.setattr(lock_runtime, 'core_state', lambda: ('locked', []))
+    monkeypatch.setattr(lock_runtime, 'require_core_tag', lambda: 'core-v1.2.3')
 
     assert build_release.require_production_candidate(
         version=VERSION, release_tag=f'v{VERSION}', dirty=False,
     ) is None
 
 
-def test_production_candidate_refuses_a_core_that_changed_since_its_release(
+def test_production_candidate_allows_independent_core_development(
     build_release, tmp_path: Path, monkeypatch,
 ) -> None:
-    """The tests ran the core the tree builds; the release would ship the older core the lock names."""
+    """The app tested and ships the pinned Core even when the checkout builds a newer one."""
     lock_runtime = build_release.lock_runtime
     core_lock = tmp_path / 'core.lock'
     core_lock.write_text(
         f'{lock_runtime.core_requirement()} \\\n' + ' \\\n'.join(
             f'    --hash=sha256:{letter * 64}' for letter in 'abc') + '\n', encoding='utf-8')
     monkeypatch.setattr(lock_runtime, 'CORE_LOCK', core_lock)
-    monkeypatch.setattr(lock_runtime, 'core_tag', lambda: 'core-v1.2.3')
+    monkeypatch.setattr(lock_runtime, 'require_core_tag', lambda: 'core-v1.2.3')
     monkeypatch.setattr(lock_runtime, 'core_state', lambda: ('changed', ['core/Cargo.lock', 'core/src/index.rs']))
 
-    with pytest.raises(build_release.ReleaseError, match=r'differs from core-v1\.2\.3.*core/Cargo\.lock and 1 more'):
-        build_release.require_production_candidate(version=VERSION, release_tag=f'v{VERSION}', dirty=False)
+    build_release.require_production_candidate(version=VERSION, release_tag=f'v{VERSION}', dirty=False)
 
     def untagged():
         raise lock_runtime.LockError('core.lock has hashes, but the tag core-v1.2.3 is not in this clone')
 
-    monkeypatch.setattr(lock_runtime, 'core_state', untagged)
+    monkeypatch.setattr(lock_runtime, 'require_core_tag', untagged)
     with pytest.raises(build_release.ReleaseError, match='is not in this clone'):
         build_release.require_production_candidate(version=VERSION, release_tag=f'v{VERSION}', dirty=False)
 

@@ -3,6 +3,8 @@ import argparse
 import subprocess
 import sys
 
+import lock_runtime
+
 # The compiled core a job installs, and the folder its workflow step filled. The caller
 # names one; nothing here looks at which folder exists.
 CORE_INSTALLS = {
@@ -23,8 +25,12 @@ def main(argv: list[str] | None = None) -> None:
     subprocess.run([*install, '--no-cache', '--no-index', *CORE_INSTALLS[core]], check=True)
     subprocess.run([*install, '--require-hashes', '-r', 'src/daecore/_release/runtime.lock', '-r', dev], check=True)
     subprocess.run([*install, '--no-deps', '--build-constraint', dev, '-e', '.'], check=True)
-    # Check that the installed pins still satisfy today's groups, including the installed core.
-    subprocess.run([*install, '--no-cache', '--no-index', '--group', 'runtime', '--group', 'dev'], check=True)
+    # The source build can be ahead of the app pin. Check every other
+    # requirement unchanged and require the exact version from Cargo.
+    runtime = ['--group', 'runtime']
+    if core == 'built':
+        runtime = lock_runtime.source_runtime_group()
+    subprocess.run([*install, '--no-cache', '--no-index', *runtime, '--group', 'dev'], check=True)
 
 
 if __name__ == '__main__':

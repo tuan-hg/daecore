@@ -1,19 +1,14 @@
 """The locked lists a release builds its runtime from, and the tool that writes them."""
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import sys
 from pathlib import Path
 
+import ci_policy
+import lock_runtime
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'scripts'))
-spec = importlib.util.spec_from_file_location('lock_runtime', ROOT / 'scripts' / 'lock_runtime.py')
-lock_runtime = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lock_runtime)
 
 RUNTIME = lock_runtime.RUNTIME_LOCK.read_text(encoding='utf-8')
 REQUIREMENT = 'daecore-core==1.2.3'
@@ -62,7 +57,9 @@ def test_a_release_cannot_write_a_core_lock_missing_a_platform(tmp_path) -> None
 
     with pytest.raises(lock_runtime.LockError, match='macosx'):
         lock_runtime.core_lock_text(wheels, REQUIREMENT, require_all_platforms=True)
-    assert lock_runtime.core_lock_text(wheels, REQUIREMENT, require_all_platforms=False)
+    local = lock_runtime.core_lock_text(wheels, REQUIREMENT, require_all_platforms=False)
+    assert lock_runtime.core_lock_problems(local, REQUIREMENT, require_hashes=False) == []
+    assert 'names 2 wheels' in lock_runtime.core_lock_problems(local, REQUIREMENT, require_hashes=True)[0]
 
 
 def test_a_wheel_of_another_version_is_refused(tmp_path) -> None:
@@ -147,12 +144,16 @@ def core_tree(tmp_path, monkeypatch):
     (core / 'Cargo.lock').write_text('version = 4\n', encoding='utf-8')
     (core / 'src' / 'lib.rs').write_text('// the core\n', encoding='utf-8')
     (core / 'README.md').write_text('For contributors.\n', encoding='utf-8')
+    (repo / 'pyproject.toml').write_text(
+        '[dependency-groups]\nruntime = ["daecore-core==1.2.3rc1"]\n', encoding='utf-8')
     _git(repo, 'init', '--quiet')
     _git(repo, 'add', '.')
     _git(repo, 'commit', '--quiet', '-m', 'core 1.2.3-rc.1')
     _git(repo, 'tag', 'core-v1.2.3-rc.1')
     lock = tmp_path / 'core.lock'
-    lock.write_text(f'daecore-core==1.2.3rc1 \\\n    --hash=sha256:{"a" * 64}\n', encoding='utf-8')
+    wheels = _wheels(tmp_path, 'win_amd64', 'manylinux_2_28_x86_64', 'macosx_11_0_arm64', version='1.2.3rc1')
+    lock.write_text(lock_runtime.core_lock_text(wheels, 'daecore-core==1.2.3rc1', require_all_platforms=True),
+                    encoding='utf-8')
     monkeypatch.setattr(lock_runtime, 'CORE_LOCK', lock)
     return repo, lock
 
@@ -172,13 +173,29 @@ def test_a_core_unchanged_since_its_release_is_the_locked_core(core_tree) -> Non
     ('core/Cargo.lock', True), ('core/src/lib.rs', False), ('core/src/new.rs', False), ('core/src/new.rs', True),
 ], ids=['dependency-update', 'uncommitted-edit', 'untracked-source', 'new-source'])
 def test_a_core_build_input_changed_since_its_release_is_named(core_tree, path, committed) -> None:
-    """A release would ship the locked core while the tests ran this one."""
+    """A change to the compiled Core needs separate coverage."""
     repo, _lock = core_tree
     (repo / path).write_text('changed after the core release\n', encoding='utf-8')
     if committed:
         _git(repo, 'add', '.')
         _git(repo, 'commit', '--quiet', '-m', 'change the core')
     assert lock_runtime.core_state(repo) == ('changed', [path])
+
+
+@pytest.mark.parametrize('version', ['1.2.3-rc.1', '1.2.4'])
+def test_app_uses_its_pin_while_ci_tests_new_core_separately(core_tree, version, monkeypatch, capsys):
+    repo, _lock = core_tree
+    (repo / 'core/Cargo.toml').write_text(f'[package]\nname = "daecore-core"\nversion = "{version}"\n'
+                                         '[dependencies]\nserde = "1"\n', encoding='utf-8')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '--quiet', '-m', 'advance Core without adopting it')
+    output = repo.parent / 'output'
+    monkeypatch.setattr(ci_policy, 'ROOT', repo)
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    monkeypatch.setattr(sys, 'argv', ['ci_policy.py', 'core'])
+    assert ci_policy.main() == 0
+    assert output.read_text(encoding='utf-8').splitlines() == ['core=locked', 'core_state=changed']
+    assert 'cannot be released' not in capsys.readouterr().out
 
 
 def test_a_removed_core_source_file_counts_as_a_change(core_tree) -> None:
@@ -191,8 +208,35 @@ def test_a_lock_without_hashes_means_a_core_release_is_being_prepared(core_tree)
     """No tag exists yet in this state, and none is asked for."""
     repo, lock = core_tree
     lock.write_text('daecore-core==1.2.4\n', encoding='utf-8')
+    with pytest.raises(lock_runtime.LockError, match='does not pin'):
+        lock_runtime.core_state(repo)
+    (repo / 'pyproject.toml').write_text('[dependency-groups]\nruntime = ["daecore-core==1.2.4"]\n', encoding='utf-8')
+    with pytest.raises(lock_runtime.LockError, match='must match'):
+        lock_runtime.core_state(repo)
     (repo / 'core' / 'Cargo.toml').write_text('[package]\nname = "daecore-core"\nversion = "1.2.4"\n', encoding='utf-8')
     assert lock_runtime.core_state(repo) == ('pin-only', [])
+
+
+@pytest.mark.parametrize('damage', ['partial', 'duplicate', 'malformed'])
+def test_bad_hashes_cannot_select_either_core(core_tree, damage):
+    repo, lock = core_tree
+    lines = lock.read_text(encoding='utf-8').splitlines()
+    if damage == 'partial':
+        lines.pop()
+    elif damage == 'duplicate':
+        lines[2] = lines[1]
+    else:
+        lines[-1] += 'xyz'
+    lock.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    with pytest.raises(lock_runtime.LockError, match='core.lock'):
+        ci_policy.select_core(repo)
+
+
+def test_source_group_changes_only_the_app_core_pin(core_tree):
+    repo, _ = core_tree
+    (repo / 'pyproject.toml').write_text(
+        '[dependency-groups]\nruntime = ["uv==1", "daecore-core==1.2.2", "numpy>=2"]\n', encoding='utf-8')
+    assert lock_runtime.source_runtime_group(repo) == ['uv==1', 'daecore-core==1.2.3rc1', 'numpy>=2']
 
 
 def test_a_hashed_lock_whose_core_tag_is_absent_is_an_error_not_a_state(core_tree) -> None:

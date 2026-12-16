@@ -154,9 +154,8 @@ def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml',
     which is what a superseded push leaves behind.
 
     ``locked_core`` also requires that the run gathered the wheels ``core.lock``
-    names, which it does only when the commit's core is that released core. A
-    Daecore release needs it; ci-gate alone passes a commit whose core changed,
-    because the core's own release is cut from such a commit.
+    names and passed the installed profile on every platform. Only the app
+    publishes from that evidence. Core builds its own files on its tag.
     """
     runs = [run for run in _pages(f'/repos/{repo}/actions/workflows/{workflow}/runs?head_sha={sha}',
                                   'workflow_runs', token)
@@ -177,8 +176,8 @@ def gate(repo: str, sha: str, token: str | None, *, workflow: str = 'tests.yml',
             f'{newest["html_url"]}. Re-run that workflow on the commit before releasing it.')
     if locked_core and jobs.get(LOCKED_CORE_JOB) != 'success':
         raise ReleaseRunError(
-            f'the tests run for {sha} did not use the core that core.lock names, so the core in that commit is '
-            f'not a released one: {newest["html_url"]}. Release the core and write core.lock from it first.')
+            f'the tests run for {sha} did not use the core that core.lock names: {newest["html_url"]}. '
+            'Check the app pin and all three wheel hashes, then run tests on main before tagging.')
     if locked_core:
         for runner in PROFILE_RUNNERS:
             if jobs.get(profile_job(runner)) != 'success':
@@ -478,7 +477,7 @@ def _core_checker():
     return module
 
 
-def _python_version(cargo_version: str) -> str:
+def core_python_version(cargo_version: str) -> str:
     """The core's own mapping from a crate version to its wheel version."""
     return _core_checker().python_version(cargo_version)
 
@@ -533,7 +532,7 @@ def _core_release(repo: str, version: str, token: str | None) -> dict:
         releases = _json(f'{API}/repos/{repo}/releases?per_page=100&page={page}', token)
         for release in releases:
             tag = release['tag_name']
-            if tag.startswith('core-v') and _python_version(tag[len('core-v'):]) == version:
+            if tag.startswith('core-v') and core_python_version(tag[len('core-v'):]) == version:
                 return release
         if len(releases) < 100:
             raise ReleaseRunError(f'no core-v release builds daecore-core {version}; '

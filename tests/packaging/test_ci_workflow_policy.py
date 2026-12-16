@@ -24,6 +24,7 @@ from pathlib import Path
 import check_launcher
 import ci_policy
 import install_ci_tests
+import lock_runtime
 import pytest
 import release_run
 import yaml
@@ -235,6 +236,7 @@ def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core
 def test_pytest_jobs_upload_their_own_reports_on_failure(test_workflow):
     for name, artifact, reports in (
         ('preflight', 'pytest-preflight', ('preflight',)),
+        ('core-compatibility', 'pytest-core-${{ matrix.os }}', ('core',)),
         ('suite', 'pytest-suite-${{ matrix.os }}-${{ matrix.part }}', ()),
     ):
         steps = test_workflow['jobs'][name]['steps']
@@ -262,11 +264,12 @@ def test_full_test_jobs_install_hash_locked_packages_and_the_selected_core(monke
 
     monkeypatch.setattr(install_ci_tests.subprocess, 'run', capture)
     install_ci_tests.main(['--core', core])
+    runtime = ['--group', 'runtime'] if core == 'locked' else lock_runtime.source_runtime_group()
     assert calls == [
         ['--no-cache', '--no-index', *core_install],
         ['--require-hashes', '-r', 'src/daecore/_release/runtime.lock', '-r', '.github/ci-dev.lock'],
         ['--no-deps', '--build-constraint', '.github/ci-dev.lock', '-e', '.'],
-        ['--no-cache', '--no-index', '--group', 'runtime', '--group', 'dev'],
+        ['--no-cache', '--no-index', *runtime, '--group', 'dev'],
     ]
 
 
@@ -297,6 +300,24 @@ def test_test_jobs_install_the_core_that_preflight_selected(test_workflow) -> No
     install = steps[_index(steps, run='scripts/install_ci_tests.py')]
     assert 'python scripts/install_ci_tests.py --core "$CORE"' in install['run']
     assert install['env']['CORE'] == '${{ ' + selected + ' }}'
+    assert steps[_index(steps, run='scripts/run_full_suite.py')]['env']['CI_TEST_CORE'] == install['env']['CORE']
+
+
+def test_compatibility_only_uses_this_runs_core_and_exercises_native_consumers(test_workflow):
+    job = test_workflow['jobs']['core-compatibility']
+    assert job['strategy'] == {'fail-fast': False, 'matrix': {'os': SUITE_PLATFORMS}}
+    assert job['runs-on'] == '${{ matrix.os }}'
+    steps = job['steps']
+    download, = [step for step in steps if 'download-artifact' in step.get('uses', '')]
+    assert download['with'] == {'name': 'core-${{ matrix.os }}', 'path': 'core-wheels'}
+    assert next(step['with']['python-version'] for step in steps if 'setup-python' in step.get('uses', '')) == DEFAULT_PYTHON
+    install = _index(steps, run='python scripts/install_ci_tests.py --core built')
+    run = _index(steps, run='scripts/ci_pytest.py')
+    assert steps.index(download) < _index(steps, run='bash scripts/create_ci_venv.sh') < install < run
+    assert steps[run]['env']['CI_TEST_CORE'] == 'built'
+    for test in ('packaging/test_development_environment', 'storage/test_native', 'storage/test_encrypted_open',
+                 'storage/test_lexical', 'storage/test_vector_contract'):
+        assert f'tests/{test}.py' in steps[run]['run']
 
 
 def test_every_downloaded_custody_bundle_is_verified_before_use(release_checks_workflow, publish_workflow) -> None:
@@ -402,7 +423,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     jobs = test_workflow['jobs']
     assert set(jobs) == {
         'core-build', 'locked-core', 'preflight', 'suite', 'release-checks', 'install-script',
-        'release-profile', 'relay', 'ci-gate',
+        'release-profile', 'relay', 'ci-gate', 'core-compatibility',
     }
     assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
     # The README's Windows command eases no execution policy, and it can be
@@ -419,7 +440,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     ]
     assert '--workers "$WORKERS" ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
     for name, job in jobs.items():
-        if 'uses' in job or name in {'suite', 'install-script'}:
+        if 'uses' in job or name in {'suite', 'install-script', 'core-compatibility'}:
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
@@ -480,6 +501,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     """
     allowed = {
         'core-build': {'preflight'},
+        'core-compatibility': {'preflight', 'core-build'},
         'locked-core': {'preflight'},
         'suite': {'preflight', 'core-build', 'locked-core'},
         'relay': {'preflight', 'core-build', 'locked-core'},
@@ -502,6 +524,8 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         '${{ ' + selected + " && needs.relay.result == 'success' }}")
     assert ' '.join(test_workflow['jobs']['locked-core']['if'].split()) == (
         '${{ ' + selected + " && needs.preflight.outputs.core == 'locked' }}")
+    assert ' '.join(test_workflow['jobs']['core-compatibility']['if'].split()) == (
+        '${{ ' + selected + " && needs.preflight.outputs.core_state == 'changed' && needs.core-build.result == 'success' }}")
 
 
 def test_relay_jobs_build_and_install_from_one_app_archive(test_workflow):
@@ -537,8 +561,13 @@ def test_relay_jobs_build_and_install_from_one_app_archive(test_workflow):
         assert '--relay-manifest-sha256 "$DIGEST"' in steps[stage]['run']
     assert '--relay-sha256 "$native"' in steps[package]['run']
     assert '--only-binary=:all: --require-hashes' in steps[package]['run']
-    for lock in ('runtime', 'core'):
-        assert f'-r src/daecore/_release/{lock}.lock' in steps[package]['run']
+    assert '-r src/daecore/_release/runtime.lock' in steps[package]['run']
+    assert 'core.lock' not in steps[package]['run']
+    offline = steps[_index(steps, run='scripts/install_ci_tests.py')]
+    assert offline['env']['CORE'] == '${{ inputs.core }}'
+    assert '--require-hashes --no-index' in offline['run']
+    assert '--find-links locked-core -r src/daecore/_release/core.lock -d "$RUNNER_TEMP/tools"' in offline['run']
+    assert 'cp core-wheels/*.whl "$RUNNER_TEMP/tools/"' in offline['run']
     compare = _index(steps, run='relay_source.py compare')
     builders = [i for i, s in enumerate(steps) if 'relay_artifact.py' in s.get('run', '')]
     assert {steps[i]['if'] for i in builders} == {"runner.os == 'Linux'", "runner.os != 'Linux'"}
@@ -610,7 +639,8 @@ def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
     )
     others = set(test_workflow['jobs']) - {'ci-gate'}
     assert set(gate['needs']) == others, f'the aggregator does not cover every job: missing {sorted(others - set(gate["needs"]))}'
-    assert others == ci_policy.FULL_JOBS | {'preflight', ci_policy.LOCKED_CORE_JOB, 'release-profile'}, (
+    assert others == ci_policy.FULL_JOBS | {'preflight', ci_policy.LOCKED_CORE_JOB, 'release-profile',
+                                           ci_policy.COMPATIBILITY_JOB}, (
         'the gate would refuse every run, but only on a hosted runner')
     verdict = next(step for step in gate['steps'] if 'ci_policy.py gate' in step.get('run', ''))
     assert verdict['env'] == {'CI_NEEDS': '${{ toJSON(needs) }}'}
@@ -690,6 +720,7 @@ def test_preflight_installs_the_ruff_range_the_project_declares(test_workflow) -
 def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_workflow) -> None:
     preflight = test_workflow['jobs']['preflight']
     assert preflight['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}',
+                                    'core_state': '${{ steps.policy.outputs.core_state }}',
                                     'core': '${{ steps.policy.outputs.core }}'}
     checkout = next(step for step in preflight['steps'] if step.get('uses', '').startswith('actions/checkout@'))
     # The coverage policy needs the PR merge and both parents; the secret scan
@@ -961,7 +992,12 @@ def test_a_push_and_a_release_candidate_run_the_same_install_checks(
     assert 'locked) python -m pip install --no-index --find-links locked-core --require-hashes -r src/daecore/_release/core.lock ;;' in body
     assert 'built) python -m pip install --no-index --find-links core-wheels --no-deps daecore-core ;;' in body
     assert "*) echo \"::error::unknown core '$CORE'\"; exit 1 ;;" in body
-    assert 'core/smoke.py' in body
+    smoke = job['steps'][_index(job['steps'], run='core/smoke.py')]
+    assert smoke['env']['CORE'] == '${{ inputs.core }}'
+    assert 'from scripts.lock_runtime import core_tag' in smoke['run']
+    assert 'git show "refs/tags/$tag:core/smoke.py"' in smoke['run']
+    assert 'python "$RUNNER_TEMP/core-smoke.py"' in smoke['run']
+    assert 'python core/smoke.py' in smoke['run']
 
 
 def test_the_locked_core_is_gathered_once_and_checked_against_its_lock(test_workflow, publish_workflow) -> None:
@@ -987,12 +1023,7 @@ def test_the_locked_core_is_gathered_once_and_checked_against_its_lock(test_work
 
 def test_a_daecore_release_needs_a_commit_that_tested_the_released_core(
         test_workflow, publish_workflow, core_publish_workflow) -> None:
-    """ci-gate passes a commit whose core changed, because the core's own release is cut from one.
-
-    A Daecore release of such a commit would ship the old core, so its gate
-    also asks for the job that gathers the locked wheels, which runs only when
-    the commit's core is the released one. The core's own release does not ask.
-    """
+    """Only the app release requires evidence for the app's pinned wheels."""
     assert '--locked-core' in _runs(publish_workflow, 'gate')
     assert '--locked-core' not in _runs(core_publish_workflow, 'gate')
     for workflow in (test_workflow, publish_workflow):
@@ -1014,7 +1045,8 @@ def test_main_runs_the_release_profile_on_its_own_build(test_workflow) -> None:
     caller = test_workflow['jobs']['release-profile']
     assert caller['uses'] == './.github/workflows/release-profile.yml'
     assert set(caller['needs']) == {'relay', 'locked-core'}
-    assert caller['if'] == "github.ref == 'refs/heads/main'"
+    assert caller['if'] == ("${{ !cancelled() && github.ref == 'refs/heads/main' && "
+                            "needs.relay.result == 'success' && needs.locked-core.result == 'success' }}")
     workflow = _load(RELEASE_PROFILE_WORKFLOW)
     job = workflow['jobs']['release-profile']
     assert set(workflow['on']) == {'workflow_call'}

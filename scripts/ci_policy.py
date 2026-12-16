@@ -12,13 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FULL_JOBS = frozenset({'core-build', 'relay', 'suite', 'release-checks', 'install-script'})
-# The job that gathers the released core's wheels. It runs only when the tree's
-# core is that release, so the gate expects it by the core preflight selected.
+# The app always uses its pinned wheels when hashes are available.
 LOCKED_CORE_JOB = 'locked-core'
-# The compiled core the jobs install in each state that lock_runtime.core_state
-# reports: the wheels core.lock names when the tree's core is that release, and
-# this run's build in the two states where no released core matches the tree.
-CORES = {'pin-only': 'built', 'locked': 'locked', 'changed': 'built'}
+COMPATIBILITY_JOB = 'core-compatibility'
+CORES = {'pin-only': 'built', 'locked': 'locked', 'changed': 'locked'}
 # Everything else needs runtime/platform evidence before merge, including the
 # qualified MCP and document-parser pins. New dependencies default to full CI.
 ROUTINE_PACKAGES = frozenset({
@@ -75,9 +72,8 @@ def requirements(root: Path, *, tooling: bool = False) -> list[str]:
         if {_name(raw) for raw in selected} != PREFLIGHT_TOOLS:
             raise ValueError('a preflight tool has no declared requirement')
         return selected
-    # The core is built from this repository, not resolved from an index. Its
-    # version agreement has a separate metadata check; its build and imports
-    # require the full tier. Include any third-party dependencies it declares.
+    # Full CI checks the app pin and the source build independently.
+    # Include any third-party dependencies the source declares.
     core = tomllib.loads((root / 'core' / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     if 'dependencies' in core.get('dynamic', []):
         raise ValueError('core dependencies require a build to resolve')
@@ -165,25 +161,17 @@ def select_coverage(event_name: str, event: dict, root: Path) -> tuple[str, str]
 
 
 def select_core(root: Path) -> tuple[str, str]:
-    """The core the jobs install, and a notice when the commit cannot be released as Daecore."""
+    """Return the app's Core selection and the checkout's relation to that pin."""
     import lock_runtime
 
-    state, changed = lock_runtime.core_state(root)
-    if state == 'locked':
-        return CORES[state], ''
-    if state == 'pin-only':
-        reason = 'core.lock has no hashes yet'
-    else:
-        others = f' and {len(changed) - 1} more' if len(changed) > 1 else ''
-        reason = f'the core source differs from {lock_runtime.core_tag(root)} ({changed[0]}{others})'
-    return CORES[state], (
-        f'{reason[0].upper()}{reason[1:]}, so the jobs test the core built from this commit. The commit cannot '
-        'be released as Daecore until the core is released and core.lock is written from it.')
+    state, _ = lock_runtime.core_state(root)
+    return CORES[state], state
 
 
 def gate_errors(needs: dict, *, ref: str) -> list[str]:
     """A skipped job passes only when the selected tier or core deliberately excludes it."""
-    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight', LOCKED_CORE_JOB, 'release-profile'}:
+    optional = {LOCKED_CORE_JOB, COMPATIBILITY_JOB, 'release-profile'}
+    if not isinstance(needs, dict) or set(needs) != FULL_JOBS | {'preflight'} | optional:
         return ['The gate did not receive every verification job.']
     preflight = needs['preflight']
     if not isinstance(preflight, dict) or preflight.get('result') != 'success':
@@ -195,7 +183,11 @@ def gate_errors(needs: dict, *, ref: str) -> list[str]:
     core = outputs.get('core')
     if core not in ('built', 'locked'):
         return ['Preflight did not say which core the jobs install.']
+    state = outputs.get('core_state')
+    if not isinstance(state, str) or CORES.get(state) != core:
+        return ['Preflight did not select the expected Core for the app.']
     expected = dict.fromkeys(FULL_JOBS, 'skipped' if coverage == 'light' else 'success')
+    expected[COMPATIBILITY_JOB] = 'success' if coverage == 'full' and state == 'changed' else 'skipped'
     expected[LOCKED_CORE_JOB] = 'success' if coverage == 'full' and core == 'locked' else 'skipped'
     expected['release-profile'] = expected[LOCKED_CORE_JOB] if ref == 'refs/heads/main' else 'skipped'
     return [
@@ -225,12 +217,15 @@ def main() -> int:
             output.write(f'coverage={coverage}\n')
         print(f'{coverage}: {reason}')
     elif args.command == 'core':
-        core, notice = select_core(ROOT)
+        core, state = select_core(ROOT)
         with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
-            output.write(f'core={core}\n')
-        print(f'{core}: the compiled core the test and install jobs use')
-        if notice:
-            print(f'::notice title=This commit cannot be released as Daecore::{notice}')
+            output.write(f'core={core}\ncore_state={state}\n')
+        print(f'App Core: {core}')
+        if state == 'changed':
+            print('Core source differs from the app pin. Full CI tests the source build separately.')
+        elif state == 'pin-only':
+            print('::notice title=This commit cannot be released as Daecore::'
+                  'core.lock has no wheel hashes. Only the source build can be tested.')
     else:
         errors = gate_errors(json.loads(os.environ['CI_NEEDS']), ref=os.environ['GITHUB_REF'])
         for error in errors:

@@ -47,7 +47,7 @@ scripts and the source package it runs from, as well as the build it tested.
 | `quick` (default) | A fresh install works, then removes cleanly | The normal development gate |
 | `update` | An update from a given earlier build keeps saved state, rolls back safely and recovers from interruptions | Required when an update, setup, schema, storage, migration or activation change depends on earlier installed state |
 | `published-update` | The update a user runs, from an older release to a newer one found on a package index | The public update path |
-| `release` | The full cold lifecycle, with measurements | CI runs it on Windows, macOS and Linux when `main` uses the released core. The tagged build must match all three receipts. |
+| `release` | The full cold lifecycle, with measurements | CI runs it on `main` with the app's pinned Core on Windows, macOS and Linux. The tagged build must match all three receipts. |
 
 A `quick` receipt proves a fresh install only. It never authorizes promoting a
 build over an existing installation.
@@ -326,8 +326,9 @@ external migration into product code, or assume it happened.
   automatic and explicit selection through public setup and status.
 
 On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
-Linux x64 when the commit uses the released core. Each machine installs the
-platform wheel with its own core wheel. Before uploading to TestPyPI, the release
+Linux x64. Each machine installs the platform wheel with the Core wheel
+that `core.lock` pins for that system. Changes under `core/` are tested
+separately until the app adopts them. Before uploading to TestPyPI, the release
 workflow compares each platform's app and core wheels and the shared source archive
 against the files that passed for that commit. It also checks each receipt
 against the scenarios required on that platform, including the macOS

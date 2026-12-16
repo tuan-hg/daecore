@@ -12,19 +12,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2] / 'core'
 
 
-def test_runtime_requires_the_new_companion_api_version():
-    import tomllib
-
-    from packaging.requirements import Requirement
-
-    core_version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
-    metadata = tomllib.loads((ROOT.parent / 'pyproject.toml').read_text())
-    requirement = next(Requirement(value) for value in metadata['dependency-groups']['runtime']
-                       if value.startswith('daecore-core'))
-    assert requirement.specifier.contains(core_version)
-    assert not requirement.specifier.contains('0.1.0'), 'the predecessor has an incompatible native API'
-
-
 def test_every_supported_python_is_declared_in_every_place_that_names_one():
     import tomllib
 

@@ -190,26 +190,23 @@ def test_identity_and_event_boundaries_cannot_silently_skip_verification(pr_chec
 MAIN = 'refs/heads/main'
 
 
-def _needs(coverage: str, core: str = 'locked', ref: str = MAIN) -> dict:
+def _needs(coverage: str, core: str = 'locked', ref: str = MAIN, state: str = 'locked') -> dict:
     gathered = coverage == 'full' and core == 'locked'
     return {
-        'preflight': {'result': 'success', 'outputs': {'coverage': coverage, 'core': core}},
+        'preflight': {'result': 'success', 'outputs': {'coverage': coverage, 'core': core, 'core_state': state}},
         **{name: {'result': 'skipped' if coverage == 'light' else 'success'} for name in ci_policy.FULL_JOBS},
         ci_policy.LOCKED_CORE_JOB: {'result': 'success' if gathered else 'skipped'},
+        'core-compatibility': {'result': 'success' if coverage == 'full' and state == 'changed' else 'skipped'},
         'release-profile': {'result': 'success' if gathered and ref == MAIN else 'skipped'},
     }
 
 
-@pytest.mark.parametrize('core', ['locked', 'built'])
+@pytest.mark.parametrize(('state', 'core'), [('locked', 'locked'), ('changed', 'locked'), ('pin-only', 'built')])
 @pytest.mark.parametrize('coverage', ['light', 'full'])
 @pytest.mark.parametrize('ref', [MAIN, 'refs/pull/1/merge'])
-def test_gate_accepts_only_the_complete_selected_verdict(coverage, core, ref) -> None:
-    """Every job reports what the tier and the core select, the job that gathers the locked core too.
-
-    That job is skipped when the tree's core is not the released one, and a
-    skip is refused when it is: the test jobs would then have had no core.
-    """
-    needs = _needs(coverage, core, ref)
+def test_gate_accepts_only_the_complete_selected_verdict(coverage, core, ref, state) -> None:
+    """Changed Core requires both a pinned app and a separately tested build."""
+    needs = _needs(coverage, core, ref, state)
     assert ci_policy.gate_errors(needs, ref=ref) == []
     for name in needs:
         for result in ('success', 'skipped', 'failure', 'cancelled', 'unknown', None):
@@ -235,33 +232,25 @@ def test_a_missing_or_unknown_core_never_passes(core, gathered) -> None:
     assert ci_policy.gate_errors(needs, ref=MAIN) == ['Preflight did not say which core the jobs install.']
 
 
-@pytest.mark.parametrize(('state', 'changed', 'core', 'notice'), [
-    ('locked', [], 'locked', ''),
-    ('pin-only', [], 'built', 'Core.lock has no hashes yet, so the jobs test the core built from this commit.'),
-    ('changed', ['core/Cargo.lock'], 'built', 'The core source differs from core-v0.3.0 (core/Cargo.lock), so'),
-    ('changed', ['core/Cargo.lock', 'core/src/lib.rs', 'core/src/store.rs'], 'built',
-     'The core source differs from core-v0.3.0 (core/Cargo.lock and 2 more), so'),
+@pytest.mark.parametrize(('state', 'core'), [
+    ('changed', 'built'), ('pin-only', 'locked'), ('locked', 'built'), (None, 'locked'), ('other', 'locked'),
 ])
-def test_the_jobs_install_the_locked_core_only_when_the_tree_is_that_release(
-        monkeypatch, tmp_path, capsys, state, changed, core, notice) -> None:
-    """A commit whose core is not the released one tests its own build, and its run says it cannot be released."""
-    monkeypatch.setattr(lock_runtime, 'core_state', lambda root: (state, changed))
-    monkeypatch.setattr(lock_runtime, 'core_tag', lambda root: 'core-v0.3.0')
-    selected, message = ci_policy.select_core(tmp_path)
-    assert selected == core
-    assert message.startswith(notice)
-    assert bool(message) == (state != 'locked')
-    if message:
-        assert message.endswith('The commit cannot be released as Daecore until the core is released and '
-                                'core.lock is written from it.')
-    # The command gives the jobs the choice as a step output, and the run the notice.
+def test_gate_rejects_conflicting_app_and_source_selection(state, core):
+    assert ci_policy.gate_errors(_needs('full', core, MAIN, state), ref=MAIN) == [
+        'Preflight did not select the expected Core for the app.']
+
+
+@pytest.mark.parametrize(('state', 'core'), [('locked', 'locked'), ('changed', 'locked'), ('pin-only', 'built')])
+def test_preflight_reports_the_app_pin_and_source_state(monkeypatch, tmp_path, capsys, state, core):
+    monkeypatch.setattr(lock_runtime, 'core_state', lambda root: (state, ['core/Cargo.lock'] if state == 'changed' else []))
     output = tmp_path / 'output.txt'
     monkeypatch.setenv('GITHUB_OUTPUT', str(output))
     monkeypatch.setattr(sys, 'argv', ['ci_policy.py', 'core'])
     assert ci_policy.main() == 0
-    assert output.read_text(encoding='utf-8') == f'core={core}\n'
+    assert output.read_text(encoding='utf-8') == f'core={core}\ncore_state={state}\n'
     printed = capsys.readouterr().out
-    assert ('::notice title=This commit cannot be released as Daecore::' in printed) == (state != 'locked')
+    assert ('::notice title=This commit cannot be released as Daecore::' in printed) == (state == 'pin-only')
+    assert ('tests the source build separately' in printed) == (state == 'changed')
 
 
 def test_gate_cli_needs_only_the_standard_library() -> None:

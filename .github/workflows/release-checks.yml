@@ -111,7 +111,20 @@ jobs:
         run: python -m pip check
       - name: The compiled core works on this platform
         if: matrix.python == '3.14'
-        run: python core/smoke.py
+        # The Core smoke test asserts exact engine versions. Use the test
+        # that belongs to the wheel, even while a new engine is in development.
+        env:
+          CORE: ${{ inputs.core }}
+        run: |
+          set -euo pipefail
+          if [[ "$CORE" == locked ]]; then
+            tag=$(python -c "from scripts.lock_runtime import core_tag; print(core_tag())")
+            git fetch --depth=1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+            git show "refs/tags/$tag:core/smoke.py" > "$RUNNER_TEMP/core-smoke.py"
+            python "$RUNNER_TEMP/core-smoke.py"
+          else
+            python core/smoke.py
+          fi
       - name: Installed document decoders preserve text and locations
         if: matrix.python == '3.14'
         run: python scripts/check_document_formats.py
@@ -120,7 +133,7 @@ jobs:
         # locked wheels satisfy. A request that cannot run fails; it is not skipped.
         if: inputs.clean-setup && inputs.core != 'locked'
         run: |
-          echo "::error::clean setup was requested, but this commit's core is not the released core that core.lock names"
+          echo "::error::clean setup requires the app's pinned Core wheel hashes in core.lock"
           exit 1
       - name: Setup completes at the default home
         if: >-

@@ -1,23 +1,26 @@
 """The interpreter running the tests holds what the source tree declares.
 
-A stale development environment tests other dependencies than a fresh install
-would ship. The declared runtime requirements and the ``dev`` extra must hold,
-and the installed compiled core must be built from the crates ``core/Cargo.lock``
-names; a Rust dependency bump keeps the core's package version, so only its
-bill of materials shows a stale build. docs/development/dependencies.md has the
-commands that bring an environment back in line.
+Development builds follow Cargo.lock. App CI installs a pinned Core that
+can have the same package version but different crates. Check that install
+against the actual pinned wheel. Both paths must meet the runtime and dev
+requirements for their respective Core.
 """
 from __future__ import annotations
 
 import importlib.metadata
 import json
+import os
+import platform
 import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import lock_runtime
 import pytest
+import relay_matrix
+import release_run
 from packaging.markers import default_environment
 from packaging.requirements import Requirement
 
@@ -62,7 +65,8 @@ def stale_crates(lock: dict, built: set[tuple[str, str]]) -> list[str]:
 
 def _declared() -> list[str]:
     groups = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['dependency-groups']
-    return [*groups['runtime'], *groups['dev']]
+    runtime = groups['runtime'] if os.environ.get('CI_TEST_CORE') == 'locked' else lock_runtime.source_runtime_group()
+    return [*runtime, *groups['dev']]
 
 
 def _core_bills() -> list[dict]:
@@ -93,10 +97,20 @@ def test_cpu_inference_from_the_development_setup(tmp_path) -> None:
 
 
 @pytest.mark.smoke
-def test_compiled_core_is_built_from_the_locked_crates() -> None:
-    lock = tomllib.loads((ROOT / 'core' / 'Cargo.lock').read_text(encoding='utf-8'))
+def test_compiled_core_matches_the_selected_build() -> None:
     built = built_crates(_core_bills())
     assert built, 'the installed daecore-core lists no Rust crates in a bill of materials'
+    origin = os.environ.get('CI_TEST_CORE')
+    if origin is not None:
+        folder = ROOT / {'locked': 'locked-core', 'built': 'core-wheels'}[origin]
+        runner, = (name for name, (system, _) in release_run.PROFILE_RUNNERS.items() if system == platform.system())
+        wheel = release_run.profile_wheel(folder, runner)
+        identity = relay_matrix.core_identity(wheel, origin)
+        assert relay_matrix.installed_core() == identity['runtime'], 'the installed Core differs from the selected wheel'
+        if origin == 'locked':
+            assert identity['sha256'] in release_run.CORE_HASH.findall(lock_runtime.CORE_LOCK.read_text(encoding='utf-8'))
+            return
+    lock = tomllib.loads((ROOT / 'core' / 'Cargo.lock').read_text(encoding='utf-8'))
     stale = stale_crates(lock, built)
     assert not stale, 'the installed core predates core/Cargo.lock; rebuild it: ' + ', '.join(stale)
 

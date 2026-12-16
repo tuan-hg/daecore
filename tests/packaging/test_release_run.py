@@ -116,7 +116,7 @@ def test_only_a_completed_run_of_the_commit_itself_on_main_counts(net, run):
 
 @pytest.mark.parametrize('gathered', [None, 'skipped', 'failure'])
 def test_a_daecore_release_needs_a_run_that_used_the_locked_core(net, gathered):
-    """ci-gate passes a commit whose core changed since its release; only the core's own release may use it."""
+    """A passing source build alone cannot qualify the app for publication."""
     _gate(net, [_run(1)], {1: 'success'}, locked_core=gathered)
     assert release_run.gate(REPO, SHA, None)['id'] == 1
     with pytest.raises(ReleaseRunError, match='did not use the core that core.lock names'):
@@ -660,8 +660,8 @@ def test_an_unhashed_core_lock_is_refused(tmp_path):
 
 
 def test_the_core_tag_maps_to_its_wheel_version_as_the_core_checker_does():
-    assert release_run._python_version('0.3.0-rc.1') == '0.3.0rc1'
-    assert release_run._python_version('0.3.1') == '0.3.1'
+    assert release_run.core_python_version('0.3.0-rc.1') == '0.3.0rc1'
+    assert release_run.core_python_version('0.3.1') == '0.3.1'
 
 
 def test_the_receipt_is_deterministic_and_lists_only_distributions(tmp_path):
