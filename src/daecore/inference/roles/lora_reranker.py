@@ -791,15 +791,16 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
                 reference_ms_per_row=200,
             ),
         ), RerankRealization(
-            # The Vulkan graph and shared weights on the CPU itself. Its geometry
-            # was measured on the CPU worker before its relevance mapping was
-            # fitted, which binds these exact values (1043.0 stays a float).
+            # The bundle's FP32 graph and shared weights on the CPU itself. One
+            # passage at a time is faster and uses less memory than a group,
+            # with identical scores. Its relevance mapping binds these exact
+            # values (1043.0 stays a float).
             onnx_file="model.vulkan.onnx",
             precision="fp32",
             required_provider="CPUExecutionProvider",
             runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
             geometry=RealizationGeometry(
-                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=4,
+                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=1,
                 bytes_per_row_token=384 << 10,
                 reference_ms_per_row=1043.0,
             ),

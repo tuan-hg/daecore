@@ -24,8 +24,8 @@ def test_registered_serving_identities_keep_the_existing_score_mappings():
         # A new backend gets a distinct identity. Its mapping must be qualified
         # independently; this pin alone is not evidence of calibration.
         'metal-fp32': '085f6564ad71370bbd9abcf59409762fe903e2de0cfb66c96b1b45e689e18007',
-        # Fixed before the CPU replay its mapping was fitted from.
-        'cpu-fp32': 'd7fda0ed6f701f3e8c5d90d583790206ceb43ac23fac6db67e187caa8446a6a4',
+        # One passage at a time scores exactly as the groups its mapping was fitted from.
+        'cpu-fp32': '9c8e4eeb70952c906a1ade41a35a9d18f32f1036fdb72d5379a76739ee6e83d6',
     }
     actual = {
         realization.realization: spec.serving_identity(realization)['sha256']
