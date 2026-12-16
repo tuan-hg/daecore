@@ -107,6 +107,23 @@ def test_explicit_source_build_installs_the_relay(pytestconfig, monkeypatch, tmp
     assert relay_payload.installed(*installed_distribution_evidence(second), expected=expected) == expected
     assert Path(next_wheels[0]).read_bytes() != Path(app).read_bytes()
     assert not list(empty.iterdir())
+    # The first-party notices change with the app. Rebuilding Rust is
+    # impossible in this empty, offline cache. Its dependency text must
+    # nevertheless survive the new package.
+    prefix = tree if checkout else tree / 'relay'
+    with (prefix / 'NOTICE').open('ab') as stream:
+        stream.write(b'\nUpdated application notice\n')
+    third, _ = stage('notices')
+    proof = installed_distribution_evidence(third)
+    revised = relay_payload.installed(*proof)
+    assert revised.program == expected.program and revised.helper == expected.helper
+    assert revised.notices != expected.notices
+    _, previous_text, _ = expected.read(evidence[0])
+    _, current_text, _ = revised.read(proof[0])
+    assert b'Updated application notice' in current_text
+    marker = b'--- Daecore Relay dependency notices ---'
+    assert previous_text.split(marker)[1] == current_text.split(marker)[1]
+    assert not list(empty.iterdir())
     with (tree / 'relay/src/main.rs').open('ab') as stream:
         stream.write(b'\n// updated relay\n')
     assert source_build.reusable_relay(target, package_build.native_relay_identity(tree)) is None

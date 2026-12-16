@@ -159,6 +159,9 @@ def notices(crate: Path, env: dict[str, str]) -> str:
                                    '--filter-platform', TARGETS[sys.platform]], cwd=crate, env=env)
     packages = json.loads(raw)['packages']
     texts = [(crate / name).read_text(encoding='utf-8') for name in ('LICENSE', 'NOTICE')]
+    # The source updater can replace the first-party text while retaining
+    # the verified licenses of this exact dependency build.
+    texts.append('--- Daecore Relay dependency notices ---')
     for pkg in sorted(packages, key=lambda p: p['id']):
         folder = Path(pkg['manifest_path']).parent
         if folder == crate:

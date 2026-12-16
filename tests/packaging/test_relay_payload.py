@@ -16,8 +16,8 @@ def _line(name, data):
     return f'{name},sha256={key},{len(data)}\n'
 
 
-def _install(site, program=b'program'):
-    files = {relay_payload.PROGRAM_PATH: program, 'daecore/_relay/THIRD-PARTY.txt': b'notices',
+def _install(site, program=b'program', notices=b'notices'):
+    files = {relay_payload.PROGRAM_PATH: program, 'daecore/_relay/THIRD-PARTY.txt': notices,
              'daecore/relay.py': b'helper', 'daecore/__init__.py': b''}
     for name, data in files.items():
         path = site / name
@@ -153,6 +153,51 @@ def test_only_the_verified_source_installation_can_supply_relay_bytes(tmp_path, 
         path.write_bytes(b'x' * path.stat().st_size)
     assert source_build.reusable_relay(root, key) is None
     assert original.program == b'program' and original.notices == b'notices'
+
+
+@pytest.mark.parametrize('checkout', [True, False])
+def test_reuse_refreshes_the_app_license_and_keeps_only_checked_dependencies(tmp_path, checkout):
+    marker = b'\n\n--- Daecore Relay dependency notices ---\n\n'
+    root = tmp_path / 'runtime'
+    evidence = _install(root / 'Lib/site-packages', notices=b'old' + marker + b'dependency text')
+    payload = relay_payload.installed(*evidence)
+    key = 'a' * 64
+    source_build.SourceWheels((), '1', None, None, (), payload, key).record_relay(root)
+    tree = tmp_path / 'app'
+    if checkout:
+        (tree / 'scripts').mkdir(parents=True)
+        (tree / 'scripts/relay_source.py').touch()
+    folder = tree if checkout else tree / 'relay'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'LICENSE').write_bytes(b'license\r\n')
+    (folder / 'NOTICE').write_bytes(b'new')
+    update = source_build.reusable_relay(root, key, tree=tree)
+    assert update.program == b'program'
+    assert update.notices == b'license\n\n\nnew' + marker + b'dependency text'
+    assert update.payload.notices == (hashlib.sha256(update.notices).hexdigest(), len(update.notices))
+    assert update.payload.program == payload.program and update.payload.helper == payload.helper
+    (folder / 'NOTICE').write_bytes(marker)
+    assert source_build.reusable_relay(root, key, tree=tree) is None
+    (folder / 'NOTICE').write_bytes(b'new')
+    (evidence[0] / '_relay/THIRD-PARTY.txt').write_bytes(b'old' + marker + b'other text')
+    assert source_build.reusable_relay(root, key, tree=tree) is None
+
+
+def test_accelerator_sibling_carries_only_an_existing_matching_receipt(tmp_path):
+    source, sibling, other = (tmp_path / name for name in ('base', 'cpu', 'other'))
+    payload = relay_payload.installed(*_install(source / 'Lib/site-packages'))
+    _install(sibling / 'Lib/site-packages')
+    _install(other / 'Lib/site-packages', program=b'different')
+    key = 'a' * 64
+    source_build.inherit_relay_receipt(source, sibling)
+    assert source_build.reusable_relay(sibling, key) is None
+    source_build.SourceWheels((), '1', None, None, (), payload, key).record_relay(source)
+    source_build.inherit_relay_receipt(source, sibling)
+    assert source_build.reusable_relay(sibling, key).payload == payload
+    assert source_build.reusable_relay(sibling, 'b' * 64) is None
+    with pytest.raises(RuntimeError, match='differs'):
+        source_build.inherit_relay_receipt(source, other)
+    assert not (other / 'relay-identity.sha256').exists()
 
 
 def test_native_archive_tracks_relay_inputs_but_an_unrelated_folder_never_opts_in(tmp_path):

@@ -75,8 +75,14 @@ def digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
 
 
 def native_relay_identity(root: Path) -> str | None:
-    """The same inputs determine whether an installed relay is reusable on this machine."""
-    files = _relay_files(root)
+    """Only inputs to the executable and its dependency notices require Cargo.
+
+    The platform wheel hook still runs on every app build. The app's own
+    license and notices are refreshed separately from the checked program.
+    """
+    packaging = {root / 'scripts/relay_build_hook.py', root / 'LICENSE', root / 'NOTICE',
+                 root / 'relay/LICENSE', root / 'relay/NOTICE'}
+    files = [path for path in _relay_files(root) if path not in packaging]
     seed = f'{sys.platform}\0{platform.machine()}\0'.encode()
     return digest_inputs(files, root=root, seed=seed) if files else None
 

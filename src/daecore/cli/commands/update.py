@@ -150,7 +150,8 @@ def _refresh_update_connections(exe: str) -> int:
     return rc
 
 
-def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | None = None):
+def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | None = None,
+                         source_runtime: Path | None = None):
     """Bind both local wheels to the runtime installer, for a runtime built here.
 
     The handover already built this release's runtime. This serves a second one, such
@@ -164,6 +165,10 @@ def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | Non
         install_runtime(python, wheels=artifacts)
         if core_identity is not None:
             package_build.record_core_identity(venv_dir, core_identity)
+        if source_runtime is not None and venv_dir != source_runtime:
+            from daecore.source_build import inherit_relay_receipt
+
+            inherit_relay_receipt(source_runtime, venv_dir)
     return _install
 
 
@@ -581,7 +586,8 @@ def _prepare_update(resolved: _UpdateResolution, flow, resources: ExitStack) -> 
         target_version = plan.runtime_name
         if plan.core_identity is not None:
             core = package_build.CompiledCore(plan.core_identity, Path(plan.core_built) if plan.core_built else None)
-        pip_install = _runtime_pip_install(plan.wheels, core_identity=plan.core_identity)
+        pip_install = _runtime_pip_install(plan.wheels, core_identity=plan.core_identity,
+                                           source_runtime=plan.venv_root)
     else:
         if resolved.published_version is None:
             term.step(

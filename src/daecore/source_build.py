@@ -15,7 +15,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
@@ -96,21 +96,69 @@ class RelayReuse:
     notices: bytes
 
 
-def reusable_relay(current: Path | None, key: str) -> RelayReuse | None:
+def _refresh_notices(tree: Path, notices: bytes) -> bytes | None:
+    """Match the builder's text layout. Never infer a boundary in unmarked licenses."""
+    separator = b'\n\n--- Daecore Relay dependency notices ---\n\n'
+    if notices.count(separator) != 1:
+        return None
+    _, _, dependencies = notices.partition(separator)
+    folder = tree if file_probe.path_is_file(tree / 'scripts/relay_source.py') else tree / 'relay'
+    head = '\n\n'.join((folder / name).read_text(encoding='utf-8') for name in ('LICENSE', 'NOTICE')).encode()
+    if separator in head or not dependencies.strip():
+        return None
+    return head + separator + dependencies
+
+
+def _receipt(runtime: Path) -> bytes | None:
+    stamp = runtime / 'relay-identity.sha256'
+    if file_probe.path_is_file(stamp, follow_symlinks=False) and stamp.stat().st_size == 64:
+        data = stamp.read_bytes()
+        if re.fullmatch(b'[0-9a-f]{64}', data):
+            return data
+    return None
+
+
+def inherit_relay_receipt(original: Path, target: Path) -> None:
+    """A new accelerator installation may carry the same source-built app.
+
+    Transfer only an existing receipt, never mint one from the sibling's
+    files. A future reuse still checks its source key and all three digests.
+    """
+    receipt = _receipt(original)
+    if receipt is None:
+        return
+    source = installed_distribution_evidence(original)
+    installed = installed_distribution_evidence(target)
+    if source is None or installed is None:
+        raise RuntimeError('cannot verify the source relay in the alternate runtime')
+    expected = relay_payload.installed(*source)
+    if expected is None:
+        raise RuntimeError('the source runtime has no relay')
+    relay_payload.installed(*installed, expected=expected)
+    atomic_write_bytes(target / 'relay-identity.sha256', receipt)
+
+
+def reusable_relay(current: Path | None, key: str, *, tree: Path | None = None) -> RelayReuse | None:
     """A missing receipt or disagreement is a cache miss. Never run the old program."""
     if current is None:
         return None
     try:
-        stamp = current / 'relay-identity.sha256'
-        if not file_probe.path_is_file(stamp, follow_symlinks=False) or stamp.stat().st_size != 64:
+        receipt = _receipt(current)
+        if receipt is None:
             return None
         evidence = installed_distribution_evidence(current)
         if evidence is None:
             return None
         payload = relay_payload.from_record(evidence[2], required=True)
-        if payload is None or stamp.read_bytes() != _binding(key, payload):
+        if payload is None or receipt != _binding(key, payload):
             return None
         program, notices, _ = payload.read(evidence[0])
+        if tree is not None:
+            refreshed = _refresh_notices(tree, notices)
+            if refreshed is None:
+                return None
+            notices = refreshed
+            payload = replace(payload, notices=(hashlib.sha256(notices).hexdigest(), len(notices)))
         return RelayReuse(payload, program, notices)
     except (OSError, RuntimeError, ValueError):
         return None
@@ -224,7 +272,7 @@ def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
     tree = tree.resolve()
     source = _source_projects(tree)
     key = package_build.native_relay_identity(tree)
-    reuse = reusable_relay(current, key) if key else None
+    reuse = reusable_relay(current, key, tree=tree) if key else None
     events: list[dict] = []
     cached = _reuse_core(source, wheel_dir, say, events)
     for project in source.projects:
@@ -250,4 +298,4 @@ def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
                         tuple(events), expected, key)
 
 
-__all__ = ['SourceWheels', 'build_wheels']
+__all__ = ['SourceWheels', 'build_wheels', 'inherit_relay_receipt']

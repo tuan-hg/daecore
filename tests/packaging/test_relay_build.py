@@ -52,8 +52,10 @@ def test_each_build_owns_its_inputs(tree):
         path.write_bytes(content)
     for script in (tree / 'scripts').glob('*.py'):
         content = script.read_bytes()
+        before = source_tree_hash(str(tree))
         script.write_bytes(content + b'\n')
-        assert native_relay_identity(tree) != local, script.name
+        assert source_tree_hash(str(tree)) != before, script.name
+        assert (native_relay_identity(tree) != local) == (script.name != 'relay_build_hook.py'), script.name
         script.write_bytes(content)
     assert identities() == (core, relay, local)
 
@@ -71,11 +73,13 @@ def test_native_toolchains_are_independent_and_aligned(tree):
 def test_the_app_and_relay_both_notice_a_shared_input_change(tree, shared):
     app = source_tree_hash(str(tree))
     relay = relay_build.identity(tree)
+    program = native_relay_identity(tree)
     core = native_core_identity(tree / 'core')
     path = tree / shared
     path.write_bytes(path.read_bytes() + b'\n')
     assert source_tree_hash(str(tree)) != app
     assert relay_build.identity(tree) != relay
+    assert (native_relay_identity(tree) != program) == shared.endswith('relay.py')
     assert native_core_identity(tree / 'core') == core
 
 
