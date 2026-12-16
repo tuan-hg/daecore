@@ -1227,7 +1227,7 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
     from daecore.inference.role_health import ROLE_HEALTH
 
     serving = get_context()
-    reranker = SimpleNamespace(status='cold', degradation=None, measured_pace=lambda: None)
+    reranker = SimpleNamespace(status='cold', degradation=None, scorer='fused_cuda', measured_pace=lambda: None)
     monkeypatch.setattr(serving, '_reranker', reranker)
     if case != 'warming':
         reranker.status = 'warm'
@@ -1252,3 +1252,9 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
     # Health names reduced ranking only while it is reduced.
     model = surfaces()[0]['models']['reranker']
     assert (model['state'], model.get('calibrated_reranking')) == (state, False if calibrated is False else None)
+    if case == 'served':
+        assert model['scorer'] == 'fused_cuda'
+        reranker.scorer = 'original'
+        assert surfaces()[0]['models']['reranker']['scorer'] == 'original'
+    else:
+        assert 'scorer' not in model

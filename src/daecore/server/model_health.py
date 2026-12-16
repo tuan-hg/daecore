@@ -37,6 +37,7 @@ class ModelServing:
     rerank_degradation: Any
     rerank_fallback: tuple[str, str] | None
     rerank_pace: float | None = None
+    rerank_scorer: str | None = None
 
 
 def _recovery(state: dict[str, Any], scope: str, provider: str) -> dict[str, Any]:
@@ -162,6 +163,9 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
                                                                   placements[0].provider, state, held)
             if serving.rerank_pace is not None:
                 entry['pace'] = round(serving.rerank_pace, 3)
+            if (state == 'ready' and entry['calibrated_reranking'] is True and serving.rerank_fallback is None
+                    and serving.rerank_scorer is not None):
+                entry['scorer'] = serving.rerank_scorer
         if failures:
             route, failure = max(failures, key=lambda pair: pair[1].at)
             entry['failure'] = {'route': route, 'code': failure.code, 'provider': failure.provider}

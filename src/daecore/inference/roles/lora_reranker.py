@@ -266,6 +266,14 @@ class LoraOnnxReranker:
         return self._provider
 
     @property
+    def scorer(self) -> str | None:
+        """The CUDA graph the worker actually opened, independent of the requested profile."""
+        if self.provider != 'CUDAExecutionProvider' or not hasattr(self.session, 'scorer'):
+            return None
+        # The worker validates the registered identifier before accepting a session.
+        return 'fused_cuda' if self.session.scorer is not None else 'original'
+
+    @property
     def execution_identity(self):
         """The resident session's identity, which a replacement session changes."""
         return self.session.execution_identity

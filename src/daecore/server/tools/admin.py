@@ -221,6 +221,8 @@ def health(
       attempts and milliseconds until the next use retries.
       `semantic_retrieval` and `calibrated_reranking` appear, as false, only
       while recall lacks that complete result.
+      After successful CUDA reranking, `models.reranker.scorer` shows
+      `fused_cuda` for the faster operations or `original` for the original model graph.
     - `citations` counts current memory citations needing rechecking
       (`gone`, `changed`, probably `moved`, or `unresolved`: missing or
       hidden here, so check before removing; `pending` is not yet judged).
@@ -541,6 +543,8 @@ def _model_view(entry: dict) -> dict:
             serving[role] = _route(provider, realization)
     if serving:
         view['serving'] = serving
+    if 'scorer' in entry:
+        view['scorer'] = entry['scorer']
     for flag in ('semantic_retrieval', 'calibrated_reranking'):
         if entry.get(flag) is False:
             view[flag] = False

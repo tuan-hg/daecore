@@ -386,6 +386,8 @@ class ModelHealth(TypedDict):
     semantic_retrieval: NotRequired[Literal[False]]
     # The reranker's, only while recall cannot rerank with the configured, calibrated model.
     calibrated_reranking: NotRequired[Literal[False]]
+    # Only after successful scoring on the configured CUDA worker.
+    scorer: NotRequired[Literal['fused_cuda', 'original']]
     # The latest failure on a configured route that no later inference there has cleared.
     failure: NotRequired[ModelFailure]
     # The open recovery of the worker serving this model, or of the model alone.

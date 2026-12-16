@@ -228,6 +228,7 @@ class ServingContext:
                             reranker_cold=None if reranker is None else reranker.status == 'cold',
                             rerank_degradation=self.rerank_degradation(),
                             rerank_fallback=self._rerank_fallback.serving_route(),
+                            rerank_scorer=None if reranker is None else reranker.scorer,
                             rerank_pace=None if reranker is None else reranker.measured_pace())
 
     def _document_contract_fault(self, exc):

@@ -127,9 +127,12 @@ def test_registered_session_creation_failure_is_optional_degradation(
         )
 
 
+@pytest.mark.parametrize('implementation, label', [('ettin-cuda-v1', 'fused_cuda'), (None, 'original')])
 def test_registered_cuda_session_carries_the_cpu_control_provider(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
+    implementation,
+    label,
 ) -> None:
     (tmp_path / "tokenizer.json").write_text("{}", encoding="utf-8")
     (tmp_path / "model_fp16.onnx").write_bytes(b"graph")
@@ -147,6 +150,8 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
             pass
 
     class _Session:
+        scorer = implementation
+
         def get_providers(self):
             return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
@@ -160,7 +165,7 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_Tokenizer))
     monkeypatch.setattr(reranker, "create_resident_session", _session)
 
-    reranker.LoraOnnxReranker(
+    model = reranker.LoraOnnxReranker(
         onnx_dir=tmp_path,
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
         weights_name="model_fp16.onnx",
@@ -172,6 +177,7 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
         "CUDAExecutionProvider", "CPUExecutionProvider",
     ]
     assert captured["disable_cpu_fallback"] is False
+    assert model.scorer == label
 
 
 def _score_output(output):

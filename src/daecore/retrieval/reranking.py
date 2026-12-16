@@ -227,6 +227,14 @@ class RerankerLifetime:
         return session.measured_pace() if session is not None else None
 
     @property
+    def scorer(self) -> str | None:
+        """Report only a session that has successfully scored passages."""
+        session = self._session
+        if not self._warmed or self._failed or self._degradation is not None or session is None:
+            return None
+        return session.scorer
+
+    @property
     def status(self) -> str:
         """Observe warm, cold, fallback, or off without waiting for model work."""
         if self._failed:
