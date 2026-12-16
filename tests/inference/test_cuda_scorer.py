@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -129,3 +130,68 @@ def test_linux_rejects_a_weights_swap_during_load(files):
         replacement = model.with_name('replacement')
         replacement.write_bytes(b'changed')
         replacement.replace(model.with_name('model.onnx.data'))
+
+
+@pytest.mark.skipif('ETTIN_CUDA_TEST_MODEL' not in os.environ, reason='requires an isolated CUDA model copy')
+def test_cuda_matches_original_scores_across_batch_shapes(tmp_path, monkeypatch):
+    """Run explicitly on a GPU, with the same inputs and one model session at a time."""
+    import numpy as np
+    import onnxruntime as ort
+
+    from daecore.inference.placement import inspect_placement
+    from daecore.inference.providers import (
+        ensure_cuda_ready,
+        resident_session_options,
+        session_arguments,
+    )
+    from daecore.inference.sessions.locked_session import device_serialization
+    from daecore.testing.launch import activate
+
+    model = Path(os.environ['ETTIN_CUDA_TEST_MODEL']).resolve(strict=True)
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+
+    def panel(session):
+        if session.get_providers()[0] != CUDA[0] or session.get_provider_options()[CUDA[0]]['use_tf32'] != '0':
+            raise RuntimeError('Incorrect qualification provider')
+        random = np.random.default_rng(713)
+        scores = []
+        widths = (4, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+                  511, 512, 513, 777, 1023, 1024, 1025, 1053, 1152, 1153)
+        shapes = [((1, 2, 3, 4, 8)[index % 5], width) for index, width in enumerate(widths)]
+        # Adaptive sizing can admit any row count. Include non-power-of-two
+        # groups without assuming that sixteen long passages fit the device.
+        shapes.extend((rows, 257) for rows in range(1, 17))
+        for size, width in shapes:
+            tokens = random.integers(100, 38000, size=(size, width), dtype=np.int64)
+            mask = np.ones_like(tokens)
+            for row in range(1, size):
+                stop = max(3, width * row // size)
+                tokens[row, stop:] = 0
+                mask[row, stop:] = 0
+            options = ort.RunOptions()
+            options.add_run_config_entry('memory.enable_memory_arena_shrinkage', 'gpu:0')
+            result, = session.run(None, {'input_ids': tokens, 'attention_mask': mask}, options)
+            if result.shape != (size, 1) or result.dtype != np.float16 or not np.isfinite(result).all():
+                raise RuntimeError('Invalid scorer output')
+            scores.append(((size, width), result.tobytes()))
+        return scores
+
+    with activate(tmp_path) as lease:
+        for key, value in lease.items():
+            monkeypatch.setenv(key, value)
+        assert scoring.eligible_model(model, CUDA, ort.__version__)
+        failure = inspect_placement(model, CUDA, scratch_root=tmp_path)
+        assert not failure, failure
+        with device_serialization(CUDA):
+            ensure_cuda_ready(CUDA)
+            limit = 3 << 30
+            reference = ort.InferenceSession(str(model), **session_arguments(
+                CUDA, options=resident_session_options(), cuda_memory_limit_bytes=limit))
+            expected = panel(reference)
+            del reference
+            combined, name = create_session(ort, model, CUDA, resident_session_options(), limit)
+            assert name == scoring.SCORER
+            actual = panel(combined)
+            del combined
+        assert actual == expected
