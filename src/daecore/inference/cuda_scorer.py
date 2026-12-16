@@ -13,6 +13,10 @@ from daecore.private_files import control_directory
 from daecore.runtime_contracts import ONNX_RUNTIME_VERSION
 
 
+class _PackageUnavailable(ValueError):
+    """Only the optional graph and native library can take the fallback."""
+
+
 @dataclass(frozen=True)
 class Library:
     name: str
@@ -38,17 +42,25 @@ class ScorerBuild:
         if self.library is None:
             raise ValueError('No CUDA library for this platform')
         library = self.package / self.library.name
-        with (control_directory(self.package, trusted=True) as package_dir,
-              control_directory(model.parent, trusted=os.name == 'posix') as model_dir,
-              _reader(model, model_dir) as source, _reader(self.package / 'ettin.onnx', package_dir) as graph,
-              _reader(library, package_dir) as binary, _reader(model.with_name('model.onnx.data'), model_dir) as weights):
+        with (control_directory(model.parent, trusted=os.name == 'posix') as model_dir,
+              _reader(model, model_dir) as source, _reader(model.with_name('model.onnx.data'), model_dir) as weights,
+              ExitStack() as held):
             if hashlib.file_digest(source, 'sha256').hexdigest() != self.model:
                 raise ValueError('CUDA scorer model changed during selection')
-            data = _bytes(graph, 82168, self.graph)
-            code = _bytes(binary, self.library.size, self.library.sha256)
             before = os.fstat(weights.fileno())
             if before.st_size != self.weight_size or hashlib.file_digest(weights, 'sha256').hexdigest() != self.weights:
                 raise ValueError('CUDA scorer weights failed verification')
+            # uv may hard-link these two files to its cache. Verify their
+            # bytes under the Windows write/delete lock or use sealed bytes
+            # on Linux. The model and external weights must remain private.
+            try:
+                directory = held.enter_context(control_directory(self.package, trusted=True))
+                graph = held.enter_context(_reader(self.package / 'ettin.onnx', directory, packaged=True))
+                binary = held.enter_context(_reader(library, directory, packaged=True))
+                data = _bytes(graph, 82168, self.graph)
+                code = _bytes(binary, self.library.size, self.library.sha256)
+            except (OSError, ValueError) as exc:
+                raise _PackageUnavailable('CUDA scorer package failed verification') from exc
             if os.name == 'nt':
                 yield data, library, model.parent
             else:
@@ -101,14 +113,14 @@ def _sealed_library(code: bytes):
 
 
 @contextmanager
-def _reader(path: Path, directory=None):
+def _reader(path: Path, directory=None, *, packaged=False):
     """Keep Windows from replacing a checked file before the native open."""
     if os.name == 'posix':
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         fd = os.open(path.name if directory is not None else path, flags, dir_fd=directory)
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            if (not stat.S_ISREG(info.st_mode) or (not packaged and info.st_nlink != 1)
                     or info.st_uid not in {0, os.getuid()} or info.st_mode & 0o022):
                 raise ValueError('The CUDA scorer requires a trusted regular file')
             yield stream
@@ -116,17 +128,21 @@ def _reader(path: Path, directory=None):
 
     import msvcrt
 
+    import pywintypes
     import win32con
     import win32file
 
     info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+    if (not stat.S_ISREG(info.st_mode) or (not packaged and info.st_nlink != 1)
             or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError('The CUDA scorer requires a single regular file')
-    handle = win32file.CreateFile(
-        str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING,
-        win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
-    )
+    try:
+        handle = win32file.CreateFile(
+            str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING,
+            win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+    except pywintypes.error as exc:
+        raise OSError(f'Could not hold CUDA scorer file: {path.name}') from exc
     try:
         fd = msvcrt.open_osfhandle(int(handle), os.O_RDONLY | os.O_BINARY)
     except BaseException:
@@ -135,7 +151,7 @@ def _reader(path: Path, directory=None):
     handle.Detach()
     with os.fdopen(fd, 'rb') as stream:
         opened = os.fstat(fd)
-        if (opened.st_nlink != 1 or not os.path.samestat(info, opened)
+        if ((not packaged and opened.st_nlink != 1) or not os.path.samestat(info, opened)
                 or opened.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError('The CUDA scorer file changed while opening')
         yield stream
@@ -158,17 +174,28 @@ def eligible_model(path: Path, providers: list[str], version: str) -> bool:
         return hashlib.file_digest(stream, 'sha256').hexdigest() == BUILD.model
 
 
-def open_scorer(ort, path: Path, providers: list[str], kwargs: dict):
-    """Decline unsupported configurations before touching the session options."""
+def open_scorer(ort, path: Path, providers: list[str], arguments):
+    """Leave original model failures visible and fall back with fresh options."""
     if not eligible_model(path, providers, getattr(ort, '__version__', '')):
         return None
-    with BUILD.verified_files(path) as (model, library, folder):
-        if library is None or not _can_load(library):
-            return None
-        options = kwargs['sess_options']
-        options.add_session_config_entry('session.model_external_initializers_file_folder_path', str(folder))
-        options.register_custom_ops_library(str(library))
-        return ort.InferenceSession(model, **kwargs), SCORER
+    try:
+        with BUILD.verified_files(path) as (model, library, folder):
+            if library is None or not _can_load(library):
+                return None
+            kwargs = arguments()
+            options = kwargs['sess_options']
+            try:
+                options.add_session_config_entry('session.model_external_initializers_file_folder_path', str(folder))
+                options.register_custom_ops_library(str(library))
+                return ort.InferenceSession(model, **kwargs), SCORER
+            except Exception as exc:  # noqa: BLE001 - ORT exposes several native exception types
+                from daecore.inference.failures import AcceleratorError, is_capacity_refusal
+
+                if isinstance(exc, (MemoryError, AcceleratorError)) or is_capacity_refusal(exc):
+                    raise
+                return None
+    except _PackageUnavailable:
+        return None
 
 
 def _can_load(library: Path) -> bool:

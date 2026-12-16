@@ -1,6 +1,7 @@
 """Only a matching device, graph and runtime may load the packaged CUDA operations."""
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 from dataclasses import replace
@@ -38,7 +39,7 @@ def test_unsupported_chains_keep_the_original_session_arguments(tmp_path, monkey
     monkeypatch.setattr(scoring, 'BUILD', replace(scoring.BUILD, package=tmp_path))
     runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION, InferenceSession=lambda path, **options: (path, options))
     for providers in (['CPUExecutionProvider'], ['CUDAExecutionProvider']):
-        (original, arguments), implementation = create_session(runtime, path, providers, options, None)
+        (original, arguments), implementation = create_session(runtime, path, providers, lambda: options, None)
         assert implementation is None and original == str(path)
         assert arguments['sess_options'] is options
     assert not scoring.eligible_model(path, CUDA, '1.25')
@@ -74,7 +75,7 @@ def test_unsupported_library_keeps_the_original_cuda_graph_and_budget(files, mon
     assert scoring.eligible_model(model, CUDA, ONNX_RUNTIME_VERSION)
     options = object()
     runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION, InferenceSession=lambda path, **kw: (path, kw))
-    (original, kwargs), name = create_session(runtime, model, CUDA, options, 1234)
+    (original, kwargs), name = create_session(runtime, model, CUDA, lambda: options, 1234)
     assert name is None and original == str(model) and kwargs['sess_options'] is options
     assert kwargs['providers'][0][1]['gpu_mem_limit'] == '1234'
     model.write_bytes(b'b' * model.stat().st_size)
@@ -93,10 +94,97 @@ def test_damaged_artifacts_are_refused_before_loading(files, which, change):
         path.unlink()
     elif change == 'alias':
         path.with_name('alias').hardlink_to(path)
+        if path.parent == build.package:
+            # An alias must never smuggle changed bytes past verification.
+            path.with_name('alias').write_bytes(b'x' + raw[1:])
     else:
         path.write_bytes({'short': raw[:-1], 'extra': raw + b'x', 'different': b'x' + raw[1:]}[change])
     with pytest.raises((ValueError, FileNotFoundError)), build.verified_files(model):
         pytest.fail('unverified file passed the native loading boundary')
+
+
+def test_installer_cache_links_are_verified_and_held(files, tmp_path):
+    build, model = files
+    for name in (build.library.name, 'ettin.onnx'):
+        (tmp_path / name).hardlink_to(build.package / name)
+    with build.verified_files(model) as (data, image, _):
+        assert hashlib.sha256(data).hexdigest() == build.graph
+        alias = tmp_path / build.library.name
+        if os.name == 'nt':
+            with pytest.raises(OSError):
+                alias.write_bytes(b'changed')
+        else:
+            alias.write_bytes(b'changed')
+        assert hashlib.sha256(image.read_bytes()).hexdigest() == build.library.sha256
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows denies writers through any link')
+def test_busy_cache_file_keeps_original_session(files, monkeypatch, tmp_path):
+    build, model = files
+    monkeypatch.setattr(scoring, 'BUILD', build)
+    monkeypatch.setattr(ctypes, 'CDLL', lambda *_a, **_kw: pytest.fail('library has a writer'))
+    alias = tmp_path / 'cached.dll'
+    alias.hardlink_to(build.package / build.library.name)
+    runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION, InferenceSession=lambda path, **kw: path)
+    with alias.open('r+b'):
+        assert create_session(runtime, model, CUDA, object, 1234) == (str(model), None)
+
+
+@pytest.mark.parametrize('name', ['ettin.onnx', 'library'])
+def test_bad_optional_package_uses_the_original_without_loading_code(files, monkeypatch, name):
+    build, model = files
+    monkeypatch.setattr(scoring, 'BUILD', build)
+    monkeypatch.setattr(ctypes, 'CDLL', lambda *_a, **_kw: pytest.fail('attempted to load unchecked code'))
+    (build.package / (build.library.name if name == 'library' else name)).write_bytes(b'corrupt')
+    runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION, InferenceSession=lambda path, **kw: (path, kw))
+    (original, kwargs), scorer = create_session(runtime, model, CUDA, object, 1234)
+    assert scorer is None and original == str(model)
+    assert kwargs['providers'][0][1]['gpu_mem_limit'] == '1234'
+
+
+@pytest.mark.parametrize('failure', ['register', 'session', 'memory'])
+def test_optional_operation_failure_never_reuses_modified_options(files, monkeypatch, failure):
+    build, model = files
+    monkeypatch.setattr(scoring, 'BUILD', build)
+    monkeypatch.setattr(ctypes, 'CDLL', lambda *_a, **_kw: SimpleNamespace(DaecoreCudaAvailable=lambda: 1))
+    attempts = []
+
+    class Options(dict):
+        add_session_config_entry = dict.__setitem__
+
+        def register_custom_ops_library(self, path):
+            self['library'] = path
+            attempts.append('register')
+            if failure == 'register':
+                raise RuntimeError('registration failed')
+
+    def open_session(source, sess_options, providers):
+        assert providers[0][1]['gpu_mem_limit'] == '1234'
+        if isinstance(source, bytes):
+            attempts.append('combined')
+            if failure == 'memory':
+                raise MemoryError
+            raise RuntimeError('unsupported graph')
+        attempts.append('original')
+        return source, sess_options
+
+    runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION, InferenceSession=open_session)
+    if failure == 'memory':
+        with pytest.raises(MemoryError):
+            create_session(runtime, model, CUDA, Options, 1234)
+        assert attempts == ['register', 'combined']
+    else:
+        assert create_session(runtime, model, CUDA, Options, 1234) == ((str(model), {}), None)
+        assert attempts == ['register', *(['combined'] if failure == 'session' else []), 'original']
+
+
+def test_bad_weights_never_retry_as_an_ordinary_model(files, monkeypatch):
+    build, model = files
+    monkeypatch.setattr(scoring, 'BUILD', build)
+    model.with_name('model.onnx.data').write_bytes(b'changed')
+    runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION)
+    with pytest.raises(ValueError, match='weights'):
+        create_session(runtime, model, CUDA, object, 1234)
 
 
 def test_verified_code_cannot_be_replaced_during_registration(files):
@@ -190,7 +278,7 @@ def test_cuda_matches_original_scores_across_batch_shapes(tmp_path, monkeypatch)
                 CUDA, options=resident_session_options(), cuda_memory_limit_bytes=limit))
             expected = panel(reference)
             del reference
-            combined, name = create_session(ort, model, CUDA, resident_session_options(), limit)
+            combined, name = create_session(ort, model, CUDA, resident_session_options, limit)
             assert name == scoring.SCORER
             actual = panel(combined)
             del combined

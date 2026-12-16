@@ -219,16 +219,20 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
     return {'sess_options': options}
 
 
-def create_session(ort, path: Path, providers: list[str], options, memory_limit: int | None):
+def create_session(ort, path: Path, providers: list[str], make_options, memory_limit: int | None):
     """Choose a graph once at the common placement and execution boundary."""
-    kwargs = session_arguments(providers, options=options, cuda_memory_limit_bytes=memory_limit)
+    def arguments():
+        # Registering a custom library mutates the options even if session
+        # creation subsequently fails. Never retry with those options.
+        return session_arguments(providers, options=make_options(), cuda_memory_limit_bytes=memory_limit)
+
     if providers and providers[0] == 'CUDAExecutionProvider':
         from daecore.inference import cuda_scorer
 
-        selected = cuda_scorer.open_scorer(ort, path, providers, kwargs)
+        selected = cuda_scorer.open_scorer(ort, path, providers, arguments)
         if selected is not None:
             return selected
-    return ort.InferenceSession(str(path), **kwargs), None
+    return ort.InferenceSession(str(path), **arguments()), None
 
 
 __all__ = [

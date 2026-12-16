@@ -137,7 +137,6 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
     unavailable, failure_reason = None, None
     with ExitStack() as work_lifetime:
         accelerated = profiled_provider(chain)
-        options = None
         if accelerated is not None:
             from daecore.inference.providers import (
                 ensure_cuda_ready,
@@ -149,6 +148,10 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
 
             profile_root = Path(work_lifetime.enter_context(
                 tempfile.TemporaryDirectory(prefix='placement-', dir=scratch_root)))
+
+        def make_options():
+            if accelerated is None:
+                return None
             # The profile below proves CPU borrowing and provider loading directly.
             # ORT's generic copy-node warnings add no diagnosis to this probe;
             # construction/execution errors and placement failures stay visible.
@@ -164,6 +167,8 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                 options.add_session_config_entry(
                     'session.disable_cpu_ep_fallback', '1',
                 )
+            return options
+
         from daecore.inference.memory_budget import ModelMemory
         from daecore.inference.providers import create_session
 
@@ -180,7 +185,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                     # a probe that does not fit is refused instead.
                     limit = (None if capacity is None or capacity.available_bytes is None
                              else capacity.resident_bytes + capacity.available_bytes)
-                    session, _ = create_session(ort, path, chain, options, limit or None)
+                    session, _ = create_session(ort, path, chain, make_options, limit or None)
                 if accelerated is not None:
                     # ONNX Runtime builds a working CPU session when a provider
                     # library fails to load; that is an environment fault, not
@@ -260,7 +265,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
             # The session holds its profile file open until profiling ends, and
             # Windows will not remove the directory while it is; every exit has
             # to release both or the temp directories accumulate.
-            if session is not None and options is not None and profile_path is None:
+            if session is not None and accelerated is not None and profile_path is None:
                 try:
                     session.end_profiling()
                 except Exception:  # noqa: BLE001 - releasing the profile is best-effort; the verdict stands

@@ -301,7 +301,8 @@ def _create_session(message, sessions):
             plan.observe_budget(capacity)
             memory.arena_limit_bytes = plan.memory_limit_bytes()
         session, scorer = create_session(
-            ort, model_path, providers, _build_session_options(message["options"], providers), memory.arena_limit_bytes,
+            ort, model_path, providers, lambda: _build_session_options(message["options"], providers),
+            memory.arena_limit_bytes,
         )
         _bind_session_provider(session, providers)
     if plan is not None:
