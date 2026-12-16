@@ -101,7 +101,7 @@ def test_install_reuses_only_a_working_relay_at_the_same_version(staged, offline
     assert _install(staged, offline) == repaired
 
 
-def test_accelerator_reinstall_keeps_the_installed_relay_runnable(offline, tmp_path):
+def test_accelerator_reinstall_keeps_the_installed_relay_runnable(offline, tmp_path, monkeypatch):
     """Use the profile snapshot and actual uv installer before launching the resulting command."""
     offline.install()
     core, = offline.tools.glob('daecore_core-*.whl')
@@ -116,6 +116,8 @@ def test_accelerator_reinstall_keeps_the_installed_relay_runnable(offline, tmp_p
     restored = tmp_path / 'restored'
     offline.run('venv', '--python', sys.executable, restored)
     python = package_install.runtime_executable(restored, 'python')
+    # The reinstall must provide private relay files even with a shared cache.
+    monkeypatch.setenv('UV_LINK_MODE', 'hardlink')
     package_install.install_wheels(str(python), snapshot.wheels, uv=offline.uv[0])
     snapshot.verify_and_restore_origins(restored)
     command = native_command(*offline.wheel.installed(python))

@@ -66,7 +66,9 @@ def install_wheels(python_executable: str, artifacts, *, uv: str | None = None) 
     """Install exactly these wheels, keeping private copies alive for the child installer."""
     with TemporaryDirectory(prefix='daecore-install-', ignore_cleanup_errors=True) as staging:
         copies = tuple(str(shutil.copy2(artifact, Path(staging) / Path(artifact).name)) for artifact in artifacts)
-        install_packages(python_executable, ('--no-deps', *copies), compile=True, uv=uv)
+        # Staging protects the wheel input. Its installed relay must also be
+        # independent of uv's unpacked cache, just as on a published install.
+        install_packages(python_executable, ('--no-deps', '--link-mode', 'copy', *copies), compile=True, uv=uv)
 
 
 def install_runtime(python_executable: str, *, requirement: str | None = None, wheels=(),

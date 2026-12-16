@@ -112,17 +112,18 @@ def test_snapshot_is_a_wheel_not_an_installed_environment_archive(installed):
         assert all('direct_url.json' not in name and '__pycache__' not in name for name in archive.namelist())
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='POSIX executable permissions')
 def test_profile_change_keeps_only_the_bundled_relay_executable(tmp_path, monkeypatch):
-    from daecore import package_install
+    from daecore import package_install, relay_payload
     from daecore.relay_support.runtime_selection import installed_package_root
 
-    monkeypatch.setenv('UV_LINK_MODE', 'copy')
+    # Exercise cache sharing even on systems where uv defaults to cloning.
+    monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'cache'))
+    monkeypatch.setenv('UV_LINK_MODE', 'hardlink')
     runtime = tmp_path / 'runtime'
     site = runtime / 'lib/python3/site-packages'
     output = tmp_path / 'wheels'
     output.mkdir()
-    member = 'daecore/_relay/daecore-relay'
+    member = relay_payload.PROGRAM_PATH
     files = {'daecore/__init__.py': b'', 'daecore/relay.py': b'helper', member: b'program',
              'daecore/_relay/THIRD-PARTY.txt': b'license'}
     _distribution(site, 'daecore', files)
@@ -132,13 +133,18 @@ def test_profile_change_keeps_only_the_bundled_relay_executable(tmp_path, monkey
     snapshot = capture_packages(runtime, output)
     candidate = tmp_path / 'restored'
     subprocess.run([sys.executable, '-m', 'venv', '--without-pip', candidate], check=True, capture_output=True)
-    package_install.install_wheels(str(candidate / 'bin/python'), snapshot.wheels)
+    python = package_install.runtime_executable(candidate, 'python')
+    package_install.install_wheels(str(python), snapshot.wheels)
     package = installed_package_root(candidate)
-    program = package / '_relay/daecore-relay'
+    program = package / '_relay' / relay_payload.PROGRAM
+    snapshot.verify_and_restore_origins(candidate)
+    for path in (program, package / 'relay.py', program.with_name(relay_payload.NOTICES)):
+        assert path.stat().st_nlink == 1, path
+    if os.name == 'nt':
+        return  # Only POSIX encodes executable permissions in the wheel.
     assert os.access(program, os.X_OK)
     assert not os.access(package / 'relay.py', os.X_OK)
     assert not os.access(package / '_relay/THIRD-PARTY.txt', os.X_OK)
-    snapshot.verify_and_restore_origins(candidate)
     program.chmod(0o600)
     with pytest.raises(RuntimeError, match='executable'):
         snapshot.verify_and_restore_origins(candidate)
