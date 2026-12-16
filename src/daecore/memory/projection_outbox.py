@@ -194,25 +194,28 @@ class IndexQueryWithdrawalJournal:
         self.index_path = Path(index_path)
 
     def pending(self, *, limit: int = 100) -> list[QueryResultWithdrawal]:
+        """Obligations in the index being served, read without its lease because a worker polls this every few seconds.
+
+        :meth:`apply` takes the lease and checks each one again, so a row read during a switch is safe to act on.
+        """
         from daecore.storage.index import connections
         from daecore.storage.index import generations as gens
 
-        with gens.generation_lease(self.index_path):
-            if not gens.index_exists(self.index_path):
-                return []
-            conn = connections.open_db(self.index_path)
-            try:
-                rows = conn.execute(
-                    'SELECT key, value FROM daecore_meta '
-                    'WHERE key >= ? AND key < ? ORDER BY key LIMIT ?',
-                    (
-                        _QUERY_WITHDRAWAL_META_PREFIX,
-                        _QUERY_WITHDRAWAL_META_PREFIX + '\uffff',
-                        max(0, int(limit)),
-                    ),
-                ).fetchall()
-            finally:
-                conn.close()
+        if not gens.index_exists(self.index_path):
+            return []
+        conn = connections.open_db_readonly(self.index_path, allow_wal=True, metadata_only=True)
+        try:
+            rows = conn.execute(
+                'SELECT key, value FROM daecore_meta '
+                'WHERE key >= ? AND key < ? ORDER BY key LIMIT ?',
+                (
+                    _QUERY_WITHDRAWAL_META_PREFIX,
+                    _QUERY_WITHDRAWAL_META_PREFIX + '\uffff',
+                    max(0, int(limit)),
+                ),
+            ).fetchall()
+        finally:
+            conn.close()
         return [
             _decode_query_withdrawal(
                 str(row['key'] if hasattr(row, 'keys') else row[0]),
@@ -530,10 +533,7 @@ class OutboxDrainer:
             self._withdrawal_poll_at = (
                 time.monotonic() + _QUERY_WITHDRAWAL_POLL_SECONDS
             )
-            # A publisher owns the generation briefly; the journal remains
-            # available once that lease ends. Keep the ordinary poll delay.
-            if not isinstance(exc, GenerationLeaseHeldError):
-                stderr_note(f'daecore: query-withdrawal journal unavailable ({exc})')
+            stderr_note(f'daecore: query-withdrawal journal unavailable ({exc})')
             return 0
         for item in pending:
             try:
@@ -547,6 +547,8 @@ class OutboxDrainer:
                 self._withdrawal_poll_at = (
                     time.monotonic() + _QUERY_WITHDRAWAL_POLL_SECONDS
                 )
+                # A publisher owns the generation briefly; the obligation
+                # waits out the ordinary poll delay without a report.
                 if not isinstance(exc, GenerationLeaseHeldError):
                     stderr_note(f'daecore: query-withdrawal cleanup deferred ({exc})')
                 break

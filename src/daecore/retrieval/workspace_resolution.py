@@ -53,3 +53,16 @@ def available_workspace_policy(config: Config):
             or root_key(entry.root_path) != root_key(config.repo_root)):
         return None
     return resolve_workspace_policy(load_authority_document(), entry.workspace_id)
+
+
+def policy_inputs(config: Config) -> tuple | None:
+    """What :func:`available_workspace_policy` reads, to compare with an earlier read without reading it again: the
+    caller's configuration and both files' identity, size and times. None while a file is missing."""
+    from daecore.config import authority_config_path
+    from daecore.workspace.registry import registry_path
+
+    try:
+        found = [path.stat() for path in (registry_path(), authority_config_path())]
+    except OSError:
+        return None
+    return config, *((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) for info in found)

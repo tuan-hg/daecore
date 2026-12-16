@@ -103,6 +103,17 @@ class CorpusMutation:
         })
         return action not in {'retry_read', 'unexamined'}
 
+    def settled(self, config) -> str | None:
+        """A timer pass's answer when the pass would change nothing, else None.
+
+        An unusable index waits for the operator, so its ticks neither open it nor repeat the warning.
+        """
+        if self._serving.index_fault() is not None:
+            return 'index-fault'
+        if time.monotonic() >= self._next.get(config.workspace_id, 0):
+            return None
+        return self._serving.file_turns.settled(config)
+
     def reconcile(self, config, *, trigger, survey_with=None, after_survey=None, watch=None):
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation.
         ``watch`` hears the look, the comparison and the reads, so health can report them."""

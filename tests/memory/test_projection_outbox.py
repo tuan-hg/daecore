@@ -810,9 +810,14 @@ def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None
     gens.commit_generation(base, generation)
 
     journal = IndexQueryWithdrawalJournal(base)
-    pending = journal.pending()
-    assert len(pending) == 1
     withdrawn: list[tuple[str, ...]] = []
+    with gens.generation_lease(base):
+        record = gens.generation_lease_path(base).read_bytes()
+        pending = journal.pending()  # A poll reads beside a publisher and leaves its lock record alone.
+        assert len(pending) == 1
+        with pytest.raises(gens.GenerationLeaseHeldError):
+            journal.apply(pending[0], withdrawn.append)
+        assert gens.generation_lease_path(base).read_bytes() == record and not withdrawn
 
     assert journal.apply(pending[0], withdrawn.append)
     assert withdrawn == [(absent_id,)]
@@ -854,8 +859,7 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
     assert journal.calls == 2
 
 
-@pytest.mark.parametrize('stage', ['pending', 'apply'])
-@pytest.mark.parametrize('contended', [True, False])
+@pytest.mark.parametrize(('stage', 'contended'), [('pending', False), ('apply', False), ('apply', True)])
 @pytest.mark.parametrize('stream_state', ['open', 'closed', 'broken-pipe'])
 def test_withdrawal_backpressure_retries_without_reporting_unavailability(
     monkeypatch, capsys, stage, contended, stream_state,

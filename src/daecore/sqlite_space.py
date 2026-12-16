@@ -114,6 +114,21 @@ def settle_wal(connection, page_size: int, *, deadline: float | None = None) -> 
     return 'a reader or writer still pins the write log' if busy else None
 
 
+def clear_wal(connection) -> bool:
+    """Give back the space of a write log its writer has finished with; False while another connection uses it.
+
+    SQLite does this itself only when the last connection closes. Pages are copied before the writer lock is
+    taken, and the lock then waits for nobody, so a search or an edit running now is never held up.
+    """
+    waits = int(connection.execute('PRAGMA busy_timeout').fetchone()[0])
+    connection.execute('PRAGMA busy_timeout=0')
+    try:
+        connection.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
+        return not connection.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
+    finally:
+        connection.execute(f'PRAGMA busy_timeout={waits}')
+
+
 def reclaim_pages(connection, *, deadline: float, available_bytes: int | None,
                   max_pages: int = 4096) -> PageReclamation:
     """Reclaim in small SQL steps; owners retain connection and close custody.

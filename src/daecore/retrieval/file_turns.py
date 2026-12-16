@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from threading import Condition, local
+from threading import Condition, Lock, local
 
 from daecore import eligibility
 from daecore.config import Config
@@ -42,6 +42,16 @@ def _generation(config):
         info = Path(config.index_path).stat()
         token = (info.st_dev, info.st_ino)
     return config.index_path, token
+
+
+@dataclass(frozen=True)
+class _Compared:
+    """What a workspace's last comparison answered, and the settings it was read under."""
+    generation: tuple
+    policy_hash: str
+    sweep_requested: int | None
+    policy_owed: str | None
+    settings: tuple | None = field(compare=False)
 
 
 class _EditWaiting(Exception):
@@ -108,8 +118,51 @@ class FileTurnDispatcher:
         self._order = Condition()
         self._foreground = 0
         self._background_active = False
-        self._surveyed_request = {}
+        self._compared: dict[str, _Compared] = {}
         self._drain = local()
+        # One small reader kept between timer ticks, with the generation it reads.
+        self._rows = None
+        self._rows_lock = Lock()
+
+    def settled(self, config) -> str | None:
+        """What a timer pass would answer while this workspace owes nothing; None when it must run.
+
+        This reads the live rows and takes neither the writer nor the lease, so it can run every second. Rows also
+        show work another process left, such as a `daecore sync` stopped before it read the files it marked.
+        Anything this cannot read or does not recognize goes to the full pass, which decides and reports it.
+        """
+        with self._rows_lock:
+            try:
+                generation = _generation(config)
+                if self._rows is not None and self._rows[0] != generation:
+                    self._close_rows()  # Whatever this answers, a replaced index must not be held open.
+                compared = self._compared.get(config.workspace_id)
+                if (compared is None or compared.generation != generation or compared.settings is None
+                        or compared.settings != workspace_resolution.policy_inputs(config)):
+                    return None
+                if self._rows is None:
+                    self._rows = generation, connections.open_db_readonly(
+                        config.index_path, allow_wal=True, metadata_only=True)
+                conn = self._rows[1]
+                current = file_ledger.read_workspace(conn, config.workspace_id)
+                if (current is None or current.sweep_requested != compared.sweep_requested
+                        or current.policy_owed != compared.policy_owed):
+                    return None
+                work = file_ledger.pending_work(conn, config.workspace_id, ledger_time(utc_now()))
+            except Exception:  # noqa: BLE001 - the full pass meets the same fault and reports it
+                self._close_rows()
+                return None
+        return {None: 'complete', 'waiting': 'waiting'}.get(work)
+
+    def _close_rows(self):
+        rows, self._rows = self._rows, None
+        if rows is not None:
+            rows[1].close()
+
+    def close(self):
+        """Let the index go while no timer runs, so its file can be replaced or removed. A later tick opens it again."""
+        with self._rows_lock:
+            self._close_rows()
 
     @contextmanager
     def drain_index(self):
@@ -260,15 +313,18 @@ class FileTurnDispatcher:
             with self._connection(config, foreground=False, raise_when_held=wait_turn) as index:
                 if isinstance(index, str):
                     return PassResult(index, {})
+                # Before the policy, so an edit made during this read is seen next time.
+                settings = workspace_resolution.policy_inputs(config)
                 policy = workspace_resolution.available_workspace_policy(config)
                 if policy is None:
                     return PassResult('deferred', {})
                 scope, root = config.workspace_id, Path(config.repo_root)
                 generation = _generation(config)
                 current = file_ledger.read_workspace(index.conn, scope)
-                request = (generation, policy.policy_hash, current.sweep_requested if current else None,
-                           current.policy_owed if current else None)
-                if trigger == 'timer' and not scheduled and self._surveyed_request.get(scope) == request:
+                request = _Compared(generation, policy.policy_hash, current.sweep_requested if current else None,
+                                    current.policy_owed if current else None, settings)
+                if trigger == 'timer' and not scheduled and self._compared.get(scope) == request:
+                    self._compared[scope] = request
                     return PassResult('current', {})
                 reader = held.enter_context(closing(connections.open_db_readonly(
                     config.index_path, allow_wal=True, metadata_only=True)))
@@ -354,9 +410,9 @@ class FileTurnDispatcher:
                                 snapshot()
                                 continue
                             if stopped:
-                                self._surveyed_request.pop(scope, None)
+                                self._compared.pop(scope, None)
                             else:
-                                self._surveyed_request[scope] = request
+                                self._compared[scope] = request
                             return PassResult(stopped or ('held' if applied.sweep.held else 'incomplete'), {})
                         result = applied.sweep
                     if full or result is None:
@@ -370,12 +426,12 @@ class FileTurnDispatcher:
                 else:
                     stopped = 'incomplete'
             except _EditWaiting:
-                self._surveyed_request.pop(scope, None)
+                self._compared.pop(scope, None)
                 return PassResult('incomplete', {})
             if stopped:
-                self._surveyed_request.pop(scope, None)
+                self._compared.pop(scope, None)
                 return PassResult(stopped, {})
-            self._surveyed_request[scope] = request
+            self._compared[scope] = request
             watch.looked(result)
             end = 'held' if result.held else 'complete' if result.complete else 'incomplete'
             return PassResult(end, {'examined': result.examined})

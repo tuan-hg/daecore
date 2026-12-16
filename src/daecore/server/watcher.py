@@ -167,6 +167,10 @@ class WatcherService:
             self._watch_queues.unblock_recovered_scopes()
             if self._corpus.running:
                 self._serving.run_background('daecore-file-turns', lambda: self.reconcile_documents('timer'))
+            else:
+                self._serving.file_turns.close()
+        else:
+            self._serving.file_turns.close()
         if self._workspace_lifecycle is None:
             from daecore.server.workspace_lifecycle import WorkspaceLifecycle
 
@@ -697,6 +701,9 @@ class WatcherService:
                 continue
             if self._lifecycle_stopping.is_set() or not watch_routing._automatic_sync_enabled():
                 outcomes[scope] = 'deferred'
+                continue
+            if trigger == 'timer' and (settled := self._corpus_mutation.settled(config)) is not None:
+                outcomes[scope] = settled
                 continue
             with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
                 if not admitted:

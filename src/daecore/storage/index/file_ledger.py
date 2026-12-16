@@ -457,6 +457,14 @@ def first_queued_read(conn, workspace_id: str, now: str) -> str | None:
     return row[0] if row else None
 
 
+def pending_work(conn, workspace_id: str, now: str) -> str | None:
+    """``due`` when a file's turn can run at ``now``, ``waiting`` when every pending file must wait, else None."""
+    pending, due = conn.execute(
+        f'SELECT COUNT(*), COALESCE(MAX({_DUE}), 0) FROM ledger_files INDEXED BY ledger_files_pending '
+        'WHERE workspace_id = ? AND pending IS NOT NULL', (now, workspace_id)).fetchone()
+    return 'due' if due else 'waiting' if pending else None
+
+
 def due_files(conn, workspace_id: str, now: str) -> Iterator[list[str]]:
     """Yield the runnable keys from each page of pending files, in path order.
 

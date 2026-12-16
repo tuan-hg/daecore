@@ -478,7 +478,8 @@ class ServingContext:
             if not self._closed:
                 seen = set()
                 for resource in (
-                    self._decoder, self._searcher, self._reranker, self._memory_store, *self._model_residency.retire(),
+                    self._decoder, self.file_turns, self._searcher, self._reranker, self._memory_store,
+                    *self._model_residency.retire(),
                     self._rerank_fallback.retire(),
                 ):
                     if resource is not None and id(resource) not in seen:

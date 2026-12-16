@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from daecore import exception_text
@@ -123,6 +123,8 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
         scan_workspace,
         unavailable_workspace,
     )
+    from daecore.sqlite_space import clear_wal
+    from daecore.storage.database import DB_ERRORS
     from daecore.storage.index import file_ledger, generations
     from daecore.storage.index.connections import open_db
     from daecore.storage.index.name_inventory import (
@@ -211,6 +213,9 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                 if result.end not in {'complete', 'held', 'incomplete'}:
                     raise InterruptedError('the serving generation is unavailable for the name scan')
                 after_survey()
+        # The walk's own snapshot kept the log growing, to 194 MB for 264,000 paths. The scan is already stored.
+        with suppress(*DB_ERRORS):
+            clear_wal(conn)
     return tuple(results)
 
 
