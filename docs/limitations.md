@@ -159,9 +159,11 @@ promises to sanitize the physical disk. The full boundaries are on
 
 Daecore is tested on Windows 11 x64, macOS on Apple silicon and Linux x64 with
 glibc: every change runs the full test suite on all three, and every release is
-installed, set up, updated and removed on Windows before it is published. Setup installs a compiled core built for those three systems only,
-so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine cannot complete
-setup yet. Apple silicon can use a Metal execution profile; Intel Macs cannot.
+installed, set up, updated and removed on all three before it is published.
+Daecore's agent connection program and compiled core are built for those three
+systems only, so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine
+cannot complete setup yet. Apple silicon can use a Metal execution profile; Intel
+Macs cannot.
 
 The encrypted stores need a verified local filesystem and usable key storage:
 
@@ -173,14 +175,17 @@ The encrypted stores need a verified local filesystem and usable key storage:
   [relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
 
 Daecore supports one installation per user account. The installation keeps a
-private Python for its runtime, which `daecore uninstall --purge` removes. A
-second home on the same account would share it: purging either home removes it,
-and the other then needs `daecore update` to rebuild its runtime.
+private Python and the agent connection program outside its folder, and
+`daecore uninstall --purge` removes both. A second home on the same account
+would share them: purging either home removes them, and the other then needs
+`daecore update` to repair its installation.
 
 A tested system does not mean every GPU or driver is qualified. Setup and
 Doctor check the selected execution profile, and a repair can need a package or
-model download. Installing from source without a prebuilt core wheel also needs
-the core build toolchain; see
+model download. Installing from source needs Rust to build the
+[agent connection program](https://github.com/tuan-hg/daecore/blob/main/relay/README.md#build-from-a-checkout-or-source-archive),
+unless the installed one already matches the source. Without a prebuilt core
+wheel it also needs the core build toolchain; see
 [core build requirements](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
 
 ## Related pages

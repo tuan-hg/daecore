@@ -173,9 +173,11 @@ CPU profile reranks on the CPU too, with a relevance mapping measured on the
 CPU's own scores; it is much slower, as [operating limits](../limitations.md)
 describe. A profile with GPU support can place corpus embedding, query embedding
 and reranking differently; selecting a GPU profile does not mean every task runs
-on the GPU. Configuration also permits reranking to be turned off. That is a
-different condition from an enabled reranker failing during a request, and the
-reply says which one happened.
+on the GPU. With CUDA, the reranker runs a version of its graph that combines
+operations to go faster, or the original graph when that version cannot load;
+`health` names the one that ran. Configuration also permits reranking to be
+turned off. That is a different condition from an enabled reranker failing
+during a request, and the reply says which one happened.
 
 Each model also has its own boundary during a request:
 

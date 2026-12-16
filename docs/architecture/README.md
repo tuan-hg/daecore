@@ -26,9 +26,10 @@ Continue with the deep dives on [storage](storage.md),
 
 - **Agent apps and the relay.** Each agent app starts its own relay when it
   opens its MCP connection. The relay speaks MCP over stdio to the app and
-  forwards each request to the service. It uses only Python's standard library
-  and is kept outside the versioned runtime, so it stays connected while an
-  update replaces the service.
+  forwards each request to the service. It is a small Rust program kept outside
+  the versioned runtime, so it stays connected while an update replaces the
+  service. A Python helper installed beside it finds Daecore's folder and starts
+  the service when needed; it never reads the app's requests.
 - **The connection.** The relay reaches the service on the loopback address
   over TLS 1.3, pinned to the certificate the running service published. Each
   request carries a single-use ticket derived from a secret that the service
@@ -123,14 +124,15 @@ treated as a completed shutdown.
 
 ## An update never pulls a runtime from under a process
 
-An update installs a new managed runtime beside the running one. The launchers
-and the application share one standard-library module that enrolls each new
-runtime before its first process starts and tracks which processes use it.
+An update installs a new managed runtime beside the running one. The `daecore`
+command, the relay's helper and the application share one standard-library
+module that enrolls each new runtime before its first process starts and tracks
+which processes use it.
 Every managed process holds the runtime it started from until it exits, and a
 launcher passes that hold to its child before Python starts, so the child is
 never unprotected. Cleanup retires an old runtime only after those processes
-have ended and no recovery record still refers to it. The standalone launcher
-copies are generated from the same module.
+have ended and no recovery record still refers to it. The copies in the command
+and the helper are generated from the same module.
 
 ## Settings and packages
 

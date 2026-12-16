@@ -245,7 +245,7 @@ Automatic sync then follows the workspace's files and connected agent memory.
 | Check the service and indexing | `daecore status` |
 | Diagnose a problem | `daecore doctor`, then follow the fix it reports; Doctor reports problems and does not repair them |
 | See which memories need attention | `daecore memory health` |
-| Update | `daecore update`; open agent sessions reconnect by themselves. See [updates](usage.md#updating-and-edited-host-files) |
+| Update | `daecore update`; open agent sessions usually keep working, and the first update to 0.3.7 or later can need one reconnect. See [open sessions](integrations/README.md#sessions-open-during-an-update) and [updates](usage.md#updating-and-edited-host-files) |
 | Check Daecore's sections in your agent apps' files | `daecore setup --check` |
 | Remove Daecore | `daecore uninstall --dry-run` first; see [uninstalling](usage.md#uninstalling) |
 
@@ -276,7 +276,7 @@ daecore setup --check
 
 Reopen the terminal if its PATH needs updating, then start fresh agent sessions
 and check `health` and a saved memory. The refresh keeps your selected agents and
-updates their launcher paths. If installing the new package fails, Daecore's
+updates their startup commands. If installing the new package fails, Daecore's
 folder remains; reinstall through the previous installer and refresh its
 connections. In PowerShell, `Get-Command daecore -All` shows competing commands;
 do not overwrite a launcher you don't recognize just to silence a conflict.

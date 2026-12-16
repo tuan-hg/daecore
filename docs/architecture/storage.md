@@ -347,7 +347,7 @@ for the difference between enforcing known erasures and physical sanitization.
 
 ## Where Daecore's folder is recorded
 
-Every Daecore process, including the relay an agent app starts, resolves
+Every Daecore process, including the helper that the relay runs, resolves
 Daecore's folder through one
 [location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/relay_support/home_location.py),
 in order:

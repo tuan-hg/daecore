@@ -484,10 +484,15 @@ Daecore's per-user control folder (`%LOCALAPPDATA%\DaecoreControl` on Windows,
 `~/.local/state/daecore-control` elsewhere), so an agent session still running
 an older Daecore connection cannot start it again. That folder also keeps the
 files Daecore processes use to take turns running models, and any lock file
-another process still holds, which the purge names. Review
-[purge approvals](reference/approvals.md#uninstall-and-purge) first. To remove
-selected memories while keeping Daecore, use [erasure](erasure.md). If removal is
-interrupted, keep the reported recovery state and follow
+another process still holds, which the purge names.
+
+Close your agent apps before a purge. On Windows, an open chat can hold the
+program that connects it to Daecore, and the purge then names the files that
+remain so you can delete them once the chat is closed.
+
+Review [purge approvals](reference/approvals.md#uninstall-and-purge) first. To
+remove selected memories while keeping Daecore, use [erasure](erasure.md). If
+removal is interrupted, keep the reported recovery state and follow
 [maintenance troubleshooting](troubleshooting.md#commands-refuse-because-maintenance-is-active).
 
 ## Writing retrievable documents
