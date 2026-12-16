@@ -5,6 +5,57 @@ a breaking change can ship in any of them and is listed first, under Breaking.
 
 <!-- towncrier release notes start -->
 
+## 0.3.7 — 2026-12-16
+
+### Security
+
+- Daecore now stops using a cached data folder location if a second hard link appears on the file that records it. Open agent connections can resume after the file is repaired.
+
+### Added
+
+- After a CUDA search, the `health` tool shows whether Daecore ranked the results with the faster combined operations (`fused_cuda`) or the original model graph (`original`).
+
+### Changed
+
+#### Installation
+
+- On Windows, `daecore uninstall --purge` reports any connection files an open chat still holds. Close your agent apps before a purge to remove those files too.
+- `daecore update --source` finds Rust installed by rustup or Core even when it is missing from PATH. Changes to app packaging or license text no longer force a Relay rebuild.
+
+#### Memory
+
+- Checking saved memories for missing code references is faster and uses less RAM in large workspaces.
+- Filtering memories by file is faster in `browse` and uses less RAM in both `browse` and `fetch_stats`.
+- Saving a memory takes less time while Daecore cleans up old file lists.
+
+#### Documents
+
+- Daecore uses less RAM to prepare documents for indexing. Searches take priority and finish faster, though frequent searches can slow file preparation.
+
+#### Search
+
+- Daecore ranks search results faster and uses less GPU memory when it can combine calculations and skip temporary copies.
+- When `recall` returns several memories from a large collection, it looks up their code reference warnings faster.
+
+#### System
+
+- Automatic index rebuilds can reuse the model already loaded for search, reducing GPU memory use.
+- Search and indexing can now share one copy of the embedding model's vocabulary to save RAM.
+
+#### Integrations
+
+- Agent connections now use the Rust relay, including `daecore-mcp`. After the first update, reconnect once or restart your agent app if it still uses the old command.
+
+### Fixed
+
+#### Search
+
+- Fixed a problem that made Daecore skip reranking after some source updates. If the faster CUDA operations cannot load, Daecore now uses the original reranker.
+
+#### Integrations
+
+- If the service loses its reply while connecting an agent, retrying no longer counts the same connection twice or keeps Daecore running longer after the chat closes.
+
 ## 0.3.6 — 2026-12-14
 
 ### Breaking
