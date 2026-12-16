@@ -226,12 +226,19 @@ def create_session(ort, path: Path, providers: list[str], make_options, memory_l
         # creation subsequently fails. Never retry with those options.
         return session_arguments(providers, options=make_options(), cuda_memory_limit_bytes=memory_limit)
 
+    from daecore.runtime_contracts import WEBGPU_PROVIDER
+
+    selected = None
     if providers and providers[0] == 'CUDAExecutionProvider':
         from daecore.inference import cuda_scorer
 
         selected = cuda_scorer.open_scorer(ort, path, providers, arguments)
-        if selected is not None:
-            return selected
+    elif providers and providers[0] == WEBGPU_PROVIDER:
+        from daecore.inference import vulkan_scorer
+
+        selected = vulkan_scorer.open_scorer(ort, path, providers, arguments)
+    if selected is not None:
+        return selected
     return ort.InferenceSession(str(path), **arguments()), None
 
 

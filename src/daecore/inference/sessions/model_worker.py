@@ -457,9 +457,11 @@ def _read_session_metadata(result):
     inputs = tuple(_NodeArg(**value) for value in result['inputs'])
     outputs = tuple(_NodeArg(**value) for value in result['outputs'])
     if 'scorer' in result:
-        from daecore.inference.cuda_scorer import SCORER
+        from daecore.inference import cuda_scorer, vulkan_scorer
 
-        if result['scorer'] != SCORER or providers[0:1] != ('CUDAExecutionProvider',):
+        provider = {cuda_scorer.SCORER: 'CUDAExecutionProvider',
+                    vulkan_scorer.SCORER: 'WebGpuExecutionProvider'}[result['scorer']]
+        if providers[:1] != (provider,):
             raise ValueError('unexpected scoring implementation')
     return providers, options, inputs, outputs, result.get('scorer')
 

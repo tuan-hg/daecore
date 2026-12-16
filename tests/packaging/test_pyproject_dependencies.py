@@ -214,6 +214,7 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
         'src/daecore/__init__.py': '',
         'src/daecore/inference/_scoring/scorer.so': 'Library',
         'src/daecore/inference/_scoring/ettin.onnx': 'Graph',
+        'src/daecore/inference/_scoring/ettin-vulkan.onnx': 'Graph',
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
         'eval/__init__.py': '',
         'eval/memory.py': 'SCORE = 1\n',
@@ -255,7 +256,7 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
                 if name.startswith(('eval/', 'docs/development/'))]
 
 
-def test_cuda_wheels_carry_only_their_own_library_and_graph(tmp_path, relay_bundle):
+def test_gpu_wheels_carry_the_graphs_and_only_their_own_library(tmp_path, relay_bundle):
     _copy_relay_build_inputs(tmp_path, relay_bundle)
     for name in ('pyproject.toml', 'LICENSE', 'NOTICE', 'README.md', 'src/daecore/_version.py',
                  'src/daecore/__init__.py'):
@@ -263,7 +264,8 @@ def test_cuda_wheels_carry_only_their_own_library_and_graph(tmp_path, relay_bund
     package = 'daecore/inference/_scoring'
     folder = tmp_path / 'src' / package
     folder.mkdir(parents=True)
-    files = {f'{package}/scorer.dll': b'windows', f'{package}/scorer.so': b'linux', f'{package}/ettin.onnx': b'graph'}
+    files = {f'{package}/scorer.dll': b'windows', f'{package}/scorer.so': b'linux', f'{package}/ettin.onnx': b'graph',
+             f'{package}/ettin-vulkan.onnx': b'vulkan graph'}
     for path, data in files.items():
         (tmp_path / 'src' / path).write_bytes(data)
 
@@ -281,6 +283,10 @@ def test_cuda_wheels_carry_only_their_own_library_and_graph(tmp_path, relay_bund
         }
         with zipfile.ZipFile(build(tag)) as wheel:
             assert {k: wheel.read(k) for k in wheel.namelist() if k.startswith(package)} == wanted
+    (folder / 'ettin-vulkan.onnx').unlink()
+    with pytest.raises(ValueError, match='ettin-vulkan.onnx'):
+        build('linux_x86_64')
+    (folder / 'ettin-vulkan.onnx').write_bytes(b'vulkan graph')
     (folder / 'scorer.dll').unlink()
     with pytest.raises(ValueError, match='scorer.dll'):
         build('win_amd64')

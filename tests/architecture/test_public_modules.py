@@ -209,6 +209,7 @@ PUBLIC_MODULES = {
         'daecore.inference.sessions.locked_session',
         'daecore.inference.speed_check',
         'daecore.inference.system',
+        'daecore.inference.vulkan_scorer',
     }),
     'daecore.inference.profile': frozenset({'daecore.inference.profile'}),
     'daecore.memory': frozenset({

@@ -109,19 +109,20 @@ def test_cross_process_identity_uses_the_probed_platform(monkeypatch):
     assert hardware.inspect_runtime_identity('other-python') == ('metal', hardware.ONNX_RUNTIME_VERSION)
 
 
-def test_model_selection_distinguishes_metal_without_changing_vulkan(monkeypatch):
+def test_model_selection_keeps_metal_and_vulkan_apart(monkeypatch):
     from daecore.inference.roles import classifier_artifacts, lora_reranker
 
     spec = next(iter(lora_reranker.RERANK_BUNDLE_SPECS.values()))
     monkeypatch.setattr(runtime_contracts, 'sys', SimpleNamespace(platform='linux'))
     vulkan = lora_reranker.select_serving_realization(spec, [hardware.WEBGPU_PROVIDER])
     assert vulkan.realization == 'vulkan-fp32'
-    assert spec.serving_identity(vulkan)['sha256'] == '8f94ce4b56ddf2fed6492a3759b03d34cf27231f1c8574b8bdfef939d7e3c4c9'
+    assert spec.serving_identity(vulkan)['sha256'] == 'a1d037891dca831da132f5c81e19e6ec6e4ba348df9dbaf23d92639e3369adfa'
     monkeypatch.setattr(runtime_contracts, 'sys', SimpleNamespace(platform='darwin'))
     metal = lora_reranker.select_serving_realization(spec, [hardware.WEBGPU_PROVIDER])
     assert metal.realization == 'metal-fp32'
     assert metal.pad_multiple_of_four is True and vulkan.pad_multiple_of_four is False
     assert metal.onnx_file == vulkan.onnx_file
+    assert vulkan.packaged_graph_sha256 and not metal.packaged_graph_sha256
     assert spec.serving_identity(metal)['sha256'] != spec.serving_identity(vulkan)['sha256']
     selected = classifier_artifacts.CLASSIFIER_BUNDLE.realization_for(hardware.WEBGPU_PROVIDER)
     assert selected.key == 'gliclass-fp32-metal' and selected.geometry.max_rows == 1

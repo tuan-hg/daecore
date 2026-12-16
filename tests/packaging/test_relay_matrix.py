@@ -48,6 +48,7 @@ def _platform_wheel(path, control, version, target):
         del files['daecore/inference/_scoring/scorer.so']
     if target == 'darwin':
         del files['daecore/inference/_scoring/ettin.onnx']
+        del files['daecore/inference/_scoring/ettin-vulkan.onnx']
     info = f'daecore-{version}.dist-info'
     files.pop(f'{info}/RECORD')
     files[f'{info}/WHEEL'] = (
@@ -177,6 +178,7 @@ def test_installer_checks_the_complete_bundle_and_selects_its_platform(trial, tm
         del shared['daecore/inference/_scoring/scorer.so']
     if sys.platform == 'darwin':
         del shared['daecore/inference/_scoring/ettin.onnx']
+        del shared['daecore/inference/_scoring/ettin-vulkan.onnx']
     assert equivalence.common_payload(manifest, expected.members) == shared
     tools = tmp_path / 'update'
     assert expected.build_settings(tools).is_file()

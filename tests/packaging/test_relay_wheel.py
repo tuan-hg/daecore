@@ -14,13 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize('platform', ['win32', 'linux', 'darwin'])
-def test_cuda_inventory_includes_only_the_target_library_and_graph(platform):
-    paths = [f'daecore/inference/_scoring/{name}' for name in ('scorer.dll', 'scorer.so', 'ettin.onnx')]
+def test_gpu_inventory_includes_the_graphs_and_only_the_target_library(platform):
+    paths = [f'daecore/inference/_scoring/{name}' for name in ('scorer.dll', 'scorer.so', 'ettin.onnx',
+                                                                   'ettin-vulkan.onnx')]
     info = 'daecore-1.0.dist-info'
     original = {**dict.fromkeys(paths, 'pinned'), f'{info}/WHEEL': 'old', f'{info}/RECORD': 'old'}
     expected = {f'{info}/WHEEL': 'new', f'{info}/RECORD': 'new'}
     if platform in {'win32', 'linux'}:
-        expected[paths[0 if platform == 'win32' else 1]] = expected[paths[2]] = 'pinned'
+        expected |= dict.fromkeys((paths[0 if platform == 'win32' else 1], *paths[2:]), 'pinned')
     relay_wheel.compare_members(original, expected, '1.0', {}, platform=platform)
     for path in paths:
         with pytest.raises(ValueError, match='differences'):

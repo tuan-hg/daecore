@@ -20,7 +20,7 @@ def test_registered_serving_identities_keep_the_existing_score_mappings():
     # requires a newly qualified mapping, even when inference itself is unchanged.
     expected = {
         'cuda-fp16': 'bb87e78ec567a2b9f4a12860df1c91152edaf5b8bf1bd7f7777232fba9507b55',
-        'vulkan-fp32': '8f94ce4b56ddf2fed6492a3759b03d34cf27231f1c8574b8bdfef939d7e3c4c9',
+        'vulkan-fp32': 'a1d037891dca831da132f5c81e19e6ec6e4ba348df9dbaf23d92639e3369adfa',
         # A new backend gets a distinct identity. Its mapping must be qualified
         # independently; this pin alone is not evidence of calibration.
         'metal-fp32': '085f6564ad71370bbd9abcf59409762fe903e2de0cfb66c96b1b45e689e18007',

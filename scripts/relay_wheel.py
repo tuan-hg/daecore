@@ -134,7 +134,7 @@ def platform_payload(source: dict[str, str], platform: str = sys.platform) -> di
     # Verify independently of the builder and without build dependencies.
     expected = source.copy()
     for name, supported in [('scorer.dll', ('win32',)), ('scorer.so', ('linux',)),
-                            ('ettin.onnx', ('win32', 'linux'))]:
+                            ('ettin.onnx', ('win32', 'linux')), ('ettin-vulkan.onnx', ('win32', 'linux'))]:
         if platform not in supported:
             expected.pop(f'daecore/inference/_scoring/{name}', None)
     return expected

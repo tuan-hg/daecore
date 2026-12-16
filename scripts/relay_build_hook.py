@@ -40,11 +40,11 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
 
         def recurse_included_files(self):
             # The source archive and private reference carry all inputs.
-            # A CUDA wheel gets the common graph and its own host library.
+            # A Windows or Linux wheel gets the CUDA and Vulkan graphs and its own CUDA library.
             libraries = {'win_amd64': 'scorer.dll', 'linux_x86_64': 'scorer.so',
                          'manylinux_2_28_x86_64': 'scorer.so'}
             library = libraries.get(tag.rsplit('-', 1)[-1])
-            missing = {library, 'ettin.onnx'} if library else set()
+            missing = {library, 'ettin.onnx', 'ettin-vulkan.onnx'} if library else set()
             prefix = 'daecore/inference/_scoring/'
             for member in super().recurse_included_files():
                 name = member.distribution_path.replace('\\', '/')
@@ -55,7 +55,7 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
                     missing.remove(file)
                 yield member
             if missing:
-                raise ValueError(f'CUDA files missing from {tag}: {sorted(missing)}')
+                raise ValueError(f'reranker files missing from {tag}: {sorted(missing)}')
 
     additions = {}
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:

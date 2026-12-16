@@ -27,6 +27,7 @@ from daecore import envconf
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
+from daecore.inference import vulkan_scorer
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
@@ -631,6 +632,9 @@ class RerankRealization:
     # identity predates this discriminator and must retain its calibration.
     backend: str | None = None
     pad_multiple_of_four: bool = False
+    # The graph in this package that serves in place of ``onnx_file``, whose
+    # weights it reads. Its scores differ, so it is part of the identity.
+    packaged_graph_sha256: str | None = None
 
     @property
     def local_onnx_file(self) -> str:
@@ -713,6 +717,8 @@ class RerankBundleSpec:
                    if realization.plugin_requirement else {}),
                 **({'backend': realization.backend} if realization.backend else {}),
                 **({'sequence_padding': 'avoid-multiple-of-four'} if realization.pad_multiple_of_four else {}),
+                **({'packaged_graph_sha256': realization.packaged_graph_sha256}
+                   if realization.packaged_graph_sha256 else {}),
             }
         )
 
@@ -771,8 +777,9 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
             runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
             plugin_requirement=WEBGPU_RUNTIME_REQUIREMENT,
             qualified_session_bytes=1024 << 20,
+            packaged_graph_sha256=vulkan_scorer.GRAPH_SHA256,
             geometry=RealizationGeometry(
-                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=8,
+                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=4,
                 bytes_per_row_token=512 << 10,
                 reference_ms_per_row=200,
             ),
@@ -1139,6 +1146,10 @@ def _construct_registered(
             f"{required} was requested but the ONNX session fell back to "
             f"{realized}; the registered reranker will be skipped"
         )
+    if realization.packaged_graph_sha256 and result.session.scorer != vulkan_scorer.SCORER:
+        # The bundle's own graph scores differently and would read the wrong relevance mapping.
+        result.close()
+        raise RerankerProviderUnavailable('the reranker did not open its packaged Vulkan graph')
     result.realization = realization.realization
     result.ranking_contract_sha256 = str(ranking_contract["sha256"])
     result.serving_realization_sha256 = str(serving_realization["sha256"])
