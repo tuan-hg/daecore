@@ -13,6 +13,25 @@ import relay_wheel
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize('platform', ['win32', 'linux', 'darwin'])
+def test_cuda_inventory_includes_only_the_target_library_and_graph(platform):
+    paths = [f'daecore/inference/_scoring/{name}' for name in ('scorer.dll', 'scorer.so', 'ettin.onnx')]
+    info = 'daecore-1.0.dist-info'
+    original = {**dict.fromkeys(paths, 'pinned'), f'{info}/WHEEL': 'old', f'{info}/RECORD': 'old'}
+    expected = {f'{info}/WHEEL': 'new', f'{info}/RECORD': 'new'}
+    if platform in {'win32', 'linux'}:
+        expected[paths[0 if platform == 'win32' else 1]] = expected[paths[2]] = 'pinned'
+    relay_wheel.compare_members(original, expected, '1.0', {}, platform=platform)
+    for path in paths:
+        with pytest.raises(ValueError, match='differences'):
+            relay_wheel.compare_members(original, {**expected, path: 'wrong'}, '1.0', {}, platform=platform)
+        if path in expected:
+            missing = expected.copy()
+            del missing[path]
+            with pytest.raises(ValueError, match='differences'):
+                relay_wheel.compare_members(original, missing, '1.0', {}, platform=platform)
+
+
 def test_rehearsal_requires_all_inputs_and_never_accepts_a_release_tag(build_release, tmp_path):
     options = ['--relay-wheel', str(tmp_path / 'trial'), '--relay-build', str(tmp_path),
                '--relay-sha256', 'a' * 64]

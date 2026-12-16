@@ -42,6 +42,12 @@ def _platform_wheel(path, control, version, target):
     """Write real wheel metadata and hashes around inert target headers."""
     with zipfile.ZipFile(control) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
+    if target != 'win32':
+        del files['daecore/inference/_scoring/scorer.dll']
+    if target != 'linux':
+        del files['daecore/inference/_scoring/scorer.so']
+    if target == 'darwin':
+        del files['daecore/inference/_scoring/ettin.onnx']
     info = f'daecore-{version}.dist-info'
     files.pop(f'{info}/RECORD')
     files[f'{info}/WHEEL'] = (
@@ -164,7 +170,14 @@ def test_installer_checks_the_complete_bundle_and_selects_its_platform(trial, tm
     assert matrix.archive_identity(wheel)[1] == evidence['wheel_sha256']
     assert matrix.archive_identity(sdist)[1] == evidence['sdist_sha256']
     expected = relay_install.RelayWheel.from_bundle(wheel, manifest)
-    assert equivalence.common_payload(manifest, expected.members) == equivalence.manifest_payload(manifest, 'sdist')
+    shared = equivalence.manifest_payload(manifest, 'sdist')
+    if sys.platform != 'win32':
+        del shared['daecore/inference/_scoring/scorer.dll']
+    if sys.platform != 'linux':
+        del shared['daecore/inference/_scoring/scorer.so']
+    if sys.platform == 'darwin':
+        del shared['daecore/inference/_scoring/ettin.onnx']
+    assert equivalence.common_payload(manifest, expected.members) == shared
     tools = tmp_path / 'update'
     assert expected.build_settings(tools).is_file()
     assert (tools / relay_wheel.program_name()).read_bytes() == PROGRAMS[sys.platform]

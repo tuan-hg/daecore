@@ -289,7 +289,7 @@ def _create_session(message, sessions):
         SessionGeometry,
     )
     from daecore.inference.memory_budget import ModelMemory
-    from daecore.inference.providers import ensure_cuda_ready, session_arguments
+    from daecore.inference.providers import create_session, ensure_cuda_ready
     from daecore.inference.sessions.locked_session import LockedSession
 
     ensure_cuda_ready(providers)
@@ -300,15 +300,15 @@ def _create_session(message, sessions):
         if plan is not None:
             plan.observe_budget(capacity)
             memory.arena_limit_bytes = plan.memory_limit_bytes()
-        session = ort.InferenceSession(
-            str(model_path),
-            **session_arguments(providers, options=_build_session_options(message["options"], providers),
-                                cuda_memory_limit_bytes=memory.arena_limit_bytes),
+        session, scorer = create_session(
+            ort, model_path, providers, _build_session_options(message["options"], providers), memory.arena_limit_bytes,
         )
         _bind_session_provider(session, providers)
     if plan is not None:
         plan.session_started()
     metadata = _session_metadata(session)
+    if scorer is not None:
+        metadata['scorer'] = scorer
     sessions[session_id] = _Resident(LockedSession(session, memory=memory, plan=plan), providers[0], plan)
     return metadata
 
@@ -447,7 +447,7 @@ def _release_remote_state(
 
 
 def _read_session_metadata(result):
-    if not isinstance(result, dict) or set(result) != {
+    if not isinstance(result, dict) or set(result) - {'scorer'} != {
         'providers', 'provider_options', 'inputs', 'outputs',
     }:
         raise ValueError('unexpected fields')
@@ -455,7 +455,12 @@ def _read_session_metadata(result):
     options = {name: dict(value) for name, value in result['provider_options'].items()}
     inputs = tuple(_NodeArg(**value) for value in result['inputs'])
     outputs = tuple(_NodeArg(**value) for value in result['outputs'])
-    return providers, options, inputs, outputs
+    if 'scorer' in result:
+        from daecore.inference.cuda_scorer import SCORER
+
+        if result['scorer'] != SCORER or providers[0:1] != ('CUDAExecutionProvider',):
+            raise ValueError('unexpected scoring implementation')
+    return providers, options, inputs, outputs, result.get('scorer')
 
 
 class _SessionRetired(Exception):
@@ -555,10 +560,10 @@ class WorkerSession:
                 raise ValueError('model session was closed during construction')
             self._release_state.update({'identity': session_id, 'generation': generation})
         try:
-            providers, options, inputs, outputs = _read_session_metadata(result)
+            providers, options, inputs, outputs, scorer = _read_session_metadata(result)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             self._refuse_session('Model worker returned invalid session metadata', exc)
-        if self._inputs is not None and (inputs, outputs) != (self._inputs, self._outputs):
+        if self._inputs is not None and (inputs, outputs, scorer) != (self._inputs, self._outputs, self.scorer):
             # A replacement rebuilds the same file. The interface its role
             # validated when the first session was built must still hold.
             self._refuse_session('The model interface changed when its session was replaced')
@@ -568,6 +573,7 @@ class WorkerSession:
             self._session_id, self._generation = session_id, generation
             self._providers, self._provider_options = providers, options
             self._inputs, self._outputs = inputs, outputs
+            self.scorer = scorer
             self._rebuild_required = False
         return session_id
 

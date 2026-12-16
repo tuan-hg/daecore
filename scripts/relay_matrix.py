@@ -221,7 +221,7 @@ def check_wheel(path: Path, receipt: dict, system: str, core: dict, manifest: di
     files = check_program(path, target, version, receipt['native_sha256'], crate)
     relay_wheel.compare_members(
         {item['path']: item['sha256'] for item in manifest['artifacts']['wheel']['members']},
-        {item.path: item.sha256 for item in wheel.members}, version, files,
+        {item.path: item.sha256 for item in wheel.members}, version, files, platform=target,
     )
     return wheel
 
@@ -316,7 +316,8 @@ def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
             raise ValueError(f'the {system} wheel differs from its verified inventory')
         build_release.require_version_identity(version=version, wheel=wheel, sdist=sdist)
         common = tuple(item for item in wheel.runtime if not item.path.startswith('daecore/_relay/'))
-        if common != sdist.runtime:
+        expected = relay_wheel.platform_payload({item.path: item.sha256 for item in sdist.runtime}, target)
+        if common != tuple(item for item in sdist.runtime if item.path in expected):
             raise ValueError(f'the {system} wheel differs from the source archive')
         cases = receipt['comparison']['collected']
         if collection is not None and collection != cases:

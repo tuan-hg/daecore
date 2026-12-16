@@ -38,6 +38,25 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
             return {**super().get_default_build_data(), 'tag': tag,
                     'pure_python': False, 'force_include': additions}
 
+        def recurse_included_files(self):
+            # The source archive and private reference carry all inputs.
+            # A CUDA wheel gets the common graph and its own host library.
+            libraries = {'win_amd64': 'scorer.dll', 'linux_x86_64': 'scorer.so',
+                         'manylinux_2_28_x86_64': 'scorer.so'}
+            library = libraries.get(tag.rsplit('-', 1)[-1])
+            missing = {library, 'ettin.onnx'} if library else set()
+            prefix = 'daecore/inference/_scoring/'
+            for member in super().recurse_included_files():
+                name = member.distribution_path.replace('\\', '/')
+                if name.startswith(prefix):
+                    file = name.removeprefix(prefix)
+                    if file not in missing:
+                        continue
+                    missing.remove(file)
+                yield member
+            if missing:
+                raise ValueError(f'CUDA files missing from {tag}: {sorted(missing)}')
+
     additions = {}
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         for name, data in files.items():

@@ -872,13 +872,15 @@ class Runner:
             )
             return steps
 
+        import relay_wheel
+
         comparisons = (
             (
-                ('source', source, 'source_vs_wheel', shared),
+                ('source', relay_wheel.platform_payload(source), 'source_vs_wheel', shared),
                 ('source', source, 'source_vs_sdist', sdist_members),
             )
             if compare_source
-            else (('wheel', shared, 'wheel_vs_sdist', sdist_members),)
+            else (('wheel', shared, 'wheel_vs_sdist', relay_wheel.platform_payload(sdist_members)),)
         )
         for left_name, left, name, right in comparisons:
             comparison = equivalence.compare(left_name, left, name, right)

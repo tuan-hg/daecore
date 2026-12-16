@@ -85,7 +85,13 @@ def faulting_worker(connection, first_pid, counts, mode, metadata=None, create_e
             if metadata is not None:
                 return metadata
             output = 'changed' if mode == 'changed_interface' and builds > 1 else 'output'
+            implementation = {}
+            if mode == 'changed_scorer' and builds == 1:
+                from daecore.inference.cuda_scorer import SCORER
+
+                implementation['scorer'] = SCORER
             return {'providers': message['providers'], 'provider_options': {},
+                    **implementation,
                     'inputs': [{'name': 'input_ids', 'shape': [None, 32], 'type': 'tensor(int64)'}],
                     'outputs': [{'name': output, 'shape': [None], 'type': 'tensor(float)'}]}
         if operation == 'release_session':
@@ -112,7 +118,7 @@ def faulting_worker(connection, first_pid, counts, mode, metadata=None, create_e
         poisoned = os.getpid() == first_pid.value
         if mode == 'always_crash' or poisoned and mode == 'crash':
             os._exit(37)
-        if (mode in {'rebuild_fatal', 'release_fault', 'provider', 'changed_interface'} and calls == 1
+        if (mode in {'rebuild_fatal', 'release_fault', 'provider', 'changed_interface', 'changed_scorer'} and calls == 1
                 or calls in fail_runs or mode == 'broken_session' and message['session_id'] in first_session):
             raise RuntimeError('CUBLAS_STATUS_EXECUTION_FAILED')
         if mode == 'always_fatal' or poisoned and mode == 'fatal' or mode == 'fatal_twice' and ordinal <= 2:

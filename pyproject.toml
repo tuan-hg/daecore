@@ -246,6 +246,7 @@ packages = ["src/daecore"]
 # template whose ignore rules discovery applies by default, and
 # `daecore/_release/**` the locked lists a runtime is built from.
 artifacts = [
+    "src/daecore/inference/_scoring/**",
     "src/daecore/setup/templates/**",
     "src/daecore/scripts/**",
     "src/daecore/data/rerank_calibration.json",

@@ -165,7 +165,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                     'session.disable_cpu_ep_fallback', '1',
                 )
         from daecore.inference.memory_budget import ModelMemory
-        from daecore.inference.providers import session_arguments
+        from daecore.inference.providers import create_session
 
         memory = ModelMemory(chain[0], path)
         session = None
@@ -180,10 +180,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                     # a probe that does not fit is refused instead.
                     limit = (None if capacity is None or capacity.available_bytes is None
                              else capacity.resident_bytes + capacity.available_bytes)
-                    session = ort.InferenceSession(
-                        str(path),
-                        **session_arguments(chain, options=options, cuda_memory_limit_bytes=limit or None),
-                    )
+                    session, _ = create_session(ort, path, chain, options, limit or None)
                 if accelerated is not None:
                     # ONNX Runtime builds a working CPU session when a provider
                     # library fails to load; that is an environment fault, not

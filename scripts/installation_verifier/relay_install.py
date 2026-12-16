@@ -66,7 +66,7 @@ class RelayWheel:
         build_release.require_clean_residue(wheel.residue)
         build_release.require_runtime_payload('Relay wheel', wheel.runtime)
         members = {item.path: item.sha256 for item in wheel.runtime}
-        source = equivalence.source_payload(build_release.ROOT)
+        source = relay_wheel.platform_payload(equivalence.source_payload(build_release.ROOT))
         additions = {f'{relay_wheel.DIRECTORY}/{name}' for name in (relay_wheel.program_name(), relay_wheel.NOTICES)}
         shared = {name: digest for name, digest in members.items() if name not in additions}
         if not additions <= members.keys() or shared != source:

@@ -129,11 +129,24 @@ def verify_metadata(path: Path, version: str, *, platform=sys.platform) -> None:
         raise ValueError('invalid wheel RECORD') from exc
 
 
-def compare_members(original: dict[str, str], candidate: dict[str, str], version: str, files: dict[str, bytes]) -> None:
+def platform_payload(source: dict[str, str], platform: str = sys.platform) -> dict[str, str]:
+    """Project only the expected side. Never discard unexpected files from an actual wheel."""
+    # Verify independently of the builder and without build dependencies.
+    expected = source.copy()
+    for name, supported in [('scorer.dll', ('win32',)), ('scorer.so', ('linux',)),
+                            ('ettin.onnx', ('win32', 'linux'))]:
+        if platform not in supported:
+            expected.pop(f'daecore/inference/_scoring/{name}', None)
+    return expected
+
+
+def compare_members(original: dict[str, str], candidate: dict[str, str], version: str, files: dict[str, bytes],
+                    *, platform: str = sys.platform) -> None:
     """Only two metadata files change. The Python package, licenses and entry points stay identical."""
     if any(name.casefold() == DIRECTORY or name.casefold().startswith(f'{DIRECTORY}/') for name in original):
         raise ValueError('Relay wheel would overwrite an existing package member')
-    expected = {**original, **{name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+    expected = platform_payload(original, platform)
+    expected.update({name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
     changes = {name for name in expected.keys() | candidate.keys() if expected.get(name) != candidate.get(name)}
     permitted = {f'daecore-{version}.dist-info/{file}' for file in ('WHEEL', 'RECORD')}
     if changes != permitted:

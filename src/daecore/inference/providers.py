@@ -15,6 +15,7 @@ still validate their exact serving realization separately.
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 from daecore.inference.profile import ModelRole, placement
 
@@ -218,7 +219,20 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
     return {'sess_options': options}
 
 
+def create_session(ort, path: Path, providers: list[str], options, memory_limit: int | None):
+    """Choose a graph once at the common placement and execution boundary."""
+    kwargs = session_arguments(providers, options=options, cuda_memory_limit_bytes=memory_limit)
+    if providers and providers[0] == 'CUDAExecutionProvider':
+        from daecore.inference import cuda_scorer
+
+        selected = cuda_scorer.open_scorer(ort, path, providers, kwargs)
+        if selected is not None:
+            return selected
+    return ort.InferenceSession(str(path), **kwargs), None
+
+
 __all__ = [
+    'create_session',
     'embedder_providers',
     'ensure_cuda_ready',
     'bulk_classifier_providers',

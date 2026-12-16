@@ -165,7 +165,7 @@ LAYERS = {
             'daecore.inference.role_health',
             'daecore.inference.sequence_budget',
         ),
-        'providers': ('daecore.inference.accelerator', 'daecore.inference.providers'),
+        'providers': ('daecore.inference.accelerator', 'daecore.inference.providers', 'daecore.inference.cuda_scorer'),
         'model': ('daecore.inference.model', 'daecore.inference.model_fallback', 'daecore.inference.residency'),
         'sessions': ('daecore.inference.sessions',),
         'roles': ('daecore.inference.roles',),

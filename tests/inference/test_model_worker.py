@@ -1144,6 +1144,10 @@ def test_close_during_recovery_releases_the_unpublished_replacement(monkeypatch,
 
 
 @pytest.mark.parametrize('metadata', [{}, {'providers': [], 'provider_options': [], 'inputs': [], 'outputs': []},
+                                     dict(providers=['CUDAExecutionProvider'], provider_options={}, inputs=[],
+                                          outputs=[], scorer='unregistered'),
+                                     dict(providers=['CPUExecutionProvider'], provider_options={}, inputs=[],
+                                          outputs=[], scorer='ettin-cuda-v1'),
                                      {'providers': [], 'provider_options': {}, 'inputs': [{}], 'outputs': []}])
 def test_bad_creation_metadata_releases_the_allocation(monkeypatch, tmp_path, metadata):
     from tests.inference._worker_recovery_support import faulting_worker

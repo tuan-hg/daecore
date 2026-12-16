@@ -8,6 +8,8 @@ tests/fixtures/model_records/**/publication-*.json -text whitespace=blank-at-eol
 
 # Binary artifacts — never line-ending-normalize or text-diff.
 *.onnx   binary
+*.dll    binary
+*.so     binary
 *.bin    binary
 *.db     binary
 *.sqlite binary

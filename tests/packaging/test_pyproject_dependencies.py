@@ -212,6 +212,8 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
     """Evaluation code sits beside the source tree, so neither archive carries it."""
     files = {
         'src/daecore/__init__.py': '',
+        'src/daecore/inference/_scoring/scorer.so': 'Library',
+        'src/daecore/inference/_scoring/ettin.onnx': 'Graph',
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
         'eval/__init__.py': '',
         'eval/memory.py': 'SCORE = 1\n',
@@ -251,6 +253,40 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
     assert 'daecore/__init__.py' in wheel_names and 'src/daecore/__init__.py' in sdist_names
     assert not [name for name in (*wheel_names, *sdist_names)
                 if name.startswith(('eval/', 'docs/development/'))]
+
+
+def test_cuda_wheels_carry_only_their_own_library_and_graph(tmp_path, relay_bundle):
+    _copy_relay_build_inputs(tmp_path, relay_bundle)
+    for name in ('pyproject.toml', 'LICENSE', 'NOTICE', 'README.md', 'src/daecore/_version.py',
+                 'src/daecore/__init__.py'):
+        (tmp_path / name).write_bytes((ROOT / name).read_bytes())
+    package = 'daecore/inference/_scoring'
+    folder = tmp_path / 'src' / package
+    folder.mkdir(parents=True)
+    files = {f'{package}/scorer.dll': b'windows', f'{package}/scorer.so': b'linux', f'{package}/ettin.onnx': b'graph'}
+    for path, data in files.items():
+        (tmp_path / 'src' / path).write_bytes(data)
+
+    def build(tag):
+        program = 'daecore-relay.exe' if tag == 'win_amd64' else 'daecore-relay'
+        return relay_build_hook.platform_wheel(
+            tmp_path, {f'daecore/_relay/{program}': b'fixture'}, tmp_path / 'dist',
+            tag=f'py3-none-{tag}', program=program,
+        )
+
+    for tag in ('win_amd64', 'linux_x86_64', 'manylinux_2_28_x86_64', 'macosx_11_0_arm64'):
+        extension = '.dll' if tag == 'win_amd64' else '.so'
+        wanted = {} if tag.startswith('macosx') else {
+            k: v for k, v in files.items() if k.endswith((extension, '.onnx'))
+        }
+        with zipfile.ZipFile(build(tag)) as wheel:
+            assert {k: wheel.read(k) for k in wheel.namelist() if k.startswith(package)} == wanted
+    (folder / 'scorer.dll').unlink()
+    with pytest.raises(ValueError, match='scorer.dll'):
+        build('win_amd64')
+    (folder / 'scorer.so').unlink()
+    with pytest.raises(ValueError, match='scorer.so'):
+        build('manylinux_2_28_x86_64')
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:

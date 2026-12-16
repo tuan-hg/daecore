@@ -671,10 +671,11 @@ def test_a_model_that_served_failing_on_a_fresh_session_replaces_its_worker(monk
         client.shutdown()
 
 
-def test_a_replacement_exposing_a_different_model_interface_is_refused(monkeypatch, tmp_path):
+@pytest.mark.parametrize('mode', ['changed_interface', 'changed_scorer'])
+def test_a_replacement_exposing_a_different_model_interface_is_refused(monkeypatch, tmp_path, mode):
     """A replacement rebuilds the same file, so the interface its role checked
     when the session was first built must still hold."""
-    client, _counts = _scripted_client(monkeypatch, mode='changed_interface')
+    client, _counts = _scripted_client(monkeypatch, mode=mode)
     session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         with _request(), pytest.raises(AcceleratorError) as refused:
