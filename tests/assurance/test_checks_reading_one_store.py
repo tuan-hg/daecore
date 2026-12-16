@@ -39,8 +39,7 @@ def test_the_memory_scan_and_the_page_check_read_one_store_at_once_as_they_do_al
     from daecore.storage.integrity import inspect_page_integrity
 
     def page_check():
-        return inspect_page_integrity(store_home, master_supplier=lambda: SimpleNamespace(key=_MASTER, strong=True),
-                                      read_every_store=True)
+        return inspect_page_integrity(store_home, master_supplier=lambda: SimpleNamespace(key=_MASTER, strong=True))
 
     def memory_scan():
         return inspect_memory_lifecycle_full(store_home, _MASTER)
@@ -68,3 +67,25 @@ def test_the_memory_scan_and_the_page_check_read_one_store_at_once_as_they_do_al
             thread.join(30)
 
         assert (seen[0], seen[1]) == alone
+
+
+@pytest.mark.usefixtures("canonical_store_authority")
+def test_the_frequent_memory_check_leaves_proving_every_row_to_the_hourly_one(store_home, monkeypatch) -> None:
+    """The proof reads the whole file, so only the hourly storage check and Doctor's full scan make it."""
+    from daecore import sqlite_identity
+    from daecore.memory.assurance_provider import (
+        inspect_memory_lifecycle,
+        inspect_memory_lifecycle_full,
+    )
+    from daecore.storage.integrity import inspect_page_integrity
+
+    proofs = []
+    prove = sqlite_identity.require_database_integrity
+    monkeypatch.setattr(sqlite_identity, "require_database_integrity", lambda conn: proofs.append(conn) or prove(conn))
+
+    assert inspect_memory_lifecycle(store_home, _MASTER).record_count == 300
+    assert not proofs
+    assert inspect_memory_lifecycle_full(store_home, _MASTER).record_count == 300
+    assert len(proofs) == 1
+    report = inspect_page_integrity(store_home, master_supplier=lambda: SimpleNamespace(key=_MASTER, strong=True))
+    assert report.verified_count == 1 and len(proofs) == 2

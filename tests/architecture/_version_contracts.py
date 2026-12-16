@@ -706,7 +706,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/setup/assurance_provider.py:default:provider_version='1'": 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='8'": 1,
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,
-        "src/daecore/storage/assurance_provider.py:default:provider_version='4'": 1,
+        "src/daecore/storage/assurance_provider.py:default:provider_version='5'": 1,
     }),
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,

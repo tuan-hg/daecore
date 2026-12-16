@@ -62,12 +62,13 @@ def assurance_declarations() -> FeatureDeclarations:
         public_name="Storage integrity",
         area=AssuranceArea.STORAGE_ENCRYPTION,
         provider_id=_INTEGRITY_PROVIDER_ID,
-        # Page and chain verification grows with canonical stores and is
-        # therefore monitor and Doctor work.
+        # Reading every store whole grows with them and is therefore monitor
+        # and Doctor work, once an hour. A breach refuses every read, so any
+        # result but a pass is judged again sooner.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(300.0),
-        freshness=FreshnessPolicy.for_cadence(300.0),
+        monitor_policy=MonitorPolicy(3600.0, retry_seconds=300.0),
+        freshness=FreshnessPolicy.for_cadence(3600.0),
         finding_policy=FindingPolicy("storage.integrity-signals"),
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.CONTENT_FREE,

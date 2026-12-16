@@ -581,18 +581,19 @@ class StoreRead:
 
 
 @contextmanager
-def open_store_snapshot(path: Path, key: bytes, *, immutable: bool = False):
+def open_store_snapshot(path: Path, key: bytes, *, immutable: bool = False, prove_rows: bool = True):
     """Inspect one validated, read-only store snapshot through checkpoint reads.
 
     ``immutable`` is only for caller-held, self-contained checkpoint files;
-    it avoids sidecar writes and refuses any uncheckpointed WAL.
+    it avoids sidecar writes and refuses any uncheckpointed WAL. With
+    ``prove_rows=False`` only the store's structure is validated.
     """
     from daecore.storage.database import open_encrypted_db
 
     conn = open_encrypted_db(path, key, mode='snapshot-ro' if immutable else 'recovery-ro')
     try:
         conn.execute('BEGIN')
-        validate_encrypted_schema(conn)
+        (validate_encrypted_schema if prove_rows else validate_encrypted_structure)(conn)
         yield conn
     finally:
         try:
@@ -705,8 +706,9 @@ def validate_encrypted_structure(conn: Any) -> None:
     """Validate the current store's versions, tables, columns, indexes and triggers without
     proving its rows, which takes longer as the store grows.
 
-    Only counts shown at a glance call this alone; every other reader is admitted by
-    :func:`validate_encrypted_schema`.
+    Two readers call this alone: counts shown at a glance, and the background service's
+    five-minute memory inspection, beside its hourly proof of every row. Every other reader
+    is admitted by :func:`validate_encrypted_schema`.
     """
     tables, indexes, triggers, views = _schema_inventory(conn)
     # Serving and checkpoint inspection admit the same current schema.

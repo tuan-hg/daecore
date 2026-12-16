@@ -120,10 +120,15 @@ class MonitorPolicy:
     # Run on a newly started service's first pass, whatever the timer says: for a
     # check of something only a restart changes, such as the installed program.
     recheck_on_start: bool = False
+    # How soon to run again after any result but a pass, for a check with a slow timer:
+    # its next run is also what shows that a problem ended.
+    retry_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.cadence_seconds <= 0:
             raise ValueError("monitor cadence_seconds must be positive")
+        if self.retry_seconds is not None and not 0 < self.retry_seconds <= self.cadence_seconds:
+            raise ValueError("monitor retry_seconds must be positive and no longer than the cadence")
         _require_refs(self.event_names, "monitor event_names")
 
 

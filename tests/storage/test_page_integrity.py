@@ -75,7 +75,7 @@ def test_damage_a_reader_would_hit_is_a_breach(tmp_path):
     assert (report.verified_count, report.breach_count, report.transient_count) == (0, 1, 0)
 
 
-def test_a_page_a_newer_wal_frame_replaces_is_not_a_breach(tmp_path):
+def test_a_page_a_newer_wal_frame_replaces_is_not_damage(tmp_path):
     """The file beneath SQLite fails its check while every reader gets the page from the WAL.
 
     A checkpoint writing a page leaves the same evidence for an instant, and one such read
@@ -89,12 +89,13 @@ def test_a_page_a_newer_wal_frame_replaces_is_not_a_breach(tmp_path):
 
     report = _inspect(tmp_path)
 
-    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 0, 1)
+    assert (report.verified_count, report.breach_count, report.transient_count) == (1, 0, 0)
     assert int(writer.execute('SELECT count(*) FROM kept').fetchone()[0]) == ROWS
     writer.close()
 
 
-def test_damage_on_a_free_page_is_reported_without_a_breach(tmp_path):
+def test_damage_on_a_free_page_is_not_damage_to_the_store(tmp_path):
+    """The page holds nothing, so no reader can meet it and no one need act on it."""
     path, writer = _store(tmp_path)
     with writer:
         writer.execute('DROP TABLE dropped')
@@ -105,22 +106,55 @@ def test_damage_on_a_free_page_is_reported_without_a_breach(tmp_path):
 
     report = _inspect(tmp_path)
 
-    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 0, 1)
+    assert (report.verified_count, report.breach_count, report.transient_count) == (1, 0, 0)
 
 
-@pytest.mark.parametrize('detail', ['disk I/O error', 'file is not a database'])
-def test_a_driver_failure_during_the_page_check_is_not_a_breach(tmp_path, monkeypatch, detail):
-    _path, writer = _store(tmp_path)
+@pytest.mark.parametrize(('damaged', 'verified', 'breach'), [(False, 1, 0), (True, 0, 1)])
+def test_a_page_check_that_cannot_run_leaves_the_readers_verdict(tmp_path, monkeypatch, damaged, verified, breach):
+    path, writer = _store(tmp_path)
+    if damaged:
+        _damage(path, _root_page(writer, 'kept') + 5, writer)
     writer.close()
 
     def unavailable(_connection):
-        raise EncryptedDbUnavailable(f'cipher_integrity_check failed: {detail}')
+        raise EncryptedDbUnavailable('cipher_integrity_check failed: disk I/O error')
 
     monkeypatch.setattr(database, 'verify_page_integrity', unavailable)
 
     report = _inspect(tmp_path)
 
-    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 0, 1)
+    assert (report.verified_count, report.breach_count, report.transient_count) == (verified, breach, 0)
+
+
+def _break_a_row_rule(path, writer):
+    writer.execute('PRAGMA writable_schema=ON')
+    writer.execute("UPDATE sqlite_master SET sql='CREATE TABLE kept(id INTEGER PRIMARY KEY, body BLOB CHECK(id<5))' "
+                   "WHERE name='kept'")
+    writer.commit()
+
+
+def _damage_the_write_log(path, writer):
+    writer.execute('PRAGMA wal_autocheckpoint=0')
+    with writer:
+        writer.execute('UPDATE kept SET body=? WHERE id<400', (secrets.token_bytes(300),))
+    log_header, frame_header = 32, 24
+    with path.with_name(f'{path.name}-wal').open('r+b') as stream:
+        stream.seek(log_header + frame_header + 200)
+        byte = stream.read(1)
+        stream.seek(-1, 1)
+        stream.write(bytes([byte[0] ^ 0xFF]))
+
+
+@pytest.mark.parametrize('break_it', [_break_a_row_rule, _damage_the_write_log])
+def test_a_store_readers_cannot_trust_fails_without_a_breach_while_its_file_is_sealed(tmp_path, break_it):
+    """A breach refuses every read, so it still needs the file's own seals to fail."""
+    path, writer = _store(tmp_path)
+    break_it(path, writer)
+
+    report = _inspect(tmp_path)
+
+    assert (report.verified_count, report.damaged_count, report.breach_count, report.transient_count) == (0, 1, 0, 0)
+    writer.close()
 
 
 @pytest.mark.parametrize(('code', 'breach', 'transient'), [
@@ -206,15 +240,7 @@ def test_damage_a_reader_would_hit_is_no_proof_of_health(tmp_path):
 def test_damage_in_the_write_log_is_no_proof_of_health(tmp_path):
     """Readers take the newest page from the write log, so the proof must read it there."""
     path, writer = _store(tmp_path)
-    writer.execute('PRAGMA wal_autocheckpoint=0')
-    with writer:
-        writer.execute('UPDATE kept SET body=? WHERE id<400', (secrets.token_bytes(300),))
-    log_header, frame_header = 32, 24
-    with path.with_name(f'{path.name}-wal').open('r+b') as stream:
-        stream.seek(log_header + frame_header + 200)
-        byte = stream.read(1)
-        stream.seek(-1, 1)
-        stream.write(bytes([byte[0] ^ 0xFF]))
+    _damage_the_write_log(path, writer)
 
     assert pages_proven_intact(
         tmp_path, master_supplier=lambda: SimpleNamespace(key=MASTER, strong=True)) is False

@@ -353,9 +353,12 @@ class AssuranceMonitor:
             policy = health.monitor_policy
             if policy is None:
                 continue
+            wait = policy.cadence_seconds
             row = self._monitor_row(health.health_id)
             if row is not None:
                 snapshot = self._snapshot_from_row(row)
+                if policy.retry_seconds is not None and snapshot.verdict is not ObservationVerdict.PASS:
+                    wait = policy.retry_seconds
                 if self.current_evidence(snapshot, now=current_time) is not snapshot:
                     changed_subjects.add(health.health_id)
             last_attempt = self._last_attempt.get(health.health_id)
@@ -375,7 +378,7 @@ class AssuranceMonitor:
             if last_attempt is None:
                 due[health.health_id] = _NEVER_CHECKED
                 continue
-            scheduled = last_attempt + timedelta(seconds=policy.cadence_seconds)
+            scheduled = last_attempt + timedelta(seconds=wait)
             if health.health_id in pending or health.health_id in changed_subjects:
                 due[health.health_id] = min(scheduled, current_time)
             elif scheduled <= current_time:

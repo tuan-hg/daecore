@@ -124,7 +124,7 @@ class StorageIntegrityProvider:
     """Translate native storage probes into content-free assurance evidence."""
 
     provider_id = "storage.integrity-signals.provider"
-    provider_version = "4"
+    provider_version = "5"
 
     def __init__(
         self,
@@ -284,6 +284,8 @@ def _collect_integrity_findings(home: Path) -> tuple[Any, ...]:
         return (
             _IntegritySignal("FAIL", _IntegrityFailure("page_checksum_mismatch")),
         )
+    if report.damaged_count:
+        return (_IntegritySignal("FAIL", _IntegrityFailure("store_structure_damaged")),)
     if report.transient_count:
         return (
             _IntegritySignal(

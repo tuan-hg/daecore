@@ -173,6 +173,45 @@ def test_each_declared_cadence_is_scheduled_independently(tmp_path) -> None:
         store.close()
 
 
+def test_a_slow_check_that_does_not_pass_is_repeated_sooner_until_it_does(tmp_path) -> None:
+    """Its next run is what ends a false alarm, which can refuse every read meanwhile, also after a restart."""
+    from dataclasses import replace
+
+    from daecore.assurance.catalog import AssuranceCatalog
+    from daecore.assurance.contracts import MonitorPolicy
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    base = _catalog()
+    slow = replace(base.health_contracts["test.health.slow"], monitor_policy=MonitorPolicy(3600.0, retry_seconds=300.0))
+    catalog = AssuranceCatalog.build(
+        capabilities=tuple(base.capabilities.values()), health_contracts=(slow,),
+        provider_ids=base.provider_ids, recipe_ids=())
+    provider = StubProvider(slow.provider_id, ProviderResult(
+        ObservationVerdict.FAIL, evidence_digest="c" * 64, reason_code="broken"))
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        def monitor():
+            return AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
+
+        running = monitor()
+        running.run_due()
+        now[0] += timedelta(seconds=299)
+        assert running.due_health_ids() == monitor().due_health_ids() == ()
+        now[0] += timedelta(seconds=1)
+        assert running.due_health_ids() == monitor().due_health_ids() == (slow.health_id,)
+
+        provider.result = _pass_result()
+        running.run_due()
+        now[0] += timedelta(seconds=3599)
+        assert running.due_health_ids() == monitor().due_health_ids() == ()
+        now[0] += timedelta(seconds=1)
+        assert running.due_health_ids() == monitor().due_health_ids() == (slow.health_id,)
+    finally:
+        store.close()
+
+
 class CostlyProvider(StubProvider):
     """A passing check that takes ``cost`` seconds of the monitor's clock."""
 

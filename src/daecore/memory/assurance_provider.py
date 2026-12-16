@@ -315,7 +315,11 @@ def _store_path(home: Path | str) -> Path:
 
 
 def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
-    """Open canonical memory read-only and validate its logical references."""
+    """Open canonical memory read-only and validate its logical references.
+
+    This runs every few minutes while the store changes. The hourly storage
+    check proves every row, which reads the whole file.
+    """
     store = _store_path(home)
     if not file_probe.path_is_file(store):
         return MemoryInspection(present=False)
@@ -325,7 +329,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
 
-    with open_store_snapshot(store, derive_memory_key(bytes(master_key))) as connection:
+    with open_store_snapshot(store, derive_memory_key(bytes(master_key)), prove_rows=False) as connection:
         missing_superseders = _missing_superseders(connection)
         return MemoryInspection(
             present=True,

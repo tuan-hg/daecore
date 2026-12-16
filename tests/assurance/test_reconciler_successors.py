@@ -76,6 +76,17 @@ def test_storage_integrity_names_the_development_key_apart_from_an_unreadable_ke
         assert "credential store" in action_for_reason(reason)
 
 
+def test_a_store_with_broken_structure_fails_the_check_without_a_breach(tmp_path, monkeypatch) -> None:
+    from daecore.storage import assurance, integrity
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    report = integrity.PageIntegrityReport(1, 0, 0, 0, True, True, damaged_count=1)
+    monkeypatch.setattr(integrity, "inspect_page_integrity", lambda _home: report)
+    result = StorageIntegrityProvider(tmp_path).observe(_health(assurance, "storage.integrity-signals.health"))
+
+    assert (result.verdict.value, result.reason_code) == ("fail", "storage_integrity_failed")
+
+
 def test_storage_integrity_provider_keeps_warning_distinct_from_failure() -> None:
     from daecore.storage import assurance
     from daecore.storage.assurance_provider import StorageIntegrityProvider

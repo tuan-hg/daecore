@@ -25,6 +25,8 @@ class PageIntegrityReport:
     transient_count: int
     key_available: bool
     strong_key_tier: bool
+    #: Stores whose pages are sealed whole while their structure or rows are broken.
+    damaged_count: int = 0
 
 
 #: What SQLite reports for the machine rather than the file: memory, disk access, disk space, opening.
@@ -47,23 +49,28 @@ def _is_breach_exception(exc: BaseException) -> bool:
     return not _is_machine_fault(exc) and any(marker in message for marker in _BREACH_MARKERS)
 
 
-def _page_check_passes(connection: Any) -> bool:
-    from daecore.storage.database import EncryptedDbUnavailable, verify_page_integrity
+def _page_seals_hold(path: Path, key: bytes) -> bool:
+    """Whether every page in a store's file still matches its seal."""
+    from daecore.storage.database import (
+        EncryptedDbUnavailable,
+        open_encrypted_db,
+        verify_page_integrity,
+    )
 
-    try:
-        return verify_page_integrity(connection)
-    except EncryptedDbUnavailable:
-        return False
+    with closing(open_encrypted_db(path, key, mode="recovery-ro")) as connection:
+        try:
+            return verify_page_integrity(connection)
+        except EncryptedDbUnavailable:
+            return False
 
 
 def _readers_see_damage(path: Path, key: bytes) -> bool:
-    """Whether SQLite's own read of a store fails.
+    """Whether SQLite's own read of a whole store fails.
 
-    The page check reads the file beneath SQLite, so it also fails on a page a
-    checkpoint is writing, a page a newer WAL frame replaces and a free page.
-    None of those reaches a reader, so only this read can establish a breach.
-    Real damage has no reliable code of its own, so everything counts except a
-    busy or cancelled read and a fault of the machine, which stay errors.
+    It checks the seal of every page that holds data, from the write log where
+    that is newer, then the structure and the rules of every row. Real damage
+    has no reliable code of its own, so everything counts except a busy or
+    cancelled read and a fault of the machine, which stay errors.
     """
     from daecore.sqlite_identity import DatabaseIntegrityError, require_database_integrity
     from daecore.storage.database import DB_ERRORS, is_database_interruption, open_encrypted_db
@@ -78,17 +85,14 @@ def _readers_see_damage(path: Path, key: bytes) -> bool:
     return False
 
 
-def inspect_page_integrity(
-    home: Path | str,
-    *,
-    master_supplier=None,
-    read_every_store: bool = False,
-) -> PageIntegrityReport:
-    """Verify every project store without writing breach or ledger state.
+def inspect_page_integrity(home: Path | str, *, master_supplier=None) -> PageIntegrityReport:
+    """Read every project store whole without writing breach or ledger state.
 
-    ``read_every_store`` has SQLite read every store instead of only one that
-    fails the page check. SQLite's read alone decides a breach, so this is what
-    proves health, where the page check is the routine search for damage.
+    Only a store that SQLite cannot read can be a breach, and only when its
+    page seals fail too. The seals alone decide nothing: they are checked in
+    the file beneath SQLite, so they also fail on a page a checkpoint is
+    writing, a page a newer write-log frame replaces and a free page, none of
+    which reaches a reader.
     """
     root = Path(home) / "projects"
     try:
@@ -124,35 +128,25 @@ def inspect_page_integrity(
         return PageIntegrityReport(len(stores), 0, 0, 0, True, False)
 
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.database import DB_ERRORS, open_encrypted_db
 
     verified = 0
     breaches = 0
     transient = 0
+    damaged = 0
     for path in stores:
-        connection = None
         try:
             project_key = derive_project_key(bytes(master_key), path.parent.name)
-            connection = open_encrypted_db(path, project_key, mode="recovery-ro")
-            if not read_every_store and _page_check_passes(connection):
+            if not _readers_see_damage(path, project_key):
                 verified += 1
-            elif _readers_see_damage(path, project_key):
-                breaches += 1
-            elif read_every_store:
-                verified += 1
+            elif _page_seals_hold(path, project_key):
+                damaged += 1
             else:
-                transient += 1
+                breaches += 1
         except Exception as exc:  # noqa: BLE001 - driver exception classes vary by platform
             if _is_breach_exception(exc):
                 breaches += 1
             else:
                 transient += 1
-        finally:
-            if connection is not None:
-                try:
-                    connection.close()
-                except DB_ERRORS:
-                    pass
     return PageIntegrityReport(
         len(stores),
         verified,
@@ -160,12 +154,13 @@ def inspect_page_integrity(
         transient,
         True,
         True,
+        damaged,
     )
 
 
 def pages_proven_intact(home: Path | str, *, master_supplier=None) -> bool:
     """Whether at least one store exists and SQLite reads every store without damage."""
-    report = inspect_page_integrity(home, master_supplier=master_supplier, read_every_store=True)
+    report = inspect_page_integrity(home, master_supplier=master_supplier)
     return report.store_count > 0 and report.verified_count == report.store_count
 
 
