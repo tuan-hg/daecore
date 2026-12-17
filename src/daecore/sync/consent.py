@@ -243,7 +243,7 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
                 f'source {plan.source_ref} changed while its mirror was being built; '
                 'rerun the command'
             )
-        # A size refusal is a warning: the source is current without that item.
+        # A skipped file is a warning: the source is current without that item.
         skipped = ''.join(f'; skipped {item}' for item in getattr(report, 'skipped', ()) or ())
         return ConsentOutcome(
             plan=plan,

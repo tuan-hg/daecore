@@ -90,7 +90,8 @@ _REASON_ACTIONS = {
     "labeling_incomplete": "Run `daecore status` to see why labeling failed and what waits to try again.",
     "live_updates_degraded": "Run `daecore status` to see what is paused or behind and what each needs.",
     "native_memory_items_skipped": (
-        "Run `daecore sources` to see which files were skipped; each imports once it is smaller."
+        "Fix what each detail names, such as saving a note as UTF-8; Daecore syncs a file again once it changes, "
+        "and a file left as it is stays skipped."
     ),
     "native_memory_sync_failed": (
         "Fix what each detail names, such as a file Daecore cannot read. Daecore tries again when the file changes "

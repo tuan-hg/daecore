@@ -28,6 +28,7 @@ from daecore.memory.store import MemoryStore
 from daecore.workspace.identity import root_key
 
 MutationScope = Callable[[NativeMemorySource, NativeMemoryFile | None], AbstractContextManager[None]]
+OUTSIDE_LINK = 'a link that leads outside the memory folder, which Daecore does not follow'
 
 
 def import_native_memory_sources(
@@ -250,8 +251,8 @@ class _ImportPass:
                             report.file_outcomes[item.path] = None
                         else:
                             # Its earlier mirrors stay either way. Only a
-                            # failure that a retry could repair, not a size
-                            # refusal, keeps the source pending.
+                            # failure that a retry could repair, not a skip,
+                            # keeps the source pending.
                             state.blocked_paths.add(item.path)
                             if len(report.skipped) == skipped_before:
                                 state.complete = False
@@ -287,7 +288,8 @@ class _ImportPass:
         # Judged after the folders settle: a root proved gone is no
         # longer a file that could not be read.
         blocked_files = {Path(path) for route in source_group for path in route.blocked_files}
-        _report_blocked_files(blocked_files, report)
+        outside_links = {Path(path) for route in source_group for path in route.outside_links}
+        _report_blocked_files(blocked_files, report, outside_links=outside_links)
         state.blocked_paths |= blocked_files
         # A folder proved gone owes nothing more; an outage still does.
         state.complete = state.complete and all(
@@ -328,8 +330,12 @@ class _ImportPass:
         )
 
 
-def _report_blocked_files(paths: set[Path], report: NativeImportReport) -> None:
+def _report_blocked_files(paths: set[Path], report: NativeImportReport, *, outside_links: set[Path]) -> None:
     for blocked_path in sorted(paths):
+        if blocked_path in outside_links:
+            # Daecore never follows it, so reading again cannot help until the link changes.
+            report.skipped.append(SkippedItem(blocked_path, OUTSIDE_LINK))
+            continue
         try:
             blocked_size = blocked_path.stat().st_size
         except OSError as exc:

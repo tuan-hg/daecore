@@ -146,7 +146,10 @@ def test_one_notes_parser_limit_preserves_its_mirror_and_imports_the_next_note(t
     monkeypatch.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 128 * 1024)
 
     report = import_native_memory_sources(config, discover_native_memory_sources(fake_home))
-    assert len(report.errors) == 1 and 'parser allocation limit exceeded' in report.errors[0]
+    # A limit of the file itself is skipped until the file changes; the note keeps its earlier version.
+    assert report.errors == []
+    [skipped] = report.skipped
+    assert skipped.path == note.resolve() and skipped.reason.startswith('parser allocation limit exceeded')
     assert report.records_imported == 1 and report.records_withdrawn == 0
     with closing(MemoryStore(config)) as store:
         assert {r.content.strip() for r in store.list_records()} == {'The first saved version.', 'A healthy summary.'}

@@ -147,11 +147,11 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("paused_scopes", "paused source", "paused sources", False),
     ),
     "native_memory_items_skipped": (
-        ("native_items_skipped", "file too large to import", "files too large to import", False),
+        ("native_items_skipped", "file skipped", "files skipped", False),
     ),
     "native_memory_sync_failed": (
         ("native_sync_failures", "sync failure", "sync failures", False),
-        ("native_items_skipped", "file too large to import", "files too large to import", False),
+        ("native_items_skipped", "file skipped", "files skipped", False),
     ),
     "search_timeouts_repeating": (
         ("search_timeouts", "search timed out in a row", "searches timed out in a row", False),
@@ -295,7 +295,7 @@ _REASON_MESSAGES = {
     "model_functional_probe_failed": "A model failed its test run.",
     "model_probe_unavailable": "The model test could not finish, because the accelerator was busy or out of memory.",
     "native_memory_items_skipped": (
-        "Some agent memory files are too large to import; the rest of each source is current."
+        "Some agent memory files are skipped until they change; the rest of each source is current."
     ),
     "native_memory_sync_failed": "The service could not import all agent memory. Up to five failures are shown.",
     "model_policy_invalid": "The configured model is not allowed by the active model policy.",

@@ -224,7 +224,9 @@ def test_import_and_mirror_agree_on_the_file_bytes_and_placed_words(tmp_path, mo
     report = import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
     records = _records(cfg)
     if case.replaced or '\x00' in case.text:
-        assert len(report.errors) == 1
+        # Text an import refuses is skipped until the file changes, and the accepted version stays.
+        assert report.errors == []
+        assert [item.path.name for item in report.skipped] == [note.name]
         assert [(r.id, r.content) for r in records] == [(previous.id, 'Previous accepted words.')]
         assert _file_version(cfg, previous) == before
         assert MirroredFiles().of(previous, digest) is None

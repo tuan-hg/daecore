@@ -481,7 +481,7 @@ def _connect_result(args, flow=None) -> SyncResult:
             summary=outcome.detail,
             sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
             title=f'{name} connected',
-            # A file too large to mirror is named after the count, as the outcome names it.
+            # A skipped file is named after the count, as the outcome names it.
             note=mirrored + outcome.detail.removeprefix('consented and mirrored'),
         )
     return SyncResult(

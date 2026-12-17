@@ -574,7 +574,7 @@ def test_with_no_service_running_doctor_judges_folder_privacy_itself(tmp_path) -
     assert _privacy(tmp_path, lambda: ServiceProbe(listening=False), broken).reason_code == "home_posture_unverified"
 
 
-def test_agent_memory_imports_warns_when_files_are_too_large_to_import(tmp_path) -> None:
+def test_agent_memory_imports_warns_when_files_are_skipped(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import MemoryImportsProvider
     from daecore.doctor.render import detail_for_counts
@@ -586,15 +586,17 @@ def test_agent_memory_imports_warns_when_files_are_too_large_to_import(tmp_path)
     none_failed = {'failures': [], 'failure_count': 0}
     result = observe({'native_memory': {'skipped': ['a: too large'], 'skipped_count': 2, **none_failed}})
     assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "native_memory_items_skipped")
-    assert detail_for_counts(result.reason_code, result.counts) == "2 files too large to import"
+    # Each skipped file the service shows is named with why, and the count covers those past it.
+    assert result.details == ('a: too large',)
+    assert detail_for_counts(result.reason_code, result.counts) == "2 files skipped"
     assert observe({'native_memory': {'skipped_count': True, **none_failed}}).verdict is ObservationVerdict.PASS
     assert observe({}).verdict is ObservationVerdict.PASS
-    # What a sync could not import is named, whatever was also too large, and counted past the few shown.
+    # What a sync could not import is named, whatever was also skipped, and counted past the few shown.
     failed = observe({'native_memory': {'skipped_count': 2, 'failure_count': 6, 'failures': [
         'agent memory sync: stored native records belong to a different source identity']}})
     assert (failed.verdict, failed.reason_code) == (ObservationVerdict.WARN, "native_memory_sync_failed")
     assert failed.details == ('agent memory sync: stored native records belong to a different source identity',)
-    assert detail_for_counts(failed.reason_code, failed.counts) == "6 sync failures \u00b7 2 files too large to import"
+    assert detail_for_counts(failed.reason_code, failed.counts) == "6 sync failures \u00b7 2 files skipped"
     # A sync the service reports without a readable list of what failed has not been checked, never passed.
     for unreadable in ({}, {'failures': 'unavailable', 'failure_count': 0}, {'failures': ['a'], 'failure_count': 0}):
         result = observe({'native_memory': {'skipped_count': 0, **unreadable}})

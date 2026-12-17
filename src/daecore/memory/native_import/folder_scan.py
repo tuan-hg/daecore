@@ -51,13 +51,16 @@ def refresh_native_memory_source(
     if root is None:
         return replace(
             source, files=(), readable=False, scan_complete=False,
-            withdrawal_safe=False, blocked_files=(), unrecognized=(),
+            withdrawal_safe=False, blocked_files=(), outside_links=(), unrecognized=(),
         )
     items: list[NativeMemoryFile] = []
     readable = True
     complete = True
     withdrawal_safe = True
     blocked_files: list[Path] = []
+    # Links out of the folder: never followed, so skipped until they change. Their earlier mirrors stay as blocked
+    # files, and they leave the scan complete.
+    outside_links: list[Path] = []
     unrecognized: set[str] = set()
     seen_files: set[str] = set()
     budget = budget or DiscoveryBudget.production()
@@ -70,10 +73,15 @@ def refresh_native_memory_source(
     budget.consume(memory_dir, files=traversal.report.files_seen, directories=traversal.report.directories_seen)
     complete = traversal.report.complete
     for issue in traversal.report.issues:
-        if issue.affects_completeness or issue.reason.startswith('resolves outside'):
+        root_issue = issue.rel_path in {'', '.'}
+        outside = issue.reason.startswith('resolves outside')
+        if outside and not (issue.affects_completeness or root_issue):
+            blocked_files.append(memory_dir / issue.rel_path)
+            outside_links.append(memory_dir / issue.rel_path)
+        elif issue.affects_completeness or outside:
             complete = False
             blocked_files.append(memory_dir / issue.rel_path)
-            if issue.rel_path in {'', '.'}:
+            if root_issue:
                 readable = False
                 withdrawal_safe = False
     for item in traversal.files:
@@ -94,11 +102,12 @@ def refresh_native_memory_source(
             blocked_files.append(Path(os.path.abspath(path)))
             continue
         if not _is_within(resolved, root):
-            # An import-shaped symlink that escapes the source is not evidence
-            # that a previously mirrored file at this lexical path was deleted.
+            # An import-shaped symlink that escapes the source is skipped, and
+            # is not evidence that a previously mirrored file at this lexical
+            # path was deleted.
             if is_importable_native_memory_file(source, path):
-                complete = False
                 blocked_files.append(Path(os.path.abspath(path)))
+                outside_links.append(Path(os.path.abspath(path)))
             continue
         resolved_key = root_key(resolved)
         if resolved_key in seen_files:
@@ -136,6 +145,7 @@ def refresh_native_memory_source(
         scan_complete=complete,
         withdrawal_safe=withdrawal_safe,
         blocked_files=tuple(blocked_files),
+        outside_links=tuple(outside_links),
         unrecognized=tuple(sorted(unrecognized)),
     )
 

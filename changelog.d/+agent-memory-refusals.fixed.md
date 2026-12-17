@@ -1,0 +1,1 @@
+Fixed Daecore rescanning all agent memory every five minutes, and `daecore sync` failing, while a memory note was in a text encoding Daecore does not read or a memory folder held a link leading outside it. Such a file is now skipped until it changes, and `daecore sync` warns and exits with code 0.

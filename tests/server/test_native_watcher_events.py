@@ -382,14 +382,30 @@ def test_a_file_that_keeps_failing_to_import_counts_once(tmp_path, monkeypatch):
     assert sync.sync_failures() == ([locked], 1)
 
 
+def _locked_files(monkeypatch) -> set[Path]:
+    """Files another program holds open: opening one to sync it fails until it leaves the set."""
+    from daecore import file_read
+
+    locked: set[Path] = set()
+    opened = file_read.open_checked_regular
+
+    def open_unless_locked(path, *args, **kwargs):
+        if Path(path).resolve() in locked:
+            raise PermissionError(13, 'the file is locked', str(path))
+        return opened(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_read, 'open_checked_regular', open_unless_locked)
+    return locked
+
+
 @pytest.mark.parametrize('late_full_result', [False, True])
 def test_one_file_repaired_after_a_full_import_retires_only_its_failure(native_events, monkeypatch, late_full_result):
     from daecore.sync import reattach
 
     harness, sources = native_events
     paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
-    for path in paths:
-        path.write_bytes(b'invalid\0text')
+    locked = _locked_files(monkeypatch)
+    locked.update(path.resolve() for path in paths)
     source = native_import.refresh_native_memory_source(sources[0])
     sync = native_sync.NativeSync(harness.serving, threading.Event())
     imported, publish = threading.Event(), threading.Event()
@@ -412,6 +428,7 @@ def test_one_file_repaired_after_a_full_import_retires_only_its_failure(native_e
             publish.set()
             full.join(10)
             assert sync.sync_failures()[1] == 2
+        locked.discard(paths[0].resolve())
         paths[0].write_bytes(b'The first file is readable again.')
         assert sync.apply_event(paths[0], [source]) is QueueOutcome.APPLIED
     finally:
@@ -420,6 +437,7 @@ def test_one_file_repaired_after_a_full_import_retires_only_its_failure(native_e
     assert results == [False]
     shown, count = sync.sync_failures()
     assert count == 1 and len(shown) == 1 and str(paths[1]) in shown[0]
+    locked.discard(paths[1].resolve())
     paths[1].write_bytes(b'The second file is readable again.')
     assert sync.apply_event(paths[1], [source]) is QueueOutcome.APPLIED
     assert sync.sync_failures() == ([], 0)
@@ -432,7 +450,7 @@ def test_a_new_file_judgment_supersedes_its_read_error_only(native_events, monke
 
     harness, sources = native_events
     path = native_file(sources[0])
-    path.write_bytes(b'invalid\0text')
+    _locked_files(monkeypatch).add(path.resolve())
     source = native_import.refresh_native_memory_source(sources[0])
     sync = native_sync.NativeSync(harness.serving, threading.Event())
     run_import = reattach.import_native_sources

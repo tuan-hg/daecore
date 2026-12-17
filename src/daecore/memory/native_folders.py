@@ -164,10 +164,10 @@ def settle_folders(routes: Sequence[Any], consents: dict[str, dict[str, Any]]) -
             if absence_expired(missing_since, observation, now=now):
                 route = replace(
                     route, absence=FolderAbsence(leaves_at, expired=True, root=root), files=(), blocked_files=(),
-                    readable=True, scan_complete=True, withdrawal_safe=True,
+                    outside_links=(), readable=True, scan_complete=True, withdrawal_safe=True,
                 )
             elif observation.state == 'missing':
-                route = replace(route, absence=FolderAbsence(leaves_at, root=root), blocked_files=())
+                route = replace(route, absence=FolderAbsence(leaves_at, root=root), blocked_files=(), outside_links=())
             settled.append(route)
         if states != saved:
             _save_folder_states(states)

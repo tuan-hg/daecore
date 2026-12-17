@@ -1,4 +1,4 @@
-"""The native importer reports shared content-validation failures honestly."""
+"""The native importer reports shared content-validation refusals under their own cause."""
 
 from __future__ import annotations
 
@@ -26,9 +26,10 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path, monkeypatch)
 
     report = import_native_memory_sources(config, [source])
 
-    assert report.skipped == []
-    assert len(report.errors) == 1
-    assert 'non-whitespace text' in report.errors[0]
+    # Content a memory cannot hold is skipped until the file changes, under its own cause rather than its size.
+    assert report.errors == []
+    assert [item.reason for item in report.skipped] == [
+        'passage 1 cannot be saved: memory content must contain non-whitespace text']
     store = MemoryStore(config)
     try:
         assert store.list_records(include_inactive=True) == []

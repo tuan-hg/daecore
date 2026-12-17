@@ -164,11 +164,15 @@ def _native_sync_failures(live_updates: object) -> tuple[tuple[str, ...], int] |
     return tuple(failures), count
 
 
-def _native_items_skipped(live_updates: object) -> int:
-    """Native-memory size refusals from the health ``live_updates`` block."""
+def _native_items_skipped(live_updates: object) -> tuple[tuple[str, ...], int]:
+    """The agent memory files the running service skipped until they change, from the health ``live_updates``:
+    those shown, each naming its file and why, and how many there are."""
     native = live_updates.get("native_memory") if isinstance(live_updates, Mapping) else None
     count = native.get("skipped_count") if isinstance(native, Mapping) else None
-    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        return (), 0
+    shown = native.get("skipped")
+    return tuple(item for item in shown if isinstance(item, str)) if isinstance(shown, list) else (), count
 
 
 def _read_health(
@@ -680,14 +684,14 @@ class SearchTimeoutsProvider(_ServiceCheck):
 
 
 class MemoryImportsProvider(_ServiceCheck):
-    """What the running service's agent memory sync could not import, and files too large to import."""
+    """What the running service's agent memory sync could not import, and files it skipped until they change."""
 
     provider_id = "background.memory-imports.provider"
     provider_version = "2"
     block = "live_updates"
 
     def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
-        skipped = _native_items_skipped(block)
+        skipped_shown, skipped = _native_items_skipped(block)
         failures = _native_sync_failures(block)
         if failures is None:
             # A service that reports its agent memory sync but not what failed has not been checked for it.
@@ -697,7 +701,7 @@ class MemoryImportsProvider(_ServiceCheck):
         if count:
             return self._result(ObservationVerdict.WARN, "native_memory_sync_failed", counts, shown)
         if skipped:
-            return self._result(ObservationVerdict.WARN, "native_memory_items_skipped", counts)
+            return self._result(ObservationVerdict.WARN, "native_memory_items_skipped", counts, skipped_shown)
         return self._result(ObservationVerdict.PASS, "memory_imports_current", counts)
 
 

@@ -14,7 +14,7 @@ from daecore import exception_text, file_read
 from daecore.chunking import import_packer
 from daecore.documents import import_markdown
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES, InputBudgetExceeded
+from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES, DocumentLimitExceeded, InputBudgetExceeded
 from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
 from daecore.memory.consent import utc_timestamp
 from daecore.memory.native_import.contracts import (
@@ -75,16 +75,39 @@ def _source_written_at(mtime: float) -> str:
     return written.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
+def _refused_text(exc: ValueError) -> str:
+    """Why the reader refused a file's text, saying what to change where it can."""
+    if isinstance(exc, UnicodeDecodeError):
+        data = bytes(exc.object)
+        bad = data[exc.start:exc.start + 1]
+        # The text before the bad byte decodes, and its line is the one an editor shows, byte-order mark or not.
+        line = data[:exc.start].decode(exc.encoding, 'replace').count('\n') + 1
+        where = f'byte 0x{bad.hex().upper()} on line {line}' if bad else f'line {line}'
+        if exc.encoding.lower().replace('_', '-') in {'utf-8', 'utf8'}:
+            return f'not saved as UTF-8 text ({where}); save it as UTF-8'
+        encoding = exc.encoding.upper().removesuffix('-LE').removesuffix('-BE')
+        return f'damaged {encoding} text ({where}); save it again as UTF-8'
+    return exception_text.reason(exc)
+
+
 def _parse_chunks(raw: bytes, item: NativeMemoryFile, geometry: Any,
                   report: NativeImportReport) -> list[NativeMemoryChunk] | None:
     t_parse = time.perf_counter()
     try:
         document = import_markdown.read_import_markdown(raw, item.path)
     except ValueError as exc:
-        report.file_error(item.path, str(exc))
+        # Text the reader refuses, such as bytes that are not UTF-8 or a NUL, is refused again until the file changes.
+        report.skipped.append(SkippedItem(item.path, _refused_text(exc)))
         return None
     except InputBudgetExceeded:
         raise
+    except DocumentLimitExceeded as exc:
+        # A limit of the file itself holds until it changes; a time or memory limit says nothing about the file.
+        if exc.cause == 'file_limit':
+            report.skipped.append(SkippedItem(item.path, exc.reason))
+        else:
+            report.file_error(item.path, f'could not be read into passages: {exc.reason}')
+        return None
     except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
         report.file_error(item.path, f'could not be read into passages: {exception_text.reason(exc)}')
         return None
@@ -179,6 +202,10 @@ def _import_file(
                     f'passage {chunk.index + 1} ({size} bytes) is over the '
                     f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
                 ))
+            elif isinstance(exc, ValueError):
+                # Content a memory may not hold is refused the same way until the file changes.
+                report.skipped.append(SkippedItem(
+                    item.path, f'passage {chunk.index + 1} cannot be saved: {exception_text.reason(exc)}'))
             else:
                 report.file_error(item.path, exception_text.reason(exc))
             return set(), False

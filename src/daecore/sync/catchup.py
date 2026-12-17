@@ -250,7 +250,7 @@ def _catch_up_native() -> list[LaneResult]:
             ok=not errors,
             detail='; '.join(errors) if errors else disconnected if report.gone_sources else 'current',
             repair='daecore sync' if retryable else None,
-            # None fails the lane: syncing again repairs neither a size refusal
+            # None fails the lane: syncing again repairs neither a skipped file
             # nor a folder that is gone.
             warnings=(
                 *(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),

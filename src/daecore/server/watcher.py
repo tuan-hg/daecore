@@ -421,7 +421,7 @@ class WatcherService:
                 'watch_count': native.count,
                 'requested_watch_count': native.requested,
                 **_queue_fields(queues['native']),
-                # Items too large to mirror: a warning, never a fault or retry.
+                # Files refused for their own content until they change: a warning, never a fault or retry.
                 # Local probes read the health document whole, within 64 KiB.
                 'skipped': skipped[:_SKIPPED_SHOWN],
                 'skipped_count': len(skipped),

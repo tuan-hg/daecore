@@ -53,6 +53,9 @@ class NativeMemorySource:
     # files unsafe to reconcile; blocked_files preserves only those rows.
     withdrawal_safe: bool | None = None
     blocked_files: tuple[Path, ...] = ()
+    # The blocked files that are links leading out of the folder. Daecore never follows one, so it is skipped until
+    # it changes, and the scan still counts as complete.
+    outside_links: tuple[Path, ...] = ()
     # Items the store's rules neither read nor expect, named for the operator:
     # the first sign that a host changed where it keeps memory.
     unrecognized: tuple[str, ...] = ()
@@ -82,7 +85,10 @@ class NativeMemorySource:
 
 @dataclass(frozen=True)
 class SkippedItem:
-    """A file or passage refused for its size, permanently until its file changes."""
+    """A file or passage refused for its own content, such as its size, its text or a link out of its folder.
+
+    Reading the same file again gives the same answer, so it stays refused until the file changes.
+    """
 
     path: Path
     reason: str
@@ -101,8 +107,8 @@ class NativeImportReport:
     records_imported: int = 0
     records_updated: int = 0
     skipped_unchanged: int = 0
-    # A size refusal never makes the source pending or the watcher retry, and
-    # the item's earlier mirrors stay.
+    # A refusal of a file's own content never makes the source pending or the
+    # watcher retry, and the item's earlier mirrors stay.
     skipped: list[SkippedItem] = field(default_factory=list)
     records_withdrawn: int = 0
     # Accepted file versions written. A file can change while every passage stays as stored, as when two passages
@@ -121,7 +127,7 @@ class NativeImportReport:
     gone_sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     # A file judged on this pass and its error, or None for a successful read,
-    # a size refusal (reported separately) or a confirmed deletion.
+    # a skip (reported separately) or a confirmed deletion.
     # Source-wide failures and unexamined files say nothing about a particular file.
     file_outcomes: dict[Path, str | None] = field(default_factory=dict)
     # Of the errors, those importing again cannot clear: each names what the user does instead.

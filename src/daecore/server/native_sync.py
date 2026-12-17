@@ -29,7 +29,7 @@ class NativeSync:
         # Called with the sources an import left a record pending removal in:
         # that record leaves only on a second readable look.
         self._on_pending_removal = on_pending_removal
-        # Items refused for their size, by file, as the latest-started import of
+        # Items refused for their own content, by file, as the latest-started import of
         # each file found them: (that import's order, its refusals). Imports
         # overlap, so finishing later does not make a judgement newer.
         self._skipped: dict[Path, tuple[int, tuple[str, ...]]] = {}
@@ -44,7 +44,7 @@ class NativeSync:
         self._failures_full_order = -1
 
     def skipped_items(self) -> list[str]:
-        """The size refusals that stand now, each naming its file, in file order."""
+        """The refusals of files' own content that stand now, each naming its file, in file order."""
         with self._skipped_lock:
             return [item for _path, (_order, items) in sorted(self._skipped.items()) for item in items]
 

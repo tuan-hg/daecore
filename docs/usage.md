@@ -312,6 +312,11 @@ folder, which can mean the app changed where it keeps memory.
   source's last folder, the source is then disconnected, and a folder that
   returns later needs `daecore sync connect SOURCE`. A drive that is offline
   never counts as missing.
+- Daecore skips a file it cannot sync as it stands until the file changes, such
+  as one that is too large, one saved in a text encoding Daecore does not read,
+  or a link that leads outside the memory folder, which Daecore does not
+  follow. `daecore sources` and `daecore doctor` name each file and why, and
+  the rest of the source stays in sync.
 - If the service cannot sync a file or source, `daecore doctor` explains why
   under **Agent memory sync**. When the service can read a file again, it
   clears that file's read error without waiting for a full sync.
