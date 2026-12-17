@@ -156,17 +156,20 @@ def test_a_watched_file_is_unknown_before_any_scan_completes(workspace):
     assert (record.citations, record.citations_revision) == ([], None)
 
 
-@pytest.mark.parametrize(('content', 'citation', 'code', 'field'), [
+@pytest.mark.parametrize(('content', 'citation', 'code', 'field', 'says'), [
     pytest.param('The pool size lives in src/app.py.', {'target_path': 'src/app.py', 'target_quote': 'worker_count'},
-                 'invalid_request', 'citations[0].target_quote', id='quoted'),
+                 'invalid_request', 'citations[0].target_quote', ('can only watch it', 'remove the quote'),
+                 id='quoted'),
     pytest.param('The pool size is four.', {'target_path': 'src/app.py'},
-                 'invalid_request', 'citations[0].target_path', id='text-does-not-name-it'),
+                 'invalid_request', 'citations[0].target_path',
+                 ('can only watch it', "only when the memory's text names it", 'write the path into the text'),
+                 id='text-does-not-name-it'),
     pytest.param('The pool size lives in src/app.py.', {'target_path': 'src/app.py#Top'},
-                 'not_indexed', None, id='heading-of-a-file-no-index-holds'),
+                 'not_indexed', None, ('no index holds the file',), id='heading-of-a-file-no-index-holds'),
     pytest.param('The pool size lives in elsewhere.py.', {'target_path': 'OUTSIDE'},
-                 'not_indexed', None, id='in-no-enabled-workspace'),
+                 'not_indexed', None, ('in no enabled workspace',), id='in-no-enabled-workspace'),
 ])
-def test_a_path_that_cannot_be_watched_is_refused_and_saves_nothing(workspace, content, citation, code, field):
+def test_a_path_that_cannot_be_watched_is_refused_and_saves_nothing(workspace, content, citation, code, field, says):
     store, _inventory = workspace('src/app.py')
     if citation['target_path'] == 'OUTSIDE':
         citation = {'target_path': str(Path(os.environ['DAECORE_HOME']).parent / 'elsewhere.py')}
@@ -175,6 +178,8 @@ def test_a_path_that_cannot_be_watched_is_refused_and_saves_nothing(workspace, c
 
     assert (refused['ok'], refused['code'], refused.get('field')) == (False, code, field), refused
     assert refused['error'].startswith('citations[0]: ')
+    # The refusal says why the path cannot be cited and what to change.
+    assert all(fact in refused['error'] for fact in says), refused['error']
     assert not [record for record in store.list_records() if record.content == content]
 
 
@@ -207,6 +212,8 @@ def test_a_watched_file_never_replaces_a_citation(workspace):
         **tool_revision_arguments(target.id)))
 
     assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'edit[0].target_path')
+    assert 'can only watch it' in refused['error'], refused['error']
+    assert 'give an indexed target, or remove the citation' in refused['error'], refused['error']
     assert store.get(target.id).to_dict() == before
 
 

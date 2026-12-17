@@ -213,16 +213,17 @@ def _resolve_entries(
 def _require_watchable(item: CitationInput, watched: WatchedFile, *, watching: bool) -> None:
     """A path no index holds is watched, not cited: never in place of a citation, without quotes, and only
     when the memory's text names it, since the watch reads its names from that text."""
-    unindexed = f'{item.target_path} is no indexed document, so it is watched, not cited'
+    unindexed = f'{item.target_path} is not an indexed document, so Daecore can only watch it, not cite it'
     if not watching:
-        raise CitationError('invalid_request', f'{unindexed}, and cannot replace a citation; give an indexed '
-                            'target, or remove the citation', field='target_path')
+        raise CitationError('invalid_request', f'{unindexed}, and a watched file cannot take the place of a '
+                            'citation: give an indexed target, or remove the citation', field='target_path')
     for quote in ('source_quote', 'target_quote'):
         if getattr(item, quote) is not None:
-            raise CitationError('invalid_request', f'{unindexed}, and takes no quote', field=quote)
+            raise CitationError('invalid_request', f'{unindexed}, and a watched file takes no quote: remove the '
+                                'quote', field=quote)
     if not watched.named:
-        raise CitationError('invalid_request', f'{unindexed} through the memory text, which does not name it; '
-                            "write the path into the text (correct_memory changes a saved memory's text)",
+        raise CitationError('invalid_request', f"{unindexed}, and only when the memory's text names it. This text "
+                            "does not: write the path into the text (correct_memory changes a saved memory's text)",
                             field='target_path')
 
 

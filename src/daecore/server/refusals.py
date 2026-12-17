@@ -77,10 +77,8 @@ _STEPS: dict[str, NextStep] = {
     'correction_isolation_unavailable': NextStep(_DOCTOR, _OPERATOR),
     'correction_recovery_pending': NextStep('Retry the identical call; if recovery fails again, the operator runs '
                                             '`daecore doctor`.', _AGENT),
-    'correction_failed': NextStep('Retry the identical call once; if it fails again, the operator runs '
-                                  '`daecore doctor`.', _OPERATOR),
-    'write_not_persisted': NextStep('Retry the identical call once; if it fails again, the operator runs '
-                                    '`daecore doctor`.', _OPERATOR),
+    'correction_failed': NextStep(_DOCTOR, _OPERATOR),
+    'write_not_persisted': NextStep(_DOCTOR, _OPERATOR),
     'write_time_before_state': NextStep('The operator checks the system clock: it reads earlier than state already '
                                         'saved.', _OPERATOR),
     'memory_store_busy': NextStep('Wait a few seconds, then retry the identical call; if the store stays busy for '
@@ -110,7 +108,7 @@ _STEPS: dict[str, NextStep] = {
     'citation_edge_unknown': NextStep('Inspect the memory and copy an edge_ id from its citations; one it no '
                                       'longer lists was already removed.', _AGENT),
     'citation_limit': NextStep('Split the call, or remove citations first: a memory holds at most 32.', _AGENT),
-    'empty_request': NextStep('Name at least one change: add, remove or edit.', _AGENT),
+    'empty_request': NextStep('Name at least one change: add, remove, edit or renew.', _AGENT),
     'quote_not_found': NextStep(_QUOTE, _AGENT),
     'ambiguous_quote': NextStep(_QUOTE, _AGENT),
     'quote_required': NextStep('Add target_quote: the words the claim rests on, copied as the document writes them; '

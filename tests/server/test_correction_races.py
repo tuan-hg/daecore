@@ -98,4 +98,6 @@ def test_a_persistence_fault_still_needs_the_operator(served, monkeypatch):
     ))
     assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'error', 'correction_failed', 'operator')
+    # The operator's repair comes first, so the agent is not told to retry on its own.
+    assert reply['error']['action'].startswith('The operator '), reply
     assert store.get(target.id).is_current

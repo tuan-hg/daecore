@@ -249,6 +249,8 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
                           tool='remember')
         assert (failed['outcome'], failed['code'], failed['retryable'], failed['by']) == (outcome, code, retryable, by)
         assert failed['error'] and 'id' not in failed
+        # A fault only the operator can repair opens with that repair, not with a retry for the agent.
+        assert failed['action'].startswith('The operator ') is (by == 'operator'), failed
 
     # A fault inside the writer is Daecore's own: it is never reported as a malformed request.
     def faulty(*_args, **_kwargs):
@@ -321,6 +323,9 @@ def test_citation_packets_on_every_branch(harness):
         packet = _checked(harness['update_citations'], harness['update_citations'](**kwargs), tool='update_citations')
         assert (packet['outcome'], packet['code']) == (outcome, code), packet
         assert not {'memory_revision', 'id'} & packet.keys()
+        if code == 'empty_request':
+            # The next step names every kind of change the call accepts.
+            assert all(change in packet['action'] for change in ('add', 'remove', 'edit', 'renew')), packet
     assert store.observe(stored(store, cited['id'])).memory_revision == updated['memory_revision']
 
 
