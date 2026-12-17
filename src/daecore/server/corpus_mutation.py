@@ -13,7 +13,7 @@ from daecore import exception_text
 from daecore.config import Config
 from daecore.filesystem_walk import logical_path, logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.retrieval.file_turns import MarkedEdit
+from daecore.retrieval.file_turns import MarkedEdit, NextStep, Walked
 from daecore.server import watch_events, watch_routing
 from daecore.stage_timings import FILE_OPEN_DETAILS, FILE_UPDATE_STAGES, CallTimings, bind_timings
 
@@ -36,9 +36,9 @@ def _walk_record(trigger, checked, started, *, replayed):
     comparison counts as degraded."""
     watch_events.append_reindex_event({
         'kind': 'watcher_sweep', 'pid': os.getpid(), 'workspace_count': 1, 'skipped': 0,
-        'degraded': int(checked.end not in {'complete', 'current'}), 'enumerated': checked.counts.get('examined', 0),
+        'degraded': int(checked.kind.next_step is not NextStep.NOBODY), 'enumerated': checked.examined,
         'replay_count': replayed, 'substages': {'total_ms': (time.monotonic() - started) * 1000},
-        'trigger': trigger, 'end': checked.cause or checked.end,
+        'trigger': trigger, 'end': str(checked.kind),
     })
 
 
@@ -95,9 +95,10 @@ class CorpusMutation:
         with bind_timings(timings):
             action = self._serving.file_turns.observe(config, key, embed=self._embed, marked=marked)
         if action in {'policy', 'survey'}:
-            # The turn left its need in the ledger, a sweep owed or a policy not yet applied. A walk already under
-            # way began before it, so the timer's next walk answers it.
-            if self.reconcile(config, trigger='event') not in {'complete', 'held', 'waiting', 'busy'}:
+            # The turn left its need in the ledger, a sweep owed or a policy not yet applied. The event is tried again
+            # only when the walk may succeed then. Any other next step belongs to someone else, such as the timer for
+            # a walk under way or cut short, the regular sweep for a folder no walk can list, or the user.
+            if self.reconcile(config, trigger='event').next_step in {NextStep.RETRY_SOON, NextStep.LATER}:
                 return None
         if action in {'index-fault', 'contract'}:
             return True
@@ -127,10 +128,12 @@ class CorpusMutation:
             return None
         return self._serving.file_turns.settled(config)
 
-    def reconcile(self, config, *, trigger, survey_with=None, after_survey=None, watch=None):
+    def reconcile(self, config, *, trigger, survey_with=None, after_survey=None, watch=None) -> Walked:
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation.
         ``watch`` hears the look, the comparison and the reads, so health can report them.
 
+        The answer is how the walk ended, which says who acts next; a walk that found nothing changed answers
+        ``complete``. Reads left after it, such as files waiting for a retry, stay owed in the ledger for the timer.
         Only the settings observer waits while another walk of the workspace runs. Every other trigger answers
         ``busy`` at once, its request already owed: a new watch owes one here, so a walk begun after it looks."""
         from functools import cache
@@ -151,28 +154,26 @@ class CorpusMutation:
             started = time.monotonic()
             checked = turns.check_workspace(config, trigger=trigger, survey_with=survey_with, scheduled=scheduled,
                                             watch=watch, when_busy='wait' if trigger == 'policy' else 'skip')
-            if checked.end == 'busy' and trigger == 'startup':
+            if checked.kind is Walked.BUSY and trigger == 'startup':
                 # Let the running walk record its comparison first. Going ahead of it would undo that record.
                 owed = turns.request(config, 'watch started during a walk', foreground=False)
-                return 'busy' if owed == 'owed' else owed
+                return Walked.BUSY if owed == 'owed' else Walked(owed)
             # From when the walk took its turn, not from when it began to wait for one.
             started += checked.turn_wait
-            if checked.end not in {'complete', 'current', 'held', 'incomplete'}:
+            if not checked.kind.compared:
                 if checked.listed:
                     _walk_record(trigger, checked, started, replayed=int(first is not None))
-                return checked.end
-            if checked.end != 'current':
+                return checked.kind
+            if checked.kind is not Walked.CURRENT:
                 check_level()
                 elapsed = timedelta(seconds=time.monotonic() - started)
                 # Limit the share from start to start. Adding the full interval after the
                 # finish would count this pass twice against the lost-event deadline.
                 self._next[config.workspace_id] = started + next_sweep_after(elapsed).total_seconds()
             done = turns.drain_ready(config, embed=self._embed, run=run, watch=watch)
-        if trigger == 'startup' or checked.end != 'current':
+        if trigger == 'startup' or checked.kind is not Walked.CURRENT:
             _walk_record(trigger, checked, started, replayed=int(first is not None) + sum(done.counts.values()))
-        if checked.end in {'incomplete', 'held'}:
-            return checked.end
-        return 'complete' if done.end == 'empty' else done.end
+        return Walked.COMPLETE if checked.kind is Walked.CURRENT else checked.kind
 
     def apply_workspace_policy(self, scope: str, *, position: int | None = None,
                                count: int | None = None) -> bool | None:
@@ -200,10 +201,16 @@ class CorpusMutation:
                 config = replace(global_config, repo_root=Path(entry.root_path), workspace_id=scope)
                 with WorkspaceProgress(entry.display_name, position, count, entry.root_path, report=False) as watch:
                     outcome = self.reconcile(config, trigger='policy', watch=watch)
-                if outcome in {'complete', 'held', 'waiting', 'index-fault', 'contract'}:
-                    self._watcher._ensure_corpus_watch_coverage()
-                    return True
-                return None
+                # A walk that may succeed soon is tried again with a growing delay, and one put off waits for the
+                # workspace or the index to be free. Any other next step is someone else's, so nothing is left for
+                # the observer: the regular sweep for a folder that could not be listed, workspace availability for
+                # a missing root, the timer for a walk cut short, the user for a held loss or an unusable index.
+                if outcome.next_step is NextStep.RETRY_SOON:
+                    return False
+                if outcome.next_step in {NextStep.LATER, NextStep.CALLER}:
+                    return None
+                self._watcher._ensure_corpus_watch_coverage()
+                return True
             with self._serving.index_updates():
                 result = rebuild_index(
                     global_config,

@@ -637,10 +637,14 @@ class WatcherService:
         if not roots:
             return covered
         # Edits made before a root's watch existed, such as during `add`,
-        # have no event; replay them as the startup sweep does. A workspace
-        # another walk holds is owed a sweep, which a later walk answers.
+        # have no event; replay them as the startup sweep does. Only a walk
+        # that may succeed soon, one put off and one that failed are repeated.
+        # A workspace another walk holds is owed a sweep, which a later walk
+        # answers, and any other next step belongs to someone else.
+        from daecore.retrieval.file_turns import NextStep, Walked
+
         try:
-            swept = all(end in {'complete', 'busy'}
+            swept = all(isinstance(end, Walked) and end.next_step not in {NextStep.RETRY_SOON, NextStep.LATER}
                         for end in self.reconcile_documents('startup', roots=roots).values())
         except Exception as exc:  # noqa: BLE001 - retried below
             stderr_note(f'daecore: new workspace sweep skipped ({exc})')
@@ -693,11 +697,15 @@ class WatcherService:
 
 
     def reconcile_documents(self, trigger, *, roots=None):
-        """Give each watched registration a survey when due and drain its durable file marks."""
+        """Give each watched registration a survey when due and drain its durable file marks.
+
+        Each workspace's answer is how its walk ended, ``failed`` when settling it raised, or, on a timer tick
+        that found nothing owed, what that look found."""
         from functools import cache
 
         from daecore.daemon.quiescence import background_mutation_unit
         from daecore.document_extraction.level import check_daemon_sweep
+        from daecore.retrieval.file_turns import Walked
         from daecore.workspace.identity import root_key
 
         outcomes = {}
@@ -706,14 +714,14 @@ class WatcherService:
             if roots is not None and root_key(config.repo_root) not in roots:
                 continue
             if self._lifecycle_stopping.is_set() or not watch_routing._automatic_sync_enabled():
-                outcomes[scope] = 'deferred'
+                outcomes[scope] = Walked.DEFERRED
                 continue
             if trigger == 'timer' and (settled := self._corpus_mutation.settled(config)) is not None:
                 outcomes[scope] = settled
                 continue
             with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
                 if not admitted:
-                    outcomes[scope] = 'deferred'
+                    outcomes[scope] = Walked.DEFERRED
                     continue
                 try:
                     outcomes[scope] = self._corpus_mutation.reconcile(config, trigger=trigger, after_survey=after_survey)

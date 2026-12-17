@@ -210,7 +210,7 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                 result = file_turns.check_workspace(
                     replace(config, repo_root=Path(entry.root_path), workspace_id=entry.workspace_id),
                     trigger='names', survey_with=shared)
-                if result.end not in {'complete', 'held', 'incomplete'}:
+                if not result.kind.compared:
                     raise InterruptedError('the serving generation is unavailable for the name scan')
                 after_survey()
         # The walk's own snapshot kept the log growing, to 194 MB for 264,000 paths. The scan is already stored.

@@ -355,6 +355,7 @@ class WatchQueues:
 
     def _recover_corpus_scope(self, scope: str, payload):
         from daecore.daemon.quiescence import background_mutation_unit
+        from daecore.retrieval.file_turns import NextStep
         from daecore.server.change_queue import QueueOutcome
 
         del payload  # Re-resolve the scope in the current registry.
@@ -367,12 +368,15 @@ class WatchQueues:
             if config is None:
                 return QueueOutcome.DEFER
             outcome = self._mutation.reconcile(config, trigger='overflow')
-            if outcome in {'contract', 'index-fault'}:
+            # A rebuild of the index reads everything again. A walk that may succeed soon, one put off and one
+            # another walk holds come back later. Any other next step is someone else's: the regular sweep for a
+            # folder that could not be listed, the timer for a walk cut short, whose sweep stays owed.
+            if outcome.next_step is NextStep.REBUILD:
                 return QueueOutcome.DROP
-            if outcome in {'complete', 'held', 'waiting'}:
-                self._release_replay_claims(scope)
-                return QueueOutcome.APPLIED
-            return QueueOutcome.DEFER
+            if outcome.next_step in {NextStep.RETRY_SOON, NextStep.LATER, NextStep.CALLER}:
+                return QueueOutcome.DEFER
+            self._release_replay_claims(scope)
+            return QueueOutcome.APPLIED
 
     def _recover_native_scope(self, scope: str, sources):
         from daecore.server.change_queue import QueueOutcome

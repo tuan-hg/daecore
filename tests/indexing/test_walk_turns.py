@@ -1,7 +1,8 @@
-"""One walk of a workspace at a time in the service, and a walk that waited answers only what is still owed.
+"""One walk of a workspace at a time in the service, a walk that waited answers only what is still owed, and each
+walk's result says who acts next.
 
-A walk lists a whole workspace and compares the listing with the ledger. Each test holds a walk at its listing
-with an event, so the order of walks is fixed without sleeping.
+A walk lists a whole workspace and compares the listing with the ledger. A test that needs two walks holds one at its
+listing with an event, so the order of walks is fixed without sleeping.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from daecore import eligibility
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.retrieval import file_turns
+from daecore.retrieval.file_turns import Walked
 from daecore.server import corpus_mutation
 from daecore.server.lifecycle import ServingContext
 from tests.indexing.test_sweep import _DECLARED, _NOTE, _T0, _Embedder, _unlistable, _Workspace
@@ -257,12 +259,13 @@ def test_each_walk_record_names_what_started_the_walk_and_how_it_ended(tmp_path,
     with _unlistable(workspace, 'notes') if ending == 'folders-unlisted' else nullcontext():
         with ServingContext(workspace.config) as serving:
             answered = serving.watchers.reconcile_documents('startup')
-    assert answered == {'ws-a': {'complete': 'complete', 'rules-changed': 'policy'}.get(ending, 'incomplete')}
+    assert answered == {'ws-a': Walked(ending)}
     (record,) = _walk_records()
     assert (record['trigger'], record['end'], record['degraded']) == ('startup', ending, int(ending != 'complete'))
 
 
-def test_a_settings_walk_that_waited_times_its_next_sweep_from_its_own_turn(tmp_path, monkeypatch):
+def _quiet_watches(monkeypatch):
+    """Watch roots with no events from the system, so only the test starts walks."""
     from watchdog.observers.api import BaseObserver, EventEmitter
 
     from daecore import file_watch
@@ -271,12 +274,16 @@ def test_a_settings_walk_that_waited_times_its_next_sweep_from_its_own_turn(tmp_
         def queue_events(self, timeout):
             self.stopped_event.wait()
 
+    monkeypatch.setattr(file_watch, 'create_observer', lambda on_lost=None: BaseObserver(ManualEmitter))
+
+
+def test_a_settings_walk_that_waited_times_its_next_sweep_from_its_own_turn(tmp_path, monkeypatch):
     # The service's clock, which the test moves while the settings walk waits for its turn.
     now = [1000.0]
     clock = SimpleNamespace(monotonic=lambda: now[0], perf_counter=time.perf_counter)
     monkeypatch.setattr(file_turns, 'time', clock)
     monkeypatch.setattr(corpus_mutation, 'time', clock)
-    monkeypatch.setattr(file_watch, 'create_observer', lambda on_lost=None: BaseObserver(ManualEmitter))
+    _quiet_watches(monkeypatch)
     monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE})
     walks = _Walks(monkeypatch, armed=False)
@@ -308,3 +315,93 @@ def test_a_settings_walk_that_waited_times_its_next_sweep_from_its_own_turn(tmp_
         now[0] = 2500.0
         assert watchers.reconcile_documents('timer') == {'ws-a': 'complete'}
         assert walks.listings == 3
+
+
+def _counted_listings(monkeypatch):
+    listings = []
+    survey = eligibility.survey_workspace
+
+    def listing(*args, **kwargs):
+        listings.append(True)
+        return survey(*args, **kwargs)
+
+    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    return listings
+
+
+def test_a_settings_change_walks_once_where_a_folder_cannot_be_listed(tmp_path, monkeypatch):
+    from daecore.config import load_authority_document
+    from daecore.server.config_observer import ConfigObserver
+
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'notes/b.md': _NOTE})
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    _quiet_watches(monkeypatch)
+    listings = _counted_listings(monkeypatch)
+    now = [0.0]
+    with _unlistable(workspace, 'notes'), ServingContext(workspace.config) as serving:
+        watchers = serving.watchers
+        # As in the service, the files are watched before the settings change.
+        watchers.start_corpus()
+        listings.clear()
+        observer = ConfigObserver(serving=serving, baseline_doc=load_authority_document(),
+                                  apply_workspace_policy=watchers.apply_workspace_policy,
+                                  apply_all_workspace_policies=watchers.apply_all_workspace_policies,
+                                  synchronous=True, clock=lambda: now[0])
+        workspace.declare(_DECLARED.format(name='docs') + _DECLARED.format(name='notes')
+                          + '[workspace."ws-a".ignore]\npatterns = ["docs/a.md"]\n')
+        # A minute of the service looking at its settings once a second.
+        for second in range(60):
+            now[0] = float(second)
+            observer.poll()
+    # The walk applied the settings to all it could list, so the observer had nothing to try again.
+    assert len(listings) == 1
+    assert [(row['trigger'], row['end']) for row in _walk_records() if row['trigger'] != 'startup'] == [
+        ('policy', 'folders-unlisted')]
+    recorded = workspace.workspace()
+    assert (recorded.policy_sha256, recorded.policy_owed) == (workspace.policy().policy_hash, None)
+
+
+def test_a_settings_walk_another_process_overtook_is_tried_again(tmp_path, monkeypatch):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
+    _quiet_watches(monkeypatch)
+    survey = eligibility.survey_workspace
+    overtakes = []
+
+    def listing(*args, **kwargs):
+        looked = survey(*args, **kwargs)
+        if overtakes:
+            overtakes.pop()
+            # Another process compares the workspace first, as `daecore sync` does from its own process.
+            workspace.sweep(_T0)
+        return looked
+
+    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    with ServingContext(workspace.config) as serving:
+        serving.watchers.start_corpus()
+        overtakes.append(True)
+        # False asks the observer to try again with its growing delay, rather than each second or not at all.
+        assert serving.watchers.apply_workspace_policy('ws-a') is False
+        assert serving.watchers.apply_workspace_policy('ws-a') is True
+    assert [row['end'] for row in _walk_records() if row['trigger'] == 'policy'] == ['overtaken', 'complete']
+
+
+def test_sync_reports_a_comparison_another_process_overtook_as_busy(tmp_path, monkeypatch):
+    from daecore.memory import native_import
+    from daecore.sync.catchup import catch_up_all
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: [])
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    survey = eligibility.survey_workspace
+
+    def overtaken(*args, **kwargs):
+        looked = survey(*args, **kwargs)
+        # The service compares the workspace first, from its own process.
+        workspace.sweep(_T0)
+        return looked
+
+    monkeypatch.setattr(eligibility, 'survey_workspace', overtaken)
+    lanes = catch_up_all(refresh=lambda _entry: pytest.fail('a current workspace needs no refresh'))
+    # Syncing again finishes the comparison, so the lane says the index stayed busy, not that files went unchecked.
+    assert [(lane.lane_id, lane.detail, lane.repair) for lane in lanes if lane.family == 'corpus'] == [
+        ('ws-a', 'busy', 'daecore sync')]

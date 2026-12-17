@@ -48,10 +48,12 @@ def _check_in_turn(serving, workspace, model, on_wait) -> str:
 
     Operator priority asks a running automatic update to pause at its next save point, as refresh
     does, and the check waits while that update finishes its step. Only a held index is waited
-    out; any other answer stands. ``busy`` means the index stayed held past the wait's limit.
+    out; any other answer stands. ``busy`` means the index stayed held past the wait's limit, or another writer
+    kept it busy, so the comparison has to run again.
     """
     from daecore.retrieval import rebuild
     from daecore.retrieval.embedders import embed_passages
+    from daecore.retrieval.file_turns import Walked
     from daecore.storage.index.generations import GenerationLeaseHeldError, manual_build_priority
 
     def waiting(limit):
@@ -64,8 +66,12 @@ def _check_in_turn(serving, workspace, model, on_wait) -> str:
         with manual_build_priority('sync'):
             wait = rebuild.ManualBuildWait(on_wait=waiting)
             checked = wait.run(lambda: serving.file_turns.check_workspace(workspace, trigger='sync', wait_turn=True))
-            detail = checked.end
-            if detail in {'complete', 'held', 'incomplete'}:
+            # A comparison that another process overtook, whose rows the service's edits kept changing, or that a
+            # new index interrupted finishes when sync runs again: its index stayed busy. Otherwise the walk's own
+            # word stands, such as incomplete for a folder that could not be listed.
+            overtaken = {Walked.OVERTAKEN, Walked.NEW_INDEX, Walked.ROWS_CHANGED}
+            detail = 'busy' if checked.kind in overtaken else checked.end
+            if checked.kind.compared:
                 done = serving.file_turns.drain_ready(workspace, embed=lambda chunks: embed_passages(chunks, model),
                                                       wait_for_lease=wait.run)
                 if detail == 'complete' or done.end in {'index-fault', 'contract'}:

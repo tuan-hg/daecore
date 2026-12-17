@@ -1,4 +1,5 @@
-"""An edit that needs a whole-workspace walk while one is running leaves it owed, and a later walk takes it."""
+"""An edit that needs a whole-workspace walk is done once the walk says someone else acts next: a later walk when
+another walk is running, and the regular sweep when no walk can list the edit's folder."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -52,3 +53,30 @@ def test_an_edit_that_needs_a_walk_while_one_runs_is_handled_and_the_next_walk_r
     assert watchers.reconcile_documents('timer') == {'ws-test': 'complete'}
     row = harness.file('docs/new.md')
     assert (row.verdict, row.pending) == ('indexed', None)
+
+
+def test_a_new_file_in_a_folder_daecore_cannot_list_takes_one_walk(watched_corpus):
+    from types import SimpleNamespace
+
+    from tests.indexing.test_sweep import _unlistable
+
+    harness = watched_corpus
+    watchers = harness.serving.watchers
+    locked = harness.root / 'docs' / 'locked'
+    locked.mkdir()
+    new = locked / 'new.md'
+    new.write_text('# New\n\nWritten in a folder Daecore cannot list.', encoding='utf-8')
+    with _unlistable(SimpleNamespace(root=harness.root), 'docs/locked'):
+        harness.emit(FileCreatedEvent(str(new)))
+
+        def handled():
+            queue = watchers.snapshot()['corpus']
+            return (queue['queue_depth'], queue['inflight'], queue['dirty_scopes']) == (0, 0, 0) and [
+                row for row in harness.receipts('file_turn') if row['source_path'] == 'docs/locked/new.md']
+
+        # Only a listing of the folder can place the file, so its turn asks for a walk. The walk cannot list the
+        # folder either and leaves it to the regular sweep, so the event is done rather than tried again.
+        (turn,) = wait_for(handled)
+    assert turn['action'] == 'survey'
+    assert [row['end'] for row in harness.receipts('watcher_sweep') if row['trigger'] == 'event'] == [
+        'folders-unlisted']
