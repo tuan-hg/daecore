@@ -395,6 +395,24 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     )
 
 
+def required_change(*, code_current: bool, repair_detail: str | None,
+                    execution: update_profile.ExecutionUpdate) -> str:
+    """What an update has to change, in the words its progress shows: the first reason that applies."""
+    if not code_current:
+        return 'code update required'
+    if repair_detail is not None:
+        return f'installed files need repair · {repair_detail}'
+    if execution.timing and not execution.timing.cached:
+        return 'checking whether searches run faster on the GPU'
+    if execution.accelerator_pending:
+        return 'hardware support needs updating'
+    if execution.embedding_execution_change:
+        return 'the search index needs rebuilding'
+    if execution.profile_state_pending:
+        return 'the recorded hardware setup needs updating'
+    return 'agent connections or stored data need updating'
+
+
 def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
     """Start visible progress only after the complete no-op check."""
     flow = None
@@ -408,16 +426,9 @@ def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
         if resolved.index_offer:
             term.step('info', resolved.index_offer, detail=f'selected {term.version(resolved.published_version)}',
                       persistent=True, stream=sys.stdout)
-        if not resolved.code_current:
-            convergence_detail = 'code update required'
-        elif resolved.runtime_repair_pending:
-            convergence_detail = f'installed files need repair · {resolved.runtime_repair_detail}'
-        elif resolved.execution.timing and not resolved.execution.timing.cached:
-            convergence_detail = 'checking whether searches run faster on the GPU'
-        elif resolved.execution.accelerator_pending:
-            convergence_detail = 'hardware support needs updating'
-        else:
-            convergence_detail = 'agent connections or stored data need updating'
+        convergence_detail = required_change(code_current=resolved.code_current,
+                                             repair_detail=resolved.runtime_repair_detail,
+                                             execution=resolved.execution)
         flow.stage(
             'resolved',
             'Verifying the update source',

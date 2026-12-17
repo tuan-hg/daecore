@@ -1318,3 +1318,25 @@ class CmdUpdateFlowTests:
 
         assert rc == exit_codes.FAILED
         run.assert_not_called()
+
+
+@pytest.mark.parametrize('reason, shown', [
+    ({'code_current': False}, 'code update required'),
+    ({'repair_detail': 'the relay is damaged'}, 'installed files need repair · the relay is damaged'),
+    ({'accelerator_pending': True}, 'hardware support needs updating'),
+    ({'embedding_execution_change': True}, 'the search index needs rebuilding'),
+    ({'profile_state_pending': True}, 'the recorded hardware setup needs updating'),
+    ({}, 'agent connections or stored data need updating'),
+])
+def test_an_update_names_the_change_it_makes(reason, shown):
+    from daecore.cli.update_profile import ExecutionUpdate
+
+    found = {'code_current': True, 'repair_detail': None, 'accelerator_pending': False,
+             'profile_state_pending': False, 'embedding_execution_change': False, **reason}
+    execution = ExecutionUpdate(
+        accelerator_mode='cpu', requested_mode='auto', requested_source='auto', activation_unproven=False,
+        measured_auto=False, timing=None, accelerator_pending=found['accelerator_pending'],
+        profile_state_pending=found['profile_state_pending'],
+        embedding_execution_change=found['embedding_execution_change'])
+    assert up.required_change(code_current=found['code_current'], repair_detail=found['repair_detail'],
+                              execution=execution) == shown
