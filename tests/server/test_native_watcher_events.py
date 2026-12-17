@@ -337,6 +337,18 @@ def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_p
     assert sync.skipped_items() == []
 
 
+def test_a_long_refusal_is_cut_to_fit_health_and_keeps_its_file_and_fix(tmp_path, monkeypatch):
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    long = native_import.SkippedItem(notes[0], f'{"a reason longer than health shows " * 20}save it as UTF-8')
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=[long]))
+
+    assert sync.sync_sources(object(), sources) is True
+    [shown] = sync.skipped_items()
+    # Every refusal health shows is cut from the middle, as a failure is, so twenty of them always fit.
+    assert len(shown) < 300 and shown.startswith(str(notes[0])[:20]) and shown.endswith('save it as UTF-8')
+
+
 def test_the_daemon_names_what_agent_memory_sync_could_not_import_until_a_full_sync_judges_it_again(
     tmp_path, monkeypatch,
 ):

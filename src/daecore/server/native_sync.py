@@ -44,9 +44,11 @@ class NativeSync:
         self._failures_full_order = -1
 
     def skipped_items(self) -> list[str]:
-        """The refusals of files' own content that stand now, each naming its file, in file order."""
+        """The refusals of files' own content that stand now, each naming its file, in file order, cut to fit
+        health as failures are."""
         with self._skipped_lock:
-            return [item for _path, (_order, items) in sorted(self._skipped.items()) for item in items]
+            refusals = [item for _path, (_order, items) in sorted(self._skipped.items()) for item in items]
+        return [_shortened(text) for text in refusals]
 
     def sync_failures(self) -> tuple[list[str], int]:
         """What the latest full sync, and the one-file imports started after it, could not import: the first
@@ -417,7 +419,8 @@ class NativeSync:
 
 
 def _shortened(text: str) -> str:
-    """A failure cut to fit health, from the middle, so it keeps the file it names and the reason it ends with."""
+    """A failure or refusal cut to fit health, from the middle, so it keeps the file it names and the reason it
+    ends with."""
     if len(text) <= _FAILURE_CHARS:
         return text
     half = (_FAILURE_CHARS - 1) // 2
