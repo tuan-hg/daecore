@@ -1,0 +1,1 @@
+Fixed `daecore memory restore`, `daecore refresh` and model loading on macOS being refused for lack of memory for up to a minute after another Daecore process exited, such as the idle background service. Daecore had counted that process's memory as other programs' use.

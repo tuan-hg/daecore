@@ -16,7 +16,7 @@ from daecore.inference.hardware import CUDA_PROVIDER
 from daecore.inference.memory_budget import MEMORY_BUDGET, DeviceMemory
 from daecore.lifecycle_gate import lifecycle_control_dir, process_start_mark
 from daecore.subprocesses import no_window_kwargs
-from tests._helpers.processes import correct_wall_clock, publish_service
+from tests._helpers.processes import correct_wall_clock, kill_process_tree, publish_service
 
 
 def publish(state, *, torn=False):
@@ -177,6 +177,66 @@ def test_two_processes_share_footprints_and_dead_owners_are_pruned(tmp_path):
             proc.wait(timeout=5)
             proc.stdout.close()
             proc.stderr.close()
+
+
+@pytest.mark.parametrize('readable', [True, False], ids=['measured', 'unreadable'])
+def test_an_exited_process_stops_counting_as_outside_use(tmp_path, monkeypatch, readable):
+    from daecore.inference import memory_budget
+    from daecore.inference.hardware import CPU_PROVIDER
+
+    def ram(used, own=500):
+        return DeviceMemory(CPU_PROVIDER, 'shared-adapter', 10000, used, None, own, ('fake',))
+
+    # Outside use measured while this process was alone is kept for the whole window.
+    MEMORY_BUDGET.observe(CPU_PROVIDER, reading=ram(3500))
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name('_memory_process.py')),
+                             str(tmp_path), 'worker', '4000', 'ram'], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, **no_window_kwargs())
+    try:
+        ready = tmp_path / 'worker.ready'
+        until = time.monotonic() + 10
+        while not ready.exists() and proc.poll() is None and time.monotonic() < until:
+            time.sleep(.005)
+        assert ready.exists(), proc.communicate(timeout=2)[1].decode(errors='replace')
+        worker = json.loads(ready.read_text())['pid']
+        # macOS does not tell an ordinary account another process's private
+        # memory, so the worker's 4000 bytes can only be charged as outside use.
+        real = memory_budget.private_resident_bytes
+        monkeypatch.setattr(memory_budget, 'private_resident_bytes',
+                            lambda pid=None: (4000 if readable else None) if pid == worker else real(pid))
+        alive = MEMORY_BUDGET.observe(CPU_PROVIDER, reading=ram(6500))
+        assert (alive.daecore_bytes, alive.external_now_bytes) == ((4500, 2000) if readable else (500, 6000))
+        (tmp_path / 'worker.release').touch()
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            kill_process_tree(proc)
+        proc.stdout.close()
+        proc.stderr.close()
+    after = MEMORY_BUDGET.observe(CPU_PROVIDER, reading=ram(2500))
+    assert (after.external_now_bytes, after.external_peak_bytes, after.available_bytes) == (2000, 3000, 6500)
+
+
+def test_a_peak_naming_an_exited_process_stops_counting_on_every_device():
+    # A GPU reading without per-process figures names its own observer, so
+    # that observer's exit ends its samples the same way.
+    state = MEMORY_BUDGET.snapshot()
+    now = time.perf_counter_ns()
+
+    def owner(identity):
+        return {'identity': identity, 'used': None, 'models': {}, 'observed': 0}
+
+    for key in ('ram:system', 'vram:device'):
+        state['devices'][key] = {
+            'owners': {'me': owner([os.getpid(), process_start_mark(psutil.Process())]),
+                       'gone': owner([os.getpid(), 'another process'])},
+            # A sample written before samples named anyone keeps counting.
+            'peaks': [[now, 3000], [now, 6000, ['gone', 'me']], [now, 5000, ['me']]],
+            'unknown_until': 0}
+    publish(state)
+    kept = MEMORY_BUDGET.snapshot()['devices']
+    assert {key: device['peaks'] for key, device in kept.items()} == {
+        key: [[now, 3000], [now, 5000, ['me']]] for key in ('ram:system', 'vram:device')}
 
 
 def test_unverifiable_identity_loses_credit_on_every_device(monkeypatch):

@@ -71,6 +71,11 @@ def reserve_bytes(provider: str) -> int:
         return 0
 
 
+def _unmeasured(peak):
+    """Owners a peak sample charged as outside use; a two-field sample names none."""
+    return peak[2] if len(peak) > 2 else ()
+
+
 @dataclass(frozen=True)
 class Capacity:
     provider: str
@@ -185,7 +190,8 @@ class MemoryBudget:
                         row['used'] = None
             if any(row[0] > now for row in device['peaks']):
                 device['unknown_until'] = 0  # monotonic clock restarted with the host
-            device['peaks'] = [row for row in device['peaks'] if now - _WINDOW_NS < row[0] <= now]
+            device['peaks'] = [row for row in device['peaks'] if now - _WINDOW_NS < row[0] <= now
+                               and set(_unmeasured(row)).issubset(device['owners'])]
             if not device['owners'] and not device['peaks']:
                 del state['devices'][key]
         for key, row in list(state['estimates'].items()):
@@ -240,10 +246,16 @@ class MemoryBudget:
                        else 'reported-processes')
         if used is not None:
             external = max(0, used - min(used, own))
+            # Daecore processes this reading could not measure are charged as
+            # outside use; macOS will not tell an ordinary account another
+            # process's private memory. The sample names them so that it stops
+            # counting once one exits, and replaces a smaller earlier sample only
+            # if it cannot stop counting first.
+            unmeasured = sorted(name for name, row in device['owners'].items() if row['used'] is None)
             peaks = device['peaks']
-            while peaks and peaks[-1][1] <= external:
+            while peaks and peaks[-1][1] <= external and set(unmeasured).issubset(_unmeasured(peaks[-1])):
                 peaks.pop()
-            peaks.append([now, external])
+            peaks.append([now, external, unmeasured] if unmeasured else [now, external])
             if len(peaks) > _MAX_PEAKS:
                 lost = peaks.pop(0)
                 device['unknown_until'] = max(device['unknown_until'], lost[0] + _WINDOW_NS)
