@@ -242,8 +242,8 @@ def test_incomplete_inventory_keeps_known_and_unseen_recovery_choices(tmp_path, 
 
     owner = tmp_path / 'home'
     engine = checkpoint_engine.CanonicalCheckpointEngine(owner, resolve_master(home=owner).key)
-    # Keep any observed triple in one week and month: two recent copies
-    # and the earliest anchor survive regardless of directory order.
+    # Keep any observed triple in one week: all three places are filled
+    # regardless of directory order.
     now = datetime(2026, 10, 28, tzinfo=UTC)
     for index in range(8):
         write_empty_managed_checkpoint(engine.managed_root / f'cp-{index}', f'cp-{index}',

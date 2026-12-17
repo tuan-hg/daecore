@@ -5,13 +5,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 
-def test_retention_selects_two_recent_and_weekly_monthly_anchors() -> None:
+def test_retention_selects_the_newest_the_first_of_the_week_and_an_older_copy() -> None:
     from daecore.backup.checkpoint.contracts import (
         CheckpointInventoryEntry,
         retained_checkpoint_ids,
     )
 
-    now = datetime(2026, 8, 14, tzinfo=UTC)
+    now = datetime(2026, 8, 14, tzinfo=UTC)  # a Friday
     entries = tuple(
         CheckpointInventoryEntry(
             checkpoint_id=f"cp-{index}",
@@ -27,7 +27,7 @@ def test_retention_selects_two_recent_and_weekly_monthly_anchors() -> None:
 
     kept = retained_checkpoint_ids(entries, now=now)
 
-    assert kept == {'cp-0', 'cp-1', 'cp-2', 'cp-3'}
+    assert kept == {'cp-0', 'cp-2', 'cp-3'}
 
 
 def test_privacy_expiry_overrides_retention_anchor() -> None:
@@ -59,41 +59,57 @@ def test_privacy_expiry_overrides_retention_anchor() -> None:
     assert retained_checkpoint_ids((expired, current), now=now) == {"cp-current"}
 
 
-def test_repeated_pruning_rotates_anchors_across_weeks_and_months() -> None:
-    from daecore.backup.checkpoint.contracts import (
-        CheckpointInventoryEntry,
-        retained_checkpoint_ids,
-    )
+def test_repeated_pruning_always_leaves_one_copy_from_an_earlier_week() -> None:
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
 
-    started_at = datetime(2026, 1, 1, tzinfo=UTC)
-    inventory: tuple[CheckpointInventoryEntry, ...] = ()
-    for index in range(120 * 4 + 1):
+    def week(at):
+        return at.replace(hour=0) - timedelta(days=at.weekday())
+
+    started_at = datetime(2026, 1, 5, tzinfo=UTC)  # a Monday
+    inventory = ()
+    for index in range(26 * 7 * 4):
         now = started_at + timedelta(hours=6 * index)
-        entry = CheckpointInventoryEntry(
-            checkpoint_id=f"cp-{index:04d}",
-            path=None,
-            created_at=now,
-            manifest_digest=f"{index:064x}",
-            source_digest=f"{index + 1000:064x}",
-            expires_at=None,
-            declared_compatible=True,
-        )
-        candidates = (entry, *inventory)
+        candidates = (_entry(f'cp-{index:04d}', now), *inventory)
         kept = retained_checkpoint_ids(candidates, now=now)
         inventory = tuple(item for item in candidates if item.checkpoint_id in kept)
-        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        starts = (day - timedelta(days=day.weekday()), day.replace(day=1))
-        expected = {f'cp-{tick:04d}' for tick in (index, max(0, index - 1))}
-        expected.update(f'cp-{int((max(started_at, start) - started_at).total_seconds() // 21600):04d}'
-                        for start in starts)
-        assert kept == expected
-        assert len(inventory) <= 4
+        assert len(inventory) == min(3, index + 1)
+        newest, weekly, older = (item.created_at for item in inventory) if index >= 2 else (now,) * 3
+        assert newest == now
+        if now < started_at + timedelta(days=14, hours=6):
+            continue
+        # The copy that opens a week becomes its first copy once a newer one exists.
+        assert weekly == week(now - timedelta(hours=6))
+        assert older == week(older) and timedelta(days=7) <= weekly - older <= timedelta(days=35)
+        # Only the first whole week of a month replaces the older copy.
+        assert older.day <= 7
+    assert now == datetime(2026, 7, 5, 18, tzinfo=UTC)
     assert {item.created_at for item in inventory} == {
-        now, now - timedelta(hours=6), datetime(2026, 4, 27, tzinfo=UTC),
-    }
+        now, datetime(2026, 6, 29, tzinfo=UTC), datetime(2026, 6, 1, tzinfo=UTC)}
 
 
-def test_idle_time_alone_does_not_rotate_anchors():
+def test_a_copy_that_opens_a_week_and_a_month_keeps_the_older_ones() -> None:
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+
+    monday = datetime(2026, 6, 1, 1, tzinfo=UTC)
+    kept = (_entry('cp-sunday', datetime(2026, 5, 31, tzinfo=UTC)),
+            _entry('cp-week', datetime(2026, 5, 25, tzinfo=UTC)), _entry('cp-older', datetime(2026, 5, 4, tzinfo=UTC)))
+    for hour, expected in ((0, {'cp-0', 'cp-week', 'cp-older'}), (6, {'cp-6', 'cp-0', 'cp-older'}),
+                           (12, {'cp-12', 'cp-0', 'cp-older'})):
+        now = monday + timedelta(hours=hour)
+        candidates = (_entry(f'cp-{hour}', now), *kept)
+        assert retained_checkpoint_ids(candidates, now=now) == expected
+        kept = tuple(item for item in candidates if item.checkpoint_id in expected)
+
+
+def test_recent_copies_fill_the_places_no_older_copy_can_take() -> None:
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+
+    now = datetime(2026, 6, 4, tzinfo=UTC)  # a Thursday, in a home's first week
+    entries = tuple(_entry(f'cp-{age}', now - timedelta(hours=age)) for age in (0, 6, 12, 18, 24))
+    assert retained_checkpoint_ids(entries, now=now) == {'cp-0', 'cp-6', 'cp-24'}
+
+
+def test_idle_time_alone_removes_no_copy():
     from daecore.backup.checkpoint.contracts import (
         CheckpointInventoryEntry,
         retained_checkpoint_ids,
@@ -102,8 +118,8 @@ def test_idle_time_alone_does_not_rotate_anchors():
     captured = datetime(2026, 1, 31, tzinfo=UTC)
     entries = tuple(CheckpointInventoryEntry(f'cp-{age}', None, captured - timedelta(days=age),
                                              'a' * 64, 'b' * 64, None, True) for age in (0, 1, 3, 30))
-    assert retained_checkpoint_ids(entries, now=captured) == {'cp-0', 'cp-1', 'cp-3', 'cp-30'}
-    assert retained_checkpoint_ids(entries, now=captured + timedelta(days=40)) == {'cp-0', 'cp-1', 'cp-3', 'cp-30'}
+    assert retained_checkpoint_ids(entries, now=captured) == {'cp-0', 'cp-3', 'cp-30'}
+    assert retained_checkpoint_ids(entries, now=captured + timedelta(days=40)) == {'cp-0', 'cp-3', 'cp-30'}
 
 
 def test_period_boundaries_use_utc_capture_dates():
@@ -114,16 +130,18 @@ def test_period_boundaries_use_utc_capture_dates():
         retained_checkpoint_ids,
     )
 
+    pacific = timezone(timedelta(hours=-8))
     times = (
-        ('new', datetime(2026, 1, 31, 20, tzinfo=timezone(timedelta(hours=-8)))),
-        ('recent', datetime(2026, 1, 31, 3, tzinfo=UTC)),
-        ('week', datetime(2026, 1, 26, tzinfo=UTC)),
-        ('old-month', datetime(2026, 1, 1, tzinfo=UTC)),
+        ('new', datetime(2026, 2, 2, 12, tzinfo=UTC)),
+        ('recent', datetime(2026, 2, 2, 6, tzinfo=UTC)),
+        ('week', datetime(2026, 2, 1, 16, tzinfo=pacific)),  # Monday in UTC, Sunday where it was taken
+        ('sunday', datetime(2026, 2, 1, 15, 59, tzinfo=pacific)),
+        ('older', datetime(2026, 1, 25, 16, tzinfo=pacific)),
     )
     entries = tuple(CheckpointInventoryEntry(f'cp-{name}', None, at, 'a' * 64, 'b' * 64, None, True)
                     for name, at in times)
-    assert retained_checkpoint_ids(entries, now=datetime(2026, 2, 1, 5, tzinfo=UTC)) == {
-        'cp-new', 'cp-recent', 'cp-week',
+    assert retained_checkpoint_ids(entries, now=datetime(2026, 2, 2, 13, tzinfo=UTC)) == {
+        'cp-new', 'cp-week', 'cp-older',
     }
 
 
@@ -158,33 +176,33 @@ def _entry(name, created_at, *, expires_at=None, restorable=True):
     return CheckpointInventoryEntry(name, None, created_at, digest, digest[::-1], expires_at, restorable)
 
 
-def test_expiring_copies_never_displace_durable_anchors() -> None:
+def test_expiring_copies_never_take_a_durable_place() -> None:
     from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
 
     now = datetime(2026, 8, 20, tzinfo=UTC)  # a Thursday
     entries = (
         _entry('cp-recent', now), _entry('cp-previous', now - timedelta(hours=6)),
-        _entry('cp-expiring-month', datetime(2026, 8, 1, tzinfo=UTC), expires_at=now + timedelta(days=3)),
-        _entry('cp-durable-month', datetime(2026, 8, 2, tzinfo=UTC)),
+        _entry('cp-expiring-older', datetime(2026, 8, 3, tzinfo=UTC), expires_at=now + timedelta(days=3)),
+        _entry('cp-durable-older', datetime(2026, 8, 4, tzinfo=UTC)),
         _entry('cp-expiring-week', datetime(2026, 8, 17, tzinfo=UTC), expires_at=now + timedelta(days=3)),
         _entry('cp-durable-week', datetime(2026, 8, 18, tzinfo=UTC)),
     )
     assert retained_checkpoint_ids(entries, now=now) == {
-        'cp-recent', 'cp-previous', 'cp-durable-month', 'cp-durable-week'}
+        'cp-recent', 'cp-durable-older', 'cp-durable-week'}
 
 
-def test_expiring_copies_in_a_new_period_keep_the_durable_anchors() -> None:
+def test_expiring_copies_in_a_new_week_keep_the_durable_copies() -> None:
     from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
 
     now = datetime(2026, 6, 1, 12, tzinfo=UTC)  # a Monday: a new week and a new month
     entries = (
-        _entry('cp-month', datetime(2026, 5, 2, tzinfo=UTC)),
+        _entry('cp-older', datetime(2026, 5, 4, tzinfo=UTC)),
         _entry('cp-week', datetime(2026, 5, 25, tzinfo=UTC)),
         _entry('cp-sunday', datetime(2026, 5, 31, tzinfo=UTC)),
         _entry('cp-expiring-1', datetime(2026, 6, 1, 1, tzinfo=UTC), expires_at=now + timedelta(days=3)),
         _entry('cp-expiring-2', datetime(2026, 6, 1, 2, tzinfo=UTC), expires_at=now + timedelta(days=3)),
     )
-    assert retained_checkpoint_ids(entries, now=now) == {'cp-expiring-1', 'cp-expiring-2', 'cp-week', 'cp-month'}
+    assert retained_checkpoint_ids(entries, now=now) == {'cp-expiring-2', 'cp-week', 'cp-older'}
 
 
 def test_a_schema_change_keeps_one_unrestorable_copy_for_a_week() -> None:
@@ -201,7 +219,7 @@ def test_a_schema_change_keeps_one_unrestorable_copy_for_a_week() -> None:
         'cp-recent', 'cp-previous', 'cp-first-converted', 'cp-last-unconverted'}
     week_later = datetime(2026, 10, 26, 1, tzinfo=UTC) + UNRESTORABLE_COPY_AGE
     assert retained_checkpoint_ids(entries, now=week_later) == {'cp-recent', 'cp-previous', 'cp-first-converted'}
-    # A copy that is one of the two most recent stays whatever its schema.
+    # The newest copy stays whatever its schema.
     newest = (_entry('cp-unconverted-newest', now, restorable=False), *entries[1:])
     assert 'cp-unconverted-newest' in retained_checkpoint_ids(newest, now=now + timedelta(days=30))
 
@@ -265,7 +283,7 @@ def test_automatic_snapshots_share_retention_only_after_update_recovery_releases
         assert snapshots[0].path.is_dir()
     engine._prune_managed(now=now)
     retained = engine.managed_inventory()
-    selected = [snapshots[index].path for index in (2, 4, 5)] + [managed]
+    selected = [snapshots[index].path for index in (2, 5)] + [managed]
     assert {item.path for item in retained} == set(selected)
     assert all((p / 'manifest.sha256').read_bytes() == before[p] for p in [*selected, explicit.path])
-    assert all(not snapshots[index].path.exists() for index in (0, 1, 3))
+    assert all(not snapshots[index].path.exists() for index in (0, 1, 3, 4))

@@ -716,19 +716,20 @@ appears until the next one.
 
 ### Which checkpoints are kept
 
-Automatic backups keep at most four ordinary copies: the two most recent, one
-weekly anchor and one monthly anchor.
+Automatic backups keep three ordinary copies: the newest, the first one of its
+week and an older one.
 
-- An anchor is the earliest capture this version can restore in the latest
-  capture's UTC week or month. A new week or month replaces it only once that
-  period has a backup, so an anchor can be younger than seven or thirty days, and
-  one copy can fill more than one role.
-- After an update changes the storage format, older-format copies stop serving
-  as anchors. They stay while they are among the two most recent, and the newest
-  of them stays for seven days as the way back from a faulty conversion.
-  Restoring it needs the earlier Daecore version.
+- The older copy is the first backup of the latest month before that week. With
+  regular use it is one to six weeks old. Weeks start on Monday in UTC, and each
+  belongs to the month it starts in.
+- A backup that starts a new week replaces an older copy only once a newer
+  backup exists. Until a home has older backups, recent ones take those places.
+- After an update changes the storage format, older-format copies give up the
+  week's place and the older place. The newest of them stays for seven days as
+  the way back from a faulty conversion. Restoring it needs the earlier Daecore
+  version.
 - Explicit backups, active recovery and readers, and unresolved files can keep
-  more copies, so four is not a limit on disk use.
+  more copies, so three is not a limit on disk use.
 - An unreadable old backup is kept and shown without blocking a valid new one.
   An unsafe backup folder, missing key storage or an incomplete inventory still
   blocks a new backup.

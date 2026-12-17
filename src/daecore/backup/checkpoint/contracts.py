@@ -20,7 +20,7 @@ MANIFEST_DIGEST_NAME = "manifest.sha256"
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 MANAGED_CHECKPOINT_DIRNAME = "checkpoints"
-MAX_MANAGED_CHECKPOINTS = 4
+MAX_MANAGED_CHECKPOINTS = 3
 # How long the newest capture this runtime cannot restore outlives a schema change.
 UNRESTORABLE_COPY_AGE = timedelta(days=7)
 MANAGED_MIN_INTERVAL = timedelta(hours=6)
@@ -222,23 +222,36 @@ def checkpoint_reference(checkpoint_id: str, manifest_digest: str) -> str:
     return f'checkpoint:{validate_checkpoint_id(checkpoint_id)}:{require_digest(manifest_digest, field="manifest digest")}'
 
 
+def _week_start(entry: CheckpointInventoryEntry) -> datetime:
+    captured = require_aware(entry.created_at, field='checkpoint capture')
+    day = captured.replace(hour=0, minute=0, second=0, microsecond=0)
+    return day - timedelta(days=day.weekday())
+
+
 def retained_checkpoint_ids(
     entries: tuple[CheckpointInventoryEntry, ...],
     *,
     now: datetime,
 ) -> set[str]:
-    """Select two recent captures, rotating UTC week/month anchors, and one
-    way back across a storage schema change.
+    """Select three captures that reach back in widening steps, and one way
+    back across a storage schema change.
 
-    Anchors come only from durable captures this runtime can restore, and the
-    newest of them sets the periods, so an expiring or unrestorable copy never
-    displaces periodic coverage. The earliest such capture in each period
-    stays until a newer durable capture reaches the next period. Roles may
-    share a copy; idle time alone never rotates
-    anchors away from the latest available protection. A capture this runtime
-    cannot restore stays while it is one of the two most recent; beyond that,
-    only the newest such capture stays, for a week, as the way back from a
-    faulty conversion. It is kept outside the anchor ring.
+    The newest capture stays. So does the first capture of the latest UTC week,
+    and the first one from the latest month before that week. A month is the
+    weeks that start in it, so a capture cannot lead a month without leading
+    its week. Both are chosen from the captures older than the newest, so a
+    capture that opens a new week or month adds to the older ones instead of
+    replacing them. Until older captures exist, the next most recent ones take
+    the free places.
+
+    Only durable captures this runtime can restore hold the week and month
+    places, so an expiring or unrestorable copy never displaces them. Idle time
+    alone never removes a copy. An unrestorable capture can be the newest or
+    fill a free place. Beyond that, only the newest such capture stays, for a
+    week, as the way back from a faulty conversion.
+
+    Adding a capture never selects one that was excluded without it. Cleanup
+    relies on this to remove copies while some directories cannot be read.
     """
     current = require_aware(now, field="retention now")
     eligible = sorted(
@@ -252,13 +265,17 @@ def retained_checkpoint_ids(
     )
     if not eligible:
         return set()
-    ring = list(eligible[:2])
-    durable = [item for item in reversed(eligible) if item.expires_at is None and item.declared_compatible]
-    if durable:
-        captured = require_aware(durable[-1].created_at, field='latest durable checkpoint capture')
-        day = captured.replace(hour=0, minute=0, second=0, microsecond=0)
-        for start in (day - timedelta(days=day.weekday()), day.replace(day=1)):
-            ring.append(next(item for item in durable if item.created_at >= start))
+    week_firsts: dict[datetime, CheckpointInventoryEntry] = {}
+    for item in reversed(eligible):
+        if item.expires_at is None and item.declared_compatible:
+            week_firsts.setdefault(_week_start(item), item)
+    newest = eligible[0]
+    anchors = [week_firsts[week] for week in sorted(week_firsts, reverse=True) if week_firsts[week] is not newest]
+    ring = [newest, *anchors[:1]]
+    if earlier := anchors[1:]:
+        month = _week_start(earlier[0]).replace(day=1)
+        ring.append([item for item in earlier if _week_start(item).replace(day=1) == month][-1])
+    ring += [item for item in eligible if item not in ring]
     kept = {item.checkpoint_id for item in ring[:MAX_MANAGED_CHECKPOINTS]}
     unrestorable = next((item for item in eligible if not item.declared_compatible), None)
     if unrestorable is not None and current - unrestorable.created_at < UNRESTORABLE_COPY_AGE:

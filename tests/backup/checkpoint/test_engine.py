@@ -795,7 +795,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     managed_root = tmp_path / "managed"
-    for index, age in enumerate((0, 1, 2, 8, 40, 70)):
+    for index, age in enumerate((0, 2, 8, 40, 70)):
         checkpoint_id = f"cp-{index}"
         write_empty_managed_checkpoint(
             managed_root / checkpoint_id,
@@ -821,9 +821,9 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
         outcomes = engine._prune_managed(now=now)
     assert outcomes and {item.status for item in outcomes} == {'failed'}
     retained = engine.managed_inventory()
-    assert len(retained) == 4
+    assert len(retained) == 3
     assert all(item.manifest_digest == before[item.checkpoint_id] for item in retained)
-    assert {item.checkpoint_id for item in retained} == {'cp-0', 'cp-1', 'cp-2', 'cp-3'}
+    assert {item.checkpoint_id for item in retained} == {'cp-0', 'cp-1', 'cp-2'}
     assert all(item.path.exists() for item in outcomes)
     removed = WorkArea(engine.home).collect()
     assert {item.status for item in removed} == {'removed'}
@@ -853,7 +853,7 @@ def test_an_actual_verifier_blocks_retention_until_its_last_read(tmp_path):
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     engine = CanonicalCheckpointEngine(tmp_path / 'home', MASTER_KEY)
-    for index, age in enumerate((0, 1, 2, 8, 40, 70)):
+    for index, age in enumerate((0, 2, 8, 40, 70)):
         checkpoint_id = f'cp-{index}'
         write_empty_managed_checkpoint(
             engine.managed_root / checkpoint_id, checkpoint_id,
@@ -872,7 +872,7 @@ verify._copy_to_scratch = pause
 assert verify.verify_checkpoint(sys.argv[1], master_key=b'c' * 32).scratch_removed
 '''
     child = subprocess.Popen(
-        [sys.executable, '-c', PROCESS_START + code, str(engine.managed_root / 'cp-5')],
+        [sys.executable, '-c', PROCESS_START + code, str(engine.managed_root / 'cp-4')],
         env=os.environ.copy(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True,
     )
@@ -880,8 +880,8 @@ assert verify.verify_checkpoint(sys.argv[1], master_key=b'c' * 32).scratch_remov
         assert child.stdout.readline().strip() == 'reading'
         outcomes = engine._prune_managed(now=now)
         assert [outcome.status for outcome in outcomes] == ['removed', 'deferred']
-        assert not (engine.managed_root / 'cp-4').exists()
-        assert all(path.exists() for path in before if path.name != 'cp-4')
+        assert not (engine.managed_root / 'cp-3').exists()
+        assert all(path.exists() for path in before if path.name != 'cp-3')
         out, err = child.communicate('\n', timeout=20)
         assert child.returncode == 0, out + err
     finally:
@@ -889,7 +889,7 @@ assert verify.verify_checkpoint(sys.argv[1], master_key=b'c' * 32).scratch_remov
             child.kill()
             child.wait(timeout=10)
     assert {outcome.status for outcome in engine._prune_managed(now=now)} == {'removed'}
-    assert not (engine.managed_root / 'cp-5').exists()
+    assert not (engine.managed_root / 'cp-4').exists()
     assert all(item.manifest_digest == before[item.path] for item in engine.managed_inventory())
 
 
@@ -899,17 +899,17 @@ def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     engine = CanonicalCheckpointEngine(tmp_path / 'home', MASTER_KEY)
-    for index, age in enumerate((0, 1, 2, 8, 40, 70)):
+    for index, age in enumerate((0, 2, 8, 40, 70)):
         checkpoint_id = f'cp-{index}'
         write_empty_managed_checkpoint(
             engine.managed_root / checkpoint_id, checkpoint_id,
             now - timedelta(days=age), f'{index + 1:064x}',
         )
-    candidate = engine.managed_root / 'cp-5'
+    candidate = engine.managed_root / 'cp-4'
     with checkpoint_access(candidate):
         results = engine._prune_managed(now=now)
         assert [item.status for item in results] == ['removed', 'deferred']
-        assert not (engine.managed_root / 'cp-4').exists()
+        assert not (engine.managed_root / 'cp-3').exists()
         assert candidate.exists()
 
 
