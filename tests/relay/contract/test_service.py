@@ -46,12 +46,32 @@ def _source_service(home, *, models):
                     pytest.fail(f'Service did not publish its endpoint: {log.read()[-2000:]!r}')
                 time.sleep(0.05)
             assert record.fields['port'] == int(port)
-            yield f'https://127.0.0.1:{port}/mcp'
+            try:
+                yield f'https://127.0.0.1:{port}/mcp'
+            except BaseException:
+                _print_logs(home)
+                raise
             assert service.wait(timeout=90) == 0
             assert not path.exists()
         finally:
             if service.poll() is None:
                 kill_process_tree(service)
+
+
+def _print_logs(home):
+    """Show the service's and the relay's side of a failure: pytest reports it with the test.
+
+    The request and tool logs record calls that finished. The event log also
+    records each operation as it starts, so a call still running at the failure
+    shows there without its finish; its frequent outbox polls are left out.
+    Plain ASCII keeps a console that cannot print the box drawing from escaping it all.
+    """
+    for path in (home.parent / 'serve.log', home / 'relay.stderr', home / 'mcp_events.jsonl',
+                 home / 'daemon_events.jsonl'):
+        text = path.read_bytes().decode('utf-8', errors='replace') if path.exists() else '(missing)'
+        if path.name == 'daemon_events.jsonl':
+            text = '\n'.join(line for line in text.splitlines() if 'projection_outbox' not in line)
+        print(f'--- end of {path.name} ---\n' + text[-8000:].encode('ascii', errors='replace').decode('ascii'))
 
 
 def _call(host, rid, name, **args):
