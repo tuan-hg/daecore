@@ -21,6 +21,7 @@ bucketing.
 """
 from __future__ import annotations
 
+import re
 import uuid as _uuid_mod
 
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
@@ -182,6 +183,25 @@ def _host_report(meta: dict) -> dict | None:
     })
 
 
+# A model name's words: runs of letters and runs of digits, compared without case.
+_MODEL_WORDS = re.compile(r'[^\W\d_]+|\d+')
+
+
+def _names_reported_model(declared: str, reported: str) -> bool:
+    """Whether a declaration names the model the host reported.
+
+    One model in two spellings does, compared as filters and groups compare
+    models. So does its family given by the reported name's leading words, as
+    an agent's instructions often name it: "GPT-6" for ``gpt-6.3-astra``.
+    Another version, a name that only starts alike (``gpt-6`` for ``gpt-60``)
+    and a longer name than the host reports do not.
+    """
+    if model_key(declared) == model_key(reported):
+        return True
+    words = _MODEL_WORDS.findall(declared.lower())
+    return bool(words) and _MODEL_WORDS.findall(reported.lower())[:len(words)] == words
+
+
 def resolve_model_attribution(model: object, ctx) -> tuple[str | None, dict, list[str]]:
     """Resolve only evidence carried by this invocation, never a session cache."""
     declared = declared_model(model)  # Host evidence never excuses an invalid declaration.
@@ -195,8 +215,7 @@ def resolve_model_attribution(model: object, ctx) -> tuple[str | None, dict, lis
     else:
         if report is not None:
             attribution = {'source': 'host_reported', 'declared_model': declared, 'host_report': report}
-            # One model in two spellings is no conflict: compare as filters and groups do.
-            if declared is not None and model_key(declared) != model_key(report['model']):
+            if declared is not None and not _names_reported_model(declared, report['model']):
                 notices.append('authoring_model_conflict')
             return report['model'], attribution, notices
     if declared is None:

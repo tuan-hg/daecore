@@ -363,14 +363,31 @@ def test_conflicting_model_evidence_is_visible_and_retains_both_values(tools):
     assert 'caller-model' in json.dumps(inspected) and 'host_reported' in json.dumps(inspected)
 
 
-@pytest.mark.parametrize('declared', ['GPT 6 Astra', 'gpt_6.astra', 'gpt-6-astra'])
-def test_one_model_in_another_spelling_is_no_conflict(tools, declared):
-    kwargs = {'content': f'A contribution whose caller spells the model as {declared}.', 'model': declared}
+@pytest.mark.parametrize('declared', ['GPT 6 Astra', 'gpt_6.astra', 'gpt-6-astra', 'GPT-6', 'GPT6', 'gpt'])
+def test_the_reported_model_in_another_spelling_or_by_its_family_is_no_conflict(tools, declared):
+    # Instructions often name only the family, such as GPT-6, while the host reports the exact model.
+    kwargs = {'content': f'A contribution whose caller names the model as {declared}.', 'model': declared}
     packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx()))
     assert packet['ok']
     assert 'authoring_model_conflict' not in {n['code'] for n in packet.get('notices', ())}
     event = _events(serving_context().memory_store(), packet['id'], 'created')[-1]
+    assert event.metadata['model'] == 'gpt-6-astra'
     assert event.metadata['model_attribution']['declared_model'] == declared
+
+
+@pytest.mark.parametrize(('declared', 'reported'), [
+    pytest.param('GPT-6.2', 'gpt-6.3-astra', id='another-version'),
+    pytest.param('gpt-6', 'gpt-60', id='a-name-that-only-starts-alike'),
+    pytest.param('gpt-6.3-astra-pro', 'gpt-6.3-astra', id='more-than-the-host-reports'),
+    pytest.param('astra', 'gpt-6.3-astra', id='words-from-the-middle'),
+])
+def test_another_model_or_version_is_still_a_conflict(tools, declared, reported):
+    kwargs = {'content': f'A contribution declared as {declared}.', 'model': declared}
+    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx(model=reported)))
+    assert packet['ok']
+    assert 'authoring_model_conflict' in {n['code'] for n in packet['notices']}
+    event = _events(serving_context().memory_store(), packet['id'], 'created')[-1]
+    assert event.metadata['model'] == reported
 
 
 def _malformed(change):
