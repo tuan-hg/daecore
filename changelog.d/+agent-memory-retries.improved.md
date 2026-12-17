@@ -1,1 +1,0 @@
-Reduced how often Daecore's service repeats a failed daily agent memory sync: it now tries again after 5 minutes, then 10, 20 and so on, at most a day apart, instead of every five minutes until one succeeds.

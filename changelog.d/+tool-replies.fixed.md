@@ -1,1 +1,0 @@
-Fixed tool replies that misled agents: Codex saves no longer warn of a model conflict when the agent gives only the model's family, such as GPT-6, and refusals of failed writes, empty citation updates and citations of unindexed files now say who acts and what to change.

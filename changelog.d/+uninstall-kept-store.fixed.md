@@ -1,1 +1,0 @@
-Fixed `daecore uninstall` refusing after you approved it, or failing to finish after a later step failed so that `daecore setup` could not run either, when Daecore's service had copied recent changes into the memory store file. It now checks for the same store file and the same number of memories.

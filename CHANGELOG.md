@@ -6,6 +6,41 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.8 · 2026-12-17
+
+### New
+
+- Added `daemon.read_refusals` to `daecore status --json`: each reason the service refuses agents' tools now, with its fix.
+
+### Improved
+
+- Changed `daecore sync` to report a workspace as `busy` instead of `incomplete` when another Daecore process or a new index interrupted its check. Running `daecore sync` again finishes it.
+- Changed memory storage to give unused space back to the disk. The first update rewrites it once, usually in a few seconds, and compares every row before it replaces the old file. After that, unused space beyond a small reserve is returned in short steps.
+- Improved how soon agents can read after Daecore's service starts with a large memory store. After a normal stop, reads start at once while the store is checked in the background, and saves wait for that check.
+- Improved indexing speed for `daecore add` and full rebuilds: Daecore now saves each file while the model works on the next one.
+- Reduced disk reads by checking the whole memory store for damage once an hour instead of every five minutes. If a check finds a problem, Daecore still checks again within five minutes.
+- Reduced disk use after a rebuild by removing the previous search index about a day after the new one takes over. It used to stay until the next rebuild.
+- Reduced disk writes in the hourly check of code names, which now saves only the files that changed. It used to save a project's whole file list after any change, which also left empty space in the memory store.
+- Reduced how fast the history of health checks grows, which also keeps automatic backups smaller. Unchanged results take far less space, and a restart no longer adds several records for every check.
+- Reduced how often Daecore's service repeats a failed daily agent memory sync: it now tries again after 5 minutes, then 10, 20 and so on, at most a day apart, instead of every five minutes until one succeeds.
+- Reduced processor time and disk activity while nothing is changing. Daecore no longer reopens its index, records a lock and rechecks its model files every second.
+- Reduced the RAM that search needs on the CPU by ranking one passage at a time instead of up to four. Ranking is also somewhat faster, with the same results.
+- Reduced the disk space an installation uses, most of all with an NVIDIA GPU, by leaving out package files no model loads. Setup and updates put them back if a device needs one.
+- Reduced the disk space automatic backups take by keeping three copies instead of four: the newest, the first of its week and one that is usually one to six weeks old.
+
+### Fixed
+
+- Fixed Daecore rescanning a workspace with a folder it cannot read about once a second after a settings change, and once a minute after a new file appeared. Such a folder now waits for the next regular rescan.
+- Fixed Daecore rescanning all agent memory every five minutes, and `daecore sync` failing, while a memory note was in a text encoding Daecore does not read or a memory folder held a link leading outside it. Such a file is now skipped until it changes, and `daecore sync` warns and exits with code 0.
+- Fixed Daecore rescanning the same workspace twice at once since 0.3.0, as after an ignore-file change, and then throwing one rescan's work away. Rescans of one workspace now take turns.
+- Fixed `daecore memory restore`, `daecore refresh` and model loading on macOS being refused for lack of memory for up to a minute after another Daecore process exited, such as the idle background service. Daecore had counted that process's memory as other programs' use.
+- Fixed `daecore status` showing Daecore as ready while its service refused agents' reads, such as during an integrity breach or with an unusable search index. Status now says why, names the fix and ends with a warning. Agent health now also names a startup failure that stops recall.
+- Fixed `daecore uninstall` refusing after you approved it, or failing to finish after a later step failed so that `daecore setup` could not run either, when Daecore's service had copied recent changes into the memory store file. It now checks for the same store file and the same number of memories.
+- Fixed `daecore update` saying agent connections or stored data needed updating when it was rebuilding the search index or updating its record of the hardware. It now names the change it makes.
+- Fixed a `daecore uninstall --purge` that stopped partway deleting another Daecore installation put in its folder when a later command finished it. Daecore now stops and asks you to move that installation elsewhere first.
+- Fixed some passages getting wrong relevance scores with Vulkan, which could change which results search returned and their order. On the GPU tested, scores now match the CPU's and ranking is faster.
+- Fixed tool replies that misled agents: Codex saves no longer warn of a model conflict when the agent gives only the model's family, such as GPT-6, and refusals of failed writes, empty citation updates and citations of unindexed files now say who acts and what to change.
+
 ## 0.3.7 · December 16, 2026
 
 ### New

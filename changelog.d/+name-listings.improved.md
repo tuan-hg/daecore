@@ -1,1 +1,0 @@
-Reduced disk writes in the hourly check of code names, which now saves only the files that changed. It used to save a project's whole file list after any change, which also left empty space in the memory store.

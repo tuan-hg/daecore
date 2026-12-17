@@ -1,1 +1,0 @@
-Improved how soon agents can read after Daecore's service starts with a large memory store. After a normal stop, reads start at once while the store is checked in the background, and saves wait for that check.

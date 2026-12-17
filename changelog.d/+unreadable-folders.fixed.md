@@ -1,1 +1,0 @@
-Fixed Daecore rescanning a workspace with a folder it cannot read about once a second after a settings change, and once a minute after a new file appeared. Such a folder now waits for the next regular rescan.

@@ -1,1 +1,0 @@
-Fixed `daecore status` showing Daecore as ready while its service refused agents' reads, such as during an integrity breach or with an unusable search index. Status now says why, names the fix and ends with a warning. Agent health now also names a startup failure that stops recall.
