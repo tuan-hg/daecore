@@ -27,6 +27,7 @@ from daecore.inference import profile
 from daecore.inference.accelerator import runtime_install_plan
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from daecore.relay_support.runtime_selection import installed_package_root
 from daecore.retrieval import rebuild
 
 
@@ -1752,6 +1753,20 @@ def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installati
     assert runtime.current_target() == item.old
 
 
+@pytest.mark.parametrize('put_back', [False, True])
+def test_a_model_check_that_needed_the_files_left_out_is_no_evidence_for_the_next_update(installation, put_back):
+    # The next runtime starts without them again, so its models must be tested.
+    item = installation
+    site = installed_package_root(item.candidate).parent
+    (site / 'sympy-1.0.dist-info').mkdir()
+    if put_back:
+        (site / 'sympy').mkdir()
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    assert result['status'] == 'committed'
+    assert ('model_fingerprint' in result) is not put_back
+
+
 def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_holds(
     installation, monkeypatch, capsys, tmp_path
 ):
@@ -1869,10 +1884,11 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     # So does the code the check runs: the preparation itself, a module it
     # imports on load, a loader it imports when called, and the launcher
     # deeper down that starts GPU model workers. So do the packaged relevance
-    # mappings the reranker is checked against, and the code that reads them.
+    # mappings the reranker is checked against, the code that reads them, and
+    # the list of package files the runtime leaves out.
     loading = ('inference/model_preparation.py', 'inference/model/assets.py', 'inference/roles/embedding.py',
                'subprocesses.py', 'classifier/installation.py', 'data/rerank_calibration.json',
-               'retrieval/prefix_selection.py')
+               'retrieval/prefix_selection.py', 'runtime_contracts.py')
     for name in loading:
         edit(name)
         assert update()['model_fingerprint'] != with_dependency, name

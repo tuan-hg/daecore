@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from types import SimpleNamespace
 from daecore import disk_capacity, exception_text
 from daecore.inference.model.assets import quiet_hub_download
 from daecore.inference.model.cache import CacheCollectionReport
+from daecore.relay_support.diagnostics import stderr_note
 
 PREPARE_READY = "ready"
 PREPARE_DEGRADED = "degraded"
@@ -474,6 +476,26 @@ def _null_observe(role: str, detail: str):
     yield lambda outcome: None
 
 
+def retry_with_every_file(exc: BaseException) -> bool:
+    """Whether a model that could not run in this runtime is worth one more try.
+
+    This release leaves out the package files its models never loaded on the GPUs it was tested on
+    (`unused_package_files`). Another device may want one, so the first real failure puts them back.
+    Memory, a busy queue, a lock or a file problem says nothing about them. The model workers start
+    again, because a process does not look twice for a library it could not load.
+    """
+    from daecore.inference.accelerator import restore_every_file
+    from daecore.inference.failures import accelerator_failure
+    from daecore.inference.sessions.model_worker import restart_model_workers
+
+    fault = accelerator_failure(exc)
+    # A crashed worker's error can wrap a broken pipe, so the typed failure decides first.
+    if (fault.temporary if fault is not None else isinstance(exc, OSError)) or not restore_every_file(Path(sys.prefix)):
+        return False
+    restart_model_workers()
+    return True
+
+
 def prepare_models(config, *, observe=None, collect, require_mapping,
                    memory_wait: MemoryWait | None = None) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
@@ -500,6 +522,10 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     again for as long as ``memory_wait`` allows before the refusal counts as
     its failure. A refusal for memory then reads as what the check needs
     against what is free, with the change that clears it.
+
+    A model whose files are in place but that cannot run is tried once more
+    with the package files this release leaves out put back, in case this
+    device needs one (:func:`retry_with_every_file`).
 
     ``collect`` runs cache collection once this runtime's ownership is
     recorded. Collection must know the runtimes that runtime custody selects,
@@ -530,13 +556,25 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     )
     outcomes: list[RolePrepareOutcome] = []
 
+    def _runnable_with_every_file(role: str, exc: Exception) -> bool:
+        """Only a model whose own files arrived whole can be missing a package file."""
+        from daecore.inference.model.assets import bundle_ready
+
+        try:
+            bundle = _role_bundles(embedder, reranker)[('embedder', 'reranker', 'classifier').index(role)]
+            return bundle is not None and bundle_ready(bundle) and retry_with_every_file(exc)
+        except Exception as failed:  # noqa: BLE001 - the model's own failure is the one to report
+            stderr_note(f'daecore: the {role} check could not be tried again: {failed}')
+            return False
+
     def _run(role: str, detail: str, work, classify_failure, *, optional=False) -> RolePrepareOutcome:
         with observe(role, detail) as report:
             # The wait is measured from the first refusal: the download before
             # it can take minutes and must not use the wait up.
             refused_at = None
+            retried = False
             while True:
-                waiting = False
+                waiting = retrying = False
                 try:
                     work()
                     outcome = RolePrepareOutcome(role, PREPARE_READY, detail)
@@ -551,6 +589,8 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
                         announce = getattr(report, 'waiting', None)
                         if announce is not None:
                             announce(exc)
+                    elif not retried and _runnable_with_every_file(role, exc):
+                        retried = retrying = True
                     else:
                         try:
                             outcome = classify_failure(exc)
@@ -564,11 +604,12 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
                             outcome = RolePrepareOutcome(role, outcome.state, problem, exc.path, remedy)
                         elif (refusal := memory_refusal(exc)) is not None:
                             outcome = RolePrepareOutcome(role, outcome.state, refusal[0], remedy=refusal[1])
-                if not waiting:
+                if not waiting and not retrying:
                     break
                 # Outside the handler: the refused attempt's error, and what
                 # it still references, is released before the wait.
-                wait.sleep(wait.interval)
+                if waiting:
+                    wait.sleep(wait.interval)
             report(outcome)
         outcomes.append(outcome)
         return outcome
@@ -716,4 +757,5 @@ __all__ = [
     "prepare_models",
     "prepare_reranker",
     "processor_memory_need",
+    "retry_with_every_file",
 ]

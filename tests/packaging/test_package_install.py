@@ -179,6 +179,23 @@ def test_accelerator_install_adds_only_its_locked_overlay(monkeypatch):
     ]], 'the runtime holds the base list, so the overlay lands over it'
 
 
+@pytest.mark.parametrize('second', [(True, ''), (False, 'still refused')])
+def test_a_failed_accelerator_check_is_repeated_once_with_every_package_file(monkeypatch, second):
+    """Files a release leaves out must never be why a device ends up on the CPU."""
+    verdicts = iter([(False, 'missing'), (False, 'a library is missing'), second])
+    restored = []
+    monkeypatch.setattr(accelerator, 'verify_runtime_provider', lambda *a, **kw: next(verdicts))
+    monkeypatch.setattr(package_install, 'install_overlay', lambda *a, **kw: None)
+    monkeypatch.setattr(package_install, 'restore_unused_files', lambda runtime: restored.append(runtime) or True)
+    plan = accelerator.runtime_install_plan('cuda')
+    if second[0]:
+        accelerator.ensure_runtime_provider(plan, python_executable='/target/bin/python')
+    else:
+        with pytest.raises(RuntimeError, match='still refused'):
+            accelerator.ensure_runtime_provider(plan, python_executable='/target/bin/python')
+    assert restored == [Path('/target')] and list(verdicts) == []
+
+
 @pytest.mark.parametrize('failure', ['exit', 'timeout'])
 def test_installer_failure_stops_instead_of_retrying_with_another_installer(monkeypatch, failure):
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/tools/uv')

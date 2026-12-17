@@ -101,7 +101,7 @@ def test_native_vulkan_metadata_round_trips_through_the_worker(identity_model):
         np.testing.assert_array_equal(result[0], [7])
     finally:
         session.close()
-        worker.reset_model_workers_for_tests()
+        worker.restart_model_workers()
 
 
 def test_a_native_failure_in_the_worker_is_typed_with_its_cause(identity_model, monkeypatch):

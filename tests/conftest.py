@@ -523,7 +523,7 @@ def _reset_loaded_daemon_process_state():
 
     def _reset() -> None:
         for module_name, reset_name in (
-            ('daecore.inference.sessions.model_worker', 'reset_model_workers_for_tests'),
+            ('daecore.inference.sessions.model_worker', 'restart_model_workers'),
             ('daecore.inference.model.assets', 'reset_read_only_model_opens_for_tests'),
             ('daecore.daemon.attachments', 'reset_registry_for_tests'),
             ('daecore.daemon.drain', 'reset_controller_for_tests'),

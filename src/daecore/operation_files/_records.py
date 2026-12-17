@@ -24,7 +24,7 @@ _STATES = {"resumable", "retained", "ready"}
 WORK_KINDS = frozenset({
     "checkpoint", "checkpoint-prune", "checkpoint-read", "checkpoint-source", "checkpoint-verify",
     "decoder-tree", "export", "encrypted-snapshot", "index-rollback",
-    "import", "install-refresh", "maintenance-release", "parser-input", "profile-packages", "relocation",
+    "import", "install-refresh", "maintenance-release", "package-files", "parser-input", "profile-packages", "relocation",
     "relocation-metadata", "relocation-prune", "restore-rollback", "restore-stage", "runtime-pointer",
     "runtime-prune", "runtime-update-rollback", "transfer-candidate",
     "transfer-rollback", "update-preimage",

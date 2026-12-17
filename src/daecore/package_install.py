@@ -5,6 +5,7 @@ well as inside a runtime.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -12,15 +13,19 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from daecore import file_probe, runtime_enrollment, runtime_use
+from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.environment import child_environment
+from daecore.relay_support.runtime_selection import installed_sites
 from daecore.relay_support.spawn_broker import find_executable
+from daecore.runtime_contracts import unused_package_files
 from daecore.subprocesses import failure_output, no_window_kwargs
+from daecore.tree_copy import remove_control_file, remove_control_tree
 
 #: The locked lists this release builds its runtime from.
 RELEASE_LISTS = Path(__file__).with_name('_release')
@@ -31,6 +36,9 @@ PACKAGE_CACHE_NAME = 'uv-cache'
 # Cached files no runtime uses may add up to this much before cleanup clears the cache.
 _UNUSED_CACHE_BUDGET = 2 * 1024 ** 3
 _CACHE_CLEAN_SECONDS = 300
+# The packages whose cached copies cleanup has taken unused files from, and which files.
+_CACHED_LEFT_OUT = 'daecore-left-out.json'
+_RESTORE_SECONDS = 900
 _OWN_BUILD = re.compile(r'daecore(_core)?-[^-]+\.dist-info')
 
 
@@ -78,7 +86,10 @@ def install_runtime(python_executable: str, *, requirement: str | None = None, w
     A published release takes the core from its lock and Daecore by ``requirement``. A
     source build or a kept release passes its own ``wheels``, and a core among them
     replaces the lock's. A tree with no compiled source builds none and keeps the lock's.
+    A managed runtime then leaves out the package files this release never loads.
     """
+    runtime = Path(python_executable).parent.parent
+    _fetch_whole_again(runtime, uv=uv)
     own_core = any(Path(wheel).name.startswith('daecore_core-') for wheel in wheels)
     locked = ('-r', str(lists / 'runtime.lock'), *(() if own_core else ('-r', str(lists / 'core.lock'))))
     install_packages(python_executable, ('--require-hashes', *locked), compile=True, uv=uv)
@@ -91,15 +102,106 @@ def install_runtime(python_executable: str, *, requirement: str | None = None, w
             lists.parent / '_relay'
         ) else ()
         install_packages(python_executable, ('--no-deps', *options, requirement), compile=True, uv=uv)
+    _leave_out_unused_files(runtime)
 
 
 def install_overlay(python_executable: str, mode: str, *, timeout: float | None = None) -> None:
     """Add one accelerator mode's locked packages to a runtime that holds the base list.
 
-    The base list is already what CPU mode needs.
+    The base list is already what CPU mode needs. A managed runtime leaves out the files
+    this release never loads, as in :func:`install_runtime`.
     """
+    runtime = Path(python_executable).parent.parent
+    _fetch_whole_again(runtime)
     name = 'runtime.lock' if mode == 'cpu' else f'overlay-{mode}.lock'
     install_packages(python_executable, ('--require-hashes', '-r', str(RELEASE_LISTS / name)), timeout=timeout)
+    _leave_out_unused_files(runtime)
+
+
+def _unused_in(site: Path) -> list[tuple[str, str]]:
+    """The files this release leaves out of each package in ``site``, as (package, path), present or not."""
+    try:
+        records = [name.split('-')[0] for name in os.listdir(site) if name.endswith('.dist-info')]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    installed = {re.sub(r'[-_.]+', '-', name).lower() for name in records}
+    return [(package, name) for package, names in unused_package_files().items() if package in installed
+            for name in names]
+
+
+def _unused_in_runtime(runtime: Path) -> list[tuple[str, Path, str]]:
+    """The same for a managed runtime, with each package's site-packages folder.
+
+    Nothing for any other environment: whoever made it keeps its packages whole.
+    """
+    if not runtime_use.is_managed_runtime_location(runtime):
+        return []
+    # A Linux environment can name one folder twice, as lib and lib64.
+    sites = dict.fromkeys(site.resolve() for site in installed_sites(Path(runtime)))
+    return [(package, site, name) for site in sites for package, name in _unused_in(site)]
+
+
+def _remove_unused(site: Path, name: str) -> None:
+    if not name.endswith('/'):
+        remove_control_file(site / name)
+    elif file_probe.path_exists(site / name, follow_symlinks=False):
+        remove_control_tree(site / name)
+
+
+def _leave_out_unused_files(runtime: Path) -> None:
+    """Remove the package files this release never loads from a managed runtime just installed.
+
+    Each package's install record stays, so the installer still sees it as installed. A file
+    that cannot be removed only keeps its space.
+    """
+    for _package, site, name in _unused_in_runtime(runtime):
+        with suppress(OSError):
+            _remove_unused(site, name)
+
+
+def holds_unused_files(runtime: Path) -> bool:
+    """Whether a managed runtime has any file this release leaves out, as after :func:`restore_unused_files`.
+
+    Its models then proved nothing about a runtime without them.
+    """
+    return any(file_probe.path_exists(site / name) for _package, site, name in _unused_in_runtime(runtime))
+
+
+def restore_unused_files(runtime: Path) -> bool:
+    """Put back the files this release leaves out, for a device whose models do not run without them.
+
+    True when the managed runtime gained any. They come from the locked packages, checked by hash.
+    uv links them from its cache, or downloads a package again when cleanup trimmed its cached copy.
+    """
+    from daecore.operation_files import WorkArea
+
+    runtime = Path(runtime)
+    missing = [row for row in _unused_in_runtime(runtime) if not file_probe.path_exists(row[1] / row[2])]
+    if not missing:
+        return False
+    packages = {package for package, _site, _name in missing}
+    _fetch_whole_again(runtime, packages)
+    restored = False
+    with WorkArea(runtime.parent.parent).allocate('package-files', reason='package files put back') as work:
+        work.payload.mkdir(mode=0o700)
+        wanted, whole = work.payload / 'wanted.txt', work.payload / 'packages'
+        wanted.write_text(_locked_entries(packages), encoding='utf-8')
+        install_packages(str(runtime_executable(runtime, 'python')),
+                         ('--no-deps', '--require-hashes', '--target', str(whole), '-r', str(wanted)),
+                         timeout=_RESTORE_SECONDS)
+        for _package, site, name in missing:
+            if file_probe.path_exists(whole / name):
+                (site / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(whole / name, site / name)
+                restored = True
+    return restored
+
+
+def _locked_entries(packages: set[str]) -> str:
+    """This release's lock entries for ``packages``, with their hashes."""
+    locks = (RELEASE_LISTS / 'runtime.lock', *sorted(RELEASE_LISTS.glob('overlay-*.lock')))
+    entries = [entry.strip() for lock in locks for entry in re.split(r'\n(?=\S)', lock.read_text(encoding='utf-8'))]
+    return '\n'.join(dict.fromkeys(entry for entry in entries if entry.split('==')[0] in packages)) + '\n'
 
 
 def uv_executable(python_executable: str) -> str | None:
@@ -262,20 +364,104 @@ def _unused_cache_bytes(cache: Path) -> tuple[int, int]:
     return own, other
 
 
-def _clean_cache(cache: Path, *packages: str) -> None:
+def _clean_cache(cache: Path, *packages: str, uv: str | None = None) -> None:
     """Have uv drop ``packages``, or everything, from this cache and no other."""
     with private_uv_project() as project:
         subprocess.run(
-            [require_uv(sys.executable), 'cache', 'clean', *packages, '--cache-dir', str(cache)],
+            [uv or require_uv(sys.executable), 'cache', 'clean', *packages, '--cache-dir', str(cache)],
             cwd=project, env={**child_environment(), 'UV_CACHE_DIR': str(cache)}, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=_CACHE_CLEAN_SECONDS, check=True,
             **no_window_kwargs(),
         )
 
 
+def _cached_left_out(cache: Path) -> dict[str, list[str]] | None:
+    """The files cleanup took from each package's cached copy, or None when that cannot be read."""
+    try:
+        record = json.loads((cache / _CACHED_LEFT_OUT).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or not all(
+            isinstance(names, list) and all(isinstance(name, str) for name in names) for names in record.values()):
+        return None
+    return record
+
+
+def _record_left_out(cache: Path, record: dict[str, list[str]]) -> None:
+    from daecore._atomic_file import publish_bytes
+
+    publish_bytes(cache / _CACHED_LEFT_OUT, json.dumps(record, indent=1, sort_keys=True).encode('utf-8'))
+
+
+def _fetch_whole_again(runtime: Path, packages=(), *, uv: str | None = None) -> None:
+    """Make uv unpack a package anew where its trimmed cached copy lacks a file this install needs.
+
+    uv links whatever a cached copy holds, so a file a newer release does use would otherwise be
+    missing without an error. ``packages`` need every file. A record that cannot be read clears the cache.
+    """
+    cache = package_cache(runtime)
+    if cache is None or (record := _cached_left_out(cache)) == {}:
+        return
+    if record is None:
+        _clean_cache(cache, uv=uv)
+        return
+    unused = unused_package_files()
+    short = [package for package, names in record.items()
+             if package in packages or not set(names) <= set(unused.get(package, ()))]
+    if not short:
+        return
+    _clean_cache(cache, *short, uv=uv)
+    # Read again under the lock, since cleanup may have added to it. Busy or not, a record that
+    # still names a package only fetches it once more.
+    with suppress(OSError, LockHeldError), _cache_held(cache):
+        record = _cached_left_out(cache) or {}
+        _record_left_out(cache, {package: names for package, names in record.items() if package not in short})
+
+
+def _cache_held(cache: Path):
+    """uv's own lock on the cache, which every uv command takes, so none reads a package meanwhile."""
+    return acquire_lease(cache / '.lock', exclusive=True, create=False, offset=0)
+
+
+def _trim_cached_packages(cache: Path) -> int:
+    """Take the files this release leaves out from cached packages, once no runtime links them.
+
+    An older runtime may still use its own names for them, and removing the cache's name would then
+    free nothing.
+    """
+    with _cache_held(cache):
+        record = _cached_left_out(cache)
+        if record is None:
+            return 0  # The next install clears this cache whole.
+        found = [(package, unpacked, name, size) for unpacked in sorted(cache.glob('archive-v*/*'))
+                 for package, name in _unused_in(unpacked) if (size := _unlinked_bytes(unpacked / name))]
+        if found:
+            # Recorded first: an interrupted pass then names too much, which only fetches a package again.
+            for package, _unpacked, name, _size in found:
+                record[package] = sorted({*record.get(package, ()), name})
+            _record_left_out(cache, record)
+        for _package, unpacked, name, _size in found:
+            _remove_unused(unpacked, name)
+    return sum(size for *_row, size in found)
+
+
+def _unlinked_bytes(path: Path) -> int:
+    """The size of a cached file or folder that nothing but the cache names, else 0."""
+    if file_probe.path_is_dir(path):
+        held = [os.lstat(os.path.join(folder, name)) for folder, _children, names in file_probe.path_walk(path)
+                for name in names]
+    else:
+        held = [os.lstat(path)] if file_probe.path_exists(path) else []
+    return sum(info.st_size for info in held) if all(info.st_nlink == 1 for info in held) else 0
+
+
 def collect_package_cache(home: Path):
     """Bound the managed runtimes' package cache for the artifact janitor.
 
+    The files this release leaves out of its runtimes leave the cached packages too, once no
+    older runtime uses them.
     Daecore's own builds are unpacked once per update and never installed again, so they
     leave the cache, the current one included: uv links no install record, which keeps a
     few of its bytes unused. Other packages nothing uses stay for the next update to
@@ -290,11 +476,14 @@ def collect_package_cache(home: Path):
     if (file_probe.path_is_symlink(cache) or file_probe.path_is_junction(cache) or not file_probe.path_is_dir(cache)
             or file_probe.path_exists(Path(home) / 'runtime-update.json')):
         return ()
-    try:
-        own, other = _unused_cache_bytes(cache)
-    except OSError as exc:  # uv may be changing the cache; a later pass reads it whole
-        return (WorkResult(cache, 'deferred', f'package cache could not be read: {exc}'),)
     results = []
+    try:
+        if trimmed := _trim_cached_packages(cache):
+            results.append(WorkResult(cache, 'changed', 'package files Daecore does not load left the package cache',
+                                      bytes_removed=trimmed))
+        own, other = _unused_cache_bytes(cache)
+    except (OSError, LockHeldError) as exc:  # uv may be changing the cache; a later pass reads it whole
+        return (*results, WorkResult(cache, 'deferred', f'package cache could not be read: {exc}'))
     for size, packages, reason in (
         (own, ('daecore', 'daecore-core'), 'Daecore builds left the package cache; a runtime keeps the files it uses'),
         (other if other > _UNUSED_CACHE_BUDGET else 0, (), 'cached packages no runtime uses passed their budget'),

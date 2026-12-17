@@ -546,6 +546,84 @@ def test_a_failure_that_is_not_temporary_never_waits(model_home, config, monkeyp
     assert clock.slept == []
 
 
+def _worker_fault(code='gpu_worker_failed'):
+    """A GPU worker's failure as the product raises it: typed, over the broken pipe of its process."""
+    from daecore.inference.failures import AcceleratorError
+
+    fault = AcceleratorError(code, provider='CUDAExecutionProvider', operation='create_session')
+    fault.__cause__ = ConnectionResetError('worker exited')
+    return fault
+
+
+@pytest.fixture
+def left_out(monkeypatch, prepared_model_ownership):
+    """A runtime without some package files: how often they were asked for, and whether they are back."""
+    from daecore import package_install
+    from daecore.inference.model import assets
+
+    state = SimpleNamespace(asked=0, back=False, delivered=True, restore=lambda: True)
+
+    def restore(runtime):
+        state.asked += 1
+        state.back = state.restore()
+        return state.back
+
+    monkeypatch.setattr(package_install, 'restore_unused_files', restore)
+    monkeypatch.setattr(assets, 'bundle_ready', lambda bundle: state.delivered)
+    return state
+
+
+@pytest.mark.parametrize('role', ['embedder', 'reranker', 'classifier'])
+def test_a_model_that_cannot_run_is_tried_again_with_the_package_files_put_back(
+    model_home, config, monkeypatch, left_out, classifier_installed, role,
+):
+    from daecore.inference.sessions import model_worker
+
+    attempts, restarts = [], []
+    monkeypatch.setattr(model_worker, 'restart_model_workers', lambda: restarts.append(left_out.back))
+
+    def needs_the_files(*_model):
+        # A failed worker stays out of use for a while and keeps looking past the file, so a new one must try.
+        attempts.append((left_out.back, len(restarts)))
+        if not left_out.back:
+            raise _worker_fault()
+
+    for name in ('embedder', 'reranker', 'classifier'):
+        monkeypatch.setattr(prepare_mod, f'prepare_{name}', needs_the_files if name == role else lambda *_model: None)
+    clock = _Clock()
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=clock.wait(180.0))
+    assert result.state == PREPARE_READY
+    assert attempts == [(False, 0), (True, 1)] and restarts == [True]
+    assert left_out.asked == 1 and clock.slept == []
+
+
+@pytest.mark.parametrize('case', ['still fails', 'nothing missing', 'cannot restore', 'not delivered', 'file', 'memory'])
+def test_only_a_delivered_model_that_cannot_run_asks_for_the_files_and_only_once(
+    model_home, config, monkeypatch, left_out, case,
+):
+    attempts = []
+    failure = {'file': PermissionError('the model file is locked'), 'memory': _memory_refusal()}.get(case, _worker_fault())
+
+    def fails(model_id):
+        attempts.append(model_id)
+        raise failure
+
+    def refuse():
+        raise RuntimeError('package installation failed')
+
+    left_out.restore = {'nothing missing': lambda: False, 'cannot restore': refuse}.get(case, lambda: True)
+    left_out.delivered = case != 'not delivered'
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', fails)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
+                            memory_wait=_Clock().wait(0.0))
+    assert result.state == PREPARE_FAILED
+    assert len(attempts) == (2 if case == 'still fails' else 1)
+    assert left_out.asked == (0 if case in {'not delivered', 'file', 'memory'} else 1)
+    if case not in {'file', 'memory'}:
+        assert str(failure) in result.roles[0].detail, 'the failure of the model itself is reported'
+
+
 def test_the_observer_is_told_about_each_wait(model_home, config, monkeypatch, prepared_model_ownership):
     attempts = []
 

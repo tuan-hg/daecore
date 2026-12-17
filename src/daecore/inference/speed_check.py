@@ -114,7 +114,22 @@ def _gpu_step(step):
 
 def measure(profile_id: str, *, reranker_model: str, embedder_model: str, cap: float = CAP_SECONDS,
             clock=time.perf_counter) -> dict:
-    """Time both routes in this process, on ``clock``; runs in the runtime that would serve ``profile_id``."""
+    """Time both routes in this process, on ``clock``; runs in the runtime that would serve ``profile_id``.
+
+    A GPU that cannot run a model is timed once more with the package files this release leaves out put
+    back, so a device that needs one is not recorded as refused.
+    """
+    from daecore.inference.model_preparation import retry_with_every_file
+
+    result, failure = _measure(profile_id, reranker_model, embedder_model, cap, clock)
+    if failure is not None and retry_with_every_file(failure):
+        result, _failure = _measure(profile_id, reranker_model, embedder_model, cap, clock)
+    return result
+
+
+def _measure(profile_id: str, reranker_model: str, embedder_model: str, cap: float,
+             clock) -> tuple[dict, BaseException | None]:
+    """One timing, and what stopped the GPU's part of it, if anything did."""
     from daecore.inference.model.registry import filter_embed_providers, register_embed_model
     from daecore.inference.profile import ModelRole, get_profile
     from daecore.inference.providers import resident_intra_op_threads
@@ -138,9 +153,9 @@ def measure(profile_id: str, *, reranker_model: str, embedder_model: str, cap: f
             result = {'reranker': {'gpu': gpu_times, 'cpu': cpu_times,
                                    'gpu_pace': gpu.measured_pace(), 'cpu_pace': cpu.measured_pace()}}
     except GpuRefused as refused:
-        return {'refused': str(refused)}
+        return {'refused': str(refused)}, refused.__cause__
     except TimingIncomplete as incomplete:
-        return {'incomplete': str(incomplete)}
+        return {'incomplete': str(incomplete)}, incomplete.__cause__
     # The embedding model's speed is for the record and never decides the route, but a GPU route runs it on the
     # GPU too, so a GPU that refuses it cannot serve.
     try:
@@ -159,10 +174,11 @@ def measure(profile_id: str, *, reranker_model: str, embedder_model: str, cap: f
                 _ROWS)
             result['embedder'] = {'gpu': gpu_times, 'cpu': cpu_times}
     except GpuRefused as cause:
-        return {'refused': f'the embedding model could not run: {cause}'}
+        return {'refused': f'the embedding model could not run: {cause}'}, cause.__cause__
     except TimingIncomplete as unfinished:
         result['embedder'] = {'unfinished': str(unfinished)}
-    return result
+        return result, unfinished.__cause__
+    return result, None
 
 
 def _median_and_spread(samples: list[float]) -> tuple[float, float]:

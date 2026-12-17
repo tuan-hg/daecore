@@ -113,6 +113,29 @@ def test_a_runtime_without_the_hook_degrades_silently(monkeypatch):
     providers.ensure_cuda_ready(CUDA_CHAIN)
 
 
+@pytest.mark.parametrize('other', [False, True])
+def test_a_library_this_release_leaves_out_is_not_reported_as_a_failed_load(monkeypatch, capsys, other):
+    # ONNX Runtime asks for each cuDNN library by name, then advises installing CUDA if any is absent.
+    monkeypatch.setattr(providers, 'unused_package_files', lambda: {
+        'nvidia-cudnn-cu12': ('nvidia/cudnn/bin/cudnn_adv64_9.dll',), 'nvidia-curand-cu12': ('nvidia/curand/',)})
+    absent = ['cudnn_adv64_9.dll', *(['cublas64_12.dll'] if other else [])]
+
+    def _preload(directory=None):
+        print('preload diagnostic')
+        for name in absent:
+            print(f"Failed to load {name}: Could not find module '{name}'")
+        print('Please follow https://onnxruntime.ai/docs/install/#cuda-and-cudnn to install CUDA and CuDNN.')
+
+    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(preload_dlls=_preload))
+    monkeypatch.setattr(providers, '_cuda_dlls_preloaded', False)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+
+    captured = capsys.readouterr()
+    assert captured.out == '' and 'preload diagnostic' in captured.err and 'cudnn_adv' not in captured.err
+    # A library that should be there still shows, with the advice.
+    assert ('cublas64_12.dll' in captured.err, 'Please follow' in captured.err) == (other, other)
+
+
 def test_preload_discovery_lines_go_to_stderr_never_stdout(monkeypatch, capsys):
     # Stdout can be an MCP stdio channel, or the probe's one-line JSON result.
     monkeypatch.setitem(

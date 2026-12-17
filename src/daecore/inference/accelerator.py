@@ -15,10 +15,12 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from daecore import exception_text, runtime_use
 from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import (
     WEBGPU_PROVIDER,
     RuntimeInstallPlan,
@@ -345,7 +347,8 @@ def verify_runtime_provider(
         f"assert runtime_mode_for_provider(selected) == {plan.provider_mode!r}, 'Native backend mismatch'",
         "preload = getattr(ort, 'preload_dlls', None)",
         "if target_provider == 'CUDAExecutionProvider' and callable(preload):",
-        "    with contextlib.redirect_stdout(sys.stderr):",
+        "    shown = getattr(runtime_providers, 'cuda_preload_output', lambda: contextlib.redirect_stdout(sys.stderr))",
+        "    with shown():",
         "        preload(directory='')",
         "options = ort.SessionOptions()",
         # The runtime's session_arguments turns CPU fallback off for a WebGPU route itself; ONNX Runtime
@@ -494,6 +497,8 @@ def ensure_runtime_provider(
         plan,
         python_executable=python_executable,
     )
+    if verified is False and restore_every_file(Path(python_executable).parent.parent):
+        verified, error = verify_runtime_provider(plan, python_executable=python_executable)
     if isinstance(error, ProviderRefusal):
         raise ProviderRefused(plan, error)
     if not verified:
@@ -503,6 +508,21 @@ def ensure_runtime_provider(
             f"is unchanged. Re-run `daecore setup --accelerator "
             f"{plan.provider_mode}`"
         )
+
+
+def restore_every_file(runtime: Path) -> bool:
+    """Put back the package files this release leaves out; True when ``runtime`` gained any."""
+    from daecore.package_install import restore_unused_files
+
+    try:
+        restored = restore_unused_files(runtime)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        stderr_note(f'daecore: the package files left out of this runtime could not be put back: {exc}')
+        return False
+    if restored:
+        stderr_note('daecore: put back the package files Daecore leaves out, in case this device needs one; '
+                    'checking again')
+    return restored
 
 
 def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
@@ -610,6 +630,7 @@ __all__ = [
     "detect_accelerator_status",
     "ensure_runtime_provider",
     "format_runtime_install_hint",
+    "restore_every_file",
     "runtime_install_plan",
     "ProviderRefusal",
     "ProviderRefused",

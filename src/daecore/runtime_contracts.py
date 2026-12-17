@@ -49,6 +49,38 @@ _RUNTIME_INSTALL_PLANS = {
 }
 SUPPORTED_ACCELERATOR_MODES = ('auto', *_RUNTIME_INSTALL_PLANS)
 
+# Parts of cuDNN for work no served model does: convolution, recurrent layers and the kernels
+# it compiles or picks for them. cudnn itself, cudnn_ops and cudnn_graph do load.
+_UNUSED_CUDNN = ('adv', 'cnn', 'engines_precompiled', 'engines_runtime_compiled', 'engines_tensor_ir', 'ext', 'heuristic')
+
+
+def unused_package_files(*, platform: str | None = None) -> dict[str, tuple[str, ...]]:
+    """Files the locked packages install that nothing in this release loads, as paths in site-packages.
+
+    Managed runtimes leave them out (`package_install`). A path ending in ``/`` is a whole folder. The list
+    holds for the locked package versions and the served models: the models gave the same output without these
+    files on an NVIDIA GPU, on Windows and on Linux. Check it again when either changes.
+    """
+    # ONNX Runtime requires both for a command-line tool; nothing imports them to run a model.
+    unused = {'sympy': ('sympy/',), 'mpmath': ('mpmath/',)}
+    platform = platform or sys.platform
+    if platform == 'win32':
+        unused |= {
+            'nvidia-cudnn-cu12': tuple(f'nvidia/cudnn/bin/cudnn_{part}64_9.dll' for part in _UNUSED_CUDNN),
+            'nvidia-cuda-nvrtc-cu12': ('nvidia/cuda_nvrtc/bin/nvrtc64_120_0.alt.dll',),
+            'nvidia-nvjitlink-cu12': ('nvidia/nvjitlink/',),
+            'nvidia-curand-cu12': ('nvidia/curand/',),
+        }
+    elif platform == 'linux':
+        # cuRAND stays: the Linux CUDA provider names it as a library it needs to load at all.
+        unused |= {
+            'nvidia-cudnn-cu12': tuple(f'nvidia/cudnn/lib/libcudnn_{part}.so.9' for part in _UNUSED_CUDNN),
+            'nvidia-cuda-nvrtc-cu12': ('nvidia/cuda_nvrtc/lib/libnvrtc.alt.so.12',
+                                       'nvidia/cuda_nvrtc/lib/libnvrtc-builtins.alt.so.12.9'),
+            'nvidia-nvjitlink-cu12': ('nvidia/nvjitlink/',),
+        }
+    return unused
+
 
 def runtime_modes() -> tuple[str, ...]:
     """Registered runtime modes, without the automatic-selection request."""

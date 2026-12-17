@@ -587,6 +587,10 @@ retention and cleanup blockers. Missing evidence stays unknown.
   clears it once packages no runtime uses pass 2 GB; the next update then
   downloads its packages again. A `UV_CACHE_DIR` you set is used instead and is
   never cleaned.
+- Runtimes without the package files Daecore never loads, such as the NVIDIA
+  libraries for image models. If a model cannot run on your device, setup and
+  updates put those files back and check it again, which can download them.
+  Routine cleanup removes the cached copies once no runtime uses them.
 - A file with several names (hardlinks) once. `daecore status --json` adds the
   allocated disk space, with space shared with names outside the measured
   folders reported separately. Removing one name may free no space, so these

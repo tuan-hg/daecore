@@ -815,8 +815,11 @@ def device_capacity(provider: str, model_path: Path):
         return None
 
 
-def reset_model_workers_for_tests() -> None:
-    """Stop both workers and forget their recovery, as a new process would."""
+def restart_model_workers() -> None:
+    """Stop both workers and forget their recovery, as a new process would.
+
+    For a caller that changed the files a worker loads: what failed before shows nothing about the next one.
+    """
     for client in (_GPU_WORKER, _CPU_WORKER):
         client.shutdown()
         client.recovery = WorkerRecovery(client, time.monotonic)
@@ -833,5 +836,5 @@ __all__ = [
     "create_resident_session",
     "device_capacity",
     "recovery_snapshot",
-    "reset_model_workers_for_tests",
+    "restart_model_workers",
 ]

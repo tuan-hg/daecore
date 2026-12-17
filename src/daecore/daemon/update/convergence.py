@@ -245,6 +245,7 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
     from daecore.inference.accelerator import model_runtime_notice
     from daecore.inference.hardware import detect_gpu_hardware
     from daecore.inference.model_preparation import PREPARE_READY
+    from daecore.package_install import holds_unused_files
 
     with measure_update_step('hardware', update_id=journal.id):
         gpu = detect_gpu_hardware()
@@ -262,9 +263,11 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
         _refuse_unservable_models(prepared)
         journal.state["model_preparation"] = [asdict(role) for role in prepared.roles]
     # Only this attempt's check, when every model passed it, is evidence a
-    # later update may reuse.
+    # later update may reuse. Models that passed with the files a release
+    # leaves out prove nothing about the next runtime, which starts without them.
+    proven = reused or (prepared.state == PREPARE_READY and not holds_unused_files(journal.candidate))
     journal.record(
-        model_fingerprint=fingerprint if reused or prepared.state == PREPARE_READY else None,
+        model_fingerprint=fingerprint if proven else None,
         models_reused=reused,
     )
 

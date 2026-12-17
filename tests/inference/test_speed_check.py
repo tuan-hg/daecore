@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -369,6 +370,36 @@ def test_a_gpu_step_that_fails_outside_the_provider_leaves_the_device_untimed(se
     sessions.failure.append(failure)
     assert 'incomplete' in speed_check.measure('vulkan.r1', reranker_model='reranker', embedder_model='embedder',
                                                clock=sessions.now)
+
+
+@pytest.mark.parametrize('model', ['failure', 'embedder_failure'])
+@pytest.mark.parametrize('code', ['gpu_provider_failed', 'gpu_worker_failed'])
+def test_a_gpu_that_needs_a_package_file_left_out_is_timed_with_it_put_back(sessions, monkeypatch, model, code):
+    from daecore import package_install
+
+    failing, asked = getattr(sessions, model), []
+    failing.append(AcceleratorError(code, operation='construction'))
+
+    def restore(runtime):
+        asked.append(runtime)
+        failing.clear()
+        return True
+
+    monkeypatch.setattr(package_install, 'restore_unused_files', restore)
+    result = speed_check.measure('vulkan.r1', reranker_model='reranker', embedder_model='embedder', clock=sessions.now)
+    assert set(result) == {'reranker', 'embedder'} and set(result['embedder']) == {'gpu', 'cpu'}
+    assert len(asked) == 1 and all(session.closed for _, session in sessions.built)
+
+
+def test_a_timing_that_only_ran_out_of_time_or_memory_puts_no_files_back(sessions, monkeypatch):
+    from daecore import package_install
+
+    monkeypatch.setattr(package_install, 'restore_unused_files', lambda runtime: pytest.fail('nothing shows a file is missing'))
+    measure = partial(speed_check.measure, 'vulkan.r1', reranker_model='reranker', embedder_model='embedder',
+                      clock=sessions.now)
+    assert 'incomplete' in measure(cap=10.0)
+    sessions.failure.append(AcceleratorError('gpu_memory_insufficient', operation='construction'))
+    assert 'incomplete' in measure()
 
 
 def test_a_gpu_that_cannot_run_the_embedding_model_cannot_serve_however_fast_it_reranks(sessions):

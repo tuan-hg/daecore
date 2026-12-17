@@ -14,13 +14,40 @@ still validate their exact serving realization separately.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import threading
 from pathlib import Path
 
 from daecore.inference.profile import ModelRole, placement
+from daecore.relay_support.diagnostics import stderr_note
+from daecore.runtime_contracts import unused_package_files
 
 _cuda_dlls_preloaded = False
 _cuda_preload_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def cuda_preload_output():
+    """Pass on what ONNX Runtime prints while it loads the NVIDIA libraries, to stderr.
+
+    Stdout may be an MCP stdio channel or a probe's result. ONNX Runtime asks for every cuDNN library by
+    name, so it reports each one this release leaves out as a failed load and then advises installing
+    CUDA. Those lines are dropped. Any other library it could not load still shows, with the advice.
+    """
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            yield
+    finally:
+        left_out = tuple(f'Failed to load {name.rpartition("/")[2]}:' for names in unused_package_files().values()
+                         for name in names if not name.endswith('/'))
+        lines = output.getvalue().splitlines()
+        shown = [line for line in lines if not line.startswith(left_out)]
+        if len(shown) < len(lines) and not any(line.startswith('Failed to load') for line in shown):
+            shown = [line for line in shown if not line.startswith('Please follow')]
+        for line in shown:
+            stderr_note(line)
 
 
 def ensure_cuda_ready(providers: list[str]) -> None:
@@ -45,16 +72,11 @@ def ensure_cuda_ready(providers: list[str]) -> None:
         if _cuda_dlls_preloaded:
             return
         try:
-            import contextlib
-            import sys
-
             import onnxruntime as ort
 
             preload = getattr(ort, 'preload_dlls', None)
             if callable(preload):
-                # preload_dlls prints discovery lines; stdout may be an MCP
-                # stdio channel or a probe's result, so route them to stderr.
-                with contextlib.redirect_stdout(sys.stderr):
+                with cuda_preload_output():
                     preload(directory='')
         except Exception:  # noqa: BLE001 - session creation reports the error
             return
