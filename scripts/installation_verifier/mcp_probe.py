@@ -12,6 +12,7 @@ the parent verifier can record behavior without publishing corpus text.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -49,8 +50,15 @@ def _sweep_unauthenticated_routes(
             with open_daemon_request(request, home=Path(os.environ['DAECORE_HOME']), timeout=5.0) as response:
                 status, payload = response.status, response.read()
         except urllib.error.HTTPError as exc:
-            status, payload = exc.code, exc.read()
-        except OSError as exc:
+            status = exc.code
+            try:
+                payload = exc.read()
+            except (OSError, http.client.HTTPException) as cut:
+                # An answer whose body ends early fails this route alone; the
+                # other routes are still judged.
+                statuses[f"{method} {path}"] = f"error:{type(cut).__name__} after {status}"
+                continue
+        except (OSError, http.client.HTTPException) as exc:
             statuses[f"{method} {path}"] = f"error:{type(exc).__name__}"
             continue
         statuses[f"{method} {path}"] = status

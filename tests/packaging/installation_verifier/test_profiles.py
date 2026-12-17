@@ -2172,8 +2172,10 @@ def test_quick_keeps_the_reader_and_doctor_results_independent(tmp_path, monkeyp
     assert (("daemon-boot.log", drive.box.home / "daemon-boot.log") in drive.diagnoses) == (failed != "reader")
 
 
-def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_path, monkeypatch) -> None:
-    """The probe's credential-free sweep records no response content."""
+@pytest.mark.parametrize("cut", [None, ("POST", "/attach")])
+def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_path, monkeypatch, cut) -> None:
+    """The probe's credential-free sweep records no response content, and an
+    answer cut short fails its own route without losing the others."""
     import http.server
     import threading
 
@@ -2185,7 +2187,9 @@ def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_pa
             payload = json.dumps(body).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
+            # A cut route promises more body than it sends before the connection closes.
+            short = 16 if (self.command, self.path) == cut else 0
+            self.send_header("Content-Length", str(len(payload) + short))
             self.end_headers()
             self.wfile.write(payload)
 
@@ -2235,10 +2239,13 @@ def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_pa
         server.shutdown()
         server.server_close()
 
-    assert swept["unauthenticated_routes"] == {
-        f"{method} {path}": expected
-        for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
+    expected = {
+        f"{method} {path}": status
+        for method, path, status in runner.UNAUTHENTICATED_ROUTE_SWEEP
     }
+    if cut is not None:
+        expected[" ".join(cut)] = "error:IncompleteRead after 401"
+    assert swept["unauthenticated_routes"] == expected
     assert swept["public_health_keys"] == ["pid", "secret", "version"]
     assert swept["mcp_refusal_kind"] == _UNAUTHENTICATED_KIND
     assert "never-recorded" not in json.dumps(swept)
