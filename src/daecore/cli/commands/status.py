@@ -63,9 +63,23 @@ def _render_custody_refusal(refusal, stream, *, setup_repairs: bool = False) -> 
               fix='daecore setup' if setup_repairs and refusal.kind == 'write' else remedy, stream=stream)
 
 
+def _refused(daemon, scope):
+    """Whether the running service refuses calls in this scope, such as every read."""
+    return any(refusal['refuses'] == scope for refusal in daemon.read_refusals or ())
+
+
+def _refusal_rows(snapshot):
+    """Why the service refuses its tools, and the fix for each."""
+    if snapshot.daemon.state != 'running':
+        return ()
+    return tuple(row for refusal in snapshot.daemon.read_refusals or ()
+                 for row in (('', refusal['reason']), ('', f"fix: {refusal['fix']}")))
+
+
 def _recall_state(daemon):
     phase = (daemon.readiness or {}).get('phase')
-    if phase == 'failed':
+    # A service that lists its refusals says when a failed warm-up still stands.
+    if _refused(daemon, 'search') if daemon.read_refusals is not None else phase == 'failed':
         return 'unavailable'
     if (daemon.search_timeouts or {}).get('repeating') is True:
         return 'timing out'
@@ -114,6 +128,10 @@ def _installation_state(snapshot):
     if daemon.state == 'running':
         if snapshot.runtime.state == 'down':
             return 'service running · runtime down'
+        if _refused(daemon, 'all'):
+            return 'online · memory unavailable'
+        if _refused(daemon, 'reads'):
+            return 'online · reads refused'
         if (daemon.readiness or {}).get('posture') == 'model-free':
             # The service answers, but this installation's models never passed
             # their check, so search by meaning is not there to be "ready".
@@ -609,6 +627,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('state', _installation_state(snapshot).replace('·', dot)),
         *((('', snapshot.startup_block['detail']),) if snapshot.startup_block else ()),
         *_warming_rows(snapshot),
+        *_refusal_rows(snapshot),
         *_search_timeout_rows(snapshot),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         *_update_problem_rows(snapshot.last_update),
@@ -757,9 +776,11 @@ def render_status(snapshot, *, verbose=False, stream=None):
         term.step('warn', NOT_SET_UP, stream=stream)
         term.fix_hint('daecore setup', stream=stream)
     else:
-        # Folder custody and the settings file show as their own rows with their own fixes.
-        others = [item for item in snapshot.degradation
-                  if item not in {'home_unsafe', 'control_unsafe', 'settings_invalid'}]
+        # Folder custody, the settings file and each refusal by the service show as their own rows with
+        # their own fixes.
+        own_rows = {'home_unsafe', 'control_unsafe', 'settings_invalid',
+                    *(refusal['code'] for refusal in daemon.read_refusals or ())}
+        others = [item for item in snapshot.degradation if item not in own_rows]
         if others:
             term.step('warn', 'Needs attention', detail='; '.join(
                 _DEGRADATION.get(item, item.replace('_', ' ')) for item in others), stream=stream)

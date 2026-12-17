@@ -369,6 +369,8 @@ def _service(packet: dict, notices: list, refusals, *, offer_cleanup: bool):
         # Every content call refuses, memory included, until a valid generation is published.
         readiness['memory'] = readiness['index'] = 'unavailable'
         notices.append(_refusal_notice(index_fault))
+    # A failed warm-up refuses recall while exact reads still serve.
+    notices.extend(_refusal_notice(refusal) for refusal in refusals if refusal.refuses == 'search')
 
     _models(packet, notices)
     if profile is not None and profile.exists and readiness['index'] != 'unavailable':

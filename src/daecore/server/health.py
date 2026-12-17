@@ -312,6 +312,7 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
     attachments_block = _attachments_block()
     in_flight = _in_flight()
     readiness_block = _readiness_block()
+    refusals = _read_refusals()
     posture_block = _posture_block()
     review = None if _locked.locked else document_review.observe(context)
 
@@ -322,6 +323,8 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
         'in_flight': in_flight,
         'attachments': attachments_block,
         'readiness': readiness_block,
+        # Why memory and document tools refuse now, from the gate that refuses them.
+        'read_refusals': refusals,
         # Content-free refusal tallies from the authentication gate.
         'transport': refusal_snapshot(),
         'posture': posture_block,
@@ -450,6 +453,15 @@ def _in_flight() -> int:
         return _inflight_get().active_request_count
     except Exception:  # noqa: BLE001 - health remains available if drain state is broken
         return 0
+
+
+def _read_refusals() -> list[dict] | None:
+    try:
+        from daecore.server.content_access import read_refusals
+
+        return [refusal.payload() for refusal in read_refusals()]
+    except Exception:  # noqa: BLE001 - unknown, which is never an empty list
+        return None
 
 
 def _readiness_block() -> dict | None:

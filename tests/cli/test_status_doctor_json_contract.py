@@ -42,7 +42,7 @@ def test_status_json_reports_the_observed_total_in_both_views(tmp_path) -> None:
         for verbose in (False, True):
             code, reply = _run_json(status_command.cmd_status, _status_args(verbose=verbose))
             assert code == exit_codes.OK
-            assert reply['schema_version'] == 28
+            assert reply['schema_version'] == 29
             assert reply['daemon']['process_memory']['total'] == memory['total']
 
 
@@ -59,7 +59,7 @@ def test_status_json_is_one_versioned_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 28,
+        "schema_version": 29,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -187,7 +187,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 28,
+        "schema_version": 29,
     }
 
 

@@ -9,7 +9,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 28
+STATUS_SCHEMA_VERSION = 29
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -67,6 +67,9 @@ class DaemonStatus:
     document_review: dict[str, Any] | None = None
     # Searches that ran out of time in a row; None while the service is not running.
     search_timeouts: dict[str, Any] | None = None
+    # Why memory and document tools refuse now, each with its reason and fix; None while the
+    # service is not running or does not say.
+    read_refusals: tuple[dict[str, str], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +406,8 @@ def build_status_snapshot(
         models=dict(daemon_raw['models']) if alive and isinstance(daemon_raw.get('models'), dict) else None,
         document_review=daemon_raw.get('document_review') if alive else None,
         search_timeouts=search_timeouts_block(daemon_raw.get('search_timeouts')) if alive else None,
+        read_refusals=(tuple(daemon_raw['read_refusals'])
+                       if alive and daemon_raw.get('read_refusals') is not None else None),
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -452,6 +457,8 @@ def build_status_snapshot(
         degradation.append('background_tasks_failed')
     if daemon.locked:
         degradation.append("store_locked")
+    # Each reason the service refuses its tools, under the code the gate gives it.
+    degradation.extend(refusal['code'] for refusal in daemon.read_refusals or ())
     daemon_health_error = daemon_raw.get("health_error")
     if daemon_health_error == "daemon_identity_mismatch":
         degradation.append("daemon_identity_mismatch")

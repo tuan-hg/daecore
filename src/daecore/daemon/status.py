@@ -154,6 +154,8 @@ def build_snapshot(
         "models": models,
         "document_review": _mapping(health.get('document_review')) if isinstance(health, dict) else None,
         "search_timeouts": _mapping(health.get('search_timeouts')) if isinstance(health, dict) else None,
+        # Why memory and document tools refuse now; None from a service that does not say.
+        "read_refusals": _refusals(health.get('read_refusals')) if isinstance(health, dict) else None,
         **({'labeling': health['labeling']} if isinstance(health, dict) and 'labeling' in health else {}),
         "attachments": attachments,
         "readiness": readiness,
@@ -258,6 +260,15 @@ def _coerce_float(value: Any) -> float | None:
 
 def _mapping(value: Any) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, dict) else None
+
+
+def _refusals(value: Any) -> list[dict[str, str]] | None:
+    """Each refusal health names, or None when the list is missing or malformed."""
+    fields = ('code', 'refuses', 'reason', 'fix')
+    if not isinstance(value, list) or not all(
+            isinstance(item, dict) and all(isinstance(item.get(name), str) for name in fields) for item in value):
+        return None
+    return [{name: item[name] for name in fields} for item in value]
 
 
 def not_serving_models(models: Any) -> tuple[str, ...]:
