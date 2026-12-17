@@ -130,21 +130,27 @@ raise AcceleratorError('gpu_allocation_failed', provider='CPUExecutionProvider',
 
 def test_opaque_allocation_diagnosis_keeps_first_cause_even_if_cleanup_fails(monkeypatch):
     import ctypes
-    import threading
+    import traceback
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from daecore.inference.device_memory import DeviceMemory, reset_cache_for_tests
+    from daecore.inference.device_memory import (
+        DeviceMemory,
+        diagnose_allocation,
+        reset_cache_for_tests,
+    )
     from daecore.inference.memory_budget import MemoryBudget, ModelMemory
 
     reset_cache_for_tests()
-    # The fake library stands in for ctypes.CDLL across the process, so a device
-    # reading another test left running can reach it too. Only this thread's
-    # diagnosis must never ask for memory before it reads the error status.
-    memory_reads = []
+    # The fake library stands in for ctypes.CDLL across the process. A device
+    # reading another test left running can reach it, and so can a session
+    # release an earlier test queued, which this test's scheduler hold runs.
+    # Only the diagnosis must never ask for memory before it reads the status.
+    diagnosis_reads = []
 
-    def read_memory(*_pointers):
-        memory_reads.append(threading.get_ident())
+    def read_memory(*pointers):
+        if any(frame.name == diagnose_allocation.__name__ for frame in traceback.extract_stack()):
+            diagnosis_reads.append(pointers)
         raise AssertionError('status must be read first')
 
     library = SimpleNamespace(cudaPeekAtLastError=Mock(return_value=700), cudaMemGetInfo=read_memory)
@@ -167,7 +173,7 @@ def test_opaque_allocation_diagnosis_keeps_first_cause_even_if_cleanup_fails(mon
         assert fault.evidence.native_api == 'cudaPeekAtLastError'
         assert fault.detail == str(original) and fault.__cause__ is original
         assert fault.evidence.available_bytes == 1 << 30
-        assert threading.get_ident() not in memory_reads
+        assert diagnosis_reads == []
     finally:
         reset_cache_for_tests()
 
