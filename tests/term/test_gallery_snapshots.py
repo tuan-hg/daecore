@@ -2,7 +2,8 @@
 
 Each screen renders through the real presentation code twice: as a colour
 terminal shows it once finished (live rows replayed by ``terminal_screen``)
-and as the captured output agents and logs receive. Elapsed times are masked.
+and as the captured output agents and logs receive. Elapsed times are masked,
+and the restore screen's integrity formats are named rather than numbered.
 After an intended change, regenerate with ``DAECORE_UPDATE_SNAPSHOTS=1`` and
 review the snapshot diff like any other change.
 """
@@ -64,6 +65,20 @@ def _gallery_clock(monkeypatch):
     _PINNED.clear()
 
 
+def _named_formats(text: str) -> str:
+    """Name the integrity formats the restore screen compares instead of numbering them.
+
+    Each store change raises the current format, and the gallery's incompatible backup moves with it, so
+    the numbers would rewrite the snapshots. Only the exact pair the screen should print is replaced, so a
+    wrong number still fails.
+    """
+    from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION
+    from tests._helpers.recovery_gallery import OLDER_META_FORMAT
+
+    return text.replace(f'format {OLDER_META_FORMAT}, this version reads {ENCRYPTED_META_SCHEMA_VERSION}',
+                        'format <older>, this version reads <current>')
+
+
 def _render(name: str, stream) -> str:
     # One destination keeps errors and screens in order, as in a terminal.
     with redirect_stdout(stream), redirect_stderr(stream):
@@ -88,7 +103,7 @@ def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
         monkeypatch.setenv('NO_COLOR', '1')
         monkeypatch.delenv('FORCE_COLOR', raising=False)
         lines = strip_ansi(_render(name, Utf8Pipe())).splitlines()
-    text = _ELAPSED.sub('<t>', '\n'.join(line.rstrip() for line in lines)).strip('\n') + '\n'
+    text = _named_formats(_ELAPSED.sub('<t>', '\n'.join(line.rstrip() for line in lines)).strip('\n') + '\n')
     path = SNAPSHOTS / f'{name}.{form}.txt'
     if os.environ.get('DAECORE_UPDATE_SNAPSHOTS') == '1':
         SNAPSHOTS.mkdir(exist_ok=True)

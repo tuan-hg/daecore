@@ -28,6 +28,8 @@ from daecore.schema_versions import READABLE_META_SCHEMA_VERSIONS
 from tests._helpers.checkpoints import MASTER_KEY, write_empty_managed_checkpoint
 
 OBSERVED_AT = datetime(2026, 10, 20, 10, tzinfo=UTC)
+# Older than every integrity format this version reads, so that backup stays incompatible as formats rise.
+OLDER_META_FORMAT = str(min(map(int, READABLE_META_SCHEMA_VERSIONS)) - 1)
 # Equally wide prefixes keep wrapping identical before snapshots normalize them.
 DISPLAY_HOME = Path('C:/state/daecore') if os.name == 'nt' else Path('/_/state/daecore')
 
@@ -59,7 +61,7 @@ def _populate(home, control):
         manifest = json.loads((path / 'manifest.json').read_bytes())
         if name == 'cp-incompatible':
             manifest['canonical']['meta'] = {
-                'included': True, 'schema_version': str(min(map(int, READABLE_META_SCHEMA_VERSIONS)) - 1),
+                'included': True, 'schema_version': OLDER_META_FORMAT,
                 'path': 'canonical/meta.enc', 'ciphertext_sha256': 'b' * 64, 'size_bytes': 1,
                 'semantic_sha256': 'c' * 64, 'governed_row_count': 0, 'ledger_sequence': 0,
                 'ledger_event_hash': 'd' * 64, 'projection_digest': 'e' * 64,
