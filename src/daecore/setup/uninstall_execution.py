@@ -56,7 +56,7 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
             credential_backend_available,
             key_deletion_plan_from_dict,
         )
-        from daecore.setup.uninstall import prove_bundle_adoptable
+        from daecore.setup.uninstall import bundle_unchanged, prove_bundle_adoptable
 
         frozen_key_plan = None
         frozen_store_targets = tuple(
@@ -80,7 +80,7 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
                 )
         else:
             current_bundle_proof = prove_bundle_adoptable(system_home)
-            if current_bundle_proof.as_dict() != intent['bundle_proof']:
+            if not bundle_unchanged(intent['bundle_proof'], current_bundle_proof):
                 raise ValueError(
                     'the preserved memory bundle diverged from the committed proof'
                 )
@@ -500,7 +500,7 @@ def _revalidate_approved_plan(apply_plan, home_safety, bundle_proof, notify):
             result_detail = 'approved key material changed; nothing was removed'
             return types.UninstallResult(False, result_detail)
     if frozen_bundle_proof is not None:
-        from daecore.setup.uninstall import prove_bundle_adoptable
+        from daecore.setup.uninstall import bundle_unchanged, prove_bundle_adoptable
 
         try:
             locked_bundle_proof = prove_bundle_adoptable(system_home)
@@ -508,7 +508,7 @@ def _revalidate_approved_plan(apply_plan, home_safety, bundle_proof, notify):
             notify('fail', 'Memory bundle changed before uninstall', detail=f'{exc}; nothing was removed', error_stream=True)
             result_detail = 'the approved memory bundle is no longer adoptable'
             return types.UninstallResult(False, result_detail)
-        if locked_bundle_proof != frozen_bundle_proof:
+        if not bundle_unchanged(frozen_bundle_proof, locked_bundle_proof):
             notify('fail', 'Approved memory bundle is stale', detail='the store changed after approval; nothing was removed', error_stream=True)
             result_detail = 'approved memory bundle changed; nothing was removed'
             return types.UninstallResult(False, result_detail)

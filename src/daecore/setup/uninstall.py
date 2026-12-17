@@ -36,7 +36,7 @@ import json
 import os
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1197,6 +1197,8 @@ class BundleAdoptionProof:
 
 
 def _bundle_file_identity(path: Path) -> tuple[int, int, int, int]:
+    # Device and file number name the store file. Size and modification time
+    # are kept in the recorded proof but never compared: see bundle_unchanged.
     stat_result = path.stat()
     return (
         stat_result.st_dev,
@@ -1308,6 +1310,25 @@ def prove_bundle_adoptable(
         erasure_present,
         marker_count,
     )
+
+
+def bundle_unchanged(
+    approved: BundleAdoptionProof | Mapping[str, Any], current: BundleAdoptionProof,
+) -> bool:
+    """Whether the bundle approved for keeping is still the one there.
+
+    It must have the same home, key provider and erasure record, and each store
+    must be the same file holding the same number of memories. A store file's
+    size and modification time change while every memory stays the same: the
+    running service copies its write-ahead log into the file when it
+    checkpoints, as its hourly maintenance and its own stop both do.
+    """
+    def kept(proof: BundleAdoptionProof | Mapping[str, Any]) -> dict[str, Any]:
+        recorded = proof.as_dict() if isinstance(proof, BundleAdoptionProof) else dict(proof)
+        stores = [{**store, 'identity': list(store['identity'])[:2]} for store in recorded['stores']]
+        return {**recorded, 'stores': stores}
+
+    return kept(approved) == kept(current)
 
 
 def write_orphaned_manifest(

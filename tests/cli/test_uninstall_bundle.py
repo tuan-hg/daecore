@@ -819,6 +819,46 @@ def test_bundle_proof_refuses_when_the_key_is_unavailable(tmp_path, monkeypatch)
         uninstall.prove_bundle_adoptable(home)
 
 
+def test_a_checkpoint_of_the_service_log_keeps_the_approved_bundle(checked_daecore_home):
+    """The service copies its write-ahead log into the store file when it checkpoints,
+    as it does when it stops: the file's size and time change, the file and its memories do not."""
+    from contextlib import closing
+
+    from daecore.config import load_daemon_config
+    from daecore.memory.store import MemoryStore
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from daecore.security import key_material
+    from tests._helpers.records import commit_test_records, make_record
+
+    def writing():
+        return operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL)
+
+    home = checked_daecore_home
+    (home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
+    config = load_daemon_config()
+    with operation_scope(INTERNAL_OPERATION_TYPES['key-material-provision'], initiator=Initiator.INTERNAL):
+        key_material.bootstrap_master()
+    with writing():
+        service = MemoryStore(config)
+        commit_test_records(service.database, [make_record('We decided to ship on Tuesday.')])
+    approved = uninstall.prove_bundle_adoptable(home, config=config)
+    service.close()
+    stopped = uninstall.prove_bundle_adoptable(home, config=config)
+
+    assert stopped.stores[0].identity[:2] == approved.stores[0].identity[:2]
+    assert stopped.stores[0].identity[2:] != approved.stores[0].identity[2:]
+    assert uninstall.bundle_unchanged(approved, stopped)
+    assert uninstall.bundle_unchanged(approved.as_dict(), stopped)  # as a committed journal holds it
+    replaced = approved.as_dict()
+    replaced['stores'][0]['identity'][1] += 1
+    assert not uninstall.bundle_unchanged(replaced, stopped)
+    with writing(), closing(MemoryStore(config)) as store:
+        commit_test_records(store.database, [make_record('The reviewers meet on Monday.')])
+    assert not uninstall.bundle_unchanged(approved, uninstall.prove_bundle_adoptable(home, config=config))
+
+
 # --------------------------------------------------------------------------
 # --purge: bundle removal + keychain
 # --------------------------------------------------------------------------
@@ -951,6 +991,38 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     assert lifecycle_lock_path().is_file()
 
 
+def _checkpoint_into(home: Path) -> None:
+    """What the running service does to the store file when it copies its write-ahead log in."""
+    with (home / 'projects' / 'default' / 'store.enc').open('ab') as store:
+        store.write(b'pages copied in from the log')
+
+
+def test_cmd_uninstall_finishes_when_the_service_checkpoints_after_approval(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon import activation, uninstall_transaction
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(activation, 'request_daemon_stop', lambda: True)
+    _stub_bundle_proof(monkeypatch)
+    prove = uninstall.prove_bundle_adoptable
+    proofs = []
+
+    def prove_then_checkpoint(target, *, config=None):
+        proofs.append(prove(target, config=config))
+        if len(proofs) == 1:
+            _checkpoint_into(home)  # while the person reads the prompt
+        return proofs[-1]
+
+    monkeypatch.setattr(uninstall, 'prove_bundle_adoptable', prove_then_checkpoint)
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
+
+    assert rc == 0
+    assert proofs[0].stores[0].identity != proofs[1].stores[0].identity
+    assert uninstall_transaction.read_uninstall_transaction().phase == 'complete'
+
+
 def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
     tmp_path,
     monkeypatch,
@@ -1020,6 +1092,36 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
     assert recovered.spawn_allowed is False
     assert not (home / 'index.db.gen-0001').exists()
+    assert uninstall.read_orphaned_manifest(home) is not None
+
+
+def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon import activation, uninstall_transaction
+    from daecore.setup import uninstall_execution
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(activation, 'request_daemon_stop', lambda: True)
+    _stub_bundle_proof(monkeypatch)
+    apply = uninstall_execution.execute_uninstall
+    attempts = []
+
+    def stop_then_fail(plan, **kwargs):
+        attempts.append(plan)
+        if len(attempts) > 1:
+            return apply(plan, **kwargs)
+        _checkpoint_into(home)  # the service stopped and copied its log into the store
+        kwargs['checkpoint']('daemon-stopped')
+        raise RuntimeError('a later step failed')
+
+    monkeypatch.setattr(uninstall_execution, 'execute_uninstall', stop_then_fail)
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
+
+    recovered = uninstall_transaction.recover_uninstall_transaction()
+
+    assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED, recovered.reason
+    assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert uninstall.read_orphaned_manifest(home) is not None
 
 
