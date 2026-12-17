@@ -323,8 +323,9 @@ class NativeSync:
         return True
 
 
-    def synchronize(self, config: Config, *, startup: bool = True) -> bool:
-        """Synchronize native memory through file-sized admission checkpoints."""
+    def synchronize(self, config: Config, *, startup: bool = True) -> bool | None:
+        """Synchronize native memory through file-sized admission checkpoints. Return whether the next pass can
+        wait for its regular schedule, or None when other work holding Daecore kept this one from starting."""
         if not watch_routing._automatic_sync_enabled():
             return False
         from daecore.sync.full_scan import FullScan
@@ -342,7 +343,7 @@ class NativeSync:
                 sources = refresh_consented_native_memory_sources()
             else:
                 if not scan.run():
-                    return False
+                    return None
                 sources = scan.sources
         except Exception as exc:  # noqa: BLE001 - catch-up still runs from persisted consent
             stderr_note(f'daecore: native memory discovery skipped ({exc})')
@@ -372,7 +373,9 @@ class NativeSync:
 
 
     def _periodic(self, config: Config) -> None:
-        """Run daily discovery, retrying a failed pass before reading its watermark."""
+        """Run daily discovery, retrying a failed pass after a growing delay before reading its watermark."""
+        from daecore.sync.discovery import FULL_DISCOVERY_INTERVAL_SECONDS
+
         while True:
             if not watch_routing._automatic_sync_enabled():
                 return
@@ -389,6 +392,10 @@ class NativeSync:
                 return
             if not watch_routing._automatic_sync_enabled():
                 return
+            # Each failed pass doubles the wait for the next, up to the daily interval, so a failure that lasts
+            # costs eight retries on its first day and one a day after. A pass that other work kept from starting
+            # failed nothing: it waits as long again. A finished pass starts the next failure from five minutes.
+            retry = NATIVE_DISCOVERY_RETRY_SECONDS
             while True:
                 try:
                     completed = self.synchronize(
@@ -403,8 +410,10 @@ class NativeSync:
                     return
                 if completed:
                     break
-                if self._lifecycle_stopping.wait(NATIVE_DISCOVERY_RETRY_SECONDS):
+                if self._lifecycle_stopping.wait(retry):
                     return
+                if completed is False:
+                    retry = min(retry * 2, FULL_DISCOVERY_INTERVAL_SECONDS)
 
 
 def _shortened(text: str) -> str:

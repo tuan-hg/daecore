@@ -318,8 +318,10 @@ folder, which can mean the app changed where it keeps memory.
   follow. `daecore sources` and `daecore doctor` name each file and why, and
   the rest of the source stays in sync.
 - If the service cannot sync a file or source, `daecore doctor` explains why
-  under **Agent memory sync**. When the service can read a file again, it
-  clears that file's read error without waiting for a full sync.
+  under **Agent memory sync**. The service runs a failed daily sync again after
+  5 minutes, then after 10, 20 and so on, at most a day apart. When the service
+  can read a file again, it clears that file's read error without waiting for a
+  full sync.
 
 ## Synchronization
 

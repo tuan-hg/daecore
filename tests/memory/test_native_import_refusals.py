@@ -2,7 +2,7 @@
 
 Reading such a file again gives the same answer, so the daily scan waits for its regular time, the rest of the source
 records its finished sync, and ``daecore sync`` names the file instead of suggesting itself. A failure of the moment,
-such as a file that cannot be opened, is still retried.
+such as a file that cannot be opened, is still retried, after a delay that doubles with each failed pass.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from daecore.memory.native_import import refresh_consented_native_memory_sources
 from daecore.server import native_sync
 from daecore.server.change_queue import QueueOutcome
 from daecore.server.native_sync import NativeSync
-from daecore.sync import catchup, discovery
+from daecore.sync import catchup, discovery, full_scan, reattach
 from tests._helpers.native_import import _config, _wire_home
 from tests.cli.test_sync_reattach import _connect, _memory_folder
 
@@ -187,7 +187,9 @@ def test_a_reading_limit_is_judged_by_its_cause(tmp_path, monkeypatch, limit, sk
     assert sync.sync_failures()[1] == (0 if skipped else 1)
 
 
-def test_a_note_that_cannot_be_opened_is_still_retried(tmp_path, monkeypatch):
+def _connected_locked_note(tmp_path, monkeypatch, *, during: set[int] | None = None):
+    """A connected folder whose note another program holds open during the numbered syncs that start after
+    connecting, counting from 1, or during every one."""
     home = _wire_home(monkeypatch, tmp_path)
     folder = _memory_folder(home)
     (folder / 'feedback_rules.md').write_text('A stable rule.', encoding='utf-8')
@@ -195,14 +197,26 @@ def test_a_note_that_cannot_be_opened_is_still_retried(tmp_path, monkeypatch):
     locked.write_text('A rule another program holds open.', encoding='utf-8')
     cfg = _config(tmp_path)
     _connect(home)
-    opened = file_read.open_checked_regular
+    opened, imports = file_read.open_checked_regular, reattach.import_native_sources
+    syncs = 0
+
+    def counted(*args, **kwargs):
+        nonlocal syncs
+        syncs += 1
+        return imports(*args, **kwargs)
 
     def refuse_locked(path, *args, **kwargs):
-        if Path(path).name == locked.name:
+        if Path(path).name == locked.name and (during is None or syncs in during):
             raise PermissionError(13, 'the file is locked', str(path))
         return opened(path, *args, **kwargs)
 
+    monkeypatch.setattr(reattach, 'import_native_sources', counted)
     monkeypatch.setattr(file_read, 'open_checked_regular', refuse_locked)
+    return cfg
+
+
+def test_a_note_that_cannot_be_opened_is_still_retried(tmp_path, monkeypatch):
+    cfg = _connected_locked_note(tmp_path, monkeypatch)
 
     sync, waits = _daily_loop(monkeypatch, cfg, stop_at=2)
 
@@ -210,3 +224,35 @@ def test_a_note_that_cannot_be_opened_is_still_retried(tmp_path, monkeypatch):
     failures, count = sync.sync_failures()
     assert count == 1 and 'feedback_locked.md' in failures[0]
     assert sync.skipped_items() == []
+
+
+def test_a_failure_that_lasts_is_retried_after_a_growing_delay(tmp_path, monkeypatch):
+    cfg = _connected_locked_note(tmp_path, monkeypatch)
+
+    _sync, waits = _daily_loop(monkeypatch, cfg, stop_at=12)
+
+    # Five minutes, doubling up to a day: eight retries on the first day, then one a day.
+    assert waits == [0.0, 300.0, 600.0, 1200.0, 2400.0, 4800.0, 9600.0, 19200.0, 38400.0, 76800.0, DAY, DAY]
+
+
+def test_a_finished_pass_starts_the_delay_again(tmp_path, monkeypatch):
+    cfg = _connected_locked_note(tmp_path, monkeypatch, during={1, 2, 4})
+
+    _sync, waits = _daily_loop(monkeypatch, cfg, stop_at=5)
+
+    # Two failed passes, one that finishes and waits for the next day, then a failure that waits five minutes again.
+    assert waits == [0.0, 300.0, 600.0, DAY, 300.0]
+
+
+def test_a_pass_that_other_work_keeps_from_starting_waits_without_doubling(tmp_path, monkeypatch):
+    cfg = _connected_locked_note(tmp_path, monkeypatch, during={1, 2})
+    run = full_scan.FullScan.run
+    starts = iter([True, False])
+    # The second pass finds other work holding Daecore, such as an update, and does not start.
+    monkeypatch.setattr(full_scan.FullScan, 'run', lambda scan: next(starts, True) and run(scan))
+
+    _sync, waits = _daily_loop(monkeypatch, cfg, stop_at=5)
+
+    # Failed, kept from starting, failed, finished: only a failed pass doubles the wait, and the pass kept from
+    # starting does not reset it.
+    assert waits == [0.0, 300.0, 600.0, 600.0, DAY]
