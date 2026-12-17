@@ -74,12 +74,17 @@ def custody_refusal(exc: ControlCustodyError) -> tuple[str, str]:
 _POSIX_REFUSALS = {'owner': 'ownership', 'write': 'write access'}
 
 
-def posix_custody_kind(info: os.stat_result, uid: int, *, private: bool) -> str | None:
+def posix_custody_kind(info: os.stat_result, uid: int, *, private: bool,
+                       others_may_write: bool = False) -> str | None:
     """Why a POSIX control path fails custody: another account owns it, or
-    other accounts can change it (or, when ``private``, open it)."""
+    other accounts can change it (or, when ``private``, open it).
+
+    ``others_may_write`` accepts other accounts' write access, and nothing else, for a lock
+    file another program opens to every account on purpose.
+    """
     if info.st_uid != uid:
         return 'owner'
-    if info.st_mode & (0o077 if private else 0o022):
+    if info.st_mode & (0o077 if private else 0 if others_may_write else 0o022):
         return 'write'
     return None
 
@@ -332,7 +337,7 @@ def _open_in(parent: int, name: str, flags: int, *, create: bool) -> int:
 
 @contextmanager
 def control_descriptor(path: Path, *, create: bool = False, writable: bool = False, private: bool = False,
-                       append: bool = False, share_delete: bool = False):
+                       append: bool = False, share_delete: bool = False, others_may_write: bool = False):
     """Open a single-owner regular control file without a truncation or alias race.
 
     ``append`` opens write-only at the end of the file. Windows scans a
@@ -340,6 +345,9 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
     which made every log append pay milliseconds for data it never reads.
     ``share_delete`` permits concurrent unlinking or renaming on Windows for
     read-only snapshot readers; held lock files leave it false.
+    ``others_may_write`` opens another program's lock file that it keeps writable by
+    every account on POSIX, as uv does its cache lock. Only that write access is waived;
+    the caller must never trust the file's content. Windows checks such a file as usual.
     """
     path = Path(os.path.abspath(path))
     with control_directory(path.parent, trusted=True) as parent:
@@ -362,7 +370,7 @@ def control_descriptor(path: Path, *, create: bool = False, writable: bool = Fal
             if info.st_nlink != 1:
                 raise OSError(f'control file is not a single regular file: {path}')
             if os.name != 'nt':
-                kind = posix_custody_kind(info, os.getuid(), private=private)
+                kind = posix_custody_kind(info, os.getuid(), private=private, others_may_write=others_may_write)
                 if kind is not None:
                     raise ControlCustodyError(f'control file has untrusted {_POSIX_REFUSALS[kind]}', path, kind,
                                               directory=False)

@@ -294,20 +294,23 @@ def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False,
 
 @contextlib.contextmanager
 def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True,
-                  offset: int = _WIN32_LOCK_BYTE, descriptor: int | None = None) -> Iterator[IO]:
+                  offset: int = _WIN32_LOCK_BYTE, descriptor: int | None = None,
+                  others_may_write: bool = False) -> Iterator[IO]:
     """Lease a handle without changing file data.
 
     Windows supports separate byte ranges in one control file. POSIX leases
     cover the whole file; callers needing ranges must select that platform.
     A supplied descriptor transfers ownership and leases the already-created
-    file instead of reopening its mutable pathname.
+    file instead of reopening its mutable pathname. ``others_may_write`` leases
+    another program's lock file, as :func:`control_descriptor` describes.
     """
     from daecore.private_files import control_descriptor
 
     writable = exclusive or create
     custody = contextlib.ExitStack()
     if descriptor is None:
-        descriptor = custody.enter_context(control_descriptor(lock_path, create=create, writable=writable))
+        descriptor = custody.enter_context(control_descriptor(
+            lock_path, create=create, writable=writable, others_may_write=others_may_write))
     else:
         custody.callback(os.close, descriptor)
     try:

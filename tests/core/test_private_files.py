@@ -161,3 +161,13 @@ def test_posix_custody_tells_another_owner_from_shared_write_access(owner, mode,
 
     info = os.stat_result((0o040000 | mode, 0, 0, 1, owner, owner, 0, 0, 0, 0))
     assert posix_custody_kind(info, 1000, private=private) == kind
+
+
+@pytest.mark.parametrize(('owner', 'kind'), [(1000, None), (0, 'owner')])
+def test_a_lock_another_program_opens_to_everyone_waives_only_shared_write_access(owner, kind):
+    """uv makes its cache lock 0o666 on purpose; Daecore still needs to own it."""
+    from daecore.private_files import posix_custody_kind
+
+    info = os.stat_result((0o100000 | 0o666, 0, 0, 1, owner, owner, 0, 0, 0, 0))
+    assert posix_custody_kind(info, 1000, private=False, others_may_write=True) == kind
+    assert posix_custody_kind(info, 1000, private=False) == (kind or 'write'), 'every other file still refuses it'

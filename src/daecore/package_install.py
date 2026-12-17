@@ -421,8 +421,11 @@ def _fetch_whole_again(runtime: Path, packages=(), *, uv: str | None = None) -> 
 
 
 def _cache_held(cache: Path):
-    """uv's own lock on the cache, which every uv command takes, so none reads a package meanwhile."""
-    return acquire_lease(cache / '.lock', exclusive=True, create=False, offset=0)
+    """uv's own lock on the cache, which every uv command takes, so none reads a package meanwhile.
+
+    uv makes this file writable by every account on Linux and macOS, so that write access is accepted.
+    """
+    return acquire_lease(cache / '.lock', exclusive=True, create=False, offset=0, others_may_write=True)
 
 
 def _trim_cached_packages(cache: Path) -> int:

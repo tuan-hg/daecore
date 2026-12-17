@@ -198,7 +198,7 @@ def test_an_unreadable_record_of_trimmed_packages_fetches_everything_again(relea
 def test_cleanup_waits_for_an_install_that_is_reading_the_cache(release):
     release.install('new')
     # uv holds this lock while it runs; a separate check showed it waits for ours.
-    with acquire_lease(release.cache / '.lock', exclusive=True, create=False, offset=0):
+    with acquire_lease(release.cache / '.lock', exclusive=True, create=False, offset=0, others_may_write=True):
         assert [status for status, _reason in _collected(release.home)] == ['deferred']
         assert _cached(release.cache) == sorted(_names())
     assert _collected(release.home) == [TRIMMED]
