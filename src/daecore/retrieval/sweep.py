@@ -37,6 +37,7 @@ from daecore.document_extraction.level import reading_paused
 from daecore.filesystem_walk import logical_relative_path, renamed_by_case
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
+from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.source_capture import SourceTooLarge, capture_source
 from daecore.storage.index import file_ledger
@@ -733,9 +734,12 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
     """Give due reads, then withdrawals, their turns in path order, returning a count per action.
 
     Read the pending keys one page at a time and recheck each key before its turn. A mark behind the
-    cursor waits for the next drain. A caller that needs individual outcomes receives (path, action)
-    through ``on_turn`` as the turns finish. A private build may stop at ``checkpoint`` before the first
-    turn or after a file commits. With ``first_file``, try that path first and stop at the first searchable file.
+    cursor waits for the next drain. A file read for storage is written once the next file's model work has
+    started, or before any other write, so the two overlap; the drain ends with every file written. A caller
+    that needs individual outcomes receives (path, action) through ``on_turn`` as the files are written. A
+    private build may stop at ``checkpoint`` before the first turn or after a file's turn, and a stop or an
+    error writes the file waiting to be written first. With ``first_file``, try that path first and stop at
+    the first searchable file, writing each file at once.
 
     A turn reads the file as it is now, not the mark that queued it. A file that is there and that its owner still
     takes, by the path its owner's walk reached it by or by discovery's rules, is read under that owner. One
@@ -756,6 +760,13 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
         done: Counter[str] = Counter()
         at = ledger_rows.ledger_time(now)
 
+        def finished(key: str, outcome: str | None) -> None:
+            watch.turned(key, outcome)
+            if outcome is not None and outcome != 'policy':
+                done[outcome] += 1
+                if on_turn is not None:
+                    on_turn(key, outcome)
+
         def batches():
             if first_file:
                 watch.reads(1)
@@ -766,22 +777,38 @@ def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, poli
             while pages.after is not None:
                 yield pages.next_page(conn, workspace_id, at) or ()
 
-        for keys in batches():
-            for position, key in enumerate(keys):
-                watch.turn(key)
-                following = keys[position + 1] if can_prepare and position + 1 < len(keys) else None
-                outcome = turns.take(key, following=following, can_prepare=can_prepare)
-                watch.turned(key, outcome)
-                if outcome == 'policy':
-                    return dict(done)
-                if outcome is None:
-                    continue
-                done[outcome] += 1
-                if on_turn is not None:
-                    on_turn(key, outcome)
-                checkpoint()
-                if first_file and outcome == 'indexed' and _has_passages(conn, workspace_id):
-                    return dict(done)
+        def take_turns() -> None:
+            for keys in batches():
+                for position, key in enumerate(keys):
+                    watch.turn(key)
+                    following = keys[position + 1] if can_prepare and position + 1 < len(keys) else None
+                    outcome = turns.take(key, following=following, can_prepare=can_prepare)
+                    if isinstance(outcome, PendingTurn):
+                        outcome.when_written(lambda written, key=key: finished(key, written))
+                        checkpoint()  # A stop here commits the file first.
+                        continue
+                    finished(key, outcome)
+                    if outcome == 'policy':
+                        return
+                    if outcome is None:
+                        continue
+                    checkpoint()
+                    if first_file and outcome == 'indexed' and _has_passages(conn, workspace_id):
+                        return
+
+        # A file's write waits until the next file's model work has started, so the two overlap. The first file of
+        # an initial add is written at once, since it decides when the add is first searchable.
+        deferring, run.defer_writes = run.defer_writes, first_file is None
+        try:
+            take_turns()
+            run.write_pending()
+        except BaseException as stopping:
+            # A cooperative stop or an error commits the complete pending file before it ends the turns. An
+            # interrupt drops it, and it is read again.
+            run.end_pending(stopping, write=isinstance(stopping, (Exception, BuildCancelled)))
+            raise
+        finally:
+            run.defer_writes = deferring
         return dict(done)
 
 
@@ -908,11 +935,12 @@ class _Turns:
         self.confirmation_owed = False
         self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
 
-    def take(self, key: str, *, following=None, can_prepare=None) -> str | None:
-        """Run just this file if its mark is runnable now. A changed ignore policy stops this workspace."""
+    def take(self, key: str, *, following=None, can_prepare=None) -> str | PendingTurn | None:
+        """Run just this file if its mark is runnable now. A changed ignore policy stops this workspace. In a run
+        that defers writes, a file read for storage returns its ``PendingTurn``."""
         choice = self._select(key)
         if choice == 'policy':
-            _commit(self.conn, lambda: file_ledger.write_workspace(self.conn, replace(
+            self._commit_now(lambda: file_ledger.write_workspace(self.conn, replace(
                 file_ledger.read_workspace(self.conn, self.workspace_id), policy_owed=self.policy_sha256)))
         if choice == 'confirm':
             return self._confirm(key)
@@ -959,6 +987,8 @@ class _Turns:
         path = self.root / row.source_path
         try:
             info = file_probe.path_stat(path)
+            if info is None and preparing_after is not None:
+                return None  # Nothing to read ahead. Its own turn decides what the absence proves.
             if info is None and not _root_available(self.root):
                 return 'unexamined'
             proven_loss = row.pending == 'withdraw'
@@ -1010,6 +1040,8 @@ class _Turns:
         suspected to be part of a larger one, which only a complete look can decide."""
         if not self._anchored(row):
             return False
+        if self.run is not None:
+            self.run.write_pending()  # Its guards count the rows and passages the pending write settles.
         try:
             if not file_probe.path_is_dir((self.root / row.source_path).parent):
                 return False  # Its folder went with it: moved, removed, or on a drive no longer there.
@@ -1044,21 +1076,44 @@ class _Turns:
             if not self.confirmation_owed:
                 record_sweep_owed(self.conn, self.workspace_id, 'losses that need a complete look', self.now)
 
-        _commit(self.conn, mark_and_request)
+        self._commit_now(mark_and_request)
         self.confirmation_owed = True
         return 'confirm'
 
-    def _apply(self, row: LedgerFile, source, *, prepare_next) -> str | None:
+    def _commit_now(self, write: Callable[[], None]) -> None:
+        """Commit ``write`` after the run's pending file, so writes keep the turns' order."""
+        if self.run is not None:
+            self.run.write_pending()
+        _commit(self.conn, write)
+
+    def _apply(self, row: LedgerFile, source, *, prepare_next) -> str | PendingTurn | None:
         """Read the file under ``source``, or withdraw it when there is none."""
         result = file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
                                          embed=self.embed, now=self.now, history=self.history, run=self.run,
                                          checked_geometry=self.checked_geometry, watched_edit=self.watched_edit,
                                          ignore_rules=self.ignore_rules, prepare_next=prepare_next)
+        pending = self.run.pending_write(result) if self.run is not None else None
+        if pending is not None:
+            return PendingTurn(pending, self._outcome)
+        return self._outcome(result)
+
+    def _outcome(self, result: file_ingest.IngestResult) -> str | None:
         if result.action == 'waiting':
             return None  # Leave this read queued without making the drain take another pass.
         if self.watched_edit and result.action == 'attempt' and result.row.next_attempt_at == result.row.attempted_at:
             return 'retry_read'
         return result.action
+
+
+@dataclass(frozen=True)
+class PendingTurn:
+    """A file's turn whose write waits for the next file's model work. Its outcome is known once it is written."""
+
+    pending: file_ingest.PendingWrite
+    outcome: Callable[[file_ingest.IngestResult], str | None]
+
+    def when_written(self, report: Callable[[str | None], None]) -> None:
+        self.pending.when_written(lambda result: report(self.outcome(result)))
 
 
 @dataclass(frozen=True)
@@ -1205,8 +1260,8 @@ def _time(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SettleWatch',
-           'SweepResult',
+__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PendingTurn', 'PolicyResult', 'SettleResult',
+           'SettleWatch', 'SweepResult',
            'apply_policy', 'drain', 'index_walked_under', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep',
            'record_sweep_owed', 'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses',
            'walked_under', 'within', 'workspace_sources', 'workspace_turns']

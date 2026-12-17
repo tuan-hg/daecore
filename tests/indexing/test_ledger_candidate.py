@@ -1004,8 +1004,9 @@ class _Stopped(BaseException):
 
 def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str = 'sealed rows', scope=None) -> Path:
     """Build a candidate that stops ``at`` one point, and return it: right after its rows and file ledger are
-    sealed, just before its seal (vectors and memories done), right after its first file's transaction commits, or
-    inside its second file's transaction."""
+    sealed, just before its seal (vectors and memories done), right after its first file's transaction commits,
+    inside its second file's transaction, or right after its first file's turn, while that file's write may still be
+    waiting for the next file's model work."""
     from daecore.retrieval import file_ingest
     from daecore.retrieval.build import vectors
     from daecore.testing import crashpoints
@@ -1019,7 +1020,7 @@ def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str 
                 raise _Stopped
         return call
 
-    def after_first(real):
+    def after_first_turn(real):
         def call(*args, **kwargs):
             real(*args, **kwargs)
             raise _Stopped
@@ -1039,7 +1040,10 @@ def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str 
         elif at == 'before the seal':
             patch.setattr(crashpoints, 'crashpoint', at_boundary('build-memory-projection-committed'))
         elif at == 'after a file':
-            patch.setattr(file_ingest, 'ingest_file', after_first(file_ingest.ingest_file))
+            # A file's write can wait for the next file's model work, so stop at the commit itself.
+            patch.setattr(crashpoints, 'crashpoint', at_boundary('ledger-file-committed'))
+        elif at == 'with a write waiting':
+            patch.setattr(file_ingest, 'ingest_file', after_first_turn(file_ingest.ingest_file))
         else:
             patch.setattr(chunk_projection, 'insert_chunk', inside_second(chunk_projection.insert_chunk))
         with pytest.raises(_Stopped):
@@ -1181,7 +1185,8 @@ def _forced_fresh(workspaces: _Workspaces) -> None:
 
 
 @pytest.mark.parametrize('start', ['copy', 'fresh'])
-@pytest.mark.parametrize('at', ['sealed rows', 'before the seal', 'after a file', 'inside a file'])
+@pytest.mark.parametrize('at', ['sealed rows', 'before the seal', 'after a file', 'inside a file',
+                                'with a write waiting'])
 def test_a_stopped_build_continues_to_what_a_clean_build_holds_reading_only_what_it_had_not_kept(
         tmp_path, monkeypatch, start, at):
     names = ('a.md', 'b.md', 'c.md')
@@ -1204,9 +1209,12 @@ def test_a_stopped_build_continues_to_what_a_clean_build_holds_reading_only_what
     # It keeps the instant taken before the first read, so an edit made since still reads as newer than it.
     with closing(connections.open_db(resumed)) as conn:
         assert metadata.get_meta(conn, 'indexed_at') == str(began)
-    # The files whose transactions committed are not read again; one stopped inside its transaction is.
+    # The files whose transactions committed are not read again; one stopped inside its transaction is, and so
+    # is one whose write was still waiting: a.md's, unless its change removed passages, which writes at once.
     assert sorted(read) == {'sealed rows': [], 'before the seal': [], 'after a file': ['b.md', 'c.md'],
-                            'inside a file': ['b.md', 'c.md']}[at]
+                            'inside a file': ['b.md', 'c.md'],
+                            'with a write waiting': ['a.md', 'b.md', 'c.md'] if start == 'fresh' else ['b.md', 'c.md'],
+                            }[at]
     assert_semantic_equivalent(resumed, clean, exact_vector_ids=frozenset(_passage_ids(clean, 'ws-a')))
     assert all(_history(resumed, f'docs/{name}') == _history(clean, f'docs/{name}') for name in names)
 

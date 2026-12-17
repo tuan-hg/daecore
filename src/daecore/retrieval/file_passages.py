@@ -32,6 +32,30 @@ class PassageChange:
     existing: frozenset[str]
 
 
+@dataclass(frozen=True)
+class PlannedChange:
+    """One file's passage change before the vectors of its texts that no index holds are known."""
+
+    workspace_id: str
+    source_path: str
+    passages: list[dict]
+    ids: frozenset[str]
+    inserted: list[dict]
+    existing: frozenset[str]
+    document: object | None
+    vectors: dict[str, bytes]
+    # Inserted passages whose exact text the index does not hold: the model's work.
+    missing: list[dict]
+
+    def complete(self, embedded: dict[str, bytes]) -> PassageChange:
+        """The change, with the vectors embedded for ``missing`` by passage id."""
+        return PassageChange(
+            workspace_id=self.workspace_id, source_path=self.source_path, passages=self.passages, ids=self.ids,
+            to_insert=self.inserted, to_delete=self.existing - self.ids, unchanged=self.existing & self.ids,
+            document=self.document, vectors={**self.vectors, **embedded}, existing=self.existing,
+        )
+
+
 def check_index_contracts(conn, geometry, *, active=None) -> None:
     """Refuse a write into an index whose passage geometry, document rules or embedding identity differ."""
     from daecore.inference import profile as execution_profile
@@ -65,19 +89,37 @@ def plan_change(conn, *, workspace_id: str, source_path: str, passages: list[dic
 
     A passage's identity includes its exact text, so a kept passage keeps its text and its vector.
     """
-    existing = stored_passages(conn, source_path, workspace_id)
-    ids = [chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id) for chunk in passages]
-    inserted = [(chunk, chunk_id) for chunk, chunk_id in zip(passages, ids, strict=True) if chunk_id not in existing]
+    existing, ids, inserted = _diff(conn, workspace_id, source_path, passages)
     # Embedding runs before the transaction: inference inside it would hold the write lock. A passage whose exact
     # text the index already holds takes that text's vector instead.
     with stage('embedding'):
-        held = vectors_for_texts(conn, (chunk['content'] for chunk, _chunk_id in inserted))
-        vectors = {chunk_id: held[chunk['content']] for chunk, chunk_id in inserted if chunk['content'] in held}
-        vectors.update(embed([chunk for chunk, _chunk_id in inserted if chunk['content'] not in held]))
-    return PassageChange(
+        planned = _planned(conn, workspace_id, source_path, passages, document, existing, ids, inserted)
+        embedded = embed(planned.missing)
+    return planned.complete(embedded)
+
+
+def plan_lookup(conn, *, workspace_id: str, source_path: str, passages: list[dict], document) -> PlannedChange:
+    """``plan_change`` up to the model: the diff, and the vector of every inserted passage whose exact text the
+    index already holds. ``complete`` adds the model's vectors for the rest."""
+    existing, ids, inserted = _diff(conn, workspace_id, source_path, passages)
+    with stage('embedding'):
+        return _planned(conn, workspace_id, source_path, passages, document, existing, ids, inserted)
+
+
+def _diff(conn, workspace_id: str, source_path: str, passages: list[dict]):
+    existing = stored_passages(conn, source_path, workspace_id)
+    ids = [chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id) for chunk in passages]
+    inserted = [(chunk, chunk_id) for chunk, chunk_id in zip(passages, ids, strict=True) if chunk_id not in existing]
+    return existing, ids, inserted
+
+
+def _planned(conn, workspace_id, source_path, passages, document, existing, ids, inserted) -> PlannedChange:
+    found = vectors_for_texts(conn, (chunk['content'] for chunk, _chunk_id in inserted))
+    return PlannedChange(
         workspace_id=workspace_id, source_path=source_path, passages=passages, ids=frozenset(ids),
-        to_insert=[chunk for chunk, _chunk_id in inserted], to_delete=existing - set(ids),
-        unchanged=existing & set(ids), document=document, vectors=vectors, existing=existing,
+        inserted=[chunk for chunk, _chunk_id in inserted], existing=existing, document=document,
+        vectors={chunk_id: found[chunk['content']] for chunk, chunk_id in inserted if chunk['content'] in found},
+        missing=[chunk for chunk, _chunk_id in inserted if chunk['content'] not in found],
     )
 
 
@@ -122,4 +164,5 @@ def _prepare_texts(conn, texts: list[str]) -> None:
         payloads(conn).prepare_texts(texts)
 
 
-__all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'stored_passages']
+__all__ = ['PassageChange', 'PlannedChange', 'apply_change', 'check_index_contracts', 'plan_change', 'plan_lookup',
+           'stored_passages']

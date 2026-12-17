@@ -725,22 +725,37 @@ class _Counted:
         self.count, self.seconds, self.lent = 0, 0.0, 0
 
     def __call__(self, chunks: list[dict]) -> dict[str, bytes]:
+        vectors, rest = self.lend(chunks)
+        vectors.update(self.compute(rest))
+        return vectors
+
+    def lend(self, chunks: list[dict]) -> tuple[dict[str, bytes], list[dict]]:
+        """The vectors ``lender`` holds for these passages' exact texts, by passage id, and the passages left for the
+        model. It reads the writer's connections, so it runs on the writer's thread."""
         held = {} if self.lender is None or not chunks else search_atoms.vectors_for_texts(
             self.lender, (chunk['content'] for chunk in chunks), lending=True)
         vectors = {chunk_projection.resolve_chunk_id(chunk, workspace_id=str(chunk['workspace_id'])):
                    held[chunk['content']] for chunk in chunks if chunk['content'] in held}
         rest = [chunk for chunk in chunks if chunk['content'] not in held]
         self.lent += len(chunks) - len(rest)
-        if rest:
+        return vectors, rest
+
+    def compute(self, chunks: list[dict], *, between_batches: Callable[[], None] | None = None) -> dict[str, bytes]:
+        """Embed ``chunks`` in batches the RAM governor sizes. ``between_batches`` runs before each batch and stops
+        the loop by raising; work it stops counts as nothing."""
+        vectors = {}
+        if chunks:
             started = time.perf_counter()
             offset = 0
-            while offset < len(rest):
+            while offset < len(chunks):
+                if between_batches is not None:
+                    between_batches()
                 size = max(1, min(embedders.EMBED_BATCH_SIZE, self.governor.before_batch()))
-                batch = rest[offset:offset + size]
+                batch = chunks[offset:offset + size]
                 vectors.update(self.embed(batch))
                 offset += len(batch)
             self.seconds += time.perf_counter() - started
-            self.count += len(rest)
+            self.count += len(chunks)
         return vectors
 
 

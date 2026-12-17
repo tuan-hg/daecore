@@ -9,17 +9,19 @@ file, an error nobody typed, the embedding model's error in a file's input) reco
 good passages; two crashes of fresh decoders on the same bytes leave the file out. A budget the whole operation
 shares stops it, and so does, once the file is read, an error of the index, of the system or of the embedding
 model itself. A file that is gone, or is now a folder, is withdrawn. Passages, document, withdrawal handoff and
-ledger row change in one transaction. ``read_document`` reads a file the same way for a proof that needs its text
-now, and writes nothing.
+ledger row change in one transaction. In a build's run the model embeds one file on the run's model thread while
+the writer commits the file before it, so that file's write waits until the next file's model work starts.
+``read_document`` reads a file the same way for a proof that needs its text now, and writes nothing.
 """
 from __future__ import annotations
 
 import stat
+import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import copy_context
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -149,8 +151,37 @@ def _read_copy(copy, capture, source, key, workspace_id, geometry, reader_identi
         operator_included=included)
 
 
+class _Stopped(Exception):
+    """Model work given up between batches because the operation is stopping."""
+
+
+@dataclass(frozen=True)
+class _ModelWork:
+    """One file's model batches on the run's model thread."""
+
+    future: Future
+    stop: threading.Event
+
+    def result(self) -> dict[str, bytes]:
+        # Short waits let an interrupt reach the writer between them, as it did between batches when the model
+        # ran on the writer: a lock wait without a timeout ignores Ctrl-C on Windows.
+        while not self.future.done():
+            wait((self.future,), timeout=0.2)
+        return self.future.result()
+
+    def abandon(self) -> None:
+        """Stop at the next batch and wait, so no model work outlives the failure that stops the operation."""
+        self.stop.set()
+        wait((self.future,))
+
+
 class FileRun:
-    """One workspace's file reads share repository dates, a text input copy and a bounded decoder session."""
+    """One workspace's file reads share repository dates, a text input copy and a bounded decoder session.
+
+    A build's drain sets ``defer_writes``: then the model embeds each file on the run's model thread while the
+    writer commits the file before it, and the file's own write waits in the run's one pending slot until the next
+    file's model work has started or another write comes first.
+    """
 
     def __init__(self, workspace_id: str, *, git_state=None, before_publish: Callable[[LedgerFile | None], None] | None = None,
                  leased_model: tuple[str, Path] | None = None):
@@ -165,6 +196,9 @@ class FileRun:
         self._leased_model = leased_model
         self._worker: ThreadPoolExecutor | None = None
         self._prepared: _Prepared | None = None
+        self.defer_writes = False
+        self._model: ThreadPoolExecutor | None = None
+        self._pending: PendingWrite | None = None
 
     def prepare_text(self, config, source, path, key, geometry, ignore_rules):
         """Use the run's copy after the current file has finished reading it, including its dates."""
@@ -236,12 +270,64 @@ class FileRun:
             self._text_copy = work.payload
         return self._text_copy
 
+    def embed_later(self, embedding: _Embedding, chunks: list[dict]) -> _ModelWork | None:
+        """Start the model batches for ``chunks`` on the run's model thread, under a copy of this thread's context;
+        None when there are none."""
+        if not chunks:
+            return None
+        if self._model is None:
+            self._model = self._resources.enter_context(
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-embed'))
+        stop = threading.Event()
+
+        def between_batches() -> None:
+            if stop.is_set():
+                raise _Stopped
+
+        return _ModelWork(self._model.submit(copy_context().run, embedding.compute, chunks,
+                                             between_batches=between_batches), stop)
+
+    def brings_any(self, chunks: list[dict]) -> bool:
+        """Whether the file whose write is pending brings the exact text of any of these passages: a lookup made
+        before that write commits would miss it."""
+        pending = self._pending
+        return pending is not None and any(chunk['content'] in pending.texts for chunk in chunks)
+
+    def hold(self, pending: PendingWrite) -> None:
+        if self._pending is not None:
+            raise AssertionError('a file run holds one pending write')
+        self._pending = pending
+
+    def pending_write(self, result: IngestResult) -> PendingWrite | None:
+        """The pending write that ``result`` describes, or None when that file's write is done."""
+        pending = self._pending
+        return pending if pending is not None and pending.result is result else None
+
+    def write_pending(self) -> None:
+        """Commit the pending file, if any, in its own transaction, and report its outcome."""
+        pending, self._pending = self._pending, None
+        if pending is not None:
+            pending.commit()
+
+    def end_pending(self, stopping: BaseException, *, write: bool) -> None:
+        """Settle the pending file while ``stopping`` ends the turns: commit it when ``write``, keeping ``stopping``
+        as the error raised, or drop it, so it is read again."""
+        pending, self._pending = self._pending, None
+        if pending is None or not write:
+            return
+        try:
+            pending.commit()
+        except Exception as failure:  # noqa: BLE001 - the error that stopped the turns stays the one raised
+            stopping.add_note(f'Committing the file waiting to be written also raised {type_name(failure)}')
+
     def next_pass(self) -> None:
         """Refresh the repository dates and text copy for the workspace's next drain pass."""
+        if self._pending is not None:
+            raise AssertionError('a pending file write outlived its drain')
         self._resources.close()
         self._text_copy = None
         self._leased_model = None
-        self._worker = self._prepared = None
+        self._worker = self._prepared = self._model = None
         self.git_state = self._resources.enter_context(closing(GitState()))
 
     def __enter__(self):
@@ -249,8 +335,12 @@ class FileRun:
         return self
 
     def __exit__(self, *exc):
+        leftover, self._pending = self._pending, None
         # The session preserves the primary failure if its worker also fails to stop.
-        return self.decoder.__exit__(*exc)
+        suppressed = self.decoder.__exit__(*exc)
+        if leftover is not None and exc[0] is None:
+            raise AssertionError('a file write was left pending when its run ended')
+        return suppressed
 
 
 def _operator_included(config, source, key, rules):
@@ -275,7 +365,9 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     and ``embed`` turns new passages into vectors by passage id. ``history``, a connection to the generation
     before it, gives the file's first-seen revisions and dates when ``conn`` holds none for the file, as in a
     build that started empty. ``run`` is what a caller reading many files shares across them; without it the
-    file reads its repository and makes its copy itself. The caller serializes work on one path; the
+    file reads its repository and makes its copy itself. In a run that defers writes, a file read for storage
+    is written once the next file's model work has started, or before any other write: its result describes
+    that write, and ``FileRun.pending_write`` gives it until then. The caller serializes work on one path; the
     step observes the present, so a late delete hint for a file that has since been recreated ingests the new
     file. A budget the whole operation shares and the disk reserve stop the operation, and so, once the file is
     read, do an error of the index or of the system and any failure of the embedding model other than an error in
@@ -293,8 +385,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         geometry = passage_geometry_for_config(config, embedder_bundle_path=bundle)
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
-                 now or utc_now(), history=history, git_state=run.git_state if run is not None else None,
-                 watched_edit=watched_edit, ignore_rules=ignore_rules, before_publish=run.before_publish if run else None)
+                 now or utc_now(), history=history, run=run, watched_edit=watched_edit, ignore_rules=ignore_rules)
     if source is None:
         return step.withdraw()
     try:
@@ -430,29 +521,82 @@ def _withdrawal(conn, workspace_id: str, key: str) -> file_passages.PassageChang
 
 class _Embedding:
     """The embedding call one run of the step makes, keeping the exception the model raised, so the step can tell
-    the model's failure from one of its own code."""
+    the model's failure from one of its own code.
+
+    A build's ``embed`` lends the earlier generation's vectors (``lend``, on the writer's thread) before the model
+    computes the rest (``compute``); any other ``embed`` lends nothing and computes in one call.
+    """
 
     def __init__(self, embed: Embed):
         self._embed = embed
         self.failure: Exception | None = None
 
     def __call__(self, chunks: list[dict]) -> dict[str, bytes]:
+        return self._recorded(self._embed, chunks)
+
+    def lend(self, chunks: list[dict]) -> tuple[dict[str, bytes], list[dict]]:
+        lend = getattr(self._embed, 'lend', None)
+        if lend is None or not chunks:
+            return {}, chunks
+        return self._recorded(lend, chunks)
+
+    def compute(self, chunks: list[dict], *, between_batches: Callable[[], None]) -> dict[str, bytes]:
+        compute = getattr(self._embed, 'compute', None)
+        if compute is None:
+            between_batches()
+            return self._recorded(self._embed, chunks)
+        return self._recorded(compute, chunks, between_batches=between_batches)
+
+    def _recorded(self, call, *args, **kwargs):
         try:
-            return self._embed(chunks)
+            return call(*args, **kwargs)
+        except _Stopped:
+            raise
         except Exception as exc:  # noqa: BLE001 - kept for the step to classify, and raised again unchanged
             self.failure = exc
             raise
 
 
+@dataclass
+class PendingWrite:
+    """A file whose passages and row are ready, waiting for their transaction until the next file's model work has
+    started. ``texts`` are the exact texts of the passages it inserts."""
+
+    step: _Step
+    row: LedgerFile
+    change: file_passages.PassageChange
+    result: IngestResult
+    fingerprint: str
+    texts: frozenset[str]
+    reports: list[Callable[[IngestResult], None]] = field(default_factory=list)
+
+    def when_written(self, report: Callable[[IngestResult], None]) -> None:
+        """Give ``report`` the file's result once it is written: an attempt when its write failed for the file."""
+        self.reports.append(report)
+
+    def commit(self) -> IngestResult:
+        """Write the file in its own transaction. A failure the file owns records its attempt, as if it had been
+        written at once; any other failure stops the operation."""
+        def write(_embedding: Embed) -> IngestResult:
+            self.step._write(self.row, self.change)
+            return self.result
+
+        result = self.step._settled(write, fingerprint=self.fingerprint)
+        for report in self.reports:
+            report(result)
+        return result
+
+
 class _Step:
     """One run of the step over one path: the row the ledger held, and the file as it was observed."""
 
-    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, git_state=None, watched_edit=False,
-                 ignore_rules=None, before_publish=None):
-        self.before_publish = before_publish
+    def __init__(self, conn, config, source, key: str, now: datetime, *, history=None, run: FileRun | None = None,
+                 watched_edit=False, ignore_rules=None):
+        self.run = run
+        self.before_publish = run.before_publish if run is not None else None
         self.watched_edit = watched_edit
         self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
-        self.history, self.git_state = history, git_state
+        self.history, self.git_state = history, run.git_state if run is not None else None
         self.workspace_id = str(config.workspace_id)
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
         self.operator_included = _operator_included(config, source, key, ignore_rules)
@@ -506,15 +650,12 @@ class _Step:
         the read gave none to store, withdraw them under the verdict it gives. A copy that cannot be read now, or no
         longer holds the bytes the capture hashed, records an attempt and keeps the last good passages."""
         fingerprint = self.capture.sha256
+        if self.run is not None and self.run.defer_writes:
+            return self._read_packed_later(copy, geometry=geometry, embed=embed, prepared=prepared,
+                                           prepare_next=prepare_next, fingerprint=fingerprint)
 
         def read_and_write(embedding: Embed) -> IngestResult:
-            read = prepared.result() if prepared else _read_copy(
-                copy, self.capture, self.source, self.key, self.workspace_id, geometry, self.reader, self.operator_included)
-            passages, document = [], None
-            if read.packed is not None:
-                passages, document = packed_files.stored_file(
-                    self.config, self.source, read, corpus=self._corpus(), workspace_id=self.workspace_id,
-                    source_path=self.key, git_state=self.git_state, captured=copy)
+            read, passages, document = self._projected(copy, geometry, prepared)
 
             def with_preparation(chunks):
                 if chunks and prepare_next is not None:
@@ -525,28 +666,104 @@ class _Step:
                 self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
                 document=document, embed=with_preparation,
             )
-            row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids),
-                                                   built=self.built))
+            row = self._read_row(read, change)
             self._write(row, change)
             return IngestResult(row.verdict, row, read.outcome.cause)
 
         return self._settled(read_and_write, fingerprint=fingerprint, embed=embed)
+
+    def _read_packed_later(self, copy: Path, *, geometry, embed: Embed, prepared, prepare_next,
+                           fingerprint: str) -> IngestResult:
+        """``read_packed`` in a run that defers writes: the model embeds this file on the run's model thread while
+        the writer commits the file before it, then this file's write waits for the next file's model work.
+
+        The lookup finds what it would find in turn order. A file that needs a text only the pending file brings
+        has that file committed first and looks again: it reuses what that write stored, or embeds the text itself
+        when the write failed for its own file. A change that removes passages is written at once, since its
+        removals change what the next lookup finds.
+        """
+        run = self.run
+        embedding = _Embedding(embed)
+        projected, looked_up = [], []
+
+        def look_up(_embedding: Embed) -> None:
+            if not projected:
+                projected.extend(self._projected(copy, geometry, prepared))
+            _read, passages, document = projected
+            planned = file_passages.plan_lookup(self.conn, workspace_id=self.workspace_id, source_path=self.key,
+                                                passages=passages, document=document)
+            if run.brings_any(planned.missing):
+                looked_up.append(None)
+                return
+            if planned.missing and prepare_next is not None:
+                prepare_next(geometry)
+            looked_up.append((planned, *embedding.lend(planned.missing)))
+
+        settled = self._settled(look_up, fingerprint=fingerprint, embedding=embedding)
+        if looked_up == [None]:
+            # Outside this file's settling: the pending file's own failure is its own.
+            run.write_pending()
+            looked_up.clear()
+            settled = self._settled(look_up, fingerprint=fingerprint, embedding=embedding)
+        if not looked_up:
+            return settled
+        read = projected[0]
+        (planned, lent, rest), = looked_up
+
+        def finish(_embedding: Embed) -> IngestResult:
+            change = planned.complete({**lent, **(work.result() if work is not None else {})})
+            row = self._read_row(read, change)
+            result = IngestResult(row.verdict, row, read.outcome.cause)
+            if change.to_delete:
+                self._write(row, change)
+            else:
+                texts = frozenset(chunk['content'] for chunk in change.to_insert)
+                run.hold(PendingWrite(self, row, change, result, fingerprint, texts))
+            return result
+
+        work = run.embed_later(embedding, rest)
+        try:
+            # The file before this one commits while the model embeds this one.
+            run.write_pending()
+            return self._settled(finish, fingerprint=fingerprint, embedding=embedding)
+        except BaseException:
+            # No model work outlives the error that stops the step.
+            if work is not None:
+                work.abandon()
+            raise
+
+    def _projected(self, copy: Path, geometry, prepared):
+        """The read of the copy, and the passages and document it gives to store."""
+        read = prepared.result() if prepared else _read_copy(
+            copy, self.capture, self.source, self.key, self.workspace_id, geometry, self.reader, self.operator_included)
+        passages, document = [], None
+        if read.packed is not None:
+            passages, document = packed_files.stored_file(
+                self.config, self.source, read, corpus=self._corpus(), workspace_id=self.workspace_id,
+                source_path=self.key, git_state=self.git_state, captured=copy)
+        return read, passages, document
+
+    def _read_row(self, read, change: file_passages.PassageChange) -> LedgerFile:
+        return self._bound(ledger_rows.file_row(self.config, self.source, self.key, read.outcome, len(change.ids),
+                                                built=self.built))
 
     def _corpus(self) -> CorpusPass:
         """The pass this file is read in: its history comes from the index, or the one before it."""
         return CorpusPass.for_file(self.conn, workspace_id=self.workspace_id, source_path=self.key,
                                    at=self.now.timestamp(), earlier=self.history)
 
-    def _settled(self, work: Callable[[Embed], IngestResult], *, fingerprint: str | None,
-                 embed: Embed = _no_vectors) -> IngestResult:
+    def _settled(self, work: Callable[[Embed], IngestResult | None], *, fingerprint: str | None,
+                 embed: Embed = _no_vectors, embedding: _Embedding | None = None) -> IngestResult | None:
         """Run the part of the step after the read, ``work``, which embeds through the call it is given, and settle a
         failure by whose it is.
 
         A document limit leaves the file out, or records an attempt when the limit is of the moment. A failure the
         file owns (``_failure_cause``) records an attempt and keeps the last good passages. Any other failure stops
-        the operation, raised unchanged.
+        the operation, raised unchanged. ``embedding`` is the call the work's model batches already record their
+        failure in, when they run elsewhere.
         """
-        embedding = _Embedding(embed)
+        if embedding is None:
+            embedding = _Embedding(embed)
         try:
             return work(embedding)
         except DocumentLimitExceeded as exc:
@@ -572,6 +789,8 @@ class _Step:
             self._write(row, _withdrawal(self.conn, self.workspace_id, self.key))
             return IngestResult('left_out', row, reason)
 
+        # The pending file's own failure stays outside this file's settling.
+        self._write_pending()
         return self._settled(withdraw_passages, fingerprint=fingerprint)
 
     def attempt(self, cause: str, *, fingerprint: str | None = None, crashed: bool = False) -> IngestResult:
@@ -614,6 +833,7 @@ class _Step:
 
     def withdraw(self) -> IngestResult:
         """A file that is gone, or is now a folder: its row and its passages leave together."""
+        self._write_pending()
         with stage('write'):
             self.conn.execute('BEGIN')
             with self._commit():
@@ -652,6 +872,11 @@ class _Step:
 
         return self.conn.publication(before_publish=verify if self.before_publish is not None else None, document=document)
 
+    def _write_pending(self) -> None:
+        """Commit the run's pending file first, so files are written in turn order."""
+        if self.run is not None:
+            self.run.write_pending()
+
     def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
         """Write the passage change and the row in one transaction.
 
@@ -659,6 +884,7 @@ class _Step:
         A file still waiting, after a failed read, waits for its next turn with this step; any other is owed nothing,
         unless it was marked again while this step read it.
         """
+        self._write_pending()
         if self.row is not None and (self.row.lane, self.row.source_name) == (row.lane, row.source_name):
             row = replace(row, selected_as=self.row.selected_as, selectors=self.row.selectors)
         row = replace(row, pending='read' if row.queued_at is not None else None)
@@ -698,5 +924,5 @@ def withdraw_file(conn, workspace_id: str, key: str) -> None:
     file_ledger.delete_file(conn, workspace_id, key)
 
 
-__all__ = ['CRASHES_TO_LEAVE_OUT', 'DOCUMENT_WORKERS', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ReadFailed',
-           'ingest_file', 'is_moment', 'read_document', 'retry_wait', 'withdraw_file']
+__all__ = ['CRASHES_TO_LEAVE_OUT', 'DOCUMENT_WORKERS', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES',
+           'PendingWrite', 'ReadFailed', 'ingest_file', 'is_moment', 'read_document', 'retry_wait', 'withdraw_file']
