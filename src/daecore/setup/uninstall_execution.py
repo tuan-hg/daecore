@@ -64,6 +64,16 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
             for target in intent['store_targets']
         )
         if purge:
+            from daecore.security.key_material import load_home_id
+
+            # A home whose identity is already gone may be this one partly purged; another identity is
+            # another installation, and nothing in its folder is part of what was approved.
+            current_home_id = load_home_id(create=False, home=system_home)
+            if current_home_id is not None and current_home_id != intent['home_id']:
+                raise ValueError(
+                    f'{system_home} now holds another Daecore installation; '
+                    'move it elsewhere, then run the command again'
+                )
             frozen_key_plan = key_deletion_plan_from_dict(
                 intent['key_deletion'], home=system_home,
             )

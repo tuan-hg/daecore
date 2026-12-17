@@ -1,0 +1,1 @@
+Fixed a `daecore uninstall --purge` that stopped partway deleting another Daecore installation put in its folder when a later command finished it. Daecore now stops and asks you to move that installation elsewhere first.

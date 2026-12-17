@@ -118,8 +118,9 @@ def _stub_key_deletion(monkeypatch, outcomes, *, calls=None):
     from daecore.security import key_material
     from daecore.security.key_material import KeyDeletionOutcome
 
-    def _plan(**_kwargs):
-        return key_material.KeyDeletionPlan(None, ())
+    def _plan(**kwargs):
+        # Made for the home's own identity, as the real plan is, so recovery recognizes the home.
+        return key_material.KeyDeletionPlan(key_material.load_home_id(create=False, home=kwargs.get('home')), ())
 
     def _execute(_plan):
         if calls is not None:
@@ -1397,6 +1398,42 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
     recovered = recover_uninstall_transaction()
 
     assert recovered.status is RecoveryStatus.UNINSTALLED
+    assert not home.exists()
+
+
+def test_a_failed_purge_never_recovers_into_another_installation_at_its_folder(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.uninstall_transaction import RecoveryStatus, recover_uninstall_transaction
+
+    home = _make_home(tmp_path)
+    logical_store = home / 'projects' / 'default'
+    shutil.rmtree(logical_store)
+    external = tmp_path / 'external-store'
+    external.mkdir()
+    (external / 'store.enc').write_bytes(b'ENC')
+    if not _make_link(logical_store, external):
+        pytest.skip('platform cannot create directory links')
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr('daecore.daemon.activation.request_daemon_stop', lambda: True)
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
+    _stub_key_deletion(monkeypatch, {})
+    # The store left behind outside the home fails the purge and keeps it pending.
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path)) == 1
+    shutil.rmtree(external)
+    identity = home / '.keystore' / 'home-id.json'
+    approved = identity.read_bytes()
+    # Before recovery runs, another installation's home is put at the same folder.
+    identity.write_text(json.dumps({'version': 1, 'home_id': 'fedcba9876543210fedcba9876543210'}), encoding='utf-8')
+    (home / 'workspaces.toml').write_text('[another]', encoding='utf-8')
+
+    blocked = recover_uninstall_transaction()
+
+    assert blocked.status is RecoveryStatus.FAILED
+    assert 'another Daecore installation' in blocked.reason
+    assert (home / '.keystore' / 'windows-dpapi.sealed').exists() and (home / 'workspaces.toml').exists()
+    # The approved home, or one whose identity is already gone, finishes as approved.
+    identity.write_bytes(approved)
+    assert recover_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
     assert not home.exists()
 
 
