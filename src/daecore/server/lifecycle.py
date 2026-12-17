@@ -121,7 +121,8 @@ class ServingContext:
         self._labeler = None
         self._rebuild_lock: threading.Lock = threading.Lock()
         self.file_turns = FileTurnDispatcher(self.index_updates, withheld=self.document_write_withheld,
-                                             contract_fault=self._document_contract_fault)
+                                             contract_fault=self._document_contract_fault,
+                                             stopping=self._background_work_stopping)
         self._model_build_lock: threading.Lock = threading.Lock()
         self._work = ServingWork()
         self._closed = False
@@ -256,6 +257,16 @@ class ServingContext:
         append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': '*', 'reason': 'index-fault'})
         stderr_note(f'daecore live-reindex: updates to {scope} withheld; the index needs `daecore refresh --all`')
         return True
+
+    def _background_work_stopping(self) -> bool:
+        """Whether background work has been asked to finish: the service is closing, or a stop or maintenance has
+        asked it to and waits for the work already admitted to end."""
+        if self._work.stopping.is_set():
+            return True
+        from daecore.daemon.quiescence import get_quiescence_controller
+
+        quiescence = get_quiescence_controller().snapshot()
+        return quiescence.requested or quiescence.durable_blocked
 
     def index_fault(self) -> str | None:
         """Why an unusable published index makes every content call refuse, or None."""

@@ -52,6 +52,10 @@ _WITNESSES = 8
 SWEEP_INTERVAL = timedelta(minutes=15)
 # How many times an ordinary build reads again what changed while it ran, before it leaves the rest owed.
 SETTLE_ROUNDS = 3
+# Why a comparison was not recorded: another sweep, policy pass or the workspace's removal wrote first, or the
+# policy the workspace was applied with changed before it could write.
+OVERTAKEN = 'overtaken'
+RULES_CHANGED = 'rules-changed'
 # Favor a short overview so one large file need not delay the first useful result.
 _FIRST_SEARCH_BYTES = 64 * 1024
 
@@ -67,6 +71,8 @@ class SweepResult:
     # Rows (or absent rows) the comparison could not authorize changing.
     membership_wait: dict[str, LedgerFile | None] = field(default_factory=dict)
     examined: int = 0
+    # Why the comparison was thrown away rather than recorded, ``OVERTAKEN`` or ``RULES_CHANGED``; None otherwise.
+    discarded: str | None = None
 
 
 class SettleWatch:
@@ -138,10 +144,13 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
     found = compared.result
     # A full comparison can leave reads due. A new file has no stored fingerprint to compare.
     with (publish(compared) if publish else nullcontext(conn)) as writer:
-        if writer is None or not _write(writer, workspace_id, survey, now, compared, policy_sha256=policy_sha256,
-                                        full_check=fingerprint_all and found.complete, complete=found.complete, start=start,
-                                        checkpoint=checkpoint):
+        if writer is None:
             return SweepResult({}, {}, {}, False)
+        discarded = _write(writer, workspace_id, survey, now, compared, policy_sha256=policy_sha256,
+                           full_check=fingerprint_all and found.complete, complete=found.complete, start=start,
+                           checkpoint=checkpoint)
+        if discarded is not None:
+            return SweepResult({}, {}, {}, False, discarded=discarded)
     return found
 
 
@@ -514,11 +523,12 @@ def record_sweep_owed(conn, workspace_id: str, reason: str, now: datetime) -> No
 
 
 def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison, *, policy_sha256: str,
-           full_check: bool, complete: bool, start: _Start, checkpoint=None) -> bool:
+           full_check: bool, complete: bool, start: _Start, checkpoint=None) -> str | None:
     """Add the new rows, give rows their owner as the walk found it, record what each file is owed and clear
     settled recheck marks, touching no other field: a row the ingestion step wrote since the comparison keeps what
     it wrote. A survey taken under rules the workspace's policy was not applied with records only that the policy
-    pass is owed. Returns whether the comparison was written."""
+    pass is owed. Returns None when the comparison was written, else why it was not: ``OVERTAKEN`` or
+    ``RULES_CHANGED``."""
     at = ledger_rows.ledger_time(now)
     written = []
 
@@ -537,8 +547,9 @@ def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison
                                                  membership_wait=compared.result.membership_wait))
         written.append(True)
 
-    _commit_unless_overtaken(conn, workspace_id, start.epoch, write)
-    return bool(written)
+    if not _commit_unless_overtaken(conn, workspace_id, start.epoch, write):
+        return OVERTAKEN
+    return None if written else RULES_CHANGED
 
 
 def _under_other_rules(current: LedgerWorkspace | None, survey, policy_sha256: str) -> bool:
@@ -709,7 +720,7 @@ def _apply_compared(conn, workspace_id, survey, compared, start, policy_sha256, 
             ignore_files=ledger_rows.ignore_files_json(survey.ignore_files), policy_owed=None))
 
     if not _commit_unless_overtaken(conn, workspace_id, start.epoch, write):
-        return PolicyResult(False, SweepResult({}, {}, {}, False), ())
+        return PolicyResult(False, SweepResult({}, {}, {}, False, discarded=OVERTAKEN), ())
     return PolicyResult(True, replace(found, due=due), withdrawn)
 
 

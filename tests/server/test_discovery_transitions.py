@@ -143,12 +143,13 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
             return restart_and_read(rel)
 
         def rescan() -> dict:
-            """Deliver the ignore-file event, run the rescan the watcher hands over, then restart and read."""
+            """Deliver the ignore-file event, give the timer the walk it owes, then restart and read."""
             harness.emit(FileModifiedEvent(str(gitignore)))
+            assert harness.serving.watchers.reconcile_documents('timer') == {'ws-test': 'complete'}
+            # The ledger recorded that walk, so the settings observer is handed nothing to walk again.
             handed = []
             harness.serving.watchers.reconcile_corpus(on_available=handed.append)
-            assert handed == ['ws-test']
-            assert harness.serving.watchers.apply_workspace_policy('ws-test') is True
+            assert handed == []
             return restart_and_read(GUIDE)
 
         assert _subset(_state(root, GUIDE), _ABSENT) == _ABSENT
@@ -477,9 +478,8 @@ def test_routine_changes_settle_in_place_without_an_automatic_build(monkeypatch)
 
         (root / '.gitignore').write_text('notes/guide.md\n', encoding='utf-8')
         harness.emit(FileModifiedEvent(str(root / '.gitignore')))
-        handed = []
-        watchers.reconcile_corpus(on_available=handed.append)
-        assert handed == ['ws-test'] and watchers.apply_workspace_policy('ws-test') is True
+        # The change owes a walk, and the timer's next walk applies the new rules.
+        assert watchers.reconcile_documents('timer') == {'ws-test': 'complete'}
         assert _subset(_state(root, GUIDE), _ABSENT) == _ABSENT
 
         assert owner('docs/declared.md') == 'docs'

@@ -533,11 +533,12 @@ _REINDEX_EVENTS = {
         'reason': STR,
         'workspace_count': INT,
     }),
-    # The boot-time synthetic change sweep: how many current source files it
-    # saw across the watched workspaces, how many of those workspaces it had
-    # to skip or could only partly read, how many paths it replayed, and what
-    # enumeration, stat, compare, and enqueue cost. Content-free by
-    # construction; the cold-start telemetry reads it.
+    # One walk of a workspace by the service: how many files it examined,
+    # whether it could only partly read the workspace, held a loss or stopped
+    # before recording its comparison, how many files took their turn just
+    # before and after it, and how long it and those turns took. Each workspace
+    # has its own row, so `workspace_count` is 1 and `skipped` 0. Content-free
+    # by construction; the cold-start telemetry reads it.
     'watcher_sweep': _schema({
         'pid': INT,
         'workspace_count': INT,
@@ -546,6 +547,10 @@ _REINDEX_EVENTS = {
         'enumerated': INT,
         'replay_count': INT,
         'substages': DICT,
+    }, optional={
+        # What started the walk, and how it ended: the exact cause when it did not finish.
+        'trigger': STR,
+        'end': STR,
     }),
     'watcher_started': _schema(optional={
         'inserted': INT,

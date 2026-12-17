@@ -31,6 +31,17 @@ def _event_key(path, root):
     return spelling if spelling.casefold() == resolved.casefold() else resolved
 
 
+def _walk_record(trigger, checked, started, *, replayed):
+    """Log one walk: what started it, how it ended and what it cost. A walk that stopped before recording its
+    comparison counts as degraded."""
+    watch_events.append_reindex_event({
+        'kind': 'watcher_sweep', 'pid': os.getpid(), 'workspace_count': 1, 'skipped': 0,
+        'degraded': int(checked.end not in {'complete', 'current'}), 'enumerated': checked.counts.get('examined', 0),
+        'replay_count': replayed, 'substages': {'total_ms': (time.monotonic() - started) * 1000},
+        'trigger': trigger, 'end': checked.cause or checked.end,
+    })
+
+
 class CorpusMutation:
     """Apply watched-file turns and workspace policy to the served index.
 
@@ -84,7 +95,9 @@ class CorpusMutation:
         with bind_timings(timings):
             action = self._serving.file_turns.observe(config, key, embed=self._embed, marked=marked)
         if action in {'policy', 'survey'}:
-            if self.reconcile(config, trigger='event') not in {'complete', 'held', 'waiting'}:
+            # The turn left its need in the ledger, a sweep owed or a policy not yet applied. A walk already under
+            # way began before it, so the timer's next walk answers it.
+            if self.reconcile(config, trigger='event') not in {'complete', 'held', 'waiting', 'busy'}:
                 return None
         if action in {'index-fault', 'contract'}:
             return True
@@ -116,7 +129,10 @@ class CorpusMutation:
 
     def reconcile(self, config, *, trigger, survey_with=None, after_survey=None, watch=None):
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation.
-        ``watch`` hears the look, the comparison and the reads, so health can report them."""
+        ``watch`` hears the look, the comparison and the reads, so health can report them.
+
+        Only the settings observer waits while another walk of the workspace runs. Every other trigger answers
+        ``busy`` at once, its request already owed: a new watch owes one here, so a walk begun after it looks."""
         from functools import cache
 
         from daecore.document_extraction.level import check_daemon_sweep
@@ -134,8 +150,16 @@ class CorpusMutation:
                     run.next_pass()
             started = time.monotonic()
             checked = turns.check_workspace(config, trigger=trigger, survey_with=survey_with, scheduled=scheduled,
-                                            watch=watch)
+                                            watch=watch, when_busy='wait' if trigger == 'policy' else 'skip')
+            if checked.end == 'busy' and trigger == 'startup':
+                # Let the running walk record its comparison first. Going ahead of it would undo that record.
+                owed = turns.request(config, 'watch started during a walk', foreground=False)
+                return 'busy' if owed == 'owed' else owed
+            # From when the walk took its turn, not from when it began to wait for one.
+            started += checked.turn_wait
             if checked.end not in {'complete', 'current', 'held', 'incomplete'}:
+                if checked.listed:
+                    _walk_record(trigger, checked, started, replayed=int(first is not None))
                 return checked.end
             if checked.end != 'current':
                 check_level()
@@ -145,11 +169,7 @@ class CorpusMutation:
                 self._next[config.workspace_id] = started + next_sweep_after(elapsed).total_seconds()
             done = turns.drain_ready(config, embed=self._embed, run=run, watch=watch)
         if trigger == 'startup' or checked.end != 'current':
-            watch_events.append_reindex_event({
-                'kind': 'watcher_sweep', 'pid': os.getpid(), 'workspace_count': 1, 'skipped': 0,
-                'degraded': int(checked.end in {'incomplete', 'held'}), 'enumerated': checked.counts.get('examined', 0),
-                'replay_count': int(first is not None) + sum(done.counts.values()), 'substages': {'total_ms': (time.monotonic() - started) * 1000},
-            })
+            _walk_record(trigger, checked, started, replayed=int(first is not None) + sum(done.counts.values()))
         if checked.end in {'incomplete', 'held'}:
             return checked.end
         return 'complete' if done.end == 'empty' else done.end

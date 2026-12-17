@@ -489,8 +489,10 @@ class WatcherService:
         """Re-check a workspace after one of its ignore files changed.
 
         The cached rules are dropped so later events read the new file, and the
-        workspace is rescanned unless the file sits in a folder discovery never
-        enters, so tool caches full of `.gitignore` files cost nothing.
+        workspace is owed a sweep unless the file sits in a folder discovery never
+        enters, so tool caches full of `.gitignore` files cost nothing. The timer's
+        next walk applies the new rules. Only when the sweep cannot be recorded
+        does the settings observer rescan the workspace instead, as for lost events.
         """
         try:
             match_cfg = self._config_for_event_path(path)
@@ -509,11 +511,13 @@ class WatcherService:
             from daecore.daemon.quiescence import background_mutation_unit
 
             with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
-                if admitted:
-                    self._serving.file_turns.request(match_cfg, 'ignore files changed')
+                if admitted and self._serving.file_turns.request(match_cfg, 'ignore files changed') == 'owed':
+                    return
             self._request_rescan(match_cfg, 'ignore-files', str(path))
 
     def _request_rescan(self, config: Config, trigger: str, detail: str) -> None:
+        """Hand the settings observer a walk the ledger could not record as owed."""
+        self._serving.file_turns.note_unrecorded(config)
         scope = str(config.workspace_id)
         with self._rescan_lock:
             new = scope not in self._rescans
@@ -633,9 +637,11 @@ class WatcherService:
         if not roots:
             return covered
         # Edits made before a root's watch existed, such as during `add`,
-        # have no event; replay them as the startup sweep does.
+        # have no event; replay them as the startup sweep does. A workspace
+        # another walk holds is owed a sweep, which a later walk answers.
         try:
-            swept = all(end == 'complete' for end in self.reconcile_documents('startup', roots=roots).values())
+            swept = all(end in {'complete', 'busy'}
+                        for end in self.reconcile_documents('startup', roots=roots).values())
         except Exception as exc:  # noqa: BLE001 - retried below
             stderr_note(f'daecore: new workspace sweep skipped ({exc})')
             swept = False

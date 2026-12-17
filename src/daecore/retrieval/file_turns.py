@@ -1,12 +1,13 @@
 """Dispatch served ledger work, yielding the writer to waiting edits between files."""
 from __future__ import annotations
 
+import time
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from threading import Condition, Lock, local
+from threading import Condition, Lock, get_ident, local
 
 from daecore import eligibility
 from daecore.config import Config
@@ -21,9 +22,23 @@ from daecore.time_utils import utc_now
 
 @dataclass(frozen=True)
 class PassResult:
-    """Why the writer stopped and how many files took each action."""
+    """Why the writer stopped and how many files took each action. A walk that did not finish can also name its
+    ``cause``, ``turn_wait`` is how many seconds it waited for another walk of the workspace to end, and ``listed``
+    says whether it listed the workspace."""
     end: str
     counts: dict[str, int]
+    cause: str | None = None
+    turn_wait: float = 0.0
+    listed: bool = False
+
+
+# Why a walk ended incomplete. A comparison another writer overtook ends so too (``sweep.OVERTAKEN``), and rules that
+# changed while the walk listed end it incomplete or ``policy`` (``sweep.RULES_CHANGED``).
+FOLDERS_UNLISTED = 'folders-unlisted'  # It recorded all it could list. Some folders or files it could not.
+ROOT_UNLISTED = 'root-unlisted'  # The workspace's own folder could not be listed, so its policy stays owed.
+EDIT_WAITING = 'edit-waiting'  # It gave the writer to a waiting edit before it finished writing.
+ROWS_CHANGED = 'rows-changed'  # Edits changed rows it would change, at each of its comparisons.
+NEW_INDEX = 'new-index'  # A new index generation was published while it walked.
 
 
 @dataclass(frozen=True)
@@ -56,6 +71,18 @@ class _Compared:
 
 class _EditWaiting(Exception):
     """Roll back a long membership publication so a waiting edit can start."""
+
+
+@dataclass
+class _WalkTurn:
+    """One walk's turn at a workspace: whether and how long it waited for another walk, how many requests the
+    ledger refused to record before it began, which it answers if it compares the whole workspace, and whether it
+    has listed the workspace."""
+    waited: bool
+    turn_wait: float
+    refused: int
+    answered: bool = False
+    listed: bool = False
 
 
 # How many times one listing is compared with a fresh snapshot when a turn changed a row the pass would change.
@@ -111,10 +138,11 @@ class _TurnIndex:
 class FileTurnDispatcher:
     """One per serving lifetime. Each caller runs its own turn under the serving writer and generation lease."""
 
-    def __init__(self, index_updates, *, withheld, contract_fault):
+    def __init__(self, index_updates, *, withheld, contract_fault, stopping=lambda: False):
         self._contract_fault = contract_fault
         self._withheld = withheld
         self._index_updates = index_updates
+        self._stopping = stopping
         self._order = Condition()
         self._foreground = 0
         self._background_active = False
@@ -123,6 +151,12 @@ class FileTurnDispatcher:
         # One small reader kept between timer ticks, with the generation it reads.
         self._rows = None
         self._rows_lock = Lock()
+        # One walk of a workspace at a time: the thread walking each workspace. Requests for a walk the ledger
+        # refused to record, per workspace, and how many of them a walk that compared everything answered.
+        self._walks = Condition()
+        self._walking: dict[str, int] = {}
+        self._refused: Counter[str] = Counter()
+        self._refused_answered: Counter[str] = Counter()
 
     def settled(self, config) -> str | None:
         """What a timer pass would answer while this workspace owes nothing; None when it must run.
@@ -289,9 +323,11 @@ class FileTurnDispatcher:
         """Persist the edit and give it the next turn, under the current workspace policy."""
         return self._turn(config, key, foreground=True, embed=embed, now=now, observe=True, marked=marked)
 
-    def request(self, config, reason: str):
-        """Record a lost-event request in the generation that will have to answer it."""
-        with self._connection(config, foreground=True) as index:
+    def request(self, config, reason: str, *, foreground=True):
+        """Record a lost-event request in the generation that will have to answer it. Like an edit, it goes ahead
+        of background work, so a walk recording its comparison can give way and record nothing. A caller that owes
+        a sweep because a walk is running passes ``foreground=False`` and waits for that walk's record instead."""
+        with self._connection(config, foreground=foreground) as index:
             if isinstance(index, str):
                 return index
             if workspace_resolution.available_workspace_policy(config) is None:
@@ -299,14 +335,75 @@ class FileTurnDispatcher:
             sweep.owe_sweep(index.conn, config.workspace_id, reason, utc_now())
         return 'owed'
 
+    def note_unrecorded(self, config):
+        """Remember a request for a walk that :meth:`request` could not record, so that a walk which waited for
+        another still answers it. Only a walk that begins after this note and compares everything answers it."""
+        with self._walks:
+            self._refused[config.workspace_id] += 1
+
+    @contextmanager
+    def _walk_turn(self, scope, *, wait):
+        """Give one walk of ``scope`` at a time its turn, or yield None at once if another runs and ``wait`` is
+        False. Edits never take it, and it is taken before the writer, so nothing that holds the writer waits."""
+        me = get_ident()
+        with self._walks:
+            if me in self._walking.values():
+                raise RuntimeError('a walk of a workspace started another walk')
+            waited = scope in self._walking
+            if waited and not wait:
+                turn = None
+            else:
+                asked = time.monotonic()
+                self._walks.wait_for(lambda: scope not in self._walking)
+                self._walking[scope] = me
+                turn = _WalkTurn(waited, time.monotonic() - asked if waited else 0.0, self._refused[scope])
+        if turn is None:
+            yield None
+            return
+        try:
+            yield turn
+        finally:
+            with self._walks:
+                del self._walking[scope]
+                if turn.answered:
+                    self._refused_answered[scope] = max(self._refused_answered[scope], turn.refused)
+                self._walks.notify_all()
+
+    def _still_owed(self, conn, scope, policy, current) -> bool:
+        """Whether a walk would answer anything: a policy not yet applied, a sweep owed, or a request the ledger
+        could not record that no complete walk begun after it answered."""
+        if sweep.needs_policy_pass(conn, scope, policy.policy_hash) or current.sweep_requested > current.sweep_covered:
+            return True
+        with self._walks:
+            return self._refused[scope] > self._refused_answered[scope]
+
     @runtime_survey_storage()
     def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True,
-                        watch: sweep.SettleWatch | None = None, wait_turn=False):
+                        watch: sweep.SettleWatch | None = None, wait_turn=False, when_busy='wait'):
         """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss.
         ``watch`` hears the files the look finds and the comparison's progress. With ``wait_turn``, an
         index another holder has raises ``GenerationLeaseHeldError`` instead of deferring, so a caller
-        holding operator priority can wait for it."""
-        watch = watch or sweep.SettleWatch()
+        holding operator priority can wait for it.
+
+        One walk of a workspace runs at a time in this process, and a walk never starts another. While one
+        runs, ``when_busy='skip'`` answers ``busy`` at once and ``'wait'`` waits for it. A walk that waited
+        then walks only if something is still owed, unless it is a sync's full check or brings its own
+        traversal (``survey_with``). A stop or maintenance waits for the walks already admitted, so a walk
+        that waited while background work was asked to stop answers ``deferred`` and does not begin."""
+        if when_busy not in {'wait', 'skip'}:
+            raise ValueError(f'unknown busy policy {when_busy!r}')
+        with self._walk_turn(config.workspace_id, wait=when_busy == 'wait') as turn:
+            if turn is None:
+                return PassResult('busy', {})
+            if turn.waited and self._stopping():
+                result = PassResult('deferred', {})
+            else:
+                result = self._walk(config, turn, trigger=trigger, survey_with=survey_with, scheduled=scheduled,
+                                    watch=watch or sweep.SettleWatch(), wait_turn=wait_turn)
+            return replace(result, turn_wait=turn.turn_wait, listed=turn.listed)
+
+    def _walk(self, config, turn, *, trigger, survey_with, scheduled, watch, wait_turn):
+        full = trigger == 'sync'
         # Close the snapshot before the last writable descriptor so SQLite can checkpoint the WAL.
         # drain_index retains a descriptor, while _connection releases the lease and writer each turn.
         with self.drain_index(), ExitStack() as held:
@@ -332,18 +429,22 @@ class FileTurnDispatcher:
                 reader.execute('BEGIN')
                 current = file_ledger.read_workspace(reader, scope)
 
+            # The walk this one waited for may have answered all it was asked to. The snapshot shows what the
+            # writer did, so the ignore files are read without holding it.
+            if turn.waited and not full and survey_with is None and not self._still_owed(reader, scope, policy, current):
+                return PassResult('current', {})
             options = dict(declarations=policy.sources, discovers=policy.discovery.enabled,
                            ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns))
             surveyed = (survey_with(eligibility.SurveyWalk(root, retain_discovery_listing=False, found=watch.found,
                                                             **options))
                         if survey_with is not None else eligibility.survey_workspace(root, found=watch.found, **options))
-            full = trigger == 'sync'
+            turn.listed = True
             now = utc_now()
-            stopped = None
+            stopped = cause = None
 
             @contextmanager
             def publish(compared):
-                nonlocal stopped, version
+                nonlocal stopped, version, cause
                 # Name observation commits on this same database during a shared walk, and
                 # edits to other workspaces can commit too. Validate only rows this pass
                 # would change, from its original snapshot, before reacquiring the writer.
@@ -368,14 +469,14 @@ class FileTurnDispatcher:
                     if isinstance(index, str):
                         stopped = index
                     elif _generation(config) != generation:
-                        stopped = 'incomplete'
+                        stopped, cause = 'incomplete', NEW_INDEX
                     else:
                         present = workspace_resolution.available_workspace_policy(config)
                         if present is None:
                             stopped = 'deferred'
                         elif changed or present.policy_hash != policy.policy_hash:
                             sweep.owe_sweep(index.conn, scope, 'policy changed during the survey', now)
-                            stopped = 'policy'
+                            stopped, cause = 'policy', sweep.RULES_CHANGED
                         elif (expected and reader.execute('PRAGMA data_version').fetchone()[0] != checked_version
                               and rows_changed(index.conn, holding_writer=True)):
                             stopped = 'overlap'
@@ -411,9 +512,11 @@ class FileTurnDispatcher:
                                 continue
                             if stopped:
                                 self._compared.pop(scope, None)
-                            else:
-                                self._compared[scope] = request
-                            return PassResult(stopped or ('held' if applied.sweep.held else 'incomplete'), {})
+                                return PassResult(stopped, {}, cause=cause)
+                            self._compared[scope] = request
+                            if applied.sweep.held:
+                                return PassResult('held', {})
+                            return PassResult('incomplete', {}, cause=applied.sweep.discarded or ROOT_UNLISTED)
                         result = applied.sweep
                     if full or result is None:
                         result = sweep.sweep_workspace(reader, scope, root, lambda: surveyed, fingerprint_all=full,
@@ -424,17 +527,21 @@ class FileTurnDispatcher:
                             continue
                     break
                 else:
-                    stopped = 'incomplete'
+                    stopped, cause = 'incomplete', ROWS_CHANGED
             except _EditWaiting:
                 self._compared.pop(scope, None)
-                return PassResult('incomplete', {})
+                return PassResult('incomplete', {}, cause=EDIT_WAITING)
             if stopped:
                 self._compared.pop(scope, None)
-                return PassResult(stopped, {})
+                return PassResult(stopped, {}, cause=cause)
             self._compared[scope] = request
             watch.looked(result)
+            turn.answered = result.complete
             end = 'held' if result.held else 'complete' if result.complete else 'incomplete'
-            return PassResult(end, {'examined': result.examined})
+            cause = None
+            if end == 'incomplete':
+                cause = result.discarded or (ROOT_UNLISTED if '.' in surveyed.inaccessible else FOLDERS_UNLISTED)
+            return PassResult(end, {'examined': result.examined}, cause=cause)
 
     def read_before_survey(self, config, *, embed, run, before_read):
         """Give durable read work one turn before a possibly cold walk on the same thread."""
