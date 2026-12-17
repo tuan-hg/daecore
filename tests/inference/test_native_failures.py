@@ -130,6 +130,7 @@ raise AcceleratorError('gpu_allocation_failed', provider='CPUExecutionProvider',
 
 def test_opaque_allocation_diagnosis_keeps_first_cause_even_if_cleanup_fails(monkeypatch):
     import ctypes
+    import threading
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -137,8 +138,16 @@ def test_opaque_allocation_diagnosis_keeps_first_cause_even_if_cleanup_fails(mon
     from daecore.inference.memory_budget import MemoryBudget, ModelMemory
 
     reset_cache_for_tests()
-    library = SimpleNamespace(cudaPeekAtLastError=Mock(return_value=700),
-                              cudaMemGetInfo=Mock(side_effect=AssertionError('status must be read first')))
+    # The fake library stands in for ctypes.CDLL across the process, so a device
+    # reading another test left running can reach it too. Only this thread's
+    # diagnosis must never ask for memory before it reads the error status.
+    memory_reads = []
+
+    def read_memory(*_pointers):
+        memory_reads.append(threading.get_ident())
+        raise AssertionError('status must be read first')
+
+    library = SimpleNamespace(cudaPeekAtLastError=Mock(return_value=700), cudaMemGetInfo=read_memory)
     monkeypatch.setattr(ctypes, 'CDLL', lambda _name: library)
     observations = []
     def probe(provider):
@@ -158,7 +167,7 @@ def test_opaque_allocation_diagnosis_keeps_first_cause_even_if_cleanup_fails(mon
         assert fault.evidence.native_api == 'cudaPeekAtLastError'
         assert fault.detail == str(original) and fault.__cause__ is original
         assert fault.evidence.available_bytes == 1 << 30
-        library.cudaMemGetInfo.assert_not_called()
+        assert threading.get_ident() not in memory_reads
     finally:
         reset_cache_for_tests()
 
