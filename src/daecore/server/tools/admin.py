@@ -144,15 +144,11 @@ def _workspace_content(resolved_index_path, *, offer_cleanup: bool) -> tuple[dic
     return {**content, **({'workspace_files': rows} if rows else {})}, building
 
 
-def _breach_notice() -> dict | None:
-    """Name a breach here, because every read refuses and agents are sent to this report."""
-    from daecore.assurance.integrity.breach import BreachWatcher
-    from daecore.paths import home
-
-    if not BreachWatcher(home()).current_state().active:
-        return None
-    return {'code': 'breach_active', 'message': 'An integrity check is refusing reads of memory and documents.',
-            'action': 'Run daecore doctor.'}
+def _refusal_notice(refusal) -> dict:
+    """A reason tools refuse, as a notice: its code, its reason and the fix to run."""
+    fix = refusal.fix
+    action = f'Run {fix}.' if fix.startswith('daecore ') else f'{fix[:1].upper()}{fix[1:]}.'
+    return {'code': refusal.code, 'message': refusal.reason, 'action': action}
 
 
 @mcp_tool_guard('health')
@@ -272,14 +268,17 @@ def _report(blocks: frozenset[str], *, offer_cleanup=False, listing=False, token
         'memory_search': {'pending_updates': None, 'failed_updates': None},
         'models': {},
     }
+    from daecore.server.content_access import read_refusals
+
     profile = None
-    # A breach refuses every read of memory and documents, so it is checked
-    # first and nothing else is read while it lasts.
-    reads_refused = _breach_notice()
+    refusals = read_refusals()
+    # A breach refuses every read of memory and documents, so nothing else is
+    # read while it lasts.
+    reads_refused = next((refusal for refusal in refusals if refusal.refuses == 'reads'), None)
     if reads_refused is not None:
-        notices.append(reads_refused)
+        notices.append(_refusal_notice(reads_refused))
     else:
-        profile = _service(packet, notices, offer_cleanup=offer_cleanup)
+        profile = _service(packet, notices, refusals, offer_cleanup=offer_cleanup)
         _figures(packet, notices, profile, telemetry=telemetry)
     # The outcome describes the service; a review queue that could not be read does not change it.
     service_problems = bool(notices)
@@ -309,20 +308,17 @@ def _report(blocks: frozenset[str], *, offer_cleanup=False, listing=False, token
     return PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: state.as_metadata()})
 
 
-def _service(packet: dict, notices: list, *, offer_cleanup: bool):
+def _service(packet: dict, notices: list, refusals, *, offer_cleanup: bool):
     """Memory and index readiness, content counts, models and the problems they show; the index profile
     read, or None while the store is locked."""
-    from daecore.security.lock_state import snapshot as lock_snapshot
-    from daecore.server.readiness import INDEX_FAULT_REPAIR
     from daecore.server.scoping import memory_only_home
     from daecore.storage.index import profiles, schema
 
     readiness = packet['readiness']
-    locked = lock_snapshot()
-    if locked.locked:
+    refused = {refusal.code: refusal for refusal in refusals}
+    if 'store_locked' in refused:
         readiness['memory'] = 'locked'
-        notices.append({'code': 'store_locked', 'message': locked.reason or 'The memory store is locked.',
-                        'action': 'Check the OS keychain, then run daecore doctor.'})
+        notices.append(_refusal_notice(refused['store_locked']))
         return None
     context = get_context()
     config = context.config()
@@ -353,7 +349,7 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
         del packet['memory_search']
 
     profile = None
-    index_fault = get_context().index_fault()
+    index_fault = refused.get('index_fault')
     try:
         profile = profiles.read_index_profile(config.index_path)
         readiness['index'] = ('building' if get_context().index_build_in_progress()
@@ -372,7 +368,7 @@ def _service(packet: dict, notices: list, *, offer_cleanup: bool):
     if index_fault is not None:
         # Every content call refuses, memory included, until a valid generation is published.
         readiness['memory'] = readiness['index'] = 'unavailable'
-        notices.append({'code': 'index_fault', 'message': index_fault, 'action': f'Run {INDEX_FAULT_REPAIR}.'})
+        notices.append(_refusal_notice(index_fault))
 
     _models(packet, notices)
     if profile is not None and profile.exists and readiness['index'] != 'unavailable':

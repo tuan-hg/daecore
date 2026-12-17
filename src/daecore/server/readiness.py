@@ -229,6 +229,21 @@ class ReadinessCoordinator:
             detail='the daemon is stopping',
         )
 
+    def retry_pending(self) -> bool:
+        """Whether the next content call starts warm-up again, because an
+        index newer than the one that failed has been published."""
+        with self._lock:
+            return self._begun and not self._stopped and self._failed_index_replaced()
+
+    def _failed_index_replaced(self) -> bool:
+        """Called with the lock held."""
+        if self._failure_class not in _INDEX_FAILURES:
+            return False
+        from daecore.storage.index import generations as gens
+
+        index_path = self._serving.config().index_path
+        return gens.index_exists(index_path) and gens.generation_token(index_path) != self._index_failure_token
+
     # -------------------------------------------------------------- driver
 
     def begin(self, *, locked_reason: str | None = None) -> None:
@@ -244,13 +259,7 @@ class ReadinessCoordinator:
             if self._stopped:
                 return
             if self._begun:
-                if self._failure_class not in _INDEX_FAILURES:
-                    return
-                from daecore.storage.index import generations as gens
-
-                index_path = self._serving.config().index_path
-                if (not gens.index_exists(index_path)
-                        or gens.generation_token(index_path) == self._index_failure_token):
+                if not self._failed_index_replaced():
                     return
                 self._complete.clear()
                 self._phase = PHASE_PENDING

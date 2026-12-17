@@ -3,11 +3,12 @@
 Order matters and is fixed here: the store lock first (health stays available), then the recall breach gate,
 then the index-fault gate, then content readiness, then the active store's filesystem, then due erasure. Each
 transport's admitted operation calls :func:`check_content_access`; :func:`content_error` maps a known execution
-failure to its structured refusal.
+failure to its structured refusal. :func:`read_refusals` lists what these gates refuse now, for the reports.
 """
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 from mcp.shared.exceptions import MCPError
 
@@ -238,30 +239,16 @@ def _assert_content_path_warm(tool_name: str) -> None:
     if not serving.readiness.begun:
         return
     try:
-        from daecore.server.readiness import (
-            FAILURE_LOCKED,
-            FAILURE_MODELS_MISSING,
-            PHASE_FAILED,
-            PHASE_READY,
-            POSTURE_MODEL_FREE,
-        )
+        from daecore.server.readiness import PHASE_FAILED, PHASE_READY, POSTURE_MODEL_FREE
 
         snap = serving.readiness.snapshot()
     except Exception:  # noqa: BLE001 — fail-open availability gate
         return
     if snap.phase == PHASE_FAILED:
-        if snap.failure_class == FAILURE_MODELS_MISSING:
-            raise _models_missing_error(tool_name, detail=snap.detail, repair=snap.repair)
-        if snap.failure_class == FAILURE_LOCKED:
-            # Locked-store failures are refused by the store gate before this
-            # one, whose error vocabulary is more specific.
-            return
-        raise _readiness_failed_error(
-            tool_name,
-            failure_class=snap.failure_class,
-            detail=snap.detail,
-            repair=snap.repair,
-        )
+        refusal = _failed_readiness_error(tool_name, snap)
+        if refusal is not None:
+            raise refusal
+        return
     if snap.phase == PHASE_READY and snap.posture == POSTURE_MODEL_FREE:
         # Never-prepared installation: memory and lexical evidence serve
         # without model sessions; a dense-path execution surfaces its own
@@ -287,6 +274,92 @@ def _assert_content_path_warm(tool_name: str) -> None:
             pass
     # Warm-up names why it has not finished, such as a model waiting for free memory.
     raise _warming_error(tool_name, cold_component, detail=None if snap.phase == PHASE_READY else snap.detail)
+
+
+def _failed_readiness_error(tool_name: str, snap) -> MCPError | None:
+    """The refusal a failed warm-up gives a search, or None when it refuses nothing here."""
+    from daecore.server.readiness import FAILURE_LOCKED, FAILURE_MODELS_MISSING, PHASE_FAILED
+
+    if snap.phase != PHASE_FAILED:
+        return None
+    if snap.failure_class == FAILURE_MODELS_MISSING:
+        return _models_missing_error(tool_name, detail=snap.detail, repair=snap.repair)
+    if snap.failure_class == FAILURE_LOCKED:
+        # Locked-store failures are refused by the store gate before this
+        # one, whose error vocabulary is more specific.
+        return None
+    return _readiness_failed_error(
+        tool_name,
+        failure_class=snap.failure_class,
+        detail=snap.detail,
+        repair=snap.repair,
+    )
+
+
+@dataclass(frozen=True)
+class RefusalCause:
+    """One reason memory and document tools refuse now, as the gate decides it."""
+
+    code: str
+    # The calls it refuses: every memory and document tool ('all'), every read of
+    # memory and documents ('reads'), or recall and search ('search').
+    refuses: str
+    reason: str
+    fix: str
+
+    def payload(self) -> dict:
+        return {'code': self.code, 'refuses': self.refuses, 'reason': self.reason, 'fix': self.fix}
+
+
+def read_refusals() -> tuple[RefusalCause, ...]:
+    """Why memory and document tools refuse now, in the gate's order, for every report that says so.
+
+    Each comes from the check the gate itself runs, so a report names a refusal
+    exactly when a call meets it. Reading starts no warm-up and runs no erasure.
+    A warm-up still in progress is not listed: a call waits for it or retries,
+    and so does a failed index that a newer one has replaced.
+    """
+    from daecore.security.lock_state import snapshot as lock_snapshot
+
+    refusals: list[RefusalCause] = []
+    try:
+        _assert_tool_store_unlocked('health', allow_locked_health=False)
+    except MCPError as exc:
+        refusals.append(RefusalCause('store_locked', 'all', lock_snapshot().reason or 'The memory store is locked.',
+                                    exc.data['recovery'].replace('`', '')))
+    try:
+        _assert_recall_breach_gate('health')
+    except MCPError as exc:
+        refusals.append(RefusalCause(
+            'breach_active', 'reads', 'An integrity check is refusing reads of memory and documents.',
+            'daecore doctor',
+        ) if exc.data.get('breach_active') else RefusalCause(
+            'breach_gate_undecidable', 'reads',
+            'The integrity check could not be read, so reads of memory and documents are refused.',
+            'daecore doctor',
+        ))
+    # Reads pinned for an update check only the lock and the breach: see check_frozen_content_access.
+    coordinator = getattr(get_context(), 'readiness', None)
+    if coordinator is None or coordinator.retry_pending():
+        return tuple(refusals)
+    try:
+        _assert_no_index_fault('health', coordinator)
+    except MCPError as exc:
+        refusals.append(RefusalCause('index_fault', 'all', exc.data.get('detail') or 'The search index cannot be used.',
+                                    exc.data['repair']))
+        return tuple(refusals)
+    if not coordinator.begun:
+        return tuple(refusals)
+    failed = _failed_readiness_error('recall', coordinator.snapshot())
+    if failed is not None:
+        missing = bool(failed.data.get('models_missing'))
+        refusals.append(RefusalCause(
+            'models_missing' if missing else 'readiness_failed', 'search',
+            failed.data.get('detail') or ('Required model files are missing or failed verification.' if missing
+                                          else f"Daecore did not finish starting ({failed.data['failure_class']})."),
+            failed.data['repair'],
+        ))
+    return tuple(refusals)
 
 
 def _warming_error(tool_name: str, cold_component: str, *, detail: str | None = None) -> MCPError:
@@ -515,10 +588,12 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
 
 
 __all__ = [
+    'RefusalCause',
     'check_content_access',
     'check_frozen_content_access',
     'content_error',
     'lock_fault_refusal',
+    'read_refusals',
     'wait_content_path_ready',
     'wait_content_path_ready_async',
 ]
