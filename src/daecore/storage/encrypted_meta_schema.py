@@ -20,9 +20,7 @@ from typing import Any
 
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
-
-ENCRYPTED_META_SCHEMA_VERSION = 5
-"""Current daemon-global encrypted metadata schema version."""
+from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION, READABLE_META_SCHEMA_VERSIONS
 
 # Signed checkpoint records for local transparency-log mechanics. Each
 # checkpoint commits a set of
@@ -206,11 +204,10 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
             "WHERE key = 'encrypted_meta_schema_version'"
         ).fetchone()
         actual_version = None if row is None else str(row[0]).strip()
-        expected_version = str(ENCRYPTED_META_SCHEMA_VERSION)
-        if actual_version != expected_version:
+        if actual_version not in READABLE_META_SCHEMA_VERSIONS:
             raise EncryptedMetaSchemaMismatchError(
                 'encrypted meta-store schema version mismatch: '
-                f"runtime={expected_version}, store={actual_version or 'missing'}"
+                f"runtime={ENCRYPTED_META_SCHEMA_VERSION}, store={actual_version or 'missing'}"
             )
     missing_tables = sorted(EXPECTED_ENCRYPTED_META_TABLES - tables)
     if missing_tables:
@@ -306,12 +303,7 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
 
 
 def init_encrypted_meta_schema(conn: Any) -> None:
-    """Provision a fresh meta-store or validate an exact current store.
-
-    Daecore is unreleased, so this boundary deliberately carries no schema
-    compatibility path. Existing stores are never mutated into a newer shape;
-    an operator must rebuild an outdated or damaged development store.
-    """
+    """Provision a fresh meta-store or validate an existing readable one, which is left as it is."""
     require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
     from daecore.assurance.schema import ASSURANCE_DDL
 

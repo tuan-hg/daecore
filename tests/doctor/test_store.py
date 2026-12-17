@@ -184,3 +184,80 @@ def test_campaign_reopens_after_partial_real_publication(tmp_path, monkeypatch, 
         assert owner.prove_consistency().ok
     finally:
         meta.close()
+
+
+def test_doctor_and_the_complete_proof_accept_history_from_before_and_after_the_smaller_seals(tmp_path, monkeypatch):
+    """An upgraded installation holds both kinds of seal, a gap in watching and an open journal at once."""
+    from daecore.assurance import ledger as ledger_module
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
+    from daecore.assurance.integrity.transparency import (
+        derive_signing_seed,
+        write_signed_checkpoint,
+    )
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderRegistry, ProviderResult
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.doctor.store import ReceiptStore
+    from daecore.storage.meta_store import open_meta_store
+    from daecore.time_utils import format_time
+    from tests._helpers.raw_assurance import append_old_seal
+    from tests.doctor.test_campaign import _runner
+
+    start = datetime(2026, 8, 14, tzinfo=UTC)
+
+    def at(minutes):
+        return format_time(start + timedelta(minutes=minutes))
+
+    def facts(check, minutes=None, *, issues=0):
+        payload = {
+            'health_id': f'test.health.{check}', 'provider_id': 'test.provider', 'provider_version': '1',
+            'verdict': 'warn' if issues else 'pass', 'evidence_digest': f'{issues:064x}', 'counts': {'issues': issues},
+        }
+        return payload if minutes is None else {**payload, 'observed_at': at(minutes)}
+
+    def record(check, minutes, **kwargs):
+        ledger.append(AssuranceEventType.OBSERVATION_RECORDED, facts(check, minutes, **kwargs),
+                      correlation_id=f'{check}-{minutes}', timestamp=at(minutes))
+
+    def repeat(check, minutes, **kwargs):
+        return ledger.record_heartbeat(facts(check, minutes, **kwargs), timestamp=at(minutes))
+
+    key = b'r' * 32
+    meta = open_meta_store(tmp_path, key)
+    try:
+        ledger = meta.assurance_ledger()
+        record('one', 0)
+        record('two', 0)
+        append_old_seal(meta, [facts('one'), facts('two')], started_at=at(1), ended_at=at(2))
+        repeat('one', 3)
+        repeat('two', 3)
+        record('one', 4, issues=1)
+        monkeypatch.setattr(ledger_module, 'MAX_HEARTBEAT_JOURNAL_ROWS', 3)
+        assert repeat('two', 5).anchor_event is not None
+        ledger.append(
+            AssuranceEventType.MONITOR_RESUMED,
+            {'window_started_at': at(5), 'window_ended_at': at(90), 'health_ids': ['test.health.two']},
+            correlation_id='resumed', timestamp=at(90))
+        repeat('two', 90)
+        assert [event.event_type.value for event in ledger.events()] == [
+            'observation.recorded', 'observation.recorded', 'observation.heartbeat', 'observation.recorded',
+            'observation.sealed', 'monitor.resumed']
+        assert ledger.heartbeat_journal_size() == 1
+
+        owner = AssuranceIntegrityOwner(home=tmp_path, ledger=ledger, meta_store=meta, master_key=key)
+        monitor = AssuranceMonitor(build_builtin_catalog(), ProviderRegistry(), ledger, integrity_owner=owner)
+        receipts = ReceiptStore(meta, ledger, monitor, master_key=key, integrity_owner=owner)
+        runner, *_ = _runner(store=receipts)
+        result = runner.run()
+        assert result.completed and result.evidence_persisted, result.as_dict()
+        assert result.verdict.value == 'pass'
+
+        write_signed_checkpoint(meta_store=meta, ledger=ledger, signing_seed=derive_signing_seed(key),
+                                checkpoint_id='ckpt-mixed')
+        proof = owner.prove_full(event_semantics=ProviderResult(
+            ObservationVerdict.PASS, 'e' * 64, reason_code='event_schema_verified', measures={'records_checked': 1}))
+        assert proof.ok, proof.reason_code
+        assert ledger.rebuild_projections() == ledger.verify_projection_consistency()
+    finally:
+        meta.close()

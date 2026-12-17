@@ -99,8 +99,8 @@ _META_GOVERNANCE_TABLES = (
     "checkpoints",
     "merkle_roots",
 )
-# Recorder-owned bookkeeping (checkpoint lifecycle events and heartbeat
-# anchors) is not governed content. Creation manifests and every later
+# Recorder-owned bookkeeping (checkpoint lifecycle events, heartbeat seals and
+# resumed monitoring) is not governed content. Creation manifests and every later
 # recomputation must apply this one exclusion set, so source inspection imports it.
 _GOVERNED_EXCLUDED_EVENT_TYPES = tuple(
     item.value
@@ -109,6 +109,8 @@ _GOVERNED_EXCLUDED_EVENT_TYPES = tuple(
         AssuranceEventType.CHECKPOINT_VERIFIED,
         AssuranceEventType.CHECKPOINT_FAILED,
         AssuranceEventType.OBSERVATION_HEARTBEAT,
+        AssuranceEventType.OBSERVATION_SEALED,
+        AssuranceEventType.MONITOR_RESUMED,
     )
 )
 _MANIFEST_TOP_LEVEL = frozenset(

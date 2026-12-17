@@ -38,7 +38,7 @@ test owner exists and contains tests.
 | Retrieval index | `INDEX_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), re-exported as `SCHEMA_VERSION` by [storage/index/schema.py](../../src/daecore/storage/index/schema.py) | Change when anything the index saves changes shape. Build a new index and switch to it only after it passes validation; never alter a served index in place. |
 | Memory store, `store.enc` | `ENCRYPTED_SCHEMA_VERSION` in [memory/canonical/store_schema.py](../../src/daecore/memory/canonical/store_schema.py) | Refuse unsupported table layouts without changing the file. |
 | Memory records and events | `MEMORY_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), re-exported by [memory/records/schema.py](../../src/daecore/memory/records/schema.py) | Change when a record or event has a meaning an existing reader cannot implement. |
-| Integrity and operation state, `meta.enc` | `ENCRYPTED_META_SCHEMA_VERSION` in [storage/encrypted_meta_schema.py](../../src/daecore/storage/encrypted_meta_schema.py) | Validate an existing file read-only; a refusal leaves the file unchanged. |
+| Integrity and operation state, `meta.enc` | `ENCRYPTED_META_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), checked by [storage/encrypted_meta_schema.py](../../src/daecore/storage/encrypted_meta_schema.py) | Validate an existing file read-only; a refusal leaves the file unchanged. The previous version is read as it is. The first record that version cannot replay raises the file to the current one, in the same transaction. |
 | Automatic-sync choice, `sync-policy.json` | `SYNC_POLICY_SCHEMA_VERSION` in [daemon/sync_policy.py](../../src/daecore/daemon/sync_policy.py) | Keep the reader, writer and policy tests together. |
 | Workspace registry, `workspaces.toml` | `REGISTRY_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Validate the exact stored shape; do not infer missing workspace identity fields. |
 | Agent memory permissions, `external_imports.json` | `CONSENT_SCHEMA_VERSION` in [memory/consent.py](../../src/daecore/memory/consent.py) | Permissions describe sources on this device; adding saved memories from a file keeps them. |
@@ -58,7 +58,8 @@ accepts at only one version, with the file owner's strict reader:
 
 - the settings, workspace registry, agent memory permissions and automatic-sync
   choice;
-- the memory store, integrity state and erasure ledger;
+- the memory store, integrity state (which it also accepts at the previous
+  version) and erasure ledger;
 - the execution profile, the document pause and the setup records.
 
 A file it cannot read stops the update with that file's path, and nothing
@@ -186,6 +187,12 @@ product. Preparation outside the product must:
 > From 0.3.0 on, a change to a stored file that cannot be rebuilt ships ordered,
 > forward-only steps inside the release, and `daecore update` runs whichever
 > steps an installation is missing, from any release back to 0.3.0.
+
+A change that only adds record types needs no step when every older file is
+already valid under the new version. The owner reads both versions and raises
+the file's version with the first new record. An update opens the file before it
+saves the copy that a failed update puts back, so opening a file never raises
+its version: the previous release has to read that copy.
 
 A step an installation may have run is never rewritten: a harmful one is
 replaced for installations that have not run it, and the others get a repair.

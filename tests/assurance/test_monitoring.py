@@ -769,10 +769,10 @@ def test_unchanged_evaluations_compact_into_bounded_heartbeats(tmp_path) -> None
         events = ledger.events()
         assert [item.event_type for item in events] == [
             AssuranceEventType.OBSERVATION_RECORDED,
-            AssuranceEventType.OBSERVATION_HEARTBEAT,
+            AssuranceEventType.OBSERVATION_SEALED,
         ]
         assert events[-1].payload["evaluation_count"] == 2
-        assert len(events[-1].payload["observations"]) == 1
+        assert len(events[-1].payload["evaluations"]) == 1
         assert ledger.heartbeat_journal_size() == 0
         assert ledger.monitor_states()[0]["evaluated_at"] > first_evaluated_at
         ledger.verify_integrity()
@@ -900,7 +900,7 @@ def test_heartbeat_row_cap_seals_before_the_journal_can_grow_unbounded(
 
         assert ledger.heartbeat_journal_size() == 0
         anchor = ledger.events()[-1]
-        assert anchor.event_type is AssuranceEventType.OBSERVATION_HEARTBEAT
+        assert anchor.event_type is AssuranceEventType.OBSERVATION_SEALED
         assert anchor.payload["evaluation_count"] == 3
     finally:
         store.close()

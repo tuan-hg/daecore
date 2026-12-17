@@ -487,6 +487,7 @@ class _AssurancePasses:
         if self._checkpoint_when_due_and_idle():
             self.monitor.record_event("canonical.changed")
         try:
+            self.monitor.catch_up()
             self.monitor.reconcile_all_freshness()
             # Seed every missing/stale proof before startup can
             # claim readiness. Later passes are budgeted, so

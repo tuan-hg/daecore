@@ -126,7 +126,7 @@ def test_fresh_store_provisions_exact_current_inventory(tmp_path) -> None:
         assert connection.execute(
             "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
         ).fetchone()[0] == str(ENCRYPTED_META_SCHEMA_VERSION)
-        assert ENCRYPTED_META_SCHEMA_VERSION == 5
+        assert ENCRYPTED_META_SCHEMA_VERSION == 6
     finally:
         store.close()
 

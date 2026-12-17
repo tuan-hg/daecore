@@ -29,6 +29,10 @@ from daecore.time_utils import format_time, parse_time, utc_now
 
 # The due time of a check never attempted: before any real one.
 _NEVER_CHECKED = datetime.min.replace(tzinfo=UTC)
+_STALE_REASONS = frozenset({"evidence_stale_grace", "evidence_stale"})
+# Passes come every few seconds. A longer hole means nothing was watching: no service ran, the
+# computer slept, or the monitor's own thread was making a checkpoint.
+_UNWATCHED_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +83,8 @@ class AssuranceMonitor:
         self._repair_engine = repair_engine
         self._integrity_owner = integrity_owner
         self._last_attempt: dict[str, datetime] = {}
+        # When this process last finished a pass over the due checks.
+        self._watched_until: datetime | None = None
         self._last_due_was_recheck = False
 
     def _now(self) -> datetime:
@@ -251,10 +257,7 @@ class AssuranceMonitor:
                 ),
                 current_time,
             )
-        freshness_transition = current.reason_code in {
-            "evidence_stale_grace",
-            "evidence_stale",
-        }
+        freshness_transition = current.reason_code in _STALE_REASONS
         if current.verdict is not ObservationVerdict.PASS and not freshness_transition:
             return current
         age = max(0.0, (current_time - current.observed_at).total_seconds())
@@ -426,12 +429,61 @@ class AssuranceMonitor:
                 break
             self._last_due_was_recheck = changed
             results.append(self.run_health(health_id))
+        self._watched_until = self._now()
         return tuple(results)
+
+    def catch_up(self) -> tuple[HealthSnapshot, ...]:
+        """After a gap in watching, run the checks that went stale only because of it.
+
+        Judging their age first would record each one as stale, open a finding for it and resolve
+        both moments later. A result that repeats the facts from before the gap joins the heartbeat
+        journal instead, and one event names the gap and the checks that came back unchanged. A
+        changed result is recorded as always, its stale state first.
+        """
+        now = self._now()
+        if self._watched_until is not None and (
+            (now - self._watched_until).total_seconds() < _UNWATCHED_SECONDS
+        ):
+            return ()
+        stale = [
+            health_id for health_id, _changed in self._due_checks(now=now)
+            if self.snapshot(health_id, now=now).reason_code in _STALE_REASONS
+        ]
+        if not stale:
+            return ()
+        # A new process dates the gap from the last result any check recorded, which a clock set back
+        # since then would put ahead of now.
+        since = min(now, self._watched_until or max(
+            self._time(row["evaluated_at"], field="evaluated_at") for row in self._ledger.monitor_states()
+        ))
+        results = tuple(self.run_health(health_id, went_stale=True) for health_id in stale)
+        unchanged = sorted(
+            health_id for health_id in stale
+            if self._monitor_row(health_id)["source_event_type"] == AssuranceEventType.OBSERVATION_HEARTBEAT.value
+        )
+        if unchanged:
+            self._ledger.append(
+                AssuranceEventType.MONITOR_RESUMED,
+                {
+                    "window_started_at": format_time(since),
+                    "window_ended_at": format_time(now),
+                    "health_ids": unchanged,
+                },
+                correlation_id=_correlation_id(),
+            )
+        return results
 
     def run_health(
         self,
         health_id: str,
+        *,
+        went_stale: bool = False,
     ) -> HealthSnapshot:
+        """Run one check and record its result.
+
+        ``went_stale`` says its evidence aged while nothing was watching: its stale state is then
+        recorded only before a result that differs from the last one.
+        """
         health = self._health(health_id)
         started_at = self._now()
         self._last_attempt[health_id] = started_at
@@ -495,6 +547,8 @@ class AssuranceMonitor:
                 observed_at=result.observed_at or evaluated_at,
             )
         try:
+            if went_stale and not self._repeats_current(health, result, now=evaluated_at):
+                self.reconcile_freshness(health_id, now=started_at)
             snapshot = self._persist_result(health, result, now=evaluated_at)
         except Exception:
             # Integrity detection must survive the encrypted authority being
@@ -511,9 +565,11 @@ class AssuranceMonitor:
     def reconcile_freshness(
         self,
         health_id: str,
+        *,
+        now: datetime | None = None,
     ) -> HealthSnapshot:
         health = self._health(health_id)
-        now = self._now()
+        now = now or self._now()
         target = self.snapshot(health_id, now=now)
         current_row = self._monitor_row(health_id, target.scope_ref)
         current = self._snapshot_from_row(current_row) if current_row is not None else None
@@ -594,15 +650,22 @@ class AssuranceMonitor:
             for health_id in sorted(self._catalog.health_contracts)
         )
 
-    def _persist_result(
+    def _repeats_current(self, health: HealthContract, result: ProviderResult, *, now: datetime) -> bool:
+        """Whether this result states the same health facts as the check's current record."""
+        row = self._monitor_row(health.health_id, result.scope_ref)
+        return row is not None and (
+            observation_facts(self._payload(row))
+            == observation_facts(self._observation_payload(health, result, now=now))
+        )
+
+    def _observation_payload(
         self,
         health: HealthContract,
         result: ProviderResult,
         *,
         now: datetime,
-        transition: bool = False,
         provider_version: str | None = None,
-    ) -> HealthSnapshot:
+    ) -> dict[str, Any]:
         provider = self._providers.get(health.provider_id)
         payload: dict[str, Any] = {
             "health_id": health.health_id,
@@ -620,6 +683,18 @@ class AssuranceMonitor:
             payload["reason_code"] = result.reason_code
         if result.counts:
             payload["counts"] = dict(result.counts)
+        return payload
+
+    def _persist_result(
+        self,
+        health: HealthContract,
+        result: ProviderResult,
+        *,
+        now: datetime,
+        transition: bool = False,
+        provider_version: str | None = None,
+    ) -> HealthSnapshot:
+        payload = self._observation_payload(health, result, now=now, provider_version=provider_version)
         current_row = self._monitor_row(health.health_id, result.scope_ref)
         same = False
         if current_row is not None:

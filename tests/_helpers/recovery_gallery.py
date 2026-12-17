@@ -24,7 +24,7 @@ from daecore.backup.checkpoint.contracts import (
 from daecore.backup.checkpoint.inventory import read_managed
 from daecore.daemon.runtime import observe_runtime_artifacts
 from daecore.resources import encode_resources
-from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
+from daecore.schema_versions import READABLE_META_SCHEMA_VERSIONS
 from tests._helpers.checkpoints import MASTER_KEY, write_empty_managed_checkpoint
 
 OBSERVED_AT = datetime(2026, 10, 20, 10, tzinfo=UTC)
@@ -59,7 +59,7 @@ def _populate(home, control):
         manifest = json.loads((path / 'manifest.json').read_bytes())
         if name == 'cp-incompatible':
             manifest['canonical']['meta'] = {
-                'included': True, 'schema_version': str(ENCRYPTED_META_SCHEMA_VERSION - 1),
+                'included': True, 'schema_version': str(min(map(int, READABLE_META_SCHEMA_VERSIONS)) - 1),
                 'path': 'canonical/meta.enc', 'ciphertext_sha256': 'b' * 64, 'size_bytes': 1,
                 'semantic_sha256': 'c' * 64, 'governed_row_count': 0, 'ledger_sequence': 0,
                 'ledger_event_hash': 'd' * 64, 'projection_digest': 'e' * 64,

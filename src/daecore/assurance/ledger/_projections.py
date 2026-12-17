@@ -11,6 +11,7 @@ from daecore.assurance.events import (
     AssuranceEventType,
     AssuranceLedgerEvent,
     event_family,
+    sealed_observations_digest,
 )
 from daecore.assurance.schema import ASSURANCE_DDL
 
@@ -69,7 +70,40 @@ def observation(
     )
 
 
+def _project_seal(conn, event: AssuranceLedgerEvent) -> None:
+    """Advance each sealed check's times, once the state they advance is the one the seal vouches for."""
+    repeated = []
+    for health_id, scope_ref, evaluated_at, observed_at in event.payload["evaluations"]:
+        row = conn.execute(
+            "SELECT payload FROM assurance_monitor_state WHERE health_id=? AND scope_ref=?",
+            (health_id, scope_ref),
+        ).fetchone()
+        if row is None:
+            raise LedgerIntegrityError("assurance seal names a check that has no observation")
+        payload = json.loads(row["payload"])
+        payload.pop("observed_at", None)
+        if observed_at is not None:
+            payload["observed_at"] = observed_at
+        repeated.append((scope_ref, evaluated_at, payload))
+    if sealed_observations_digest(repeated) != event.payload["observations_digest"]:
+        raise LedgerIntegrityError("assurance seal vouches for an observation that is not the current one")
+    for scope_ref, evaluated_at, payload in repeated:
+        observation(
+            conn,
+            payload=payload,
+            scope_ref=scope_ref,
+            evaluated_at=evaluated_at,
+            source_event_type=AssuranceEventType.OBSERVATION_HEARTBEAT.value,
+            last_event_sequence=event.sequence,
+        )
+
+
 def _project_observation(conn, event: AssuranceLedgerEvent) -> None:
+    if event.event_type is AssuranceEventType.MONITOR_RESUMED:
+        return  # The checks it names recorded their own evaluations.
+    if event.event_type is AssuranceEventType.OBSERVATION_SEALED:
+        _project_seal(conn, event)
+        return
     if event.event_type is AssuranceEventType.OBSERVATION_HEARTBEAT:
         for item in event.payload["observations"]:
             observation(
@@ -352,39 +386,41 @@ def digest(conn) -> str:
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def replay_heartbeats(conn) -> None:
-    for row in conn.execute(
-        "SELECT * FROM assurance_heartbeat_journal ORDER BY sequence"
-    ).fetchall():
-        observation(
-            conn,
-            payload=json.loads(row["payload"]),
-            scope_ref=str(row["scope_ref"]),
-            evaluated_at=str(row["evaluated_at"]),
-            source_event_type=AssuranceEventType.OBSERVATION_HEARTBEAT.value,
-            last_event_sequence=int(row["base_ledger_sequence"]),
-        )
+def _journal_row(conn, row) -> None:
+    observation(
+        conn,
+        payload=json.loads(row["payload"]),
+        scope_ref=str(row["scope_ref"]),
+        evaluated_at=str(row["evaluated_at"]),
+        source_event_type=AssuranceEventType.OBSERVATION_HEARTBEAT.value,
+        last_event_sequence=int(row["base_ledger_sequence"]),
+    )
+
+
+def replay(conn, events, heartbeat_rows) -> None:
+    """Apply verified events and open journal rows in the order they were written.
+
+    A journal row stores the ledger sequence it was recorded behind. A permanent record can follow
+    it without closing the journal, so applying every row last would undo that record.
+    """
+    waiting = list(reversed(heartbeat_rows))
+    for event in events:
+        apply(conn, event)
+        while waiting and int(waiting[-1]["base_ledger_sequence"]) <= event.sequence:
+            _journal_row(conn, waiting.pop())
+    while waiting:
+        _journal_row(conn, waiting.pop())
 
 
 def replayed_digest(events, heartbeat_rows) -> str:
     import sqlite3
 
-    replay = sqlite3.connect(":memory:")
-    replay.row_factory = sqlite3.Row
+    memory = sqlite3.connect(":memory:")
+    memory.row_factory = sqlite3.Row
     try:
         for ddl in ASSURANCE_DDL:
-            replay.execute(ddl)
-        if heartbeat_rows:
-            columns = tuple(heartbeat_rows[0].keys())
-            names = ",".join(f'"{name}"' for name in columns)
-            placeholders = ",".join("?" for _name in columns)
-            replay.executemany(
-                f"INSERT INTO assurance_heartbeat_journal ({names}) VALUES ({placeholders})",
-                tuple(tuple(row[name] for name in columns) for row in heartbeat_rows),
-            )
-        for event in events:
-            apply(replay, event)
-        replay_heartbeats(replay)
-        return digest(replay)
+            memory.execute(ddl)
+        replay(memory, events, heartbeat_rows)
+        return digest(memory)
     finally:
-        replay.close()
+        memory.close()

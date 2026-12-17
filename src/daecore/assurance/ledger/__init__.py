@@ -66,10 +66,8 @@ class AssuranceLedger:
 
         require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         kind = AssuranceEventType(event_type)
-        if kind is AssuranceEventType.OBSERVATION_HEARTBEAT:
-            raise ValueError(
-                "observation heartbeat anchors are ledger-owned; use record_heartbeat()"
-            )
+        if kind in {AssuranceEventType.OBSERVATION_HEARTBEAT, AssuranceEventType.OBSERVATION_SEALED}:
+            raise ValueError("heartbeat seals are ledger-owned; use record_heartbeat()")
         clean_payload = event_schema.validate_event_payload(kind, payload)
         scope = validate_scope_ref(scope_ref)
         correlation = validate_opaque_ref(correlation_id, field="correlation_id")
@@ -87,12 +85,13 @@ class AssuranceLedger:
             conn = self._connection()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                heartbeat_head = self._verify_journal(conn)
-                if heartbeat_head.sequence and kind in {
-                    AssuranceEventType.OBSERVATION_RECORDED,
-                    AssuranceEventType.MONITOR_TRANSITION,
-                }:
-                    _heartbeats.anchor(conn)
+                journal = self._verify_journal(conn)
+                if kind is AssuranceEventType.MONITOR_RESUMED or (
+                    journal.sequence and kind in {
+                        AssuranceEventType.OBSERVATION_RECORDED, AssuranceEventType.MONITOR_TRANSITION,
+                    }
+                ):
+                    _chain.require_current_reader(conn)
                 event = _chain.append_event(
                     conn,
                     _chain.EventDraft(
@@ -223,9 +222,7 @@ class AssuranceLedger:
                 self._verify_journal(conn, ledger_head=head)
                 for table in _projections.TABLES:
                     conn.execute(f"DELETE FROM {table}")
-                for event in events:
-                    _projections.apply(conn, event)
-                _projections.replay_heartbeats(conn)
+                _projections.replay(conn, events, _heartbeats.rows(conn))
                 digest = _projections.digest(conn)
                 conn.commit()
                 return digest
@@ -246,9 +243,9 @@ class AssuranceLedger:
         The source connection may be the strict recovery/read-only opener used
         by reports and Doctor. Replaying through a savepoint on that
         connection still requires database write permission, even though the
-        savepoint is rolled back. Copy only the projection schemas and
-        heartbeat rows into an in-memory SQLite database so this proof cannot
-        mutate the encrypted authority or its WAL.
+        savepoint is rolled back. Replay into an in-memory SQLite database
+        with the projection schemas so this proof cannot mutate the encrypted
+        authority or its WAL.
         """
         with self._lock:
             with read_snapshot(self._connection()) as conn:
@@ -257,11 +254,7 @@ class AssuranceLedger:
                 events = tuple(collected)
                 self._verify_journal(conn, ledger_head=head)
                 current = _projections.digest(conn)
-                heartbeat_rows = tuple(
-                    conn.execute(
-                        "SELECT * FROM assurance_heartbeat_journal ORDER BY sequence"
-                    ).fetchall()
-                )
+                heartbeat_rows = _heartbeats.rows(conn)
             expected = _projections.replayed_digest(events, heartbeat_rows)
         if current != expected:
             raise LedgerIntegrityError("assurance projection does not match verified ledger replay")

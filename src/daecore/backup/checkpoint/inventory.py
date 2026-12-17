@@ -75,11 +75,11 @@ def boundary(root: Path, *, home: Path | None) -> tuple[tuple[int, int], ...] | 
 def schema_mismatches(manifest: dict) -> tuple[str, ...]:
     """Current declarations only; matching them is not content verification."""
     from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
-    from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
+    from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION, READABLE_META_SCHEMA_VERSIONS
 
     differences = []
     meta = manifest['canonical']['meta']
-    if meta['included'] and meta['schema_version'] != str(ENCRYPTED_META_SCHEMA_VERSION):
+    if meta['included'] and meta['schema_version'] not in READABLE_META_SCHEMA_VERSIONS:
         differences.append(f"its integrity records use format {meta['schema_version']}, "
                            f"this version reads {ENCRYPTED_META_SCHEMA_VERSION}")
     for project in manifest['canonical']['projects']:

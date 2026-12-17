@@ -530,6 +530,7 @@ def test_repeated_heartbeats_prove_exactly_as_a_full_walk(tmp_path) -> None:
 
     from daecore.assurance.events import AssuranceEventType
     from daecore.time_utils import format_time
+    from tests._helpers.raw_assurance import append_old_seal
 
     store = _open(tmp_path)
     try:
@@ -541,9 +542,9 @@ def test_repeated_heartbeats_prove_exactly_as_a_full_walk(tmp_path) -> None:
             correlation_id="corr-base",
             timestamp=format_time(start),
         )
-        for hours in range(1, 40):
-            at = format_time(start + timedelta(hours=hours))
-            ledger.record_heartbeat({**_observation_payload(), "observed_at": at}, timestamp=at)
+        for days in range(1, 5):
+            append_old_seal(store, [_observation_payload()], started_at=format_time(start),
+                            ended_at=format_time(start + timedelta(days=days)))
         # Reading the events decodes each one in full; a proof reuses what it already validated.
         walked = ledger.events()
         heartbeats = [event for event in walked if event.event_type is AssuranceEventType.OBSERVATION_HEARTBEAT]

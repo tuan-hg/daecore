@@ -43,15 +43,18 @@ def test_the_monitor_seeds_every_check_then_runs_budgeted_passes(
 
     del canonical_store_authority
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    stop, budgets = threading.Event(), []
+    stop, budgets, steps = threading.Event(), [], []
 
     def run_due(_monitor, *, budget_seconds=None):
         budgets.append(budget_seconds)
+        steps.append("run_due")
         if len(budgets) == 3:
             stop.set()
         return ()
 
     monkeypatch.setattr(AssuranceMonitor, "run_due", run_due)
+    for step in ("catch_up", "reconcile_all_freshness"):
+        monkeypatch.setattr(AssuranceMonitor, step, lambda _monitor, step=step: steps.append(step))
     start_assurance_monitor(home=tmp_path, master_key=b"d" * 32, stop_event=stop, poll_seconds=0.01)
     try:
         assert stop.wait(30)
@@ -63,6 +66,8 @@ def test_the_monitor_seeds_every_check_then_runs_budgeted_passes(
 
     # The first pass seeds every check; each later one stops starting checks at the budget.
     assert budgets[:3] == [None, ASSURANCE_MONITOR_PASS_BUDGET_SECONDS, ASSURANCE_MONITOR_PASS_BUDGET_SECONDS]
+    # Checks missed during a gap run before their age is judged, or each would first be recorded stale.
+    assert steps[:3] == ["catch_up", "reconcile_all_freshness", "run_due"]
 
 
 def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:

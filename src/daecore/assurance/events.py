@@ -1,10 +1,11 @@
 """Typed, content-free events for the encrypted assurance ledger."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -36,8 +37,12 @@ class AssuranceEventFamily(str, Enum):
 class AssuranceEventType(str, Enum):
     DECISION_COMMITTED = "decision.committed"
     OBSERVATION_RECORDED = "observation.recorded"
+    # A sealed journal from before seals stopped repeating each observation. Only read: history
+    # and older checkpoints hold them, and each can be the last word on a check's evaluation time.
     OBSERVATION_HEARTBEAT = "observation.heartbeat"
+    OBSERVATION_SEALED = "observation.sealed"
     MONITOR_TRANSITION = "monitor.transition"
+    MONITOR_RESUMED = "monitor.resumed"
     MONITOR_TRIGGERED = "monitor.triggered"
     MONITOR_TRIGGER_CLEARED = "monitor.trigger_cleared"
     FINDING_OPENED = "finding.opened"
@@ -69,7 +74,9 @@ class AssuranceEventType(str, Enum):
 _OBSERVATION_TYPES = frozenset({
     AssuranceEventType.OBSERVATION_RECORDED,
     AssuranceEventType.OBSERVATION_HEARTBEAT,
+    AssuranceEventType.OBSERVATION_SEALED,
     AssuranceEventType.MONITOR_TRANSITION,
+    AssuranceEventType.MONITOR_RESUMED,
 })
 _FINDING_TYPES = frozenset({
     AssuranceEventType.FINDING_OPENED,
@@ -280,6 +287,18 @@ _HEARTBEAT_FIELDS = frozenset(
         "observations",
     }
 )
+_SEAL_FIELDS = frozenset(
+    {
+        "heartbeat_root",
+        "evaluation_count",
+        "window_started_at",
+        "window_ended_at",
+        "observations_digest",
+        "evaluations",
+    }
+)
+_RESUMED_FIELDS = frozenset({"window_started_at", "window_ended_at", "health_ids"})
+_MAX_SUMMARIZED_CHECKS = 256
 
 _ALL_PAYLOAD_FIELDS = frozenset().union(
     *(
@@ -381,45 +400,119 @@ class RepeatedObservations:
         return {**clean, "observed_at": _normalized_time("observed_at", payload["observed_at"])}
 
 
+def _window_payload(
+    kind: AssuranceEventType,
+    payload: Mapping[str, Any],
+    fields: frozenset[str],
+) -> dict[str, Any]:
+    """Check the exact fields of a payload that covers a span of time, and that span."""
+    normalized = dict(payload)
+    missing = sorted(fields - set(normalized))
+    if missing:
+        raise ValueError(
+            f"{kind.value} payload is missing required fields: " + ", ".join(missing)
+        )
+    unexpected = sorted(set(normalized) - fields)
+    if unexpected:
+        raise EvidencePrivacyError(
+            f"{kind.value} payload contains unapproved metadata: " + ", ".join(unexpected)
+        )
+    started = parse_time(normalized["window_started_at"])
+    ended = parse_time(normalized["window_ended_at"])
+    if started is None or ended is None:
+        raise ValueError(f"{kind.value} window timestamps must include a valid timezone")
+    if started > ended:
+        raise ValueError(f"{kind.value} window starts after it ends")
+    normalized["window_started_at"] = format_time(started)
+    normalized["window_ended_at"] = format_time(ended)
+    return normalized
+
+
+def _journal_summary(
+    kind: AssuranceEventType,
+    payload: Mapping[str, Any],
+    fields: frozenset[str],
+) -> dict[str, Any]:
+    """The fields every sealed journal states: its window, its root and how many results it held."""
+    normalized = _window_payload(kind, payload, fields)
+    if not is_sha256(normalized["heartbeat_root"]):
+        raise EvidencePrivacyError("heartbeat_root must be a lowercase SHA-256 digest")
+    count = normalized["evaluation_count"]
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        raise ValueError("evaluation_count must be a positive integer")
+    return normalized
+
+
+def _bounded_payload(normalized: dict[str, Any]) -> dict[str, Any]:
+    if len(_encoded(normalized)) > MAX_EVENT_PAYLOAD_BYTES:
+        raise EvidencePrivacyError("assurance event payload exceeds the content-free bound")
+    return normalized
+
+
+def _encoded(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _validate_seal_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Each check's last evaluation in a sealed journal, as [health id, scope, evaluated, observed].
+
+    ``observations_digest`` covers the observations those evaluations repeated; see
+    :func:`sealed_observations_digest`. A check with a later permanent record is not listed.
+    """
+    normalized = _journal_summary(AssuranceEventType.OBSERVATION_SEALED, payload, _SEAL_FIELDS)
+    if not is_sha256(normalized["observations_digest"]):
+        raise EvidencePrivacyError("observations_digest must be a lowercase SHA-256 digest")
+    raw = normalized["evaluations"]
+    if not isinstance(raw, list | tuple) or len(raw) > _MAX_SUMMARIZED_CHECKS:
+        raise ValueError("sealed evaluations must be a bounded list")
+    evaluations: list[list[Any]] = []
+    for item in raw:
+        if not isinstance(item, list | tuple) or len(item) != 4:
+            raise ValueError("sealed evaluation is malformed")
+        health_id, scope_ref, evaluated_at, observed_at = item
+        evaluations.append([
+            validate_opaque_ref(health_id, field="health_id"),
+            validate_scope_ref(scope_ref),
+            _normalized_time("evaluated_at", evaluated_at),
+            None if observed_at is None else _normalized_time("observed_at", observed_at),
+        ])
+    identities = [tuple(item[:2]) for item in evaluations]
+    if identities != sorted(set(identities)):
+        raise ValueError("sealed evaluations must name each health scope once, in order")
+    if normalized["evaluation_count"] < len(evaluations):
+        raise ValueError("evaluation_count is smaller than its evaluation summary")
+    normalized["evaluations"] = evaluations
+    return _bounded_payload(normalized)
+
+
+def sealed_observations_digest(observations: Iterable[tuple[str, str, Mapping[str, Any]]]) -> str:
+    """One digest for what a seal vouches for: (scope, evaluated at, observation), in the seal's order."""
+    return hashlib.sha256(_encoded([list(item) for item in observations])).hexdigest()
+
+
+def _validate_resumed_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """A gap nothing watched, and the checks whose first result after it repeated the one before."""
+    normalized = _window_payload(AssuranceEventType.MONITOR_RESUMED, payload, _RESUMED_FIELDS)
+    raw = normalized["health_ids"]
+    if not isinstance(raw, list | tuple) or not 0 < len(raw) <= _MAX_SUMMARIZED_CHECKS:
+        raise ValueError("resumed health ids must be a bounded non-empty list")
+    health_ids = [validate_opaque_ref(item, field="health_id") for item in raw]
+    if health_ids != sorted(set(health_ids)):
+        raise ValueError("resumed health ids must be distinct and in order")
+    normalized["health_ids"] = health_ids
+    return _bounded_payload(normalized)
+
+
 def _validate_heartbeat_payload(
     payload: Mapping[str, Any],
     repeats: RepeatedObservations | None,
 ) -> dict[str, Any]:
-    normalized = dict(payload)
-    missing = sorted(_HEARTBEAT_FIELDS - set(normalized))
-    if missing:
-        raise ValueError(
-            "observation.heartbeat payload is missing required fields: "
-            + ", ".join(missing)
-        )
-    unexpected = sorted(set(normalized) - _HEARTBEAT_FIELDS)
-    if unexpected:
-        raise EvidencePrivacyError(
-            "observation.heartbeat payload contains unapproved metadata: "
-            + ", ".join(unexpected)
-        )
-    root = normalized["heartbeat_root"]
-    if not is_sha256(root):
-        raise EvidencePrivacyError(
-            "heartbeat_root must be a lowercase SHA-256 digest"
-        )
-    count = normalized["evaluation_count"]
-    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
-        raise ValueError("evaluation_count must be a positive integer")
-    started = parse_time(normalized["window_started_at"])
-    ended = parse_time(normalized["window_ended_at"])
-    if started is None or ended is None:
-        raise ValueError("heartbeat window timestamps must include a valid timezone")
-    if started > ended:
-        raise ValueError("heartbeat window starts after it ends")
-    normalized["window_started_at"] = format_time(started)
-    normalized["window_ended_at"] = format_time(ended)
-
+    normalized = _journal_summary(AssuranceEventType.OBSERVATION_HEARTBEAT, payload, _HEARTBEAT_FIELDS)
     raw_observations = normalized["observations"]
     if (
         not isinstance(raw_observations, list | tuple)
         or not raw_observations
-        or len(raw_observations) > 256
+        or len(raw_observations) > _MAX_SUMMARIZED_CHECKS
     ):
         raise ValueError("heartbeat observations must be a bounded non-empty list")
     observations: list[dict[str, Any]] = []
@@ -453,22 +546,12 @@ def _validate_heartbeat_payload(
                 "observation": observation,
             }
         )
-    if count < len(observations):
+    if normalized["evaluation_count"] < len(observations):
         raise ValueError("evaluation_count is smaller than its observation summary")
     normalized["observations"] = observations
     # Every field and envelope key is fixed and validated above, and each
     # observation passed the full content walk, so none is repeated here.
-    encoded = json.dumps(
-        normalized,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    if len(encoded) > MAX_EVENT_PAYLOAD_BYTES:
-        raise EvidencePrivacyError(
-            "assurance event payload exceeds the content-free bound"
-        )
-    return normalized
+    return _bounded_payload(normalized)
 
 
 def validate_event_payload(
@@ -482,6 +565,10 @@ def validate_event_payload(
         raise TypeError("assurance event payload must be a mapping")
     if kind is AssuranceEventType.OBSERVATION_HEARTBEAT:
         return _validate_heartbeat_payload(payload, repeats)
+    if kind is AssuranceEventType.OBSERVATION_SEALED:
+        return _validate_seal_payload(payload)
+    if kind is AssuranceEventType.MONITOR_RESUMED:
+        return _validate_resumed_payload(payload)
     normalized = dict(payload)
     missing = sorted(_required_fields(kind) - set(normalized))
     if missing:
@@ -519,15 +606,7 @@ def validate_event_payload(
         raise ValueError("breach.opened state must be open")
     if kind is AssuranceEventType.BREACH_CLOSED and normalized["state"] != "closed":
         raise ValueError("breach.closed state must be closed")
-    encoded = json.dumps(
-        normalized,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    if len(encoded) > MAX_EVENT_PAYLOAD_BYTES:
-        raise EvidencePrivacyError("assurance event payload exceeds the content-free bound")
-    return normalized
+    return _bounded_payload(normalized)
 
 
 def observation_facts(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -580,6 +659,7 @@ __all__ = [
     "RepeatedObservations",
     "event_family",
     "observation_facts",
+    "sealed_observations_digest",
     "validate_event_payload",
     "validate_opaque_ref",
     "validate_scope_ref",
