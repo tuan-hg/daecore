@@ -6,7 +6,7 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
-## 0.3.8 · 2026-12-17
+## 0.3.8 · December 17, 2026
 
 ### New
 
