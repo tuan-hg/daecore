@@ -18,7 +18,7 @@ Three things are sources of truth, and the index is built from them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/stores-dark.svg">
-  <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for readers and rollback. A checkpoint holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
+  <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for about a day. A checkpoint holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
 </picture>
 
 - **Your workspace files** stay in your folders, where Daecore indexes them in
@@ -174,9 +174,11 @@ record, durably replaces the pointer and reads it back.
   family. Sidecars are removed before the database; compact failure records
   survive, clock anomalies extend the deadline, and unproved or filename-only
   artifacts stay protected.
-- **Operational retention:** the previous index stays available for active
-  readers and supported rollback, and files still held open wait for a later
-  cleanup pass. This is not a user backup; never edit the pointer by hand.
+- **Operational retention:** the previous index stays while a process still
+  reads it, and for a day after the new one takes over. The next daily cleanup
+  then removes it, and files still held open wait for a later pass. Nothing
+  switches back to it: an update restores from its own copy, and recovery
+  finishes the new index. Never edit the pointer by hand.
 
 ## Shared payloads and cleanup
 

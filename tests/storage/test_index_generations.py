@@ -42,6 +42,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -229,6 +230,35 @@ def test_prune_keeps_pointer_and_next_candidate_when_numerically_old(tmp_path):
     assert {4, 5} <= survivors, 'the `keep` newest generations survive'
     assert 3 in survivors, 'the pointer-relative unserved candidate remains resumable'
     assert 1 not in survivors, 'older unreferenced generations go'
+    assert resolve_index_path(base) == generation_path(base, 2)
+
+
+def _selected_for(base, seconds):
+    """Date the pointer as if its generation had been selected that long ago."""
+    path = pointer_path(base)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    path.write_text(json.dumps({**payload, 'created_at': time.time() - seconds}), encoding='utf-8')
+
+
+@pytest.mark.parametrize('selected_for, predecessor_stays', [
+    (ig.PREDECESSOR_GRACE_SECONDS - 600, True),
+    (ig.PREDECESSOR_GRACE_SECONDS + 600, False),
+    # A clock that moved back cannot show how long the generation has served.
+    (-7 * ig.PREDECESSOR_GRACE_SECONDS, True),
+])
+def test_prune_releases_the_predecessor_after_its_grace(tmp_path, selected_for, predecessor_stays):
+    base = tmp_path / 'index.db'
+    _valid_db(generation_path(base, 2))
+    _touch_generations(base, [1])
+    commit_generation(base, generation_path(base, 2))
+    _selected_for(base, selected_for)
+
+    prune_generations(base)
+
+    assert _surviving_generations(base) == ({1, 2} if predecessor_stays else {2})
+    _touch_generations(base, [3])  # a build that can still be resumed
+    prune_generations(base)
+    assert {2, 3} <= _surviving_generations(base)
     assert resolve_index_path(base) == generation_path(base, 2)
 
 
@@ -861,6 +891,12 @@ def test_scheduled_cleanup_retries_a_numeric_generation_without_another_build(tm
     assert not old.exists() and not sidecar.exists()
     assert previous.exists() and current.exists()
     assert any(item.path == old and item.status == 'removed' for item in result['outcomes'])
+
+    _selected_for(base, 25 * 60 * 60)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        result = reclaim_space(tmp_path, index_path=base)
+    assert not previous.exists() and current.exists()
+    assert any(item.path == previous and item.status == 'removed' for item in result['outcomes'])
 
 
 @pytest.fixture

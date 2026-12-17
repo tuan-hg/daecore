@@ -316,7 +316,7 @@ def diagrams() -> list[Diagram]:
         'disk before the write returns. A full build writes a new index file beside the served one. It is verified, '
         'with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches '
         'read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one '
-        'transaction, and the previous index is kept for readers and rollback. A checkpoint holds saved memory, '
+        'transaction, and the previous index is kept for about a day. A checkpoint holds saved memory, '
         'encrypted metadata, key envelopes and the home identity, and no index.', box=136)
     sources, chain, side, kept = 0.3, 1.8, 3.3, 4.8
     stores.node('files', 0, sources, ['Your files', 'in each workspace,', 'indexed in place'])
@@ -329,7 +329,7 @@ def diagrams() -> list[Diagram]:
     stores.node('served', 4.6, chain, ['Served index', 'encrypted,', 'what searches read'], 'end')
     stores.node('rejected', 2.4, side, ['Set aside', 'a failed candidate,', 'kept for diagnosis'], 'quiet')
     stores.node('update', 3.4, side, ['File update', 'one transaction on', 'the served index'], 'quiet')
-    stores.node('previous', 4.6, sources, ['Previous index', 'kept for readers', 'and rollback'], 'quiet')
+    stores.node('previous', 4.6, sources, ['Previous index', 'kept for about', 'a day'], 'quiet')
     for a, b in (('files', 'build'), ('agents', 'build'), ('memory', 'build'), ('build', 'verify'),
                  ('verify', 'pointer'), ('pointer', 'served'), ('update', 'served')):
         stores.edge(a, b)

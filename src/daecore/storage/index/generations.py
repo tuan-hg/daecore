@@ -46,10 +46,13 @@ from daecore.storage.index.pointer import (
 )
 
 _BUILD_PRIORITY_SCHEMA = 1
-# Current + one predecessor: the predecessor survives one build cycle as the
-# instant-rollback artifact and to keep serving any process that opened it
-# just before a flip. A pointer-relative unserved candidate is also protected.
+# Current + one predecessor, which lets a process that opened it just before a
+# flip finish. A pointer-relative unserved candidate is also protected.
 DEFAULT_KEEP = 2
+# How long the predecessor outlives the flip that replaced it. Nothing serves it
+# again: an update restores from its own copy, and recovery finishes the selected
+# generation. The day leaves room to look into a build that published badly.
+PREDECESSOR_GRACE_SECONDS = 24 * 60 * 60
 
 
 def observe_generation_artifacts(base: Path, budget):
@@ -799,7 +802,10 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     """Reclaim superseded generation files; returns the count removed.
 
     Keeps the ``keep`` newest generations, the selected one and its next
-    unserved candidate regardless of numbering. Once a pointer exists the direct bare
+    unserved candidate regardless of numbering. Generations older than the
+    selected one leave once it has been selected for
+    :data:`PREDECESSOR_GRACE_SECONDS`; a pointer dated in the future keeps
+    them. Once a pointer exists the direct bare
     ``index.db`` and its sidecars are retired too. Every unlink
     is best-effort: a file held open (Windows sharing violation) is skipped
     silently and reclaimed by a later prune — pruning never blocks or fails a
@@ -843,6 +849,8 @@ def _prune_generation_results(base: Path, *, keep: int = DEFAULT_KEEP, deadline=
         doomed = [path for _number, path in sorted(generations)[:-1]]
     else:
         survivors = {number for number, _path in sorted(generations, reverse=True)[:max(keep, 1)]}
+        if time.time() - pointer.created_at >= PREDECESSOR_GRACE_SECONDS:
+            survivors = {number for number in survivors if number > pointer.generation}
         # An irregular higher residue must not evict the next resumable target.
         survivors.update((pointer.generation, pointer.generation + 1))
         doomed = [path for number, path in generations if number not in survivors]
