@@ -403,7 +403,9 @@ def _locked_files(monkeypatch) -> set[Path]:
 
     def open_unless_locked(path, *args, **kwargs):
         if Path(path).resolve() in locked:
-            raise PermissionError(13, 'the file is locked', str(path))
+            # No file name: the failure already starts with the path, and a second
+            # copy takes a CI runner's long test path past what health keeps whole.
+            raise PermissionError(13, 'the file is locked')
         return opened(path, *args, **kwargs)
 
     monkeypatch.setattr(file_read, 'open_checked_regular', open_unless_locked)
