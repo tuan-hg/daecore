@@ -687,7 +687,8 @@ class MemoryImportsProvider(_ServiceCheck):
     """What the running service's agent memory sync could not import, and files it skipped until they change."""
 
     provider_id = "background.memory-imports.provider"
-    provider_version = "2"
+    # 3: the skipped count covers every file skipped until it changes, not only one too large.
+    provider_version = "3"
     block = "live_updates"
 
     def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
