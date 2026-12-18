@@ -425,8 +425,6 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
     from daecore.retrieval.build import cancellation
     from daecore.storage.index import generations
 
-    workspaces, approvals = request.workspaces, request.approvals
-    serving_path, scope = request.serving_path, request.scope
     with ExitStack() as stack:
         cancelled = stack.enter_context(cancellation.defer_first_sigint())
 
@@ -439,142 +437,55 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
                 raise vectors.BuildCancelled('automatic build yielded to manual priority at a candidate checkpoint')
 
         serving, reusable = pipeline.open_serving(
-            serving_path, reuse_inference_artifacts=request.reuse_inference_artifacts, connections=stack)
+            request.serving_path, reuse_inference_artifacts=request.reuse_inference_artifacts, connections=stack)
         begun = _start(root_config, request, serving)
         contract, start, reason = begun.contract, begun.start, begun.reason
-        if scope is not None and start != 'copy':
+        if request.scope is not None and start != 'copy':
             raise CannotContinue(f'a scoped build requires a compatible serving generation: {reason or start}')
-        basis = begun.basis
         # A warm build reuses the predecessor's vector for a text it holds, when that vector is the one this build's
         # model would give; a cold build embeds every text.
         lends = reusable and pipeline.serving_vectors_compatible(serving, contract, for_reuse=True)
         governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
         embedded = _Counted(embed, lender=serving if lends else None, governor=governor)
-        looked = {workspace.workspace_id: check_approval(workspace, approvals[workspace.workspace_id])
-                  for workspace in workspaces if workspace.workspace_id in approvals}
+        approved = {workspace.workspace_id: check_approval(workspace, request.approvals[workspace.workspace_id])
+                    for workspace in request.workspaces if workspace.workspace_id in request.approvals}
         # An existing candidate is never copied over: a continued one opens as it stands.
-        conn, _seeded = pipeline.open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
+        conn, _seeded = pipeline.open_candidate(candidate_path, serving, request.serving_path, may_seed=start == 'copy',
                                                  target_encryption_key=request.target_encryption_key, connections=stack)
         if adopted:
-            record = _continued(conn, basis, serving)
+            record = _continued(conn, begun.basis, serving)
             watermark = metadata.IndexWatermark(record.watermark_epoch, record.watermark_micro)
         else:
             from daecore.testing.crashpoints import crashpoint
 
+            record = None
             crashpoint('build-pre-manifest')
-            watermark = _begun(conn, contract, basis, start=start, serving=serving)
+            watermark = _begun(conn, contract, begun.basis, start=start, serving=serving)
         projections = stack.enter_context(ExitStack())
         window = None
-        if (serving is not None and scope is None and request.restore is None and not approvals
-                and request.target_encryption_key is None and _holds_ledger(serving)
+        if (_takes_memories_saved_meanwhile(request, serving)
                 and (lends or pipeline.serving_vectors_compatible(serving, contract, for_reuse=True))):
             window = projections.enter_context(generations.projection_window(root_config.index_path))
-        allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-
-        @cache
-        def recorded(key):
-            return _served(serving, key)
-
-        def previous(key, survey):
-            # A complete survey of a copy can use its own ledger. An empty start, or a later incomplete look
-            # after private turns have run, needs the original evidence for the files the predecessor held.
-            return recorded(key) if serving is not None and (start != 'copy' or not survey.complete) else None
-
-        # The policy passes list folders and read no file, so a refusal comes before any file is read.
-        # An approved workspace takes its policy from its approval when it settles.
-        outcomes = {}
-        first_surveys = {}
-        partial_policies = {}
-        positions = {workspace.workspace_id: index for index, workspace in enumerate(workspaces, 1)}
-
-        def shown(workspace):
-            return WorkspaceProgress(workspace.entry.display_name, positions[workspace.workspace_id],
-                                     len(workspaces), workspace.root, stream=sys.stderr)
-
-        for workspace in workspaces:
-            checkpoint()
-            key = workspace.workspace_id
-            if key in looked:
-                outcomes[key] = 'ready'
-            else:
-                finding = shown(workspace)
-                try:
-                    outcome, first, applied = _policy_pass(conn, workspace, now=now, release_held=allow_loss,
-                                                           predecessor=partial(previous, key), found=finding.found)
-                finally:
-                    finding.close()
-                outcomes[key] = outcome
-                if applied and not first.complete:
-                    partial_policies[key] = first
-                elif not applied and first is not None:
-                    first_surveys[key] = first
-        if adopted:
-            _require_unchanged_since_it_began(conn, workspaces, outcomes, record.copied)
-        dropped = []
-        if start != 'copy':
-            dropped = sorted(f'{key} ({outcomes.get(key, "not in this build")})'
-                             for key in _served_workspaces(serving) if outcomes.get(key) != 'ready')
-        if dropped and not allow_loss:
-            raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(dropped)}')
-        # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a full
-        # build's files do.
-        ready = [workspace for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready']
-        looks = {}
-        for workspace in ready:
-            key = workspace.workspace_id
-            with shown(workspace) as watch:
-                if key in looked:
-                    # Only an individually approved addition can publish early. A workspace
-                    # with a previous complete version serves that version until the switch.
-                    initial_add = (key == request.requested_workspace and len(workspaces) == 1
-                                   and not adopted and request.restore is None and request.reuse_inference_artifacts
-                                   and (serving is None or start == 'copy')
-                                   and (file_ledger.read_workspace(conn, key) is None
-                                        or file_ledger.initial_indexing(conn, (key,))))
-                    looks[key] = _settle_approved(conn, workspace, approvals[key], looked[key], embed=embedded,
-                                                  now=now, history=serving, checkpoint=checkpoint,
-                                                  predecessor=partial(previous, key), watch=watch, initial_add=initial_add)
-                else:
-                    looks[key] = _settle(conn, workspace, embed=embedded, now=now, history=serving,
-                                         checkpoint=checkpoint, release_held=allow_loss, first=first_surveys.pop(key, None),
-                                         predecessor=partial(previous, key), watch=watch)
+        files = _CandidateFiles(conn, serving, request, approved, copied=start == 'copy', continues=record, now=now,
+                                checkpoint=checkpoint)
+        files.apply_policies()
+        files.settle(embedded)
         checkpoint()
-        outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
-        for key in looked:
-            if file_ledger.initial_indexing(conn, (key,)):
-                outcomes[key] = 'indexing'
-        lost = _unproven_losses(conn, serving, workspaces, looks, partial_policies, recorded, copied=start == 'copy')
-        if lost and not allow_loss:
-            kind = 'a copied' if start == 'copy' else 'an empty'
-            more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
-            raise LossNotProven(f'{kind} candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
-        dropped += lost
-        _verify_ledger(conn, state.read_ledger_build_record(conn).copied if start == 'copy' else None, workspaces,
-                       outcomes, looks)
-        for workspace_id, survey in {**first_surveys, **{k: look.survey for k, look in looks.items()}}.items():
-            if survey is not None:
-                dropped.extend(_guard_declarations(conn, serving, workspace_id, survey, allow_loss=allow_loss))
-        # The rows and the file ledger are sealed together, so a resumed build checks both before it writes.
-        completed_at = _utc_text()
-        state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=completed_at,
-                             ordered_unique=True)
-        state.complete_stage(conn, stage='ledger', item_ids=file_ledger.membership(conn), completed_at=completed_at,
-                             ordered_unique=True)
-        # Publication asks for the operator's leave again before it drops what this run dropped.
-        state.record_ledger_dropped(conn, dropped, emptied=_emptied_workspaces(conn, serving, looks), outcomes=outcomes)
-        conn.commit()
+        files.account_for_losses()
+        files.seal()
         # The copy can hold a passage without a vector, as an older update could leave one: it is embedded here as
         # in a full build, and the stage then requires one vector per passage.
         checkpoint()
-        repaired = vectors.embed_missing_vectors(conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE,
-                                                cancel_requested=requested, governor=governor, verify_only=scope is not None)
+        repaired = vectors.embed_missing_vectors(
+            conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE, cancel_requested=requested, governor=governor,
+            verify_only=request.scope is not None)
         proved = None
         if documents_sealed is not None:
             proved = state.corpus_payload_sha256(conn)
             documents_sealed(conn)
         run = pipeline.CandidateRun(
             root_config=root_config,
-            workspace_count=sum(outcome in ('settled', 'approved') for outcome in outcomes.values()),
+            workspace_count=sum(outcome in ('settled', 'approved') for outcome in files.outcomes.values()),
             contract=contract, metrics=BuildMetrics(vectors_reused_serving=embedded.lent,
                                                      vectors_embedded=embedded.count + repaired.embedded,
                                                      candidate_adopted=adopted, quarantined_files=quarantined_files),
@@ -582,12 +493,151 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
             reuse_inference_artifacts=request.reuse_inference_artifacts,
         )
         result = run.finish(embedder=embedder, count=embedded.count + repaired.embedded, seconds=embedded.seconds,
-                            scoped=scope is not None, checkpoint=checkpoint, corpus_proof=proved,
+                            scoped=request.scope is not None, checkpoint=checkpoint, corpus_proof=proved,
                             decision=residency_decision, reader_rules=start != 'copy',
                             close_projections=projections.close, window=window)
-        return {**result, 'outcomes': outcomes,
-                'start': start, 'start_reason': reason, 'dropped': dropped,
+        return {**result, 'outcomes': files.outcomes,
+                'start': start, 'start_reason': reason, 'dropped': files.dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}
+
+
+def _takes_memories_saved_meanwhile(request: CandidateRequest, serving) -> bool:
+    """Whether memories saved while the build runs can go into the candidate too: only when it replaces the whole
+    served index, and not for an approval, a restore or a new key."""
+    return (serving is not None and request.scope is None and request.restore is None and not request.approvals
+            and request.target_encryption_key is None and _holds_ledger(serving))
+
+
+class _CandidateFiles:
+    """The open candidate of one build while its workspaces are brought up to their files.
+
+    The steps run once each, in this order: ``apply_policies``, ``settle``, ``account_for_losses`` and ``seal``. Every
+    refusal comes before ``seal``, so a refused candidate stays unsealed. ``outcomes`` says what became of each
+    workspace and ``dropped`` names what the operator allowed the candidate to lose.
+
+    ``approved`` holds the look that checked each approved workspace, ``copied`` says the candidate started as a copy
+    of the served generation, and ``continues`` is the build record of the stopped candidate this run continues.
+    """
+
+    def __init__(self, conn, serving, request: CandidateRequest, approved: dict, *, copied: bool,
+                 continues: state.LedgerBuildRecord | None, now: datetime, checkpoint: Callable[[], None]):
+        self._conn, self._serving, self._request = conn, serving, request
+        self._approved, self._copied, self._continues = approved, copied, continues
+        self._now, self._checkpoint = now, checkpoint
+        self._allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+        self._recorded = cache(partial(_served, serving))
+        self._positions = {workspace.workspace_id: index for index, workspace in enumerate(request.workspaces, 1)}
+        self.outcomes: dict[str, str] = {}
+        self.dropped: list[str] = []
+        self._looks: dict[str, _Look] = {}
+        self._first_surveys: dict = {}
+        self._partial_policies: dict = {}
+
+    def apply_policies(self) -> None:
+        """Bring each workspace under its policy, and refuse when an empty candidate could not read one it serves.
+
+        The policy passes list folders and read no file, so a refusal comes before any file is read. An approved
+        workspace takes its policy from its approval when it settles."""
+        for workspace in self._request.workspaces:
+            self._checkpoint()
+            key = workspace.workspace_id
+            if key in self._approved:
+                self.outcomes[key] = 'ready'
+                continue
+            finding = self._progress(workspace)
+            try:
+                outcome, first, applied = _policy_pass(
+                    self._conn, workspace, now=self._now, release_held=self._allow_loss,
+                    predecessor=partial(self._previous, key), found=finding.found)
+            finally:
+                finding.close()
+            self.outcomes[key] = outcome
+            if applied and not first.complete:
+                self._partial_policies[key] = first
+            elif not applied and first is not None:
+                self._first_surveys[key] = first
+        if self._continues is not None:
+            _require_unchanged_since_it_began(self._conn, self._request.workspaces, self.outcomes, self._continues.copied)
+        if not self._copied:
+            self.dropped = sorted(f'{key} ({self.outcomes.get(key, "not in this build")})'
+                                  for key in _served_workspaces(self._serving) if self.outcomes.get(key) != 'ready')
+        if self.dropped and not self._allow_loss:
+            raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(self.dropped)}')
+
+    def settle(self, embed: _Counted) -> None:
+        """Bring every workspace that is ready up to its files, or to the files its approval listed."""
+        # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a full
+        # build's files do.
+        ready = [workspace for workspace in self._request.workspaces if self.outcomes[workspace.workspace_id] == 'ready']
+        for workspace in ready:
+            key = workspace.workspace_id
+            with self._progress(workspace) as watch:
+                if key in self._approved:
+                    initial_add = self._can_publish_early(key)
+                    self._looks[key] = _settle_approved(
+                        self._conn, workspace, self._request.approvals[key], self._approved[key], embed=embed,
+                        now=self._now, history=self._serving, checkpoint=self._checkpoint,
+                        predecessor=partial(self._previous, key), watch=watch, initial_add=initial_add)
+                else:
+                    self._looks[key] = _settle(
+                        self._conn, workspace, embed=embed, now=self._now, history=self._serving,
+                        checkpoint=self._checkpoint, release_held=self._allow_loss,
+                        first=self._first_surveys.pop(key, None), predecessor=partial(self._previous, key), watch=watch)
+
+    def account_for_losses(self) -> None:
+        """Record each settled workspace's outcome, then refuse a loss nothing proves and a ledger that disagrees
+        with what the build saw."""
+        self.outcomes.update({key: 'approved' if key in self._approved else 'settled' for key in self._looks})
+        for key in self._approved:
+            if file_ledger.initial_indexing(self._conn, (key,)):
+                self.outcomes[key] = 'indexing'
+        lost = _unproven_losses(self._conn, self._serving, self._request.workspaces, self._looks,
+                                self._partial_policies, self._recorded, copied=self._copied)
+        if lost and not self._allow_loss:
+            kind = 'a copied' if self._copied else 'an empty'
+            more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
+            raise LossNotProven(f'{kind} candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
+        self.dropped += lost
+        _verify_ledger(self._conn, state.read_ledger_build_record(self._conn).copied if self._copied else None,
+                       self._request.workspaces, self.outcomes, self._looks)
+        surveys = {**self._first_surveys, **{key: look.survey for key, look in self._looks.items()}}
+        for key, survey in surveys.items():
+            if survey is not None:
+                self.dropped.extend(_guard_declarations(self._conn, self._serving, key, survey,
+                                                        allow_loss=self._allow_loss))
+
+    def seal(self) -> None:
+        """Seal the rows and the file ledger together, so a resumed build checks both before it writes."""
+        completed_at = _utc_text()
+        state.complete_stage(self._conn, stage='rows', item_ids=state.corpus_membership(self._conn),
+                             completed_at=completed_at, ordered_unique=True)
+        state.complete_stage(self._conn, stage='ledger', item_ids=file_ledger.membership(self._conn),
+                             completed_at=completed_at, ordered_unique=True)
+        # Publication asks for the operator's leave again before it drops what this run dropped.
+        state.record_ledger_dropped(self._conn, self.dropped, outcomes=self.outcomes,
+                                    emptied=_emptied_workspaces(self._conn, self._serving, self._looks))
+        self._conn.commit()
+
+    def _previous(self, key: str, survey):
+        # A complete survey of a copy can use its own ledger. An empty start, or a later incomplete look
+        # after private turns have run, needs the original evidence for the files the predecessor held.
+        if self._serving is None or (self._copied and survey.complete):
+            return None
+        return self._recorded(key)
+
+    def _progress(self, workspace: CandidateWorkspace) -> WorkspaceProgress:
+        return WorkspaceProgress(workspace.entry.display_name, self._positions[workspace.workspace_id],
+                                 len(self._positions), workspace.root, stream=sys.stderr)
+
+    def _can_publish_early(self, key: str) -> bool:
+        """Only an individually approved addition can publish early. A workspace with a previous complete version
+        serves that version until the switch."""
+        request = self._request
+        return (key == request.requested_workspace and len(request.workspaces) == 1
+                and self._continues is None and request.restore is None and request.reuse_inference_artifacts
+                and (self._serving is None or self._copied)
+                and (file_ledger.read_workspace(self._conn, key) is None
+                     or file_ledger.initial_indexing(self._conn, (key,))))
 
 
 def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str, serving) -> metadata.IndexWatermark:
