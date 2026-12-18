@@ -39,7 +39,10 @@ daecore doctor
 - **`daecore status`** reads a quick snapshot without starting the service or
   repairing anything. When the service refuses agents' reads, for example
   during an integrity breach or with a search index it cannot use, status
-  says why on the state row, names the fix and ends with `▲`.
+  says why on the state row, names the fix and ends with `▲`. It also ends
+  with `▲` whenever the state row says `needs attention`. For example,
+  `runtime ownership unresolved` can mean that the service was killed and left
+  its record behind; run `daecore restart`.
 - **`daecore doctor`** runs its checks and reports each problem with its fix; it
   never repairs or rebuilds. `daecore doctor -v` shows every check. Some checks
   wait for conflicting work, and Ctrl-C stops Doctor without cancelling that

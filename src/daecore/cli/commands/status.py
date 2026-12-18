@@ -16,6 +16,7 @@ from daecore.runtime_contracts import (
     runtime_install_plan,
     runtime_modes,
 )
+from daecore.status.problems import PROBLEMS
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION, STATUS_TIMES, build_status_snapshot
 
 # Command types whose last outcome the Installation block reports.
@@ -28,27 +29,6 @@ _JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking'
          'bulk_classification': 'labeling'}
 # Execution profiles that place models on a GPU, and where each runtime provider runs.
 _GPU_MODES = {mode for mode in runtime_modes() if runtime_install_plan(mode).provider != CPU_PROVIDER}
-# Degradation codes in the words a person would use; JSON keeps the codes.
-_DEGRADATION = {
-    'workspace_registry_unreadable': 'the workspace list cannot be read',
-    'sync_policy_unreadable': 'the sync setting cannot be read',
-    'background_task_status_unreadable': 'background task status cannot be read',
-    'background_tasks_failed': 'a background task failed',
-    'store_locked': 'memory is locked',
-    'daemon_identity_mismatch': 'another process answers on the Daecore port',
-    'daemon_health_unavailable': 'Daecore did not report its health',
-    'user_disable_state_unreadable': 'the on/off state cannot be read',
-    'workspace_disable_state_unreadable': "this workspace's on/off state cannot be read",
-    'index_generation_unreadable': 'the index cannot be read',
-    'runtime_state_unreadable': 'the runtime state cannot be read',
-    'runtime_pointer_broken': 'the active runtime is missing',
-    'runtime_rollback_unreadable': 'rollback evidence cannot be read',
-    'index_rebuild_deferred': 'an index rebuild is pending',
-    'maintenance_evidence_invalid': 'maintenance records need attention',
-    'models_unavailable': 'local models are unavailable',
-    'home_location_record_damaged': "the record of Daecore's location is damaged",
-    'home_location_override_disagrees': 'DAECORE_HOME names a different folder than the recorded location',
-}
 
 
 def _render_custody_refusal(refusal, stream, *, setup_repairs: bool = False) -> None:
@@ -109,20 +89,42 @@ def _warming_rows(snapshot):
     return ()
 
 
-def _installation_state(snapshot):
+def _state_problem(snapshot) -> str | None:
+    """The listed problem the state row names, unless a plainer state such as disabled or draining comes first."""
+    found, scope, daemon = snapshot.degradation, snapshot.workspace, snapshot.daemon
+    if 'startup_blocked' in found:
+        return 'startup_blocked'
+    if scope.user_disabled or scope.user_sentinel_state != 'enabled':
+        return None
+    for code in ('runtime_state_unreadable', 'runtime_pointer_broken', 'runtime_ownership_unresolved'):
+        if code in found:
+            return code
+    if snapshot.runtime.state in {'draining', 'starting', 'down'} or daemon.locked:
+        return None
+    refused = _refused(daemon, 'all') or _refused(daemon, 'reads')
+    return 'setup_unfinished' if 'setup_unfinished' in found and not refused else None
+
+
+def _state_problem_rows(snapshot, code):
+    """Beneath the state row: why it needs attention and the fix, where Doctor would not name them."""
+    if code == 'startup_blocked':
+        return (('', snapshot.startup_block['detail']),)
+    if code is None or PROBLEMS[code].fix is None:
+        return ()
+    return ('', PROBLEMS[code].words), ('', f'fix: {PROBLEMS[code].fix}')
+
+
+def _installation_state(snapshot, problem):
     daemon, scope = snapshot.daemon, snapshot.workspace
-    if snapshot.startup_block:
-        return 'needs attention · startup blocked by an uninstall'
+    # Only a listed problem needs attention, so this row and the closing mark always agree.
+    if problem is not None:
+        return f'needs attention · {PROBLEMS[problem].state}'
     if scope.user_disabled:
         return 'disabled'
     if scope.user_sentinel_state != 'enabled':
         return 'scope unavailable'
-    if snapshot.runtime.repair_needed:
-        return 'needs attention · runtime repair required'
     if snapshot.runtime.state in {'draining', 'starting'}:
         return snapshot.runtime.state
-    if snapshot.runtime.state == 'orphan':
-        return 'needs attention · runtime ownership unresolved'
     if daemon.locked:
         return 'locked · memory unavailable'
     if daemon.state == 'running':
@@ -132,10 +134,6 @@ def _installation_state(snapshot):
             return 'online · memory unavailable'
         if _refused(daemon, 'reads'):
             return 'online · reads refused'
-        if (daemon.readiness or {}).get('posture') == 'model-free':
-            # The service answers, but this installation's models never passed
-            # their check, so search by meaning is not there to be "ready".
-            return 'needs attention · setup not finished'
         return f'online · recall {_recall_state(daemon)}'
     return daemon.state.replace('_', ' ')
 
@@ -623,9 +621,11 @@ def render_status(snapshot, *, verbose=False, stream=None):
     profile = daemon.execution_profile or {}
     corpus = (snapshot.live_updates or {}).get('corpus') or {}
     rebuild = corpus.get('index_rebuild')
+    problem = _state_problem(snapshot)
+    problem_rows = _state_problem_rows(snapshot, problem)
     term.panel('Installation', [
-        ('state', _installation_state(snapshot).replace('·', dot)),
-        *((('', snapshot.startup_block['detail']),) if snapshot.startup_block else ()),
+        ('state', _installation_state(snapshot, problem).replace('·', dot)),
+        *problem_rows,
         *_warming_rows(snapshot),
         *_refusal_rows(snapshot),
         *_search_timeout_rows(snapshot),
@@ -776,14 +776,11 @@ def render_status(snapshot, *, verbose=False, stream=None):
         term.step('warn', NOT_SET_UP, stream=stream)
         term.fix_hint('daecore setup', stream=stream)
     else:
-        # Folder custody, the settings file and each refusal by the service show as their own rows with
-        # their own fixes.
-        own_rows = {'home_unsafe', 'control_unsafe', 'settings_invalid',
-                    *(refusal['code'] for refusal in daemon.read_refusals or ())}
-        others = [item for item in snapshot.degradation if item not in own_rows]
+        # What the rows above already explain, each with its own fix, is not repeated here.
+        explained = {refusal['code'] for refusal in daemon.read_refusals or ()} | ({problem} if problem_rows else set())
+        others = [code for code in snapshot.degradation if code not in explained and not PROBLEMS[code].own_row]
         if others:
-            term.step('warn', 'Needs attention', detail='; '.join(
-                _DEGRADATION.get(item, item.replace('_', ' ')) for item in others), stream=stream)
+            term.step('warn', 'Needs attention', detail='; '.join(PROBLEMS[code].words for code in others), stream=stream)
         if others or not _only_interrupted(snapshot):
             term.fix_hint('daecore doctor', stream=stream)
     summary = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation

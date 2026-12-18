@@ -1,13 +1,14 @@
 """One bounded, typed operating snapshot shared by status renderers."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
+from daecore.status.problems import find_problems
 
 STATUS_SCHEMA_VERSION = 29
 
@@ -270,14 +271,14 @@ def _last_update(operations: dict) -> dict[str, Any] | None:
     return last_update_problem(root, settled_at=runtime_settled_at(operations), moved_from=origin)
 
 
-def _home_location_degradation() -> list[str]:
+def _home_location_problem() -> tuple[str, ...]:
     """Whether the record of the home's location is damaged or contradicted by ``DAECORE_HOME``."""
     from daecore.home_pointer import inspect_location
 
     location = inspect_location()
     if location.damaged is not None:
-        return ['home_location_record_damaged']
-    return ['home_location_override_disagrees'] if location.disagreeing else []
+        return ('home_location_record_damaged',)
+    return ('home_location_override_disagrees',) if location.disagreeing else ()
 
 
 def setup_absent() -> bool:
@@ -335,7 +336,8 @@ def build_status_snapshot(
         requested = Path(requested_root or Path.cwd()).resolve()
     except OSError:
         requested = Path(requested_root or Path.cwd()).absolute()
-    registry_error: str | None = None
+    # Problems only a read itself can name; the snapshot's own values show the rest.
+    reported: set[str] = set()
     workspace_rows = ()
     registry = None
     try:
@@ -345,9 +347,9 @@ def build_status_snapshot(
         registry = load_registry_cached()
         workspace = registry.workspace_for_path(requested)
         workspace_rows = status_rows(registry)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError):
         workspace = None
-        registry_error = f"workspace registry unreadable: {exc}"
+        reported.add('workspace_registry_unreadable')
     if workspace is None:
         root = None
     else:
@@ -441,49 +443,18 @@ def build_status_snapshot(
 
     not_set_up = setup_absent()
     settings = {} if not_set_up else _settings(registry)
-    degradation: list[str] = ['not_set_up'] if not_set_up else []
-    if settings.get('error'):
-        degradation.append('settings_invalid')
+    if not_set_up:
+        reported.add('not_set_up')
     if _home_unsafe(Path(lifecycle.daecore_home)):
-        degradation.append('home_unsafe')
-    degradation.extend(_home_location_degradation())
-    if registry_error:
-        degradation.append("workspace_registry_unreadable")
-    if sync.error:
-        degradation.append("sync_policy_unreadable")
-    if background_tasks['error']:
-        degradation.append('background_task_status_unreadable')
-    elif background_tasks['failed_tasks']:
-        degradation.append('background_tasks_failed')
-    if daemon.locked:
-        degradation.append("store_locked")
-    # Each reason the service refuses its tools, under the code the gate gives it.
-    degradation.extend(refusal['code'] for refusal in daemon.read_refusals or ())
-    daemon_health_error = daemon_raw.get("health_error")
-    if daemon_health_error == "daemon_identity_mismatch":
-        degradation.append("daemon_identity_mismatch")
-    elif daemon_health_error:
-        degradation.append("daemon_health_unavailable")
-    if lifecycle.user_sentinel_state == "indeterminate":
-        degradation.append("user_disable_state_unreadable")
-    if lifecycle.project_sentinel_state == "indeterminate":
-        degradation.append("workspace_disable_state_unreadable")
+        reported.add('home_unsafe')
+    reported.update(_home_location_problem())
+    if daemon_health_error := daemon_raw.get('health_error'):
+        reported.add('daemon_identity_mismatch' if daemon_health_error == 'daemon_identity_mismatch'
+                     else 'daemon_health_unavailable')
     if generation_error:
-        degradation.append("index_generation_unreadable")
+        reported.add('index_generation_unreadable')
     if runtime_error:
-        degradation.append("runtime_state_unreadable")
-    elif runtime.repair_needed:
-        degradation.append("runtime_pointer_broken")
-    if runtime.rollback_error:
-        degradation.append("runtime_rollback_unreadable")
-    if deferred:
-        degradation.append("index_rebuild_deferred")
-    if maintenance.get("integrity") == "control_unsafe":
-        degradation.append("control_unsafe")
-    elif maintenance.get("integrity") not in {None, "ok"}:
-        degradation.append("maintenance_evidence_invalid")
-    if models is None or models.posture == "unavailable":
-        degradation.append("models_unavailable")
+        reported.add('runtime_state_unreadable')
     current_operation = (
         str(maintenance.get("operation"))
         if maintenance.get("active") and maintenance.get("operation")
@@ -499,7 +470,7 @@ def build_status_snapshot(
         rows = [dict(row, flagged_files=counts.get(row['workspace_id'])) for row in corpus['workspaces']]
         inventory = {**inventory, 'corpus': {**inventory['corpus'], 'data': {**corpus, 'workspaces': rows}}}
     operations = read_operation_status()
-    return SystemStatusSnapshot(
+    snapshot = SystemStatusSnapshot(
         version=daemon_raw.get('version') or __version__,
         resources=read_resources(Path(lifecycle.daecore_home)),
         tool_usage=read_usage(Path(lifecycle.daecore_home)),
@@ -537,10 +508,13 @@ def build_status_snapshot(
         background_tasks=background_tasks,
         maintenance=maintenance,
         current_operation=current_operation,
-        degradation=tuple(dict.fromkeys(degradation)),
+        degradation=(),
         daecore_home=str(lifecycle.daecore_home),
         memory_store_present=bool(lifecycle.memory_store_present),
     )
+    return replace(snapshot, degradation=find_problems(snapshot, reported))
+
+
 __all__ = [
     "STATUS_SCHEMA_VERSION",
     "RuntimeStatus",

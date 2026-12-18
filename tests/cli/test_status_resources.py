@@ -11,6 +11,7 @@ import pytest
 
 from daecore import term
 from daecore.cli.commands.status import render_status
+from daecore.status.problems import find_problems
 from tests._helpers.status import status_snapshot
 
 _MIB = 1024**2
@@ -493,7 +494,7 @@ def test_verbose_tool_use_opens_with_a_bold_total_and_disk_use_lists_its_parts(m
     ({}, {}, {}, 'online'),
     ({'user_disabled': True}, {}, {}, 'disabled'),
     ({'user_sentinel_state': 'unavailable'}, {}, {}, 'scope unavailable'),
-    ({}, {'repair_needed': True}, {}, 'runtime repair required'),
+    ({}, {'state': 'broken', 'repair_needed': True}, {}, 'runtime repair required'),
     ({}, {}, {'locked': True}, 'locked'),
     ({}, {}, {'state': 'stopped'}, 'stopped'),
     ({}, {}, {'recall_ready': False}, 'recall warming'),
@@ -505,8 +506,9 @@ def test_verbose_tool_use_opens_with_a_bold_total_and_disk_use_lists_its_parts(m
 ])
 def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expected, capsys):
     snapshot = status_snapshot()
-    render_status(replace(snapshot, workspace=replace(snapshot.workspace, **scope),
-                          runtime=replace(snapshot.runtime, **runtime), daemon=replace(snapshot.daemon, **daemon)))
+    snapshot = replace(snapshot, workspace=replace(snapshot.workspace, **scope),
+                       runtime=replace(snapshot.runtime, **runtime), daemon=replace(snapshot.daemon, **daemon))
+    render_status(replace(snapshot, degradation=find_problems(snapshot, ())))
     rendered = capsys.readouterr().out
     assert expected in rendered
     assert 'runtime  up' not in rendered and 'scope  enabled' not in rendered
@@ -515,11 +517,12 @@ def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expe
 def test_status_names_the_uninstall_block_before_a_leftover_process_record(capsys):
     """After a reboot the block leaves a stale process record behind; the block is the cause to name."""
     snapshot = status_snapshot()
-    render_status(replace(
+    snapshot = replace(
         snapshot, runtime=replace(snapshot.runtime, state='orphan'), daemon=replace(snapshot.daemon, state='stopped'),
         startup_block={'status': 'uninstalled',
                        'detail': 'Daecore is uninstalled; run `daecore setup` to install it again.'},
-    ))
+    )
+    render_status(replace(snapshot, degradation=find_problems(snapshot, ())))
     rendered = capsys.readouterr().out
     assert 'startup blocked by an uninstall' in rendered
     assert 'runtime ownership unresolved' not in rendered
