@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 from daecore_core import sqlcipher
 
-from daecore.retrieval.channel_fusion import RERANK_MAX
+from daecore.retrieval.channel_fusion import LANE_DEPTH
+from daecore.retrieval.lexical import RANK_DEPTH, nominations
 from daecore.storage import native
 from daecore.storage.index import lexical
 from daecore.storage.index.connections import open_db, open_db_readonly
@@ -83,7 +84,7 @@ def test_each_commit_finds_unfinished_keyword_files_without_reading_every_file(c
     assert plan == ['SEARCH lexical_files USING COVERING INDEX lexical_file_completion (complete=?)']
 
 
-def _rank(conn, queries, *, reader=None, watched=()):
+def _rank(conn, queries, *, reader=None, watched=(), depth=LANE_DEPTH):
     module = native.load()
     _, count, length = lexical.read_state(conn)
     words = lexical.tokenizer(conn)
@@ -101,7 +102,7 @@ def _rank(conn, queries, *, reader=None, watched=()):
         mask[(atom % native.BLOCK_ROWS) // 8] |= 1 << (atom % 8)
     if reader is None:
         reader = module.Reader(lexical.Directory(lambda: conn), count, lexical.PAGE_CACHE_BYTES)
-    return reader.rank(forms, length / count if count else 0, [(block, bytes(mask)) for block, mask in masks.items()], native.BLOCK_ROWS, RERANK_MAX, list(watched))
+    return reader.rank(forms, length / count if count else 0, [(block, bytes(mask)) for block, mask in masks.items()], native.BLOCK_ROWS, depth, list(watched))
 
 
 def test_sqlite_and_sqlcipher_tokenizers_keep_independent_provider_state(catalog):
@@ -246,7 +247,7 @@ def test_full_tie_rank_counts_only_eligible_matches(catalog):
     bits = bytearray(native.BLOCK_ROWS // 8)
     for atom in range(1, 81):
         bits[atom // 8] |= 1 << (atom % 8)
-    lexical_head = reader.rank([[('anchor', 200)]], 2., [(0, bytes(bits))], native.BLOCK_ROWS, RERANK_MAX, [])[0]
+    lexical_head = reader.rank([[('anchor', 200)]], 2., [(0, bytes(bits))], native.BLOCK_ROWS, LANE_DEPTH, [])[0]
     assert len(lexical_head) == 50
     assert {rank for _, _, rank in lexical_head} == {40.5}
     scores = SemanticSearcher._rrf_scores([[(atom, rank) for atom, _, rank in lexical_head], [(150, 1)]])
@@ -265,7 +266,7 @@ def test_dense_peers_receive_equal_keyword_credit_across_the_cutoff(catalog, siz
     mask = bytearray(native.BLOCK_ROWS // 8)
     for atom in range(1, size + 1):
         mask[atom // 8] |= 1 << (atom % 8)
-    args = ([[('anchor', size)]], 2., [(0, bytes(mask))], native.BLOCK_ROWS, RERANK_MAX)
+    args = ([[('anchor', size)]], 2., [(0, bytes(mask))], native.BLOCK_ROWS, LANE_DEPTH)
     head = reader.rank(*args, [])[0]
     inside = head[0][0]
     outside = next(atom for atom in range(1, size + 1) if atom not in {row[0] for row in head})
@@ -629,27 +630,31 @@ def test_pruned_scoring_matches_the_full_population_oracle_with_ties_and_peers(c
         # Watched peers: a member of the cutoff tie that lost the hash order, one
         # below the cutoff, and one already selected.
         scored, ordered, _ = expected_by_form[0]
-        cutoff = scored[ordered[RERANK_MAX - 1]]
-        tied_outside = next(atom for atom in ordered[RERANK_MAX:] if round(scored[atom], 9) == round(cutoff, 9))
+        cutoff = scored[ordered[LANE_DEPTH - 1]]
+        tied_outside = next(atom for atom in ordered[LANE_DEPTH:] if round(scored[atom], 9) == round(cutoff, 9))
         below = next(atom for atom in reversed(ordered) if round(scored[atom], 9) < round(cutoff, 9))
         watched = [tied_outside, below, ordered[0]]
         results = _rank(conn, queries, watched=watched)
         for form, (found, (scored, ordered, ranks)) in enumerate(zip(results, expected_by_form, strict=True)):
-            assert len(ordered) > RERANK_MAX
-            head = found[:RERANK_MAX]
-            assert [row[0] for row in head] == ordered[:RERANK_MAX]
-            np.testing.assert_allclose([row[1] for row in head], [scored[atom] for atom in ordered[:RERANK_MAX]],
+            assert len(ordered) > LANE_DEPTH
+            head = found[:LANE_DEPTH]
+            assert [row[0] for row in head] == ordered[:LANE_DEPTH]
+            np.testing.assert_allclose([row[1] for row in head], [scored[atom] for atom in ordered[:LANE_DEPTH]],
                                        atol=1e-14, rtol=1e-14)
-            assert [row[2] for row in head] == [ranks[atom] for atom in ordered[:RERANK_MAX]]
-            extra = {row[0]: row for row in found[RERANK_MAX:]}
+            assert [row[2] for row in head] == [ranks[atom] for atom in ordered[:LANE_DEPTH]]
+            extra = {row[0]: row for row in found[LANE_DEPTH:]}
             if form == 0:
                 assert set(extra) == {tied_outside}
                 assert extra[tied_outside][2] == ranks[tied_outside]
                 np.testing.assert_allclose(extra[tied_outside][1], scored[tied_outside], atol=1e-14, rtol=1e-14)
             else:
-                assert all(round(scored.get(atom, 0.0), 9) >= round(scored[ordered[RERANK_MAX - 1]], 9)
+                assert all(round(scored.get(atom, 0.0), 9) >= round(scored[ordered[LANE_DEPTH - 1]], 9)
                            for atom in extra)
             assert below not in extra
+        # The search reads further down the order, and names the same nominees from it.
+        deep = _rank(conn, queries, watched=watched, depth=RANK_DEPTH)
+        assert [nominations(form, watched) for form in deep] == results
+        assert all(len(form) > len(found) for form, found in zip(deep, results, strict=True))
     finally:
         reference.close()
 
@@ -696,17 +701,17 @@ def test_common_terms_contribute_through_seeks_and_scans_alike(catalog):
                 ranks[atom] = above + (len(grouped[key]) + 1) / 2
             expected_by_form.append((scored, ordered, ranks))
         scored, ordered, _ = expected_by_form[0]
-        cutoff = scored[ordered[RERANK_MAX - 1]]
+        cutoff = scored[ordered[LANE_DEPTH - 1]]
         below = next(atom for atom in reversed(ordered) if round(scored[atom], 9) < round(cutoff, 9))
         results = _rank(conn, queries, watched=[below, ordered[0]])
         for found, (scored, ordered, ranks) in zip(results, expected_by_form, strict=True):
-            assert len(ordered) == 3000 and scored[ordered[RERANK_MAX - 1]] > 1.0
-            head = found[:RERANK_MAX]
-            assert [row[0] for row in head] == ordered[:RERANK_MAX]
-            np.testing.assert_allclose([row[1] for row in head], [scored[atom] for atom in ordered[:RERANK_MAX]],
+            assert len(ordered) == 3000 and scored[ordered[LANE_DEPTH - 1]] > 1.0
+            head = found[:LANE_DEPTH]
+            assert [row[0] for row in head] == ordered[:LANE_DEPTH]
+            np.testing.assert_allclose([row[1] for row in head], [scored[atom] for atom in ordered[:LANE_DEPTH]],
                                        atol=1e-14, rtol=1e-14)
-            assert [row[2] for row in head] == [ranks[atom] for atom in ordered[:RERANK_MAX]]
-            assert below not in {row[0] for row in found[RERANK_MAX:]}
+            assert [row[2] for row in head] == [ranks[atom] for atom in ordered[:LANE_DEPTH]]
+            assert below not in {row[0] for row in found[LANE_DEPTH:]}
     finally:
         reference.close()
 
@@ -724,12 +729,12 @@ def test_credited_peers_resolve_hash_prefix_collisions_before_ordering(catalog):
         if hashlib.sha256(text.encode()).hexdigest() < hashes[1]:
             atom += 1
             _put(conn, atom, text)
-            if atom == RERANK_MAX:
+            if atom == LANE_DEPTH:
                 break
-    assert atom == RERANK_MAX
-    for atom, text in enumerate(peers, RERANK_MAX + 1):
+    assert atom == LANE_DEPTH
+    for atom, text in enumerate(peers, LANE_DEPTH + 1):
         _put(conn, atom, text)
     conn.commit()
     ranked = _rank(conn, ['anchor'], watched=[51, 52])[0]
-    assert [hit[0] for hit in ranked[RERANK_MAX:]] == [52, 51]
+    assert [hit[0] for hit in ranked[LANE_DEPTH:]] == [52, 51]
     assert len({(hit[1], hit[2]) for hit in ranked}) == 1, 'every peer retains the complete tie rank'

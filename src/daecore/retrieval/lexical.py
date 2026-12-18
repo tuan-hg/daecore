@@ -7,11 +7,15 @@ import re
 import numpy as np
 
 from daecore.retrieval import dense
-from daecore.retrieval.channel_fusion import RERANK_MAX
+from daecore.retrieval.channel_fusion import LANE_DEPTH
 from daecore.storage import native
 from daecore.storage.index import lexical as storage
 
 MAX_TERMS = 32
+# How far down a form's keyword order a text's rank is read. Only the first
+# LANE_DEPTH are nominated; the deeper ranks say where the meaning lane's
+# nominees stand here.
+RANK_DEPTH = 1000
 # A pooled keyword reader keeps decrypted pages up to this share of the live
 # dense ceiling, never more than its components hold, so a reader built under
 # memory pressure fits the shrunk ceiling; whenever the ceiling changes the
@@ -56,7 +60,7 @@ def _reader(connection, owner):
 
 
 def retrieve(connection, owner, queries, selection, *, eligibility_revision=None, stats=None, watched=()):
-    """Score each keyword head and its dense-nominated peers at the cutoff tie."""
+    """Rank each form's best texts, with the watched ones tied at the cutoff."""
     conn = connection()
     reader, count, length = _reader(connection, owner)
     terms = _terms(conn, queries)
@@ -75,7 +79,7 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
         mask_bytes += mask.nbytes + 256
         if mask.any():
             masks.append((block, np.packbits(mask, bitorder='little').tobytes()))
-    ranked = reader.rank(forms, length / count if count else 0, masks, native.BLOCK_ROWS, RERANK_MAX, list(watched))
+    ranked = reader.rank(forms, length / count if count else 0, masks, native.BLOCK_ROWS, RANK_DEPTH, list(watched))
     if stats is not None:
         # Both figures reserve the page-cache bound: the live one is what the
         # envelope charges now, the peak the most the reader has ever held or
@@ -84,6 +88,12 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
         stats.update(reader_bytes=live + 8192,
                      peak_reader_bytes=max(reader.peak_bytes, live) + 8192, mask_bytes=mask_bytes)
     return ranked
+
+
+def nominations(ranked, watched):
+    """The lane's nominees for one form: its best LANE_DEPTH texts and the watched ones tied with the last of them."""
+    head = ranked[:LANE_DEPTH]
+    return head + [hit for hit in ranked[LANE_DEPTH:] if hit[1] == head[-1][1] and hit[0] in watched]
 
 
 def matching(connection, queries, *, owner=None):

@@ -18,7 +18,7 @@ The route a relevance search takes, which the sections below follow:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/search-dark.svg">
-  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Without usable scores, up to 10 return unconfirmed." width="914">
+  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 45 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Without usable scores, up to 10 return unconfirmed." width="914">
 </picture>
 
 ## Start with an evidence question
@@ -87,7 +87,7 @@ dates and conditions that matter, or split independent questions.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/candidates-dark.svg">
-  <img src="../../assets/diagrams/candidates-light.svg" alt="Inside the candidate stage. The question is searched in up to 3 forms, and both lanes read only the eligible texts: in scope, current, one per exact text. The meaning lane compares a 768-bit sign code of every eligible text with the query, keeps the 3,200 to 16,384 closest, rescores those with their stored vectors and passes on its best 50 for each form. The word lane takes the first 32 distinct words of each form, reads the keyword index, which is stored encrypted, scores every eligible match with exact BM25 and passes on its best 50 for each form. Fusion merges the lists by rank into one order of up to 50 candidates." width="914">
+  <img src="../../assets/diagrams/candidates-light.svg" alt="Inside the candidate stage. The question is searched in up to 3 forms, and both lanes read only the eligible texts: in scope, current, one per exact text. The meaning lane compares a 768-bit sign code of every eligible text with the query, keeps the 3,200 to 16,384 closest, rescores those with their stored vectors and passes on its best 50 for each form. The word lane takes the first 32 distinct words of each form, reads the keyword index, which is stored encrypted, scores every eligible match with exact BM25 and passes on its best 50 for each form. Fusion merges the lists by rank into one order of up to 45 candidates." width="914">
 </picture>
 
 Both lanes read only eligible texts. Workspace scope, memory eligibility and the
@@ -137,10 +137,24 @@ shortlist never restricts it.
 Each of these searches contributes an ordered list. Reciprocal rank fusion
 combines their positions into a shared order, without treating a lexical score
 as though it were a semantic score. Text that appears in more than one useful
-ranking can gain support from each. Fusion keeps the first 50 texts of that
-order, which bounds the pool before the
-more expensive reranking stage. Documents and memory share that pool; each does
-not receive a reserved quota that must be filled regardless of the question.
+ranking can gain support from each.
+
+Fusion keeps at most 45 texts, which bounds the pool before the more expensive
+reranking stage. It chooses them in two steps:
+
+1. The first 25 texts of the shared order take the first 25 places.
+2. The other 20 places go to the remaining texts the lanes passed on, compared
+   again with their places further down each lane's list: to the 1,000th by words
+   and the 200th by meaning. This comparison gives more weight to agreement
+   between the lanes than to a high place in one.
+
+The second step helps keep a passage that both lanes found but one placed just
+past its best 50. A text that is 45th by words and 60th by meaning gets nothing
+for its 60th place in the first step. In the second step both places count. A
+text that neither lane passed on is never added.
+
+Documents and memory share that pool; each does not receive a reserved quota
+that must be filled regardless of the question.
 
 The index separates a piece of text from the places where it occurs. This lets
 search rank shared text while retaining its source references. Memory eligibility
@@ -160,10 +174,10 @@ returns candidates in fusion order and reports why.
 Reranking shares the request's time limit, at most 30 seconds for an agent
 app's call. Before each batch the reranker estimates how long the remaining
 candidates will take at the speed this device has shown, and stops before a batch
-that would run past the limit. When all 50 candidates cannot finish in time, it
+that would run past the limit. When all 45 candidates cannot finish in time, it
 reranks only the top 25 of the first-pass order, keeping any scores it already
 has, and the reply says how many it read: the selection below then chooses only
-among those 25, so candidates 26 to 50 are never shown. When even 25 cannot
+among those 25, so candidates 26 to 45 are never shown. When even 25 cannot
 finish, results keep the fusion order, unconfirmed, and the reply says the device
 was too slow rather than that a model failed. Neither case counts against the
 reranker's health, since the same device ranks the same way the next time.
@@ -244,7 +258,7 @@ Each mapping belongs to one exact model, runtime and search pipeline, so it is n
 a generic conversion that can be carried over to unrelated scores. A different
 model or provider cannot borrow it.
 
-Reranking scores at most 50 candidates, or 25 on a device too slow for all 50
+Reranking scores at most 45 candidates, or 25 on a device too slow for all 45
 within the time limit. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20
 ranked items. It fills a short selection to 3 if that many candidates exist.

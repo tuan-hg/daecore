@@ -29,6 +29,7 @@ from daecore import envconf, file_probe
 from daecore.observability import profile_io as _profile_io
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.channel_fusion import (
+    LANE_DEPTH,
     RERANK_MAX,
     FusedSearchResults,
 )
@@ -102,6 +103,12 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     stderr_note(line)
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
+# The fill of the later seats weighs agreement between the lanes over a high
+# place in one. Every constant from 150 to 300 filled them equally well.
+FILL_RRF_K = 200
+# How far down a form's meaning order a text's rank is read; the keyword
+# lane's counterpart is lexical.RANK_DEPTH.
+DENSE_RANK_DEPTH = 200
 
 _QUERY_VARIANT_MAX = 3
 
@@ -194,6 +201,17 @@ def index_fault(
     return None if report.is_ok else report.message
 
 
+def fusion_policy() -> dict:
+    """Which nominated texts are reranked, as one value the relevance mappings and the candidate cache both bind."""
+    from daecore.retrieval.lexical import RANK_DEPTH
+
+    return {
+        'first_stage_depth': LANE_DEPTH, 'rrf_k': RRF_K_DEFAULT, 'rerank_depth': RERANK_MAX,
+        'fill': {'after': PARTIAL_RERANK_CANDIDATES, 'rrf_k': FILL_RRF_K, 'lexical_ranks': RANK_DEPTH,
+                 'dense_ranks': DENSE_RANK_DEPTH, 'ties': 'fused-order'},
+    }
+
+
 def ranking_pipeline(embedder_model: str) -> dict:
     """The ranking policy a relevance mapping is fitted under, apart from the reranker's own contract.
 
@@ -208,8 +226,7 @@ def ranking_pipeline(embedder_model: str) -> dict:
         'embedder': embed_model_fingerprint(embedder_model),
         'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
         'eligibility': 'current-canonical-before-limit',
-        'dense': ranking_policy(),
-        'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
+        'dense': ranking_policy(), **fusion_policy(),
         'query_forms': {'limit': _QUERY_VARIANT_MAX, 'split': 'whole-shared-question'},
     }
 
@@ -893,13 +910,21 @@ class SemanticSearcher:
                     raise
 
     def _first_stage(self, variants, *, selection, canonical_revision=0):
-        """Dense and lexical lanes per form, fused once into the fixed head."""
+        """Dense and lexical lanes per form, fused once into the reranker's candidates.
+
+        The first `PARTIAL_RERANK_CANDIDATES` follow the lanes' nominations, where a text outside a lane's
+        LANE_DEPTH earns nothing from it. The rest go to the nominees both lanes rank best once their places
+        below that depth count too.
+        """
+        from daecore.retrieval.lexical import nominations
+
         rankings = []
+        ranks = []
         dense_scores = {}
         stages = {'query_forms': len(variants)}
         started = time.perf_counter()
         dense_stats = {}
-        dense_forms = self._dense_retrieve_many([embedding for _, embedding in variants], RERANK_MAX,
+        dense_forms = self._dense_retrieve_many([embedding for _, embedding in variants], DENSE_RANK_DEPTH,
                                                 selection=selection, stats=dense_stats, canonical_revision=canonical_revision,
                                                 observe_capacity=False)
         stages['dense_ms'] = (time.perf_counter() - started) * 1000
@@ -908,7 +933,7 @@ class SemanticSearcher:
         _profile_recall('search_dense', stages['dense_ms'])
         started = time.perf_counter()
         lexical_stats = {}
-        watched = tuple(dict.fromkeys(atom for form in dense_forms for atom, _ in form))
+        watched = tuple(dict.fromkeys(atom for form in dense_forms for atom, _ in form[:LANE_DEPTH]))
         lexical_forms = self._lexical_retrieve_many([text for text, _ in variants], selection=selection,
                                                      canonical_revision=canonical_revision, stats=lexical_stats,
                                                      watched=watched)
@@ -926,12 +951,19 @@ class SemanticSearcher:
         stages['lexical_ms'] = (time.perf_counter() - started) * 1000
         _profile_recall('search_bm25', stages['lexical_ms'])
         for lexical, dense in zip(lexical_forms, dense_forms, strict=True):
-            rankings.extend(([(atom, rank) for atom, _, rank in lexical],
-                             [(atom, rank) for rank, (atom, _) in enumerate(dense, 1)]))
-            for atom_id, score in dense:
+            dense_ranks = [(atom, rank) for rank, (atom, _) in enumerate(dense, 1)]
+            rankings.extend(([(atom, rank) for atom, _, rank in nominations(lexical, watched)],
+                             dense_ranks[:LANE_DEPTH]))
+            ranks.extend(([(atom, rank) for atom, _, rank in lexical], dense_ranks))
+            for atom_id, score in dense[:LANE_DEPTH]:
                 dense_scores[atom_id] = max(score, dense_scores.get(atom_id, score))
         fusion_scores = self._rrf_scores(rankings)
-        fusion = list(fusion_scores)[:RERANK_MAX]
+        order = list(fusion_scores)
+        fill = self._rrf_scores(ranks, FILL_RRF_K)
+        # Equal fill scores keep the fused order, so the pool never depends on storage order.
+        fusion = order[:PARTIAL_RERANK_CANDIDATES] + sorted(
+            order[PARTIAL_RERANK_CANDIDATES:], key=lambda atom: -fill[atom],
+        )[:RERANK_MAX - PARTIAL_RERANK_CANDIDATES]
         return (fusion, {atom: fusion_scores[atom] for atom in fusion},
                 {atom: dense_scores[atom] for atom in fusion if atom in dense_scores}, stages)
 
@@ -964,7 +996,7 @@ class SemanticSearcher:
                 first_stage_key(owner, variants, selection, watermark=watermark,
                                 lexical_revision=read_state(self.conn)[0],
                                 canonical_revision=canonical_revision,
-                                profile={'depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT}),
+                                profile=fusion_policy()),
                 load, first_stage_size,
             )
             # A served entry carries the timings of the call that computed it;
@@ -1035,7 +1067,7 @@ class SemanticSearcher:
 
     def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True,
                        canonical_revision=0):
-        """One fixed top-50 fusion order and one complete reranker pass."""
+        """One fixed fusion order and one complete reranker pass."""
         if not selection.exists(self.conn):
             return SearchResults()
         variants = _normalize_query_variant_pairs(query_text, query_embedding, query_variants)

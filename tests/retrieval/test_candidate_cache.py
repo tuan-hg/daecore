@@ -4,7 +4,8 @@ import weakref
 
 import pytest
 
-from daecore.retrieval import lexical
+from daecore.retrieval import dense, lexical
+from daecore.retrieval import searcher as search_owner
 from daecore.retrieval.candidate_cache import FIRST_STAGE, RerankScoreCache
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import vector_encoding
@@ -310,10 +311,12 @@ def test_health_distinguishes_cache_hits_from_native_reranking(native_text_searc
     assert all(len(read) == 1 for read in payload_reads)
 
 
-def test_a_changed_dense_head_requires_a_new_calibration_binding(native_text_searcher, monkeypatch):
+@pytest.mark.parametrize(('owner', 'name', 'value'), [
+    (dense, '_HEAD_LADDER', ((250_000, 1600),)), (search_owner, 'FILL_RRF_K', 100), (lexical, 'RANK_DEPTH', 500),
+])
+def test_a_changed_candidate_policy_requires_a_new_calibration_binding(native_text_searcher, monkeypatch, owner, name,
+                                                                       value):
     from contextlib import nullcontext
-
-    from daecore.retrieval import dense
 
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'unchanged scoring pair')
@@ -322,7 +325,7 @@ def test_a_changed_dense_head_requires_a_new_calibration_binding(native_text_sea
     monkeypatch.setattr(searcher, '_effective_embedder_model', lambda: 'daecore/embeddinggemma-300m-memory-ft-v2')
     monkeypatch.setattr(searcher.reranker, 'succeeded', lambda _session: None)
     before = searcher.hybrid_search('q', [1., 0., 0.]).calibration_binding
-    monkeypatch.setattr(dense, '_HEAD_LADDER', ((250_000, 1600),))
+    monkeypatch.setattr(owner, name, value)
     after = searcher.hybrid_search('q', [1., 0., 0.]).calibration_binding
     assert before.model_sha256 == after.model_sha256 and before.runtime_sha256 == after.runtime_sha256
     assert before.pipeline_sha256 != after.pipeline_sha256

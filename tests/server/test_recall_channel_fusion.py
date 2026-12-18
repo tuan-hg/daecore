@@ -4,8 +4,8 @@ Recall used to run two serial reranks over the same index — the corpus entry,
 then the memory channel's own `hybrid_search` inside
 `prepare_memory_context` — which paid for the recall's dominant cost twice and
 left the two channels' scores on incomparable scales. These tests pin the
-converted shape: one batched scoring pass over one globally ordered top-50
-window, with no channel reservation, plus the packet behavior that must
+converted shape: one batched scoring pass over one globally ordered set of
+candidates, with no channel reservation, plus the packet behavior that must
 survive the change — the single shared delivered-item cut on that order by the
 Composer and the degraded-store path.
 """

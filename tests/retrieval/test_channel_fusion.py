@@ -24,7 +24,7 @@ def _channels():
     ]
 
 
-def test_combined_top_50_is_scored_once_without_a_channel_quota(native_text_searcher, monkeypatch):
+def test_combined_candidates_are_scored_once_without_a_channel_quota(native_text_searcher, monkeypatch):
     searcher = native_text_searcher
     for number in range(55):
         _put(searcher, f'{number}.md', f'anchor corpus {number}')
@@ -40,11 +40,11 @@ def test_combined_top_50_is_scored_once_without_a_channel_quota(native_text_sear
     results = shared_order(searcher.fused_channel_search(
         'anchor memory', [0.8, 0.2, 0.0], channels=_channels(),
     ))
-    assert len(calls) == 1 and len(calls[0][1]) == 50
-    assert len(set(calls[0][1])) == 50
-    assert len(results) == 50
+    assert len(calls) == 1 and len(calls[0][1]) == 45
+    assert len(set(calls[0][1])) == 45
+    assert len(results) == 45
     assert results[0]['text'] == 'anchor memory'
-    assert [row['fused_rank'] for row in results] == list(range(50))
+    assert [row['fused_rank'] for row in results] == list(range(45))
 
 
 def test_shared_text_crossing_channels_occupies_one_slot_with_both_references(native_text_searcher):

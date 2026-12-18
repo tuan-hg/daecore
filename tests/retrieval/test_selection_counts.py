@@ -102,7 +102,7 @@ def test_memory_kinds_select_owned_and_imported_rows_apart(native_text_searcher)
 
 
 def test_a_period_applies_before_the_channels_nominate_candidates(native_text_searcher):
-    from daecore.retrieval.channel_fusion import RERANK_MAX
+    from daecore.retrieval.channel_fusion import LANE_DEPTH
     from daecore.storage.index import chunk_projection
     from daecore.time_utils import UTC_CALENDAR, civil_date
     from tests._helpers.chunks import make_chunk, project_chunks
@@ -115,7 +115,7 @@ def test_a_period_applies_before_the_channels_nominate_candidates(native_text_se
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=vector, now_epoch=1)
 
     # More stronger matches outside the period than either channel nominates.
-    for n in range(RERANK_MAX + 5):
+    for n in range(LANE_DEPTH + 5):
         put(f'anchor anchor anchor strong {n}', '2026-07-20', [1.0, 0.0, 0.0])
     put('anchor weak', '2026-07-16', [0.6, 0.8, 0.0])
     conn.commit()

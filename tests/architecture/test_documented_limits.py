@@ -9,16 +9,18 @@ from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FIL
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.name_presence import MAX_CODE_BYTES
-from daecore.retrieval.channel_fusion import RERANK_MAX
+from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
 from daecore.retrieval.dense import coarse_head
 from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
-from daecore.retrieval.lexical import MAX_TERMS
+from daecore.retrieval.lexical import MAX_TERMS, RANK_DEPTH
 from daecore.retrieval.prefix_selection import (
     FALLBACK_RESULTS,
     MAX_SELECTED,
     MIN_RESULT_USEFULNESS,
     UNCONFIRMED_RESULTS,
 )
+from daecore.retrieval.reranking import PARTIAL_RERANK_CANDIDATES
+from daecore.retrieval.searcher import DENSE_RANK_DEPTH
 from daecore.retrieval.sweep import SWEEP_INTERVAL
 from daecore.storage.index.hygiene_review import UNIT_FILE_CAP
 
@@ -53,9 +55,12 @@ def _minutes(interval) -> str:
     ('search.md', f'a shortlist: {coarse_head(249_999):,} while fewer than 250,000 texts are eligible, '
                   f'{coarse_head(2_499_999):,} below 2.5 million, {coarse_head(24_999_999):,} below 25 million '
                   f'and {coarse_head(25_000_000):,} beyond'),
-    ('search.md', f'its best {RERANK_MAX} texts for each form'),
+    ('search.md', f'its best {LANE_DEPTH} texts for each form'),
     ('search.md', f'its first {MAX_TERMS} distinct words'),
-    ('search.md', f'Fusion keeps the first {RERANK_MAX} texts'),
+    ('search.md', f'Fusion keeps at most {RERANK_MAX} texts'),
+    ('search.md', f'The first {PARTIAL_RERANK_CANDIDATES} texts of the shared order take the first '
+                  f'{PARTIAL_RERANK_CANDIDATES} places. 2. The other {RERANK_MAX - PARTIAL_RERANK_CANDIDATES} places'),
+    ('search.md', f'to the {RANK_DEPTH:,}th by words and the {DENSE_RANK_DEPTH}th by meaning'),
     ('search.md', f'until one falls below {THRESHOLD}, within a ceiling of {MAX_SELECTED}'),
     ('search.md', f'The leading results at {THRESHOLD} or higher, up to {MAX_SELECTED}'),
     ('search.md', f'Fewer than {_spelled(FALLBACK_RESULTS)} clear {THRESHOLD}'),

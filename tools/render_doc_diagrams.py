@@ -193,6 +193,7 @@ class Diagram:
 
 def diagrams() -> list[Diagram]:
     """Every diagram, with the page that embeds it. Each box restates what that page says."""
+    lane = int(constant('retrieval/channel_fusion.py', 'LANE_DEPTH'))
     pool = int(constant('retrieval/channel_fusion.py', 'RERANK_MAX'))
     useful = round(constant('retrieval/prefix_selection.py', 'MIN_RESULT_USEFULNESS') * 100)
     floor = int(constant('retrieval/prefix_selection.py', 'FALLBACK_RESULTS'))
@@ -230,18 +231,18 @@ def diagrams() -> list[Diagram]:
         f'Inside the candidate stage. The question is searched in up to {forms} forms, and both lanes read only '
         f'the eligible texts: in scope, current, one per exact text. The meaning lane compares a {dimension}-bit '
         f'sign code of every eligible text with the query, keeps the {ladder[0][1]:,} to {head_max:,} closest, '
-        f'rescores those with their stored vectors and passes on its best {pool} for each form. The word lane takes '
+        f'rescores those with their stored vectors and passes on its best {lane} for each form. The word lane takes '
         f'the first {words} distinct words of each form, reads the keyword index, which is stored encrypted, scores '
-        f'every eligible match with exact BM25 and passes on its best {pool} for each form. Fusion merges the lists '
+        f'every eligible match with exact BM25 and passes on its best {lane} for each form. Fusion merges the lists '
         f'by rank into one order of up to {pool} candidates.')
     candidates.node('forms', 0, 1.1, ['Question', f'and up to {forms - 1}', 'subquestions'], 'end')
     candidates.node('eligible', 1, 1.1, ['Eligible texts', 'in scope, current,', 'one per exact text'])
     candidates.node('scan', 2, 0.2, ['Code scan', f'{dimension}-bit sign code', 'of every eligible text'], 'accent')
     candidates.node('head', 3, 0.2, ['Shortlist', f'the {ladder[0][1]:,} to {head_max:,}', 'closest texts'])
-    candidates.node('rescore', 4, 0.2, ['Rescore', 'stored vectors;', f'best {pool} per form'])
+    candidates.node('rescore', 4, 0.2, ['Rescore', 'stored vectors;', f'best {lane} per form'])
     candidates.node('terms', 2, 2, ['Query words', f'first {words} distinct', 'words of each form'])
     candidates.node('index', 3, 2, ['Keyword index', 'stored encrypted,', 'no plaintext files'])
-    candidates.node('bm25', 4, 2, ['Exact BM25', 'every eligible match;', f'best {pool} per form'])
+    candidates.node('bm25', 4, 2, ['Exact BM25', 'every eligible match;', f'best {lane} per form'])
     candidates.node('fusion', 5, 1.1, ['Fusion', 'one shared order,', f'up to {pool} kept'], 'end')
     for a, b in (('forms', 'eligible'), ('eligible', 'scan'), ('scan', 'head'), ('head', 'rescore'),
                  ('rescore', 'fusion'), ('eligible', 'terms'), ('terms', 'index'), ('index', 'bm25'),

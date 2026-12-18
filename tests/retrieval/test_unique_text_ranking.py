@@ -276,7 +276,7 @@ def test_restrictive_eligibility_changes_invalidate_old_snapshots(native_text_se
         assert searcher.conn.execute(f'SELECT {field} FROM search_occurrences').fetchone()[0] == value
 
 
-def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_searcher, monkeypatch):
+def test_reranker_gets_45_unique_candidates_and_keeps_full_precision(native_text_searcher, monkeypatch):
     for number in range(70):
         _put(native_text_searcher, f'{number}.md', f'anchor passage {number}')
     calls = []
@@ -290,10 +290,48 @@ def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_se
     result = _search(native_text_searcher)
     assert len(calls) == 1
     assert calls[0][0] == 'anchor'
-    assert len(calls[0][1]) == len(set(calls[0][1])) == 50
+    assert len(calls[0][1]) == len(set(calls[0][1])) == 45
     assert [row['text'] for row in result] == list(reversed(calls[0][1]))
-    assert [row['fused_rank'] for row in result] == list(range(50))
+    assert [row['fused_rank'] for row in result] == list(range(45))
     assert result[0]['rerank_score'] > result[-1]['rerank_score']
+
+
+def _two_lanes_that_disagree(searcher):
+    """Fifty texts only keywords nominate and fifty only meaning nominates, each in its lane's order.
+
+    The last keyword nominee stands 51st by meaning. Every other one lies below 200 other texts there, and no
+    meaning nominee holds the query's word at all.
+    """
+    def vector(place):
+        # Stored exactly, and each a little further from the query than the last.
+        return (127.0, place, 0.0) if place <= 127 else (254.0 - place, 127.0, 0.0)
+
+    meaning = [f'meaning {n}' for n in range(50)]
+    words = [f'{"anchor " * (60 - n)}{"other " * n}words {n}' for n in range(50)]
+    for place, text in enumerate([*meaning, words[49], *(f'neither {n}' for n in range(150)), *words[:49]]):
+        _put(searcher, f'{place}.md', text, vector=vector(place), commit=False)
+    searcher.conn.commit()
+    assert [row['text'] for row in searcher.hybrid_search('anchor', None)] == words[:45]
+    # The order the lanes' first 50 places give alone: their firsts, their seconds and so on.
+    order = [text for pair in zip(words, meaning, strict=True) for text in pair]
+    return words, order
+
+
+def test_a_nominee_both_lanes_rank_takes_a_later_seat_from_one_lanes_higher_places(native_text_searcher):
+    words, order = _two_lanes_that_disagree(native_text_searcher)
+    found = [row['text'] for row in _search(native_text_searcher)]
+    # The first 25 follow the lanes' first places alone, where the 50th by keywords earns almost nothing.
+    assert found[:25] == order[:25] and words[49] not in order[:50]
+    # Its 51st place by meaning counts after that, and everything else keeps its order.
+    assert found[25:] == [words[49], *order[25:44]]
+
+
+def test_a_text_outside_both_lanes_first_50_never_takes_a_seat(native_text_searcher):
+    """Ranks below the depth a lane nominates from place its nominees; they add none."""
+    searcher = native_text_searcher
+    _two_lanes_that_disagree(searcher)
+    found = {row['text'] for row in _search(searcher)}
+    assert len(found) == 45 and not any(text.startswith('neither') for text in found)
 
 
 def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_searcher, monkeypatch):

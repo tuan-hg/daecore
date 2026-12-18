@@ -364,7 +364,7 @@ def test_native_eligibility_decodes_only_the_bounded_result_set(native_text_sear
             ('Why is anchor?', [1.0, 0.0, 0.0]),
         ],
     )
-    assert len(result) == 50
+    assert len(result) == 45
     assert reads == [row['memory_id'] for row in result]
     assert result.memory_degradation is None
 
