@@ -13,14 +13,14 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolate
 
 def test_a_restore_candidate_is_continued_only_by_its_own_restore(tmp_path):
     from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
-    from daecore.retrieval.build.ledger_candidate import ledger_start
+    from daecore.retrieval.build.ledger_candidate import CandidateRequest, ledger_start
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     workspaces.candidate('ws-a', restore='checkpoint-1', documents_sealed=lambda _conn: None)
 
     def assessed(restore):
-        begun = ledger_start(workspaces.config, workspaces=(workspaces.workspace('ws-a'),),
-                             serving_path=workspaces.served_path(), restore=restore)
+        request = CandidateRequest((workspaces.workspace('ws-a'),), workspaces.served_path(), restore=restore)
+        begun = ledger_start(workspaces.config, request)
         return assess_ledger_candidate(workspaces.target, expected_contract=begun.contract,
                                        expected_basis_sha256=begun.basis_sha256).compatibility
 
@@ -37,6 +37,20 @@ def test_a_restore_build_names_its_restore_and_gives_its_proof_together(tmp_path
 
     with pytest.raises(ValueError, match='names its restore and gives its proof together'):
         workspaces.candidate('ws-a', **how)
+
+
+def test_a_memory_only_restore_refuses_while_a_workspace_is_enabled(tmp_path):
+    from daecore.retrieval import rebuild
+    from daecore.storage.index import generations
+    from daecore.workspace.registry import load_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    served = workspaces.served_path()
+
+    with (generations.generation_lease(workspaces.config.index_path),
+          pytest.raises(ValueError, match='a memory-only restore requires no enabled workspaces')):
+        rebuild.rebuild_index_leased(workspaces.config, load_registry(), restore_memory_only=True)
+    assert workspaces.served_path() == served
 
 
 def test_a_restore_proof_reads_the_documents_the_candidate_sealed_not_a_later_edit(tmp_path):

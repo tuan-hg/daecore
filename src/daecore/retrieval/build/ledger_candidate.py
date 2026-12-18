@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from functools import cache, partial
 from itertools import islice, zip_longest
@@ -260,28 +260,46 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
     return survey
 
 
-def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
-                 workspaces: tuple[CandidateWorkspace, ...], *, start: str,
-                 revision: precommit.ConfigRevision,
-                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
-                 scope: str | None = None, requested_workspace: str | None = None) -> dict:
+@dataclass(frozen=True)
+class CandidateRequest:
+    """What a ledger build brings up to date, and from what. ``ledger_start`` and ``build_ledger_candidate`` take the
+    same request, so a candidate an earlier build left is assessed against exactly the build that would continue it.
+
+    ``serving_path`` is the generation before the build, if any. ``reuse_inference_artifacts`` is false for a cold
+    build. ``approvals`` gives each approved workspace the setup or ``add`` approval it is published by, ``restore``
+    names the restore the build is for, and ``scope`` the one workspace a scoped build takes. ``requested_workspace``
+    is the workspace that was asked for, kept when its build had to widen to the whole index.
+    """
+
+    workspaces: tuple[CandidateWorkspace, ...]
+    serving_path: Path | None
+    target_encryption_key: bytes | None = field(default=None, repr=False)
+    reuse_inference_artifacts: bool = True
+    approvals: Mapping[str, Approval] = field(default_factory=dict)
+    restore: str | None = None
+    scope: str | None = None
+    requested_workspace: str | None = None
+
+
+def ledger_basis(request: CandidateRequest, contract: BuildSemanticContract, *, start: str,
+                 revision: precommit.ConfigRevision) -> dict:
     """What a ledger build starts from, all known before it walks a folder: the generation before it, how it
     starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, each workspace it brings up to date
     with the policy it applies, the approval each approved workspace is published by, and the restore it builds
     for, if any. A candidate started from another basis cannot be continued."""
     return {
-        'approved': {workspace_id: approval.sha256 for workspace_id, approval in sorted((approvals or {}).items())},
-        'approved_roots': {ws.workspace_id: ws.approval_root for ws in workspaces
-                           if ws.workspace_id in (approvals or {})},
+        'approved': {workspace_id: approval.sha256 for workspace_id, approval in sorted(request.approvals.items())},
+        'approved_roots': {ws.workspace_id: ws.approval_root for ws in request.workspaces
+                           if ws.workspace_id in request.approvals},
         'contract': contract.sha256,
         'config_revision': asdict(revision),
         'resolved_config_sha256': contract.resolved_config_sha256,
-        'predecessor': None if serving_path is None else Path(serving_path).name,
-        'restore': restore,
-        'scope': scope,
-        'requested_workspace': requested_workspace or scope,
+        'predecessor': None if request.serving_path is None else Path(request.serving_path).name,
+        'restore': request.restore,
+        'scope': request.scope,
+        'requested_workspace': request.requested_workspace or request.scope,
         'start': start,
-        'workspaces': sorted([workspace.workspace_id, workspace.policy.policy_hash] for workspace in workspaces),
+        'workspaces': sorted([workspace.workspace_id, workspace.policy.policy_hash] for workspace in request.workspaces),
     }
 
 
@@ -303,18 +321,13 @@ class LedgerStart:
         return state.ledger_basis_sha256(self.basis)
 
 
-def ledger_start(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], serving_path: Path | None,
-                 reuse_inference_artifacts: bool = True, target_encryption_key: bytes | None = None,
-                 approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
-                 scope: str | None = None, requested_workspace: str | None = None) -> LedgerStart:
-    """How ``build_ledger_candidate`` would start now with these arguments: what a candidate an earlier build left is
+def ledger_start(root_config: Config, request: CandidateRequest) -> LedgerStart:
+    """How ``build_ledger_candidate`` would start this request now: what a candidate an earlier build left is
     assessed against before it is continued."""
     with ExitStack() as stack:
-        serving, _reusable = pipeline.open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
-                                                    connections=stack)
-        return _start(root_config, workspaces, serving, serving_path,
-                      reuse_inference_artifacts=reuse_inference_artifacts,
-                      target_encryption_key=target_encryption_key, approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace)
+        serving, _reusable = pipeline.open_serving(
+            request.serving_path, reuse_inference_artifacts=request.reuse_inference_artifacts, connections=stack)
+        return _start(root_config, request, serving)
 
 
 def _geometry_and_contract(root_config, workspaces, bundle):
@@ -347,37 +360,31 @@ def can_copy_served_index(config: Config) -> bool:
         return False
 
 
-def _start(root_config: Config, workspaces: tuple[CandidateWorkspace, ...], serving, serving_path: Path | None, *,
-           reuse_inference_artifacts: bool, target_encryption_key: bytes | None,
-           approvals: Mapping[str, Approval] | None, restore: str | None, scope: str | None, requested_workspace: str | None) -> LedgerStart:
-    if scope is not None and tuple(ws.workspace_id for ws in workspaces) != (scope,):
+def _start(root_config: Config, request: CandidateRequest, serving) -> LedgerStart:
+    if request.scope is not None and tuple(ws.workspace_id for ws in request.workspaces) != (request.scope,):
         raise ValueError('a scoped build must take exactly the named workspace')
     bundle = passage_geometry.stage_embedder_bundle(root_config.embedder_model)
-    geometry, contract = _geometry_and_contract(root_config, workspaces, bundle)
-    reason = (_copy_refusal(serving, serving_path, contract, geometry, target_encryption_key)
-              if reuse_inference_artifacts else None)
-    start = 'cold' if not reuse_inference_artifacts else 'copy' if reason is None else 'fresh'
-    revision = precommit.ConfigRevision.from_ledger_workspaces(root_config, workspaces)
+    geometry, contract = _geometry_and_contract(root_config, request.workspaces, bundle)
+    warm = request.reuse_inference_artifacts
+    reason = (_copy_refusal(serving, request.serving_path, contract, geometry, request.target_encryption_key)
+              if warm else None)
+    start = 'cold' if not warm else 'copy' if reason is None else 'fresh'
+    revision = precommit.ConfigRevision.from_ledger_workspaces(root_config, request.workspaces)
     return LedgerStart(contract, geometry, bundle, start, reason,
-                       ledger_basis(serving_path, contract, workspaces, start=start, revision=revision,
-                                    approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace))
+                       ledger_basis(request, contract, start=start, revision=revision))
 
 
 @runtime_survey_storage()
-def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
-                           serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
-                           target_encryption_key: bytes | None, now: datetime,
-                           reuse_inference_artifacts: bool = True, adopted: bool = False,
-                           approvals: Mapping[str, Approval] | None = None, restore: str | None = None,
-                           documents_sealed: Callable[[object], None] | None = None,
-                           yield_to_manual_priority: bool = False, scope: str | None = None,
-                           requested_workspace: str | None = None, residency_decision=None, quarantined_files: int = 0) -> dict:
-    """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
+def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, candidate_path: Path,
+                           embed: Callable[[list[dict]], dict[str, bytes]], embedder, now: datetime,
+                           adopted: bool = False, documents_sealed: Callable[[object], None] | None = None,
+                           yield_to_manual_priority: bool = False, residency_decision=None,
+                           quarantined_files: int = 0) -> dict:
+    """Build a private candidate that brings the request's workspaces up to their files, then seal it unpublished.
 
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
-    build's contracts, and every workspace outside ``workspaces`` keeps what the copy holds. Otherwise, and always
-    when ``reuse_inference_artifacts`` is false (a cold build), it starts empty and holds only ``workspaces``, each
-    read in full. An empty candidate has no rows of its own to keep, so it refuses with ``LossNotProven`` to drop what
+    build's contracts, and every workspace outside the request keeps what the copy holds. Otherwise, and always in
+    a cold build, it starts empty and holds only the request's workspaces, each read in full. An empty candidate has no rows of its own to keep, so it refuses with ``LossNotProven`` to drop what
     the generation before it serves without proof that it is gone: a workspace whose folder is unavailable or cannot
     be listed, before any file is read, and after reading, a file it could not read or examine and a loss a sweep's
     guard would hold. ``DAECORE_ALLOW_EMPTY_REBUILD=1`` drops them, and the result's ``dropped`` names them. The
@@ -402,22 +409,24 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     listed, under the rules it was made with, and owes a sweep for the rest. An approval that no longer describes
     its workspace raises ``ApprovalStale`` before anything is read or written.
 
-    ``documents_sealed`` is the proof of ``restore``, the restore the build is for: it is called with the candidate,
+    ``documents_sealed`` is the proof of the request's ``restore``: it is called with the candidate,
     every file read and nothing written to it after, before memories are projected, so the memories it converges
     are the ones projected. It reads the documents through ``sealed_document_texts`` and writes nothing to the
     candidate; a change to them after it leaves the candidate unsealed. The restore is part of the basis, so only
-    the same restore continues a candidate it left. ``ledger_start`` says how a build with these arguments starts.
+    the same restore continues a candidate it left. ``ledger_start`` says how a build of this request starts.
     """
     if adopted != file_probe.path_exists(candidate_path):
         raise ValueError('a ledger candidate continues only one that exists, and starts new only where none does')
-    if adopted and not reuse_inference_artifacts:
+    if adopted and not request.reuse_inference_artifacts:
         raise ValueError('a cold build starts new')
-    if (restore is None) != (documents_sealed is None):
+    if (request.restore is None) != (documents_sealed is None):
         raise ValueError('a restore build names its restore and gives its proof together')
     from daecore.retrieval import ingest_governor
     from daecore.retrieval.build import cancellation
     from daecore.storage.index import generations
 
+    workspaces, approvals = request.workspaces, request.approvals
+    serving_path, scope = request.serving_path, request.scope
     with ExitStack() as stack:
         cancelled = stack.enter_context(cancellation.defer_first_sigint())
 
@@ -429,12 +438,9 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                     raise vectors.BuildCancelled('build cancelled at a durable file boundary')
                 raise vectors.BuildCancelled('automatic build yielded to manual priority at a candidate checkpoint')
 
-        serving, reusable = pipeline.open_serving(serving_path, reuse_inference_artifacts=reuse_inference_artifacts,
-                                                   connections=stack)
-        approvals = dict(approvals or {})
-        begun = _start(root_config, workspaces, serving, serving_path,
-                       reuse_inference_artifacts=reuse_inference_artifacts,
-                       target_encryption_key=target_encryption_key, approvals=approvals, restore=restore, scope=scope, requested_workspace=requested_workspace)
+        serving, reusable = pipeline.open_serving(
+            serving_path, reuse_inference_artifacts=request.reuse_inference_artifacts, connections=stack)
+        begun = _start(root_config, request, serving)
         contract, start, reason = begun.contract, begun.start, begun.reason
         if scope is not None and start != 'copy':
             raise CannotContinue(f'a scoped build requires a compatible serving generation: {reason or start}')
@@ -448,7 +454,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                   for workspace in workspaces if workspace.workspace_id in approvals}
         # An existing candidate is never copied over: a continued one opens as it stands.
         conn, _seeded = pipeline.open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
-                                                 target_encryption_key=target_encryption_key, connections=stack)
+                                                 target_encryption_key=request.target_encryption_key, connections=stack)
         if adopted:
             record = _continued(conn, basis, serving)
             watermark = metadata.IndexWatermark(record.watermark_epoch, record.watermark_micro)
@@ -459,8 +465,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             watermark = _begun(conn, contract, basis, start=start, serving=serving)
         projections = stack.enter_context(ExitStack())
         window = None
-        if (serving is not None and scope is None and restore is None and not approvals
-                and target_encryption_key is None and _holds_ledger(serving)
+        if (serving is not None and scope is None and request.restore is None and not approvals
+                and request.target_encryption_key is None and _holds_ledger(serving)
                 and (lends or pipeline.serving_vectors_compatible(serving, contract, for_reuse=True))):
             window = projections.enter_context(generations.projection_window(root_config.index_path))
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
@@ -520,8 +526,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                 if key in looked:
                     # Only an individually approved addition can publish early. A workspace
                     # with a previous complete version serves that version until the switch.
-                    initial_add = (key == requested_workspace and len(workspaces) == 1
-                                   and not adopted and restore is None and reuse_inference_artifacts
+                    initial_add = (key == request.requested_workspace and len(workspaces) == 1
+                                   and not adopted and request.restore is None and request.reuse_inference_artifacts
                                    and (serving is None or start == 'copy')
                                    and (file_ledger.read_workspace(conn, key) is None
                                         or file_ledger.initial_indexing(conn, (key,))))
@@ -572,7 +578,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             contract=contract, metrics=BuildMetrics(vectors_reused_serving=embedded.lent,
                                                      vectors_embedded=embedded.count + repaired.embedded,
                                                      candidate_adopted=adopted, quarantined_files=quarantined_files),
-            conn=conn, serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
+            conn=conn, serving=serving, watermark=watermark,
+            reuse_inference_artifacts=request.reuse_inference_artifacts,
         )
         result = run.finish(embedder=embedder, count=embedded.count + repaired.embedded, seconds=embedded.seconds,
                             scoped=scope is not None, checkpoint=checkpoint, corpus_proof=proved,
@@ -1137,6 +1144,6 @@ def _utc_text() -> str:
     return utc_now().strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LedgerStart', 'LossNotProven',
-           'ProofIncomplete', 'build_ledger_candidate', 'check_approval', 'finish_initial_indexing', 'ledger_basis', 'ledger_start',
+__all__ = ['Approval', 'ApprovalStale', 'CandidateRequest', 'CandidateWorkspace', 'CannotContinue', 'LedgerStart',
+           'LossNotProven', 'ProofIncomplete', 'build_ledger_candidate', 'check_approval', 'finish_initial_indexing', 'ledger_basis', 'ledger_start',
            'same_ledger', 'sealed_document_texts', 'served_state']

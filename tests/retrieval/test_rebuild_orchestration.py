@@ -64,6 +64,19 @@ def test_build_priority_wait_does_not_sleep_past_the_deadline(monkeypatch):
     assert sleeps == [1.0]
 
 
+def test_one_workspace_request_refuses_whole_index_options_and_a_second_approval():
+    import pytest
+
+    from daecore.retrieval import rebuild
+
+    for option in ({'cold': True}, {'restore': 'checkpoint-1'}, {'persist_workspace_availability': False}):
+        with pytest.raises(ValueError, match='a cold build or restore requires a whole-index request'):
+            rebuild.rebuild_index(None, None, workspace_id='ws-a', **option)
+    with pytest.raises(ValueError, match='two approvals were supplied for one workspace'):
+        rebuild.build_workspace_index(None, None, 'ws-a', workspace_config_override=object(),
+                                      workspace_config_overrides={'ws-a': object()})
+
+
 def test_one_workspace_shares_its_wait_across_separate_index_turns(monkeypatch):
     import pytest
 

@@ -18,6 +18,7 @@ from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
 from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
+    CandidateRequest,
     CandidateWorkspace,
     CannotContinue,
     LossNotProven,
@@ -137,12 +138,11 @@ class _Workspaces:
         memory_embedder = _Embedder()
         self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
+            request = CandidateRequest(workspaces, self.served_path(), reuse_inference_artifacts=not cold,
+                                       approvals=approvals or {}, restore=restore, scope=scope)
             result = build_ledger_candidate(
-                root_config or self.config, workspaces=workspaces, candidate_path=self.target,
-                serving_path=self.served_path(), embed=self.embed, embedder=memory_embedder,
-                target_encryption_key=None, now=_NOW,
-                reuse_inference_artifacts=not cold, adopted=adopted, approvals=approvals, restore=restore,
-                documents_sealed=documents_sealed, scope=scope)
+                root_config or self.config, request, candidate_path=self.target, embed=self.embed,
+                embedder=memory_embedder, now=_NOW, adopted=adopted, documents_sealed=documents_sealed)
         self.built += 1
         kept = self.tmp_path / f'candidate-{self.built}-{self.target.name}'
         connections.snapshot_index_copy(self.target, kept)
@@ -1079,12 +1079,38 @@ def _assess(path: Path, *, basis_sha256: str | None = None):
                                    expected_basis_sha256=basis_sha256 or held)
 
 
+def test_a_build_starts_new_only_without_a_candidate_and_continues_only_with_one(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.candidate('ws-a')
+    built = workspaces.target.read_bytes()
+    workspace = workspaces.workspace('ws-a')
+
+    with pytest.raises(ValueError, match='continues only one that exists, and starts new only where none does'):
+        workspaces._build((workspace,), cold=False, adopted=False)
+    with pytest.raises(ValueError, match='a cold build starts new'):
+        workspaces.resume('ws-a', cold=True)
+    assert workspaces.target.read_bytes() == built
+    workspaces.target = tmp_path / 'never-started.db'
+    with pytest.raises(ValueError, match='continues only one that exists, and starts new only where none does'):
+        workspaces.resume('ws-a')
+    assert not workspaces.target.exists()
+
+
+def test_a_scoped_build_takes_exactly_the_workspace_it_names(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+
+    for taken in (('ws-b',), ('ws-a', 'ws-b')):
+        with pytest.raises(ValueError, match='must take exactly the named workspace'):
+            workspaces.candidate(*taken, scope='ws-a')
+        assert not workspaces.target.exists()
+
+
 def _assess_current(workspaces: _Workspaces, workspace_id: str, **how):
     from daecore.retrieval.build.candidate import assess_ledger_candidate
     from daecore.retrieval.build.ledger_candidate import ledger_start
 
-    begun = ledger_start(workspaces.config, workspaces=(workspaces.workspace(workspace_id),),
-                         serving_path=workspaces.served_path(), **how)
+    request = CandidateRequest((workspaces.workspace(workspace_id),), workspaces.served_path(), **how)
+    begun = ledger_start(workspaces.config, request)
     return assess_ledger_candidate(workspaces.target, expected_contract=begun.contract,
                                    expected_basis_sha256=begun.basis_sha256).compatibility
 

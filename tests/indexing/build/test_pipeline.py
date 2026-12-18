@@ -48,7 +48,7 @@ def seed_workspace(tmp_path, model_free_release, index_and_store_write_authority
 
 
 def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, seed_workspace):
-    from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
+    from daecore.retrieval.build.ledger_candidate import CandidateRequest, build_ledger_candidate
     from daecore.storage.index.payloads import payloads
     from daecore.storage.index.shared_generations import protect_index_removal
     from tests.indexing.test_ledger_candidate import _NOW, _Embedder
@@ -75,9 +75,8 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, 
     monkeypatch.setattr(connections, 'open_db_readonly', observe)
     monkeypatch.setattr(connections, 'snapshot_index_copy', failed_copy)
     with pytest.raises(OSError, match='snapshot disk full'):
-        build_ledger_candidate(workspace.config, workspaces=(workspace.workspace('ws-a'),), candidate_path=candidate,
-                               serving_path=serving, embed=workspace.embed, embedder=_Embedder(),
-                               target_encryption_key=None, now=_NOW)
+        build_ledger_candidate(workspace.config, CandidateRequest((workspace.workspace('ws-a'),), serving),
+                               candidate_path=candidate, embed=workspace.embed, embedder=_Embedder(), now=_NOW)
     (catalog, root), = captures
     with pytest.raises(RuntimeError, match='catalog is closed'), catalog.root(root):
         pytest.fail('the serving catalog remained open')
@@ -86,16 +85,16 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, 
 
 
 def test_a_serving_index_under_another_key_never_seeds_the_candidate(tmp_path, monkeypatch, seed_workspace):
-    from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
+    from daecore.retrieval.build.ledger_candidate import CandidateRequest, build_ledger_candidate
     from tests.indexing.test_ledger_candidate import _NOW, _Embedder, _texts
 
     workspace = seed_workspace
     candidate = tmp_path / 'candidate.db'
     new_key = b'k' * 32
     monkeypatch.setattr(connections, 'snapshot_index_copy', lambda *a, **kw: pytest.fail('copied a different key'))
-    result = build_ledger_candidate(workspace.config, workspaces=(workspace.workspace('ws-a'),),
-                                    candidate_path=candidate, serving_path=workspace.served_path(),
-                                    embed=workspace.embed, embedder=_Embedder(), target_encryption_key=new_key, now=_NOW)
+    request = CandidateRequest((workspace.workspace('ws-a'),), workspace.served_path(), target_encryption_key=new_key)
+    result = build_ledger_candidate(workspace.config, request, candidate_path=candidate, embed=workspace.embed,
+                                    embedder=_Embedder(), now=_NOW)
     assert result['start'] == 'fresh' and 'key' in result['start_reason']
     with closing(connections.open_db_readonly(candidate, encryption_key=new_key, allow_wal=True)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM chunks WHERE source_path=?', ('docs/seed.md',)).fetchone()[0] == 1

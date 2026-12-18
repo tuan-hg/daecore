@@ -399,10 +399,11 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
         if scope is not None and scope in unavailable:
             return results.publication_result(mode='workspace', skipped=[scope], unavailable_workspaces=unavailable,
                                               publication_incomplete='workspace-unavailable')
-        inputs = dict(workspaces=tuple(workspaces), serving_path=predecessor, target_encryption_key=target_encryption_key,
-                      approvals=approvals, restore=restore, scope=scope, reuse_inference_artifacts=not cold,
-                      requested_workspace=workspace_id)
-        start = ledger_candidate.ledger_start(config, **inputs)
+        request = ledger_candidate.CandidateRequest(
+            workspaces=tuple(workspaces), serving_path=predecessor, target_encryption_key=target_encryption_key,
+            reuse_inference_artifacts=not cold, approvals=approvals, restore=restore, scope=scope,
+            requested_workspace=workspace_id)
+        start = ledger_candidate.ledger_start(config, request)
         if scope is None or start.start == 'copy':
             break
         # A new layout cannot copy the other workspaces. Recompute the whole population; retain the request
@@ -450,7 +451,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
                   stream=sys.stderr)
     if hard_refresh and not acquired.adopted:
         cold = True
-        inputs['reuse_inference_artifacts'] = False
+        request = replace(request, reuse_inference_artifacts=False)
     now = utc_now()
     target = acquired.target
     with ExitStack() as resources:
@@ -478,7 +479,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
             from daecore.retrieval.embedders import embed_passages
 
             built = ledger_candidate.build_ledger_candidate(
-                config, **inputs, candidate_path=target, now=now, adopted=acquired.adopted,
+                config, request, candidate_path=target, now=now, adopted=acquired.adopted,
                 embed=lambda passages: embed_passages(passages, lease), embedder=lease,
                 documents_sealed=documents_sealed, yield_to_manual_priority=yield_to_manual_priority,
                 residency_decision=decision, quarantined_files=len(acquired.quarantined))

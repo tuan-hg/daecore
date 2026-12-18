@@ -209,6 +209,32 @@ def test_a_second_request_can_adopt_only_a_matching_private_build(tmp_path, same
         assert 'kept aside' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('same_scope', [True, False], ids=['same-request', 'other-request'])
+def test_a_refresh_the_settings_require_starts_cold_unless_it_continues_a_stopped_build(tmp_path, same_scope):
+    from daecore.config import hard_refresh_required
+    from daecore.storage.index import metadata
+
+    config = _project(tmp_path)
+    registry = load_registry()
+    rebuild.rebuild_index(config, registry)
+    with closing(connections.open_db(read_pointer(config.index_path).path)) as conn:
+        metadata.set_meta(conn, 'authority_geometry_hash', 'settings the index was built under before')
+        conn.commit()
+    assert hard_refresh_required(config)
+
+    def veto(_target):
+        raise RuntimeError('interrupted before publication')
+
+    with pytest.raises(RuntimeError, match='interrupted before publication'):
+        rebuild.rebuild_index(config, registry, workspace_id=None if same_scope else 'ws-a', precommit_validator=veto)
+    with closing(connections.open_db_readonly(generations.next_generation_candidate(config.index_path),
+                                              allow_wal=True)) as conn:
+        private = state.read_finalized_build_receipt(conn).build_id
+    result = rebuild.rebuild_index(config, registry, refresh_request=rebuild.RefreshRequest(None, cold=False))
+    assert (result['build_id'] == private) == same_scope
+    assert (result['mode'], result['start']) == (('full', 'copy') if same_scope else ('cold', 'cold'))
+
+
 def test_maintenance_rechecks_the_approved_rules_after_its_precommit_hook(tmp_path):
     from daecore.config import load_authority_document, resolve_workspace_policy
     from daecore.retrieval.build.ledger_candidate import ApprovalStale, CandidateWorkspace

@@ -10,7 +10,11 @@ import pytest
 
 from daecore.retrieval import embedders
 from daecore.retrieval.build import state
-from daecore.retrieval.build.ledger_candidate import Approval, build_ledger_candidate
+from daecore.retrieval.build.ledger_candidate import (
+    Approval,
+    CandidateRequest,
+    build_ledger_candidate,
+)
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.storage.index import connections, file_ledger, generations
 from tests.indexing.test_ledger_candidate import _NOW, _Embedder, _note, _reads, _texts, _Workspaces
@@ -44,10 +48,9 @@ def test_private_build_checkpoints_share_the_same_priority_probe(tmp_path, monke
         return False
 
     monkeypatch.setattr(generations, 'manual_build_priority_requested_by_other', probe)
-    build_ledger_candidate(workspaces.config, workspaces=(workspaces.workspace('ws-a'),),
-                           candidate_path=tmp_path / 'candidate.db', serving_path=workspaces.served_path(),
-                           embed=workspaces.embed, embedder=_Embedder(), target_encryption_key=None, now=_NOW,
-                           yield_to_manual_priority=True)
+    request = CandidateRequest((workspaces.workspace('ws-a'),), workspaces.served_path())
+    build_ledger_candidate(workspaces.config, request, candidate_path=tmp_path / 'candidate.db',
+                           embed=workspaces.embed, embedder=_Embedder(), now=_NOW, yield_to_manual_priority=True)
     assert probes == [True]
 
 
@@ -65,9 +68,9 @@ def _yielded(tmp_path, *, ending='ordinary'):
         patch = priority.enter_context(pytest.MonkeyPatch.context())
         patch.setattr(cancellation, 'monotonic', lambda: clock[0])
         target = generations.begin_generation(config.index_path)
-        args = dict(workspaces=(ws,), serving_path=served, candidate_path=target, now=_NOW,
-                    embedder=_Embedder(), target_encryption_key=None,
-                    approvals={'ws-a': Approval.listed(ws.policy, ws.survey())} if ending == 'approved' else None)
+        approvals = {'ws-a': Approval.listed(ws.policy, ws.survey())} if ending == 'approved' else {}
+        args = dict(request=CandidateRequest((ws,), served, approvals=approvals), candidate_path=target, now=_NOW,
+                    embedder=_Embedder())
 
         def embed(chunks):
             # Priority arrives inside a file. Its passages and ledger row must finish together.
@@ -118,7 +121,7 @@ def test_a_compatible_ledger_build_keeps_the_files_committed_before_yielding(tmp
             expected.add('docs/early.md')
         assert set(rows) == expected
         assert all(row.verdict == 'indexed' and row.pending is None for row in rows.values())
-    assert workspaces.served_path() == args['serving_path']
+    assert workspaces.served_path() == args['request'].serving_path
 
 
 def test_refresh_after_a_ledger_build_yields_preserves_it_until_full_refresh(tmp_path, monkeypatch, capsys):
@@ -137,7 +140,7 @@ def test_refresh_after_a_ledger_build_yields_preserves_it_until_full_refresh(tmp
         main()
     assert refused.value.code == 1
     assert 'daecore refresh --all' in capsys.readouterr().err
-    assert workspaces.served_path() == args['serving_path']
+    assert workspaces.served_path() == args['request'].serving_path
     with closing(connections.open_db(args['candidate_path'])) as conn:
         assert state.read_build_manifest(conn).build_id == build_id
 
