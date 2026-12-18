@@ -180,7 +180,7 @@ class SystemStatusSnapshot:
         }
 
 
-def _served_generation() -> tuple[int | None, float | None, str | None]:
+def _served_generation(reported: set[str]) -> tuple[int | None, float | None]:
     from daecore.storage.index.generations import (
         capture_generation_snapshot,
         observed_index_base,
@@ -188,23 +188,25 @@ def _served_generation() -> tuple[int | None, float | None, str | None]:
 
     try:
         snapshot = capture_generation_snapshot(observed_index_base())
-        return snapshot.generation, snapshot.pointer_created_at, None
-    except Exception as exc:  # noqa: BLE001 - status reports an unreadable generation by its error type
-        return None, None, exception_text.type_name(exc)
+        return snapshot.generation, snapshot.pointer_created_at
+    except Exception:  # noqa: BLE001 - status reports an unreadable generation and shows the rest
+        reported.add('index_generation_unreadable')
+        return None, None
 
 
-def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
+def _managed_runtime_status(reported: set[str]) -> RuntimeStatus:
     from daecore.daemon.runtime import RuntimeState, health
 
     try:
         snapshot = health()
-    except Exception as exc:  # noqa: BLE001 - status reports an unreadable runtime by its error type
-        return RuntimeStatus("unavailable", True, None), exception_text.type_name(exc)
+    except Exception:  # noqa: BLE001 - status reports an unreadable runtime and shows the rest
+        reported.add('runtime_state_unreadable')
+        return RuntimeStatus("unavailable", True, None)
     return RuntimeStatus(
         state=snapshot.state.value,
         repair_needed=snapshot.state is RuntimeState.BROKEN,
         rollback_error=snapshot.rollback_error,
-    ), None
+    )
 
 
 def _home_unsafe(path: Path) -> bool:
@@ -311,6 +313,116 @@ def _settings(registry) -> dict[str, Any]:
     return {'path': str(path), 'error': None, 'unknown_keys': unknown}
 
 
+def _requested_path(root: Path | str | None) -> Path:
+    try:
+        return Path(root or Path.cwd()).resolve()
+    except OSError:
+        return Path(root or Path.cwd()).absolute()
+
+
+def _registered_workspaces(requested: Path, reported: set[str]):
+    """The registry, the workspace holding ``requested`` and every workspace's row, as far as they can be read."""
+    registry = None
+    try:
+        from daecore.workspace.availability import status_rows
+        from daecore.workspace.registry import load_registry_cached
+
+        registry = load_registry_cached()
+        return registry, registry.workspace_for_path(requested), status_rows(registry)
+    except (OSError, ValueError):
+        reported.add('workspace_registry_unreadable')
+        return registry, None, ()
+
+
+def _daemon_status(raw: dict[str, Any], home: Path) -> DaemonStatus:
+    """The service as its record and its health reply describe it; what only a running one can say stays unknown."""
+    from daecore.observability.rolling import search_timeouts_block
+    from daecore.status.process_memory import measure_process_memory
+
+    alive = bool(raw.get('alive'))
+    live = raw if alive else {}
+
+    def block(source, key) -> dict[str, Any] | None:
+        return dict(source[key]) if isinstance(source.get(key), dict) else None
+
+    accelerator = live.get('accelerator')
+    adapter = accelerator if isinstance(accelerator, dict) else None
+    locked = raw.get('locked')
+    readiness = block(live, 'readiness')
+    phase = (readiness or {}).get('phase')
+    refusals = live.get('read_refusals')
+    return DaemonStatus(
+        state='running' if alive else 'starting' if raw.get('starting') else 'stopped',
+        host=str(live['host']) if live.get('host') else None,
+        port=int(live['port']) if live.get('port') else None,
+        accelerator=None if adapter is None else str(adapter.get('label') or 'CPU'),
+        # Only the readiness block decides; a reply without one stays unknown.
+        recall_ready=None if phase is None else str(phase) == 'ready',
+        attachments=block(live, 'attachments'),
+        readiness=readiness,
+        locked=bool(isinstance(locked, dict) and locked.get('active')),
+        execution_profile=block(raw, 'execution_profile'),
+        pid=raw.get('pid'),
+        started_at=raw.get('started_at'),
+        device=None if adapter is None else adapter.get('device'),
+        driver=None if adapter is None else adapter.get('driver'),
+        uptime_sec=live.get('uptime_sec'),
+        # Agent connections can outlive a stopped service, so they are measured either way.
+        process_memory=measure_process_memory(live.get('pid'), home),
+        labeling=live.get('labeling'),
+        models=block(live, 'models'),
+        document_review=live.get('document_review'),
+        search_timeouts=search_timeouts_block(live.get('search_timeouts')) if alive else None,
+        read_refusals=None if refusals is None else tuple(refusals),
+    )
+
+
+def _sync_status() -> SyncStatus:
+    from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
+
+    try:
+        policy = read_sync_policy()
+    except SyncPolicyError as exc:
+        return SyncStatus(False, 'unreadable', str(exc))
+    return SyncStatus(policy.automatic, policy.source, None)
+
+
+def _model_status() -> ModelStatus | None:
+    try:
+        from daecore.inference.model_status import serving_summary
+
+        summary = serving_summary()
+        return ModelStatus(posture=summary.posture, detail=summary.detail or None,
+                           roles=tuple(asdict(state) for state in summary.roles))
+    except Exception:  # noqa: BLE001 - status leaves out a model summary it cannot read
+        return None
+
+
+def _workspace_status(requested: Path, workspace, lifecycle) -> WorkspaceStatus:
+    """The workspace holding the requested folder, and whether either on/off switch stops Daecore there."""
+    here = workspace is not None
+    return WorkspaceStatus(
+        requested_root=str(requested),
+        workspace_id=str(workspace.workspace_id) if here else None,
+        name=str(workspace.display_name) if here else None,
+        root=str(Path(workspace.root_path)) if here else None,
+        user_disabled=bool(lifecycle.user_disabled),
+        workspace_disabled=bool(lifecycle.project_disabled) if here else None,
+        user_sentinel_state=str(lifecycle.user_sentinel_state),
+        workspace_sentinel_state=str(lifecycle.project_sentinel_state) if here else None,
+    )
+
+
+def _with_flagged_files(inventory: dict[str, Any], review: dict[str, Any] | None) -> dict[str, Any]:
+    """The inventory with the running service's count of files flagged for review in each workspace."""
+    corpus = inventory['corpus'].get('data')
+    if corpus is None:
+        return inventory
+    counts = (review or {}).get('flagged_files') or {}
+    rows = [dict(row, flagged_files=counts.get(row['workspace_id'])) for row in corpus['workspaces']]
+    return {**inventory, 'corpus': {**inventory['corpus'], 'data': {**corpus, 'workspaces': rows}}}
+
+
 def build_status_snapshot(
     *,
     requested_root: Path | str | None = None,
@@ -324,157 +436,48 @@ def build_status_snapshot(
     from daecore.daemon.status import build_snapshot as build_daemon_snapshot
     from daecore.enablement import status as lifecycle_status
     from daecore.observability.operation_status import read_operation_status
-    from daecore.observability.rolling import search_timeouts_block
     from daecore.observability.usage import read_usage
     from daecore.resources import read_resources
+    from daecore.retrieval.resource_posture import read_daemon_residency_skip
     from daecore.status.inventory import read_inventory
-    from daecore.status.process_memory import measure_process_memory
     from daecore.time_utils import utc_now
 
     now = now or utc_now()
-    try:
-        requested = Path(requested_root or Path.cwd()).resolve()
-    except OSError:
-        requested = Path(requested_root or Path.cwd()).absolute()
+    requested = _requested_path(requested_root)
     # Problems only a read itself can name; the snapshot's own values show the rest.
     reported: set[str] = set()
-    workspace_rows = ()
-    registry = None
-    try:
-        from daecore.workspace.availability import status_rows
-        from daecore.workspace.registry import load_registry_cached
-
-        registry = load_registry_cached()
-        workspace = registry.workspace_for_path(requested)
-        workspace_rows = status_rows(registry)
-    except (OSError, ValueError):
-        workspace = None
-        reported.add('workspace_registry_unreadable')
-    if workspace is None:
-        root = None
-    else:
-        root = Path(workspace.root_path)
-    lifecycle = lifecycle_status(project_root=root)
+    registry, workspace, workspace_rows = _registered_workspaces(requested, reported)
+    lifecycle = lifecycle_status(project_root=None if workspace is None else Path(workspace.root_path))
+    home = Path(lifecycle.daecore_home)
     daemon_raw = build_daemon_snapshot()
-    background_tasks = read_task_status(Path(lifecycle.daecore_home) / 'scheduler_state.json')
-
-    accelerator_raw = daemon_raw.get("accelerator")
-    accelerator = (
-        str(accelerator_raw.get("label") or "CPU")
-        if isinstance(accelerator_raw, dict)
-        else None
-    )
-    alive = bool(daemon_raw.get("alive"))
-    locked_raw = daemon_raw.get("locked")
-    readiness = (
-        dict(daemon_raw["readiness"])
-        if alive and isinstance(daemon_raw.get("readiness"), dict)
-        else None
-    )
-    readiness_phase = (
-        str(readiness.get("phase"))
-        if readiness is not None and readiness.get("phase") is not None
-        else None
-    )
-    # Only the readiness block decides; a reply without one stays unknown.
-    recall_ready = readiness_phase == "ready" if readiness_phase is not None else None
-    # Agent connections can outlive a stopped service, so they are measured either way.
-    memory = measure_process_memory(daemon_raw.get('pid') if alive else None, Path(lifecycle.daecore_home))
-    daemon = DaemonStatus(
-        state="running" if alive else "starting" if daemon_raw.get("starting") else "stopped",
-        host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,
-        port=int(daemon_raw.get("port")) if alive and daemon_raw.get("port") else None,
-        accelerator=accelerator if alive else None,
-        recall_ready=recall_ready,
-        attachments=(
-            dict(daemon_raw["attachments"])
-            if alive and isinstance(daemon_raw.get("attachments"), dict)
-            else None
-        ),
-        readiness=readiness,
-        locked=bool(isinstance(locked_raw, dict) and locked_raw.get("active")),
-        execution_profile=(
-            dict(daemon_raw["execution_profile"])
-            if isinstance(daemon_raw.get("execution_profile"), dict)
-            else None
-        ),
-        pid=daemon_raw.get('pid'),
-        started_at=daemon_raw.get('started_at'),
-        device=accelerator_raw.get('device') if alive and isinstance(accelerator_raw, dict) else None,
-        driver=accelerator_raw.get('driver') if alive and isinstance(accelerator_raw, dict) else None,
-        uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
-        process_memory=memory,
-        labeling=daemon_raw.get('labeling') if alive else None,
-        models=dict(daemon_raw['models']) if alive and isinstance(daemon_raw.get('models'), dict) else None,
-        document_review=daemon_raw.get('document_review') if alive else None,
-        search_timeouts=search_timeouts_block(daemon_raw.get('search_timeouts')) if alive else None,
-        read_refusals=(tuple(daemon_raw['read_refusals'])
-                       if alive and daemon_raw.get('read_refusals') is not None else None),
-    )
-
-    from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
-
-    try:
-        policy = read_sync_policy()
-        sync = SyncStatus(policy.automatic, policy.source, None)
-    except SyncPolicyError as exc:
-        sync = SyncStatus(False, "unreadable", str(exc))
-
-    maintenance = dict(daemon_raw["maintenance"])
-    generation, last_flip, generation_error = _served_generation()
-    runtime, runtime_error = _managed_runtime_status()
-    from daecore.retrieval.resource_posture import read_daemon_residency_skip
-
+    alive = bool(daemon_raw.get('alive'))
+    background_tasks = read_task_status(home / 'scheduler_state.json')
+    daemon = _daemon_status(daemon_raw, home)
+    if health_error := daemon_raw.get('health_error'):
+        mismatch = health_error == 'daemon_identity_mismatch'
+        reported.add('daemon_identity_mismatch' if mismatch else 'daemon_health_unavailable')
+    sync = _sync_status()
+    maintenance = dict(daemon_raw['maintenance'])
+    generation, last_flip = _served_generation(reported)
+    runtime = _managed_runtime_status(reported)
     deferred = isinstance(read_daemon_residency_skip(None), dict)
-    try:
-        from daecore.inference.model_status import serving_summary
-
-        summary = serving_summary()
-        models = ModelStatus(
-            posture=summary.posture,
-            detail=summary.detail or None,
-            roles=tuple(
-                asdict(state)
-                for state in summary.roles
-            ),
-        )
-    except Exception:  # noqa: BLE001 - status leaves out a model summary it cannot read
-        models = None
-
-    not_set_up = setup_absent()
-    settings = {} if not_set_up else _settings(registry)
-    if not_set_up:
+    models = _model_status()
+    if setup_absent():
         reported.add('not_set_up')
-    if _home_unsafe(Path(lifecycle.daecore_home)):
+    settings = {} if 'not_set_up' in reported else _settings(registry)
+    if _home_unsafe(home):
         reported.add('home_unsafe')
     reported.update(_home_location_problem())
-    if daemon_health_error := daemon_raw.get('health_error'):
-        reported.add('daemon_identity_mismatch' if daemon_health_error == 'daemon_identity_mismatch'
-                     else 'daemon_health_unavailable')
-    if generation_error:
-        reported.add('index_generation_unreadable')
-    if runtime_error:
-        reported.add('runtime_state_unreadable')
-    current_operation = (
-        str(maintenance.get("operation"))
-        if maintenance.get("active") and maintenance.get("operation")
-        else None
-    )
     if inventory_reader is not None:
         inventory = inventory_reader.sample(now=now, offline_review=not alive)
     else:
         inventory = read_inventory(recent_returns=recent_returns, now=now, offline_review=not alive)
-    corpus = inventory['corpus'].get('data')
-    if alive and corpus is not None:
-        counts = ((daemon.document_review or {}).get('flagged_files') or {})
-        rows = [dict(row, flagged_files=counts.get(row['workspace_id'])) for row in corpus['workspaces']]
-        inventory = {**inventory, 'corpus': {**inventory['corpus'], 'data': {**corpus, 'workspaces': rows}}}
     operations = read_operation_status()
     snapshot = SystemStatusSnapshot(
         version=daemon_raw.get('version') or __version__,
-        resources=read_resources(Path(lifecycle.daecore_home)),
-        tool_usage=read_usage(Path(lifecycle.daecore_home)),
-        inventory=inventory,
+        resources=read_resources(home),
+        tool_usage=read_usage(home),
+        inventory=_with_flagged_files(inventory, daemon.document_review) if alive else inventory,
         observed_at=now.isoformat(),
         operations=operations,
         live_updates=dict(daemon_raw.get('live_updates') or {}),
@@ -487,27 +490,13 @@ def build_status_snapshot(
         daemon=daemon,
         runtime=runtime,
         sync=sync,
-        workspace=WorkspaceStatus(
-            requested_root=str(requested),
-            workspace_id=(
-                str(workspace.workspace_id) if workspace is not None else None
-            ),
-            name=(str(workspace.display_name) if workspace is not None else None),
-            root=str(root) if root is not None else None,
-            user_disabled=bool(lifecycle.user_disabled),
-            workspace_disabled=(
-                bool(lifecycle.project_disabled) if root is not None else None
-            ),
-            user_sentinel_state=str(lifecycle.user_sentinel_state),
-            workspace_sentinel_state=(
-                str(lifecycle.project_sentinel_state) if root is not None else None
-            ),
-        ),
+        workspace=_workspace_status(requested, workspace, lifecycle),
         index=IndexStatus(generation, last_flip, deferred),
         models=models,
         background_tasks=background_tasks,
         maintenance=maintenance,
-        current_operation=current_operation,
+        current_operation=(str(maintenance['operation'])
+                           if maintenance.get('active') and maintenance.get('operation') else None),
         degradation=(),
         daecore_home=str(lifecycle.daecore_home),
         memory_store_present=bool(lifecycle.memory_store_present),

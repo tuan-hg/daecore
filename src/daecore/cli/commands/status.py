@@ -612,20 +612,13 @@ def _rebuild_label(rebuild, dot):
     return f' {dot} '.join(parts)
 
 
-def render_status(snapshot, *, verbose=False, stream=None):
-    stream = stream or sys.stdout
-    dot = term.glyph('·', stream)
-    daemon = snapshot.daemon
-    term.header('Daecore ' + (term.version(snapshot.version) if snapshot.version else 'status'),
-                snapshot.daecore_home if verbose else None, stream=stream)
-    profile = daemon.execution_profile or {}
+def _render_installation(snapshot, dot, *, verbose, stream):
     corpus = (snapshot.live_updates or {}).get('corpus') or {}
     rebuild = corpus.get('index_rebuild')
     problem = _state_problem(snapshot)
-    problem_rows = _state_problem_rows(snapshot, problem)
     term.panel('Installation', [
         ('state', _installation_state(snapshot, problem).replace('·', dot)),
-        *problem_rows,
+        *_state_problem_rows(snapshot, problem),
         *_warming_rows(snapshot),
         *_refusal_rows(snapshot),
         *_search_timeout_rows(snapshot),
@@ -640,43 +633,52 @@ def render_status(snapshot, *, verbose=False, stream=None):
         *_acceleration_rows(snapshot.acceleration_check),
         *_old_folder_rows(snapshot.old_folder, dot, verbose=verbose),
     ], stream=stream)
-    term.panel('Resources', _resource_rows(snapshot, dot), stream=stream)
-    if not verbose:
-        _retained_note(snapshot.resources.get('artifacts') or {}, stream)
-    term.panel('Agents', _agent_rows(snapshot, dot, verbose=verbose), stream=stream)
-    errors = snapshot.tool_usage.get('recent', {}).get('errors') if snapshot.tool_usage.get('state') == 'available' else None
-    if errors:
-        term.step('warn', 'Agent tool errors in the last 24 hours', detail=term.count(errors, 'failed call'), stream=stream)
-        for failure in snapshot.tool_usage['recent']['error_groups']:
-            # The tool's error code is an exact token: -v and --json carry it.
-            reason = f": {failure['code'] or 'no error code recorded'}" if verbose else ''
-            term.paragraph(f"{failure['tool']}{reason} {dot} {term.count(failure['calls'], 'call')}",
-                           indent=4, stream=stream)
-        omitted = snapshot.tool_usage['recent']['errors_omitted']
-        if omitted:
-            term.paragraph(f"{term.count(omitted, 'more failed call')} (details omitted)", indent=4, stream=stream)
-    if verbose and snapshot.models:
-        labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
-        rows = []
-        for model in snapshot.models.roles:
-            state = model['state']
-            jobs = [(job, ((profile.get('roles') or {}).get(job) or {}).get('provider'))
-                    for job in _MODEL_JOBS[model['role']]]
-            rows.append((labels[model['role']],
-                         f"{model.get('model_id') or 'identity unavailable'} {dot} {state} {dot} "
-                         f"{_placement(jobs, (snapshot.daemon.execution_profile or {}).get('mode'))}"))
-        term.panel('Local models', rows, stream=stream)
-    if daemon.labeling is not None and _labeling_shown(daemon.labeling):
-        labeling = daemon.labeling
-        owed = labeling.get('owed') or {}
-        detail = labeling['state']
-        if owed.get('inputs') is not None:
-            detail += f" {dot} {term.count(owed['inputs'], 'text')} remaining"
-            if owed.get('retrying'):
-                detail += f" {dot} {owed['retrying']:,} waiting to retry"
-        if labeling.get('detail'):
-            detail += f" {dot} {labeling['detail']}"
-        term.panel('Labeling', [('background', detail)], stream=stream)
+
+
+def _render_tool_errors(usage, dot, *, verbose, stream):
+    """The last day's failed agent calls, when there were any."""
+    recent = usage.get('recent', {}) if usage.get('state') == 'available' else {}
+    if not recent.get('errors'):
+        return
+    term.step('warn', 'Agent tool errors in the last 24 hours', detail=term.count(recent['errors'], 'failed call'),
+              stream=stream)
+    for failure in recent['error_groups']:
+        # The tool's error code is an exact token: -v and --json carry it.
+        reason = f": {failure['code'] or 'no error code recorded'}" if verbose else ''
+        term.paragraph(f"{failure['tool']}{reason} {dot} {term.count(failure['calls'], 'call')}", indent=4, stream=stream)
+    if recent['errors_omitted']:
+        term.paragraph(f"{term.count(recent['errors_omitted'], 'more failed call')} (details omitted)", indent=4,
+                       stream=stream)
+
+
+def _render_models(snapshot, dot, stream):
+    """Each local model's identity, state and where it runs."""
+    labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
+    profile = snapshot.daemon.execution_profile or {}
+    rows = []
+    for model in snapshot.models.roles:
+        jobs = [(job, ((profile.get('roles') or {}).get(job) or {}).get('provider')) for job in _MODEL_JOBS[model['role']]]
+        rows.append((labels[model['role']],
+                     f"{model.get('model_id') or 'identity unavailable'} {dot} {model['state']} {dot} "
+                     f"{_placement(jobs, profile.get('mode'))}"))
+    term.panel('Local models', rows, stream=stream)
+
+
+def _render_labeling(labeling, dot, stream):
+    if labeling is None or not _labeling_shown(labeling):
+        return
+    owed = labeling.get('owed') or {}
+    detail = labeling['state']
+    if owed.get('inputs') is not None:
+        detail += f" {dot} {term.count(owed['inputs'], 'text')} remaining"
+        if owed.get('retrying'):
+            detail += f" {dot} {owed['retrying']:,} waiting to retry"
+    if labeling.get('detail'):
+        detail += f" {dot} {labeling['detail']}"
+    term.panel('Labeling', [('background', detail)], stream=stream)
+
+
+def _render_memory(snapshot, dot, *, verbose, stream):
     memory = snapshot.inventory.get('memory', {})
     counts = memory.get('data')
     if counts is not None:
@@ -694,61 +696,66 @@ def render_status(snapshot, *, verbose=False, stream=None):
         # With an error, the notes below name the same gap and its reason.
         term.step('warn', 'Memory totals unavailable', stream=stream)
     _inventory_notes(snapshot.inventory.get('memory'), 'Memory', settings=snapshot.settings, stream=stream)
+
+
+def _workspace_detail(workspace, corpus, count, dot) -> str:
+    """One workspace's searchable files and passages, then its switch, its folder or its file states."""
+    if corpus is None:
+        detail = 'file totals unavailable'
+    else:
+        detail = (f"{term.count(count.get('files') or 0, 'searchable file')} {dot} "
+                  f"{term.count(count.get('chunks') or 0, 'passage')}")
+    if workspace['disabled']:
+        return f'{detail} {dot} disabled'
+    if workspace['availability'] != 'available':
+        return f"{detail} {dot} {workspace['availability'].replace('_', ' ')}"
+    if corpus is None:
+        return detail
+    states = count.get('state_counts')
+    if states is None:
+        detail += f" {dot} file state counts unknown"
+    else:
+        for state in ('out_of_date', 'not_indexed_yet', 'left_out'):
+            detail += f" {dot} {states[state]:,} {state.replace('_', ' ')}"
+    flagged = count.get('flagged_files')
+    return detail + (f" {dot} {flagged:,} flagged for review" if flagged is not None else f" {dot} review count unknown")
+
+
+def _render_workspaces(snapshot, dot, *, verbose, stream):
     corpus = snapshot.inventory.get('corpus', {}).get('data')
-    by_workspace = {row['workspace_id']: row for row in corpus['workspaces']} if corpus else {}
+    counts = {row['workspace_id']: row for row in corpus['workspaces']} if corpus else {}
     rows = []
     for workspace in snapshot.workspaces:
-        count = by_workspace.get(workspace['workspace_id'], {})
-        detail = (f"{term.count(count.get('files') or 0, 'searchable file')} {dot} "
-                  f"{term.count(count.get('chunks') or 0, 'passage')}"
-                  if corpus is not None else 'file totals unavailable')
-        if workspace['disabled']:
-            detail += f' {dot} disabled'
-        elif workspace['availability'] != 'available':
-            detail += f" {dot} {workspace['availability'].replace('_', ' ')}"
-        elif corpus is not None:
-            states = count.get('state_counts')
-            if states is None:
-                detail += f" {dot} file state counts unknown"
-            else:
-                for state in ('out_of_date', 'not_indexed_yet', 'left_out'):
-                    detail += f" {dot} {states[state]:,} {state.replace('_', ' ')}"
-            flagged = count.get('flagged_files')
-            detail += f" {dot} {flagged:,} flagged for review" if flagged is not None else f" {dot} review count unknown"
-        if verbose:
-            detail += f" {dot} {Path(workspace['root'])}"
-        rows.append((workspace['name'], detail))
+        detail = _workspace_detail(workspace, corpus, counts.get(workspace['workspace_id'], {}), dot)
+        rows.append((workspace['name'], f"{detail} {dot} {Path(workspace['root'])}" if verbose else detail))
     if rows:
         term.panel('Workspaces', rows, stream=stream)
     _inventory_notes(snapshot.inventory.get('corpus'), 'Workspace file', settings=snapshot.settings, stream=stream)
-    if verbose:
-        from daecore.resources.artifacts import render_retained
 
-        _render_details(snapshot, stream)
-        render_retained(snapshot.resources.get('artifacts', {}), stream=stream)
-    if snapshot.runtime.rollback_error:
-        term.step('warn', 'Rollback evidence unavailable',
-                  detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', stream=stream)
+
+def _render_work(snapshot, stream):
+    """The maintenance or command in progress, or why its records cannot be read."""
+    maintenance, active = snapshot.maintenance, snapshot.operations.get('active')
     if 'control_unsafe' in snapshot.degradation:
         # Unreadable maintenance records, because others can change their folder or file.
         from daecore.daemon.maintenance.status import maintenance_custody_refusal
 
         _render_custody_refusal(maintenance_custody_refusal(), stream)
-    elif snapshot.maintenance.get('active'):
+    elif maintenance.get('active'):
         term.panel('Work in progress', [
-            ('operation', _operation_name(snapshot.maintenance.get('operation'))),
-            ('phase', str(snapshot.maintenance.get('phase') or 'unknown').replace('_', ' ')),
-            ('recovery', 'needs attention' if snapshot.maintenance.get('recovery_required') else 'owned by the running operation'),
+            ('operation', _operation_name(maintenance.get('operation'))),
+            ('phase', str(maintenance.get('phase') or 'unknown').replace('_', ' ')),
+            ('recovery', 'needs attention' if maintenance.get('recovery_required') else 'owned by the running operation'),
         ], stream=stream)
-        if snapshot.maintenance.get('action'):
-            term.step('warn', snapshot.maintenance['action'], stream=stream)
-    elif snapshot.operations.get('active'):
-        active = snapshot.operations['active']
-        if active['verified']:
-            term.step('info', _operation_name(active['operation']), detail='in progress', stream=stream)
-        else:
-            term.step('warn', 'Operation state unavailable', stream=stream)
-    settings = snapshot.settings
+        if maintenance.get('action'):
+            term.step('warn', maintenance['action'], stream=stream)
+    elif active and active['verified']:
+        term.step('info', _operation_name(active['operation']), detail='in progress', stream=stream)
+    elif active:
+        term.step('warn', 'Operation state unavailable', stream=stream)
+
+
+def _render_settings(settings, stream):
     if settings.get('error'):
         # The reason opens with the file; the path gets its own line, as below.
         term.step('warn', 'Settings file invalid', detail=settings['error'].removeprefix(f"{settings['path']}: "),
@@ -756,14 +763,10 @@ def render_status(snapshot, *, verbose=False, stream=None):
     if settings.get('unknown_keys'):
         term.step('warn', 'Unknown settings ignored', detail=', '.join(settings['unknown_keys']),
                   path=settings['path'], fix='correct or remove them', stream=stream)
-    from daecore.cli.source_output import render_watcher
 
-    render_watcher(snapshot.live_updates, pending_unknown=False, stream=stream)
-    if snapshot.background_tasks['failed_tasks']:
-        term.panel('Background tasks', [
-            (name.replace('_', ' '), 'last run failed; automatic retry planned')
-            for name in snapshot.background_tasks['failed_tasks']
-        ], stream=stream)
+
+def _render_attention(snapshot, stream):
+    """The listed problems no row above explains, then the command that looks into them."""
     if 'home_unsafe' in snapshot.degradation:
         # Its own row, before setup as well: setup repairs a home your account owns.
         from daecore.private_files import control_refusal
@@ -775,21 +778,65 @@ def render_status(snapshot, *, verbose=False, stream=None):
         # Everything else follows from the missing setup; name the one prerequisite.
         term.step('warn', NOT_SET_UP, stream=stream)
         term.fix_hint('daecore setup', stream=stream)
-    else:
-        # What the rows above already explain, each with its own fix, is not repeated here.
-        explained = {refusal['code'] for refusal in daemon.read_refusals or ()} | ({problem} if problem_rows else set())
-        others = [code for code in snapshot.degradation if code not in explained and not PROBLEMS[code].own_row]
-        if others:
-            term.step('warn', 'Needs attention', detail='; '.join(PROBLEMS[code].words for code in others), stream=stream)
-        if others or not _only_interrupted(snapshot):
-            term.fix_hint('daecore doctor', stream=stream)
-    summary = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation
-               else term.count(len(snapshot.workspaces), 'workspace'))
+        return
+    explained = {refusal['code'] for refusal in snapshot.daemon.read_refusals or ()}
+    state_problem = _state_problem(snapshot)
+    if _state_problem_rows(snapshot, state_problem):
+        explained.add(state_problem)
+    others = [code for code in snapshot.degradation if code not in explained and not PROBLEMS[code].own_row]
+    if others:
+        term.step('warn', 'Needs attention', detail='; '.join(PROBLEMS[code].words for code in others), stream=stream)
+    if others or not _only_interrupted(snapshot):
+        term.fix_hint('daecore doctor', stream=stream)
+
+
+def _render_closing(snapshot, dot, stream):
+    text = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation
+            else term.count(len(snapshot.workspaces), 'workspace'))
+    counts = snapshot.inventory.get('memory', {}).get('data')
     if counts is not None:
-        summary += f" {dot} {term.count(counts['usable'], 'usable memory', 'usable memories')}"
+        text += f" {dot} {term.count(counts['usable'], 'usable memory', 'usable memories')}"
     if _incomplete(snapshot):
-        summary += f' {dot} incomplete'
-    term.summary(summary, ok=None if snapshot.degradation or _incomplete(snapshot) else True, stream=stream)
+        text += f' {dot} incomplete'
+    term.summary(text, ok=None if snapshot.degradation or _incomplete(snapshot) else True, stream=stream)
+
+
+def render_status(snapshot, *, verbose=False, stream=None):
+    stream = stream or sys.stdout
+    dot = term.glyph('·', stream)
+    term.header('Daecore ' + (term.version(snapshot.version) if snapshot.version else 'status'),
+                snapshot.daecore_home if verbose else None, stream=stream)
+    _render_installation(snapshot, dot, verbose=verbose, stream=stream)
+    term.panel('Resources', _resource_rows(snapshot, dot), stream=stream)
+    if not verbose:
+        _retained_note(snapshot.resources.get('artifacts') or {}, stream)
+    term.panel('Agents', _agent_rows(snapshot, dot, verbose=verbose), stream=stream)
+    _render_tool_errors(snapshot.tool_usage, dot, verbose=verbose, stream=stream)
+    if verbose and snapshot.models:
+        _render_models(snapshot, dot, stream)
+    _render_labeling(snapshot.daemon.labeling, dot, stream)
+    _render_memory(snapshot, dot, verbose=verbose, stream=stream)
+    _render_workspaces(snapshot, dot, verbose=verbose, stream=stream)
+    if verbose:
+        from daecore.resources.artifacts import render_retained
+
+        _render_details(snapshot, stream)
+        render_retained(snapshot.resources.get('artifacts', {}), stream=stream)
+    if snapshot.runtime.rollback_error:
+        term.step('warn', 'Rollback evidence unavailable',
+                  detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', stream=stream)
+    _render_work(snapshot, stream)
+    _render_settings(snapshot.settings, stream)
+    from daecore.cli.source_output import render_watcher
+
+    render_watcher(snapshot.live_updates, pending_unknown=False, stream=stream)
+    if snapshot.background_tasks['failed_tasks']:
+        term.panel('Background tasks', [
+            (name.replace('_', ' '), 'last run failed; automatic retry planned')
+            for name in snapshot.background_tasks['failed_tasks']
+        ], stream=stream)
+    _render_attention(snapshot, stream)
+    _render_closing(snapshot, dot, stream)
 
 
 def cmd_status(args):
