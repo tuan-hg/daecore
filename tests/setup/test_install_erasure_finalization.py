@@ -6,7 +6,7 @@ def test_orphan_manifest_stays_until_erasure_generation_is_applied(
     apply_install_plan, install_project, install_commands, monkeypatch,
 ):
     from daecore.paths import home
-    from daecore.setup.uninstall import write_orphaned_manifest
+    from daecore.setup.uninstall_manifest import write_orphaned_manifest
 
     assert write_orphaned_manifest(version='test', record_count=0)[0]
     marker = home() / 'orphaned.json'

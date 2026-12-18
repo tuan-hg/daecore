@@ -197,11 +197,10 @@ def _cmd_uninstall(args, *, flow, home_pin):
     from daecore.setup.merge.types import SetupError
     from daecore.setup.uninstall import (
         build_uninstall_plan,
-        freeze_home_safety,
-        preflight_home_reduction,
         resolve_uninstall_plan,
         validate_uninstall_plan,
     )
+    from daecore.setup.uninstall_home import freeze_home_safety, preflight_home_reduction
 
     dry_run = bool(getattr(args, 'dry_run', False))
     purge = bool(getattr(args, 'purge', False))
@@ -293,7 +292,7 @@ def _cmd_uninstall(args, *, flow, home_pin):
     # in-memory intent only: the external journal is not written until after
     # approval, revalidation, and lease acquisition.
     from daecore.daemon.uninstall_transaction import build_uninstall_intent
-    from daecore.setup.uninstall import prove_bundle_adoptable
+    from daecore.setup.uninstall_bundle_proof import prove_bundle_adoptable
     from daecore.time_utils import utc_now
 
     frozen_bundle_proof = None

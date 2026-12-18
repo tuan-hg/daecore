@@ -13,7 +13,8 @@ from daecore.setup.hosts import hermes_home, host_integration
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.plan import build_plan
 from daecore.setup.render import RenderParams, build_render_params
-from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
+from daecore.setup.uninstall import resolve_uninstall_plan
+from daecore.setup.uninstall_types import UninstallItem
 
 # The shapes Hermes's installer seeds: whitespace-only lines, explicit nulls
 # and a commented-out example of the server table.

@@ -39,7 +39,7 @@ def remove_root(runtime_root: Path, *, dry_run: bool, leave_for_launcher: bool =
     after the process exits, so the rest of uninstall still completes instead
     of crashing.
     """
-    from daecore.setup.uninstall import UninstallItem, UninstallReport
+    from daecore.setup.uninstall_types import UninstallItem, UninstallReport
 
     item = UninstallItem(
         target_path=runtime_root,

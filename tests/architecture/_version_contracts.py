@@ -478,7 +478,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'backup.checkpoint',
             'src/daecore/daemon/relocation/state.py:RELOCATION_STATE_SCHEMA_VERSION':
                 'backup.relocation-state',
-            'src/daecore/setup/uninstall.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
+            'src/daecore/setup/uninstall_manifest.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
         },
     ),
     **_group(

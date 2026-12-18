@@ -233,7 +233,8 @@ class _RetiredRemoval:
 
 def _plan_retired(targets) -> list[PlanItem]:
     """Keep shared targets in the plan even when the review found nothing left to remove."""
-    from daecore.setup.uninstall import UninstallItem, review_removal
+    from daecore.setup.uninstall import review_removal
+    from daecore.setup.uninstall_types import UninstallItem
 
     items: list[PlanItem] = []
     for target in targets:

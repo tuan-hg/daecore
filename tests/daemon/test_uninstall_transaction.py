@@ -24,7 +24,8 @@ from daecore.daemon.uninstall_transaction import (
     uninstall_journal_path,
     verify_host_postimages,
 )
-from daecore.setup.uninstall import UninstallItem, apply_uninstall, resolve_uninstall_plan
+from daecore.setup.uninstall import apply_uninstall, resolve_uninstall_plan
+from daecore.setup.uninstall_types import UninstallItem
 from tests._helpers.processes import kill_process_tree
 from tests.relay._spawn import capture_spawn_commands
 

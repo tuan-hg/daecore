@@ -5,7 +5,7 @@ ratchets only tighten.
 """
 from __future__ import annotations
 
-from daecore.setup import uninstall
+from daecore.setup import uninstall_home
 from tests.cli.test_uninstall_bundle import _make_home, _runtime_remover
 
 
@@ -22,7 +22,7 @@ def test_reduce_preserves_the_encrypted_erasure_authority(tmp_path):
     (home / 'erasure.enc').write_bytes(b'sealed-markers')
     (home / 'erasure.enc-wal').write_bytes(b'wal')
 
-    uninstall.reduce_home_to_bundle(
+    uninstall_home.reduce_home_to_bundle(
         home, dry_run=False, remove_runtime=_runtime_remover(),
     )
 
@@ -31,7 +31,7 @@ def test_reduce_preserves_the_encrypted_erasure_authority(tmp_path):
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
     # --purge is the opposite promise: nothing of this home survives.
-    reports = uninstall.remove_bundle_payload(home, dry_run=False)
+    reports = uninstall_home.remove_bundle_payload(home, dry_run=False)
     assert not (home / 'erasure.enc').exists()
     assert not (home / 'erasure.enc-wal').exists()
     assert any(r.item.target_path == home / 'erasure.enc' for r in reports)

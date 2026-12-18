@@ -56,7 +56,7 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
             credential_backend_available,
             key_deletion_plan_from_dict,
         )
-        from daecore.setup.uninstall import bundle_unchanged, prove_bundle_adoptable
+        from daecore.setup.uninstall_bundle_proof import bundle_unchanged, prove_bundle_adoptable
 
         frozen_key_plan = None
         frozen_store_targets = tuple(
@@ -138,11 +138,8 @@ def _verify_recovery_postconditions(intent, system_home, purge, manifest, leave_
         verify_store_terminal_states,
     )
     from daecore.paths import memory_store_dirs
-    from daecore.setup.uninstall import (
-        BUNDLE_MANIFEST_FILENAME,
-        MANIFEST_SCHEMA,
-        reduce_home_to_bundle,
-    )
+    from daecore.setup.uninstall_home import reduce_home_to_bundle
+    from daecore.setup.uninstall_manifest import BUNDLE_MANIFEST_FILENAME, MANIFEST_SCHEMA
 
     hosts_ok, hosts_detail = verify_host_postimages(intent)
     if not hosts_ok:
@@ -472,7 +469,8 @@ def _acquire_exclusion(resources, operation):
 
 
 def _revalidate_approved_plan(apply_plan, home_safety, bundle_proof, notify):
-    from daecore.setup.uninstall import revalidate_home_safety, validate_uninstall_plan
+    from daecore.setup.uninstall import validate_uninstall_plan
+    from daecore.setup.uninstall_home import revalidate_home_safety
 
     items = apply_plan.items
     system_home = apply_plan.system_home
@@ -510,7 +508,7 @@ def _revalidate_approved_plan(apply_plan, home_safety, bundle_proof, notify):
             result_detail = 'approved key material changed; nothing was removed'
             return types.UninstallResult(False, result_detail)
     if frozen_bundle_proof is not None:
-        from daecore.setup.uninstall import bundle_unchanged, prove_bundle_adoptable
+        from daecore.setup.uninstall_bundle_proof import bundle_unchanged, prove_bundle_adoptable
 
         try:
             locked_bundle_proof = prove_bundle_adoptable(system_home)

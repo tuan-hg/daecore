@@ -24,7 +24,7 @@ import pytest
 
 import daecore
 from daecore import term
-from daecore.setup import uninstall  # noqa: E402
+from daecore.setup import uninstall, uninstall_bundle_proof, uninstall_home, uninstall_manifest
 from tests._helpers.install_commands import unreachable_install_commands
 from tests.term.shape import closing_verdicts
 
@@ -84,7 +84,7 @@ def _make_home(tmp: Path, *, keystore: bool = True) -> Path:
 def _runtime_remover(*, remove: bool = True):
     """A stand-in for the CLI's busy-interpreter-tolerant runtime remover."""
     def _cb(p: Path):
-        from daecore.setup.uninstall import UninstallItem, UninstallReport
+        from daecore.setup.uninstall_types import UninstallItem, UninstallReport
         if remove and p.exists():
             shutil.rmtree(p)
         return UninstallReport(
@@ -148,7 +148,7 @@ def _stub_bundle_proof(monkeypatch, *, record_count: int = 0):
     tests that exercise approval, journaling, or cleanup use this typed proof
     instead of weakening the production validator.
     """
-    from daecore.setup.uninstall import BundleAdoptionProof, BundleStoreProof
+    from daecore.setup.uninstall_bundle_proof import BundleAdoptionProof, BundleStoreProof
 
     def _prove(target, *, config=None):
         del config
@@ -170,7 +170,7 @@ def _stub_bundle_proof(monkeypatch, *, record_count: int = 0):
             ),)
         return BundleAdoptionProof(root, None, 'test-provider', stores, False, 0)
 
-    monkeypatch.setattr(uninstall, 'prove_bundle_adoptable', _prove)
+    monkeypatch.setattr(uninstall_bundle_proof, 'prove_bundle_adoptable', _prove)
 
 
 def _uninstall_args(*, purge: bool, yes: bool, tmp: Path, dry_run: bool = False):
@@ -194,7 +194,7 @@ def test_reduce_preserves_store_and_keystore_removes_system(tmp_path):
     def runtime_cb(p):
         calls.append(p)
         return _runtime_remover()(p)
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=runtime_cb)
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=runtime_cb)
 
     # Bundle survives — the whole store dir + the sealed key.
     assert (home / 'projects' / 'default' / 'store.enc').exists()
@@ -217,7 +217,7 @@ def test_reduce_removes_retired_plaintext_residue(tmp_path):
     residue = home / 'memory' / 'records.jsonl'
     residue.parent.mkdir()
     residue.write_text('{"retired": true}\n')
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
     assert not residue.exists()
 
 
@@ -235,13 +235,13 @@ def test_uninstall_removes_retired_runtime_paths_beyond_windows_limit(tmp_path, 
     assert len(str(deep)) == 257
 
     if operation == 'reduce':
-        reports = uninstall.reduce_home_to_bundle(home)
+        reports = uninstall_home.reduce_home_to_bundle(home)
         assert not any(report.status == 'error' for report in reports)
         assert not (home / 'work').exists()
         assert (home / 'projects/default/store.enc').read_bytes() == b'ENC'
         assert (home / '.keystore/windows-dpapi.sealed').read_bytes() == b'SEALED'
     else:
-        result = uninstall.remove_home_root(home)
+        result = uninstall_home.remove_home_root(home)
         assert result.status == 'removed'
         assert not home.exists()
 
@@ -250,7 +250,7 @@ def test_reduce_without_keystore_still_preserves_store(tmp_path):
     # OS-keychain branch: no .keystore/ on disk, key lives in the credential
     # store. The store must still survive.
     home = _make_home(tmp_path, keystore=False)
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert not (home / '.keystore').exists()  # never existed
 
@@ -258,7 +258,7 @@ def test_reduce_without_keystore_still_preserves_store(tmp_path):
 def test_reduce_dry_run_touches_nothing(tmp_path):
     home = _make_home(tmp_path)
     before = sorted(p.name for p in home.iterdir())
-    uninstall.reduce_home_to_bundle(
+    uninstall_home.reduce_home_to_bundle(
         home, dry_run=True, remove_runtime=_runtime_remover(remove=False),
     )
     after = sorted(p.name for p in home.iterdir())
@@ -270,13 +270,13 @@ def test_reduce_sweeps_stray_projects_children(tmp_path):
     stray = home / 'projects' / 'junk'
     stray.mkdir()
     (stray / 'x').write_text('1')
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert not stray.exists()  # a projects/ child that is not a store is swept
 
 
 def test_reduce_missing_home_is_noop(tmp_path):
-    assert uninstall.reduce_home_to_bundle(tmp_path / 'nope', dry_run=False) == []
+    assert uninstall_home.reduce_home_to_bundle(tmp_path / 'nope', dry_run=False) == []
 
 
 # --------------------------------------------------------------------------
@@ -295,7 +295,7 @@ def test_reduce_refuses_directory_without_ownership_markers(tmp_path):
     (target / 'photos').mkdir()
     (target / 'photos' / 'p1.jpg').write_bytes(b'JPG')
 
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
 
@@ -315,7 +315,7 @@ def test_reduce_refuses_directory_with_only_generic_config_toml(tmp_path, filena
     (target / 'src').mkdir()
     (target / 'src' / 'main.py').write_text('print(1)\n', encoding='utf-8')
 
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     assert len(reports) == 1
@@ -334,7 +334,7 @@ def test_reduce_refuses_directory_with_only_generic_runtime_dir(tmp_path):
     (target / 'runtime' / 'cache.bin').write_bytes(b'DATA')
     (target / 'README.md').write_text('a tool\n', encoding='utf-8')
 
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     assert len(reports) == 1
@@ -358,7 +358,7 @@ def test_reduce_proceeds_with_real_registry_config(tmp_path):
     )
     (target / 'stray.tmp').write_text('sweepable', encoding='utf-8')
 
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     # Gate passed (content-verified) — no ownership refusal, and the stray
@@ -375,7 +375,7 @@ def test_reduce_refuses_bare_java_keystore_file(tmp_path):
     target.mkdir()
     (target / '.keystore').write_bytes(b'\xfe\xed\xfe\xed JKS')  # a Java keystore FILE
     (target / 'pom.xml').write_text('<project/>', encoding='utf-8')
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     assert len(reports) == 1 and reports[0].status == 'error'
@@ -390,7 +390,7 @@ def test_reduce_refuses_foreign_orphaned_json(tmp_path):
     target.mkdir()
     (target / 'orphaned.json').write_text('{"note": "not daecore"}', encoding='utf-8')
     (target / 'data.db').write_bytes(b'DATA')
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     assert len(reports) == 1 and reports[0].status == 'error'
@@ -406,7 +406,7 @@ def test_reduce_proceeds_with_daecore_keystore_dir(tmp_path):
     ks.mkdir()
     (ks / 'windows-dpapi.sealed').write_bytes(b'SEALED')
     (target / 'stray.tmp').write_text('sweepable', encoding='utf-8')
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     assert not any('no Daecore-authored artifact' in (r.detail or '') for r in reports)
@@ -419,7 +419,7 @@ def test_reduce_empty_directory_is_noop_not_error(tmp_path):
     # clean no-op, never a refusal (uninstall on a fresh system exits 0).
     target = tmp_path / 'empty'
     target.mkdir()
-    assert uninstall.reduce_home_to_bundle(target, dry_run=False) == []
+    assert uninstall_home.reduce_home_to_bundle(target, dry_run=False) == []
 
 
 def test_reduce_refuses_user_home_even_with_markers(tmp_path):
@@ -432,7 +432,7 @@ def test_reduce_refuses_user_home_even_with_markers(tmp_path):
     (home_dir / 'workspaces.toml').write_text('[x]', encoding='utf-8')
     (home_dir / 'documents').mkdir(exist_ok=True)
 
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         home_dir, dry_run=False, remove_runtime=_runtime_remover(),
     )
 
@@ -447,7 +447,7 @@ def test_remove_home_root_refuses_user_home(tmp_path):
     home_dir = Path.home()
     home_dir.mkdir(parents=True, exist_ok=True)
     (home_dir / 'keep.txt').write_text('x', encoding='utf-8')
-    report = uninstall.remove_home_root(home_dir, dry_run=False)
+    report = uninstall_home.remove_home_root(home_dir, dry_run=False)
     assert report.status == 'error'
     assert 'user home' in report.detail
     assert (home_dir / 'keep.txt').exists()
@@ -463,7 +463,7 @@ def test_dangerous_root_refuses_ancestor_of_cwd(tmp_path, monkeypatch):
     nested_cwd.mkdir(parents=True)
     monkeypatch.chdir(nested_cwd)
 
-    reason = uninstall.preflight_home_reduction(target)
+    reason = uninstall_home.preflight_home_reduction(target)
 
     assert reason is not None
     assert 'current working directory' in reason
@@ -481,9 +481,9 @@ def test_reduction_refuses_an_unreadable_protected_root(tmp_path, monkeypatch, a
         raise OSError('protected root unavailable')
 
     monkeypatch.setattr(Path, anchor, classmethod(unavailable))
-    reason = uninstall.preflight_home_reduction(target)
+    reason = uninstall_home.preflight_home_reduction(target)
     assert reason and 'protected root unavailable' in reason
-    assert uninstall.reduce_home_to_bundle(target)[0].status == 'error'
+    assert uninstall_home.reduce_home_to_bundle(target)[0].status == 'error'
     assert keep.read_text() == 'keep'
 
 
@@ -495,15 +495,15 @@ def test_entry_with_unreadable_link_metadata_is_preserved(tmp_path, monkeypatch)
     entry.mkdir()
     protected = entry / 'sample'
     protected.write_text('keep')
-    original = uninstall.file_probe.path_stat
+    original = uninstall_home.file_probe.path_stat
 
     def stat(path, *, follow_symlinks=True):
         if path == entry and not follow_symlinks:
             raise PermissionError('entry metadata unavailable')
         return original(path, follow_symlinks=follow_symlinks)
 
-    monkeypatch.setattr(uninstall.file_probe, 'path_stat', stat)
-    reports = uninstall.reduce_home_to_bundle(target)
+    monkeypatch.setattr(uninstall_home.file_probe, 'path_stat', stat)
+    reports = uninstall_home.reduce_home_to_bundle(target)
     assert any(row.item.target_path == entry and row.status == 'error' for row in reports)
     assert protected.read_text() == 'keep'
 
@@ -517,7 +517,7 @@ def test_dangerous_root_refuses_ancestor_of_home(tmp_path, monkeypatch):
     fake_home.mkdir(parents=True)
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
 
-    reason = uninstall.preflight_home_reduction(target)
+    reason = uninstall_home.preflight_home_reduction(target)
 
     assert reason is not None
     assert 'user home' in reason
@@ -552,7 +552,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
 ):
     from daecore.cli.commands import setup as setup_commands
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
-    from daecore.setup.uninstall import UninstallItem, UninstallReport
+    from daecore.setup.uninstall_types import UninstallItem, UninstallReport
 
     recovery = RecoveryResult(
         RecoveryStatus.ROLLED_BACK,
@@ -634,7 +634,7 @@ def test_reduce_linked_projects_root_never_deletes_through_link(tmp_path):
         pytest.skip('platform cannot create directory links')
     (home / 'index.db').write_bytes(b'IDX')
 
-    reports = uninstall.reduce_home_to_bundle(
+    reports = uninstall_home.reduce_home_to_bundle(
         home, dry_run=False, remove_runtime=_runtime_remover(),
     )
 
@@ -656,7 +656,7 @@ def test_reduce_linked_projects_child_removes_link_only(tmp_path):
     if not _make_link(link, external):
         pytest.skip('platform cannot create directory links')
 
-    reports = uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    reports = uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
 
     # The stray link is swept as a LINK; the tree it pointed at is intact.
     assert not link.exists() and not os.path.lexists(link)
@@ -700,7 +700,7 @@ def test_reduce_linked_store_child_is_preserved(tmp_path):
     if not _make_link(link, external):
         pytest.skip('platform cannot create directory links')
 
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
 
     assert (link.is_symlink() or getattr(link, 'is_junction', lambda: False)())
     assert (external / 'store.enc').exists()
@@ -719,7 +719,7 @@ def test_purge_linked_store_removes_link_and_warns(tmp_path):
     if not _make_link(link, external):
         pytest.skip('platform cannot create directory links')
 
-    reports = uninstall.remove_bundle_payload(home, dry_run=False)
+    reports = uninstall_home.remove_bundle_payload(home, dry_run=False)
 
     assert (external / 'store.enc').exists()
     assert not os.path.lexists(link)
@@ -745,7 +745,7 @@ def test_purge_keeps_a_store_link_when_its_target_cannot_be_resolved(tmp_path, m
         return resolve(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, 'resolve', unavailable)
-    report, = uninstall.remove_bundle_payload(home)
+    report, = uninstall_home.remove_bundle_payload(home)
     assert report.status == 'error'
     assert 'link target unavailable' in report.detail
     assert os.path.lexists(link)
@@ -759,28 +759,28 @@ def test_purge_keeps_a_store_link_when_its_target_cannot_be_resolved(tmp_path, m
 def test_manifest_round_trip(tmp_path):
     home = tmp_path / '.daecore'
     home.mkdir()
-    ok, _detail = uninstall.write_orphaned_manifest(
+    ok, _detail = uninstall_manifest.write_orphaned_manifest(
         home, version='1.2.3', record_count=42,
         created_at='2026-07-09T12:00:00+00:00',
     )
     assert ok
-    data = uninstall.read_orphaned_manifest(home)
+    data = uninstall_manifest.read_orphaned_manifest(home)
     assert data['daecore_version'] == '1.2.3'
     assert data['record_count'] == 42
     assert data['created_at'].startswith('2026-07-09')
-    assert data['schema'] == uninstall.MANIFEST_SCHEMA
-    assert uninstall.delete_orphaned_manifest(home)
-    assert uninstall.read_orphaned_manifest(home) is None
+    assert data['schema'] == uninstall_manifest.MANIFEST_SCHEMA
+    assert uninstall_manifest.delete_orphaned_manifest(home)
+    assert uninstall_manifest.read_orphaned_manifest(home) is None
 
 
 def test_manifest_null_record_count(tmp_path):
     home = tmp_path / '.daecore'
     home.mkdir()
-    uninstall.write_orphaned_manifest(
+    uninstall_manifest.write_orphaned_manifest(
         home, version='1.0.0', record_count=None,
         created_at='2026-07-09T00:00:00+00:00',
     )
-    assert uninstall.read_orphaned_manifest(home)['record_count'] is None
+    assert uninstall_manifest.read_orphaned_manifest(home)['record_count'] is None
 
 
 def test_a_malformed_manifest_cannot_be_mistaken_for_an_absent_bundle(tmp_path):
@@ -788,19 +788,19 @@ def test_a_malformed_manifest_cannot_be_mistaken_for_an_absent_bundle(tmp_path):
     home.mkdir()
     (home / 'orphaned.json').write_text('{not json')
     with pytest.raises(ValueError):
-        uninstall.read_orphaned_manifest(home)
+        uninstall_manifest.read_orphaned_manifest(home)
 
 
 def test_manifest_written_last_survives_reduce(tmp_path):
     # Ordering invariant: an already-written manifest must survive the reduce
     # pass (production writes it last, but preservation is enforced regardless).
     home = _make_home(tmp_path)
-    uninstall.write_orphaned_manifest(
+    uninstall_manifest.write_orphaned_manifest(
         home, version='1.0.0', record_count=1,
         created_at='2026-07-09T00:00:00+00:00',
     )
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
-    assert uninstall.read_orphaned_manifest(home) is not None
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
 
 # --------------------------------------------------------------------------
@@ -817,7 +817,7 @@ def test_bundle_proof_refuses_when_the_key_is_unavailable(tmp_path, monkeypatch)
     monkeypatch.setattr(key_material, 'resolve_master', _unavailable)
 
     with pytest.raises(RuntimeError, match='cannot resolve its key'):
-        uninstall.prove_bundle_adoptable(home)
+        uninstall_bundle_proof.prove_bundle_adoptable(home)
 
 
 def test_a_checkpoint_of_the_service_log_keeps_the_approved_bundle(checked_daecore_home):
@@ -844,20 +844,20 @@ def test_a_checkpoint_of_the_service_log_keeps_the_approved_bundle(checked_daeco
     with writing():
         service = MemoryStore(config)
         commit_test_records(service.database, [make_record('We decided to ship on Tuesday.')])
-    approved = uninstall.prove_bundle_adoptable(home, config=config)
+    approved = uninstall_bundle_proof.prove_bundle_adoptable(home, config=config)
     service.close()
-    stopped = uninstall.prove_bundle_adoptable(home, config=config)
+    stopped = uninstall_bundle_proof.prove_bundle_adoptable(home, config=config)
 
     assert stopped.stores[0].identity[:2] == approved.stores[0].identity[:2]
     assert stopped.stores[0].identity[2:] != approved.stores[0].identity[2:]
-    assert uninstall.bundle_unchanged(approved, stopped)
-    assert uninstall.bundle_unchanged(approved.as_dict(), stopped)  # as a committed journal holds it
+    assert uninstall_bundle_proof.bundle_unchanged(approved, stopped)
+    assert uninstall_bundle_proof.bundle_unchanged(approved.as_dict(), stopped)  # as a committed journal holds it
     replaced = approved.as_dict()
     replaced['stores'][0]['identity'][1] += 1
-    assert not uninstall.bundle_unchanged(replaced, stopped)
+    assert not uninstall_bundle_proof.bundle_unchanged(replaced, stopped)
     with writing(), closing(MemoryStore(config)) as store:
         commit_test_records(store.database, [make_record('The reviewers meet on Monday.')])
-    assert not uninstall.bundle_unchanged(approved, uninstall.prove_bundle_adoptable(home, config=config))
+    assert not uninstall_bundle_proof.bundle_unchanged(approved, uninstall_bundle_proof.prove_bundle_adoptable(home, config=config))
 
 
 # --------------------------------------------------------------------------
@@ -866,15 +866,15 @@ def test_a_checkpoint_of_the_service_log_keeps_the_approved_bundle(checked_daeco
 
 def test_purge_helpers_delete_payload_then_owned_custody(tmp_path):
     home = _make_home(tmp_path)
-    uninstall.write_orphaned_manifest(
+    uninstall_manifest.write_orphaned_manifest(
         home, version='1.0.0', record_count=1,
         created_at='2026-07-09T00:00:00+00:00',
     )
-    uninstall.remove_bundle_payload(home, dry_run=False)
-    uninstall.remove_bundle_custody(home, dry_run=False)
+    uninstall_home.remove_bundle_payload(home, dry_run=False)
+    uninstall_home.remove_bundle_custody(home, dry_run=False)
     assert not (home / 'projects' / 'default' / 'store.enc').exists()
     assert not (home / '.keystore').exists()
-    assert uninstall.read_orphaned_manifest(home) is None
+    assert uninstall_manifest.read_orphaned_manifest(home) is None
 
 
 def test_custody_cleanup_gates_foreign_shaped_keystore_and_manifest(tmp_path):
@@ -895,8 +895,8 @@ def test_custody_cleanup_gates_foreign_shaped_keystore_and_manifest(tmp_path):
     (ks / 'not-a-key.txt').write_text('unrelated', encoding='utf-8')
     (target / 'orphaned.json').write_text('{"note": "not daecore"}', encoding='utf-8')
 
-    uninstall.remove_bundle_payload(target, dry_run=False)
-    uninstall.remove_bundle_custody(target, dry_run=False)
+    uninstall_home.remove_bundle_payload(target, dry_run=False)
+    uninstall_home.remove_bundle_custody(target, dry_run=False)
 
     assert not (proj / 'store.enc').exists()  # store still removed
     assert (ks / 'not-a-key.txt').exists()  # foreign keystore-shaped dir survives
@@ -915,34 +915,34 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
     monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     home = tmp_path / '.daecore'
     home.mkdir()
-    uninstall.write_orphaned_manifest(
+    uninstall_manifest.write_orphaned_manifest(
         home, version='1.0.0', record_count=7,
         created_at='2026-07-09T02:00:00+00:00',
     )
-    monkeypatch.setattr(uninstall, 'home', lambda: home)
+    monkeypatch.setattr(uninstall_manifest, 'home', lambda: home)
     assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
     assert 'Retained memory store found' in out
     assert '7 records' in out
     assert 'saved 8 Jul;' in out
-    assert uninstall.read_orphaned_manifest(home)['created_at'] == '2026-07-09T02:00:00+00:00'
+    assert uninstall_manifest.read_orphaned_manifest(home)['created_at'] == '2026-07-09T02:00:00+00:00'
 
 
 def test_adopt_no_manifest_returns_none(tmp_path, monkeypatch):
     home = tmp_path / '.daecore'
     home.mkdir()
-    monkeypatch.setattr(uninstall, 'home', lambda: home)
+    monkeypatch.setattr(uninstall_manifest, 'home', lambda: home)
     assert _prepare_bundle_adoption(home, monkeypatch) is None
 
 
 def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
     home = tmp_path / '.daecore'
     home.mkdir()
-    uninstall.write_orphaned_manifest(
+    uninstall_manifest.write_orphaned_manifest(
         home, version='1.0.0', record_count=None,
         created_at='2026-07-09T08:00:00+00:00',
     )
-    monkeypatch.setattr(uninstall, 'home', lambda: home)
+    monkeypatch.setattr(uninstall_manifest, 'home', lambda: home)
     _prepare_bundle_adoption(home, monkeypatch)
     out = capsys.readouterr().out
     assert 'Retained memory store found' in out
@@ -967,7 +967,7 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert (home / '.keystore').exists()
     assert not (home / 'index.db.gen-0001').exists()
-    manifest = uninstall.read_orphaned_manifest(home)
+    manifest = uninstall_manifest.read_orphaned_manifest(home)
     assert manifest is not None
     assert manifest['daecore_version'] == '1.2.3'
     from daecore.daemon.uninstall_transaction import read_uninstall_transaction
@@ -1006,7 +1006,7 @@ def test_cmd_uninstall_finishes_when_the_service_checkpoints_after_approval(tmp_
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     monkeypatch.setattr(activation, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
-    prove = uninstall.prove_bundle_adoptable
+    prove = uninstall_bundle_proof.prove_bundle_adoptable
     proofs = []
 
     def prove_then_checkpoint(target, *, config=None):
@@ -1015,7 +1015,7 @@ def test_cmd_uninstall_finishes_when_the_service_checkpoints_after_approval(tmp_
             _checkpoint_into(home)  # while the person reads the prompt
         return proofs[-1]
 
-    monkeypatch.setattr(uninstall, 'prove_bundle_adoptable', prove_then_checkpoint)
+    monkeypatch.setattr(uninstall_bundle_proof, 'prove_bundle_adoptable', prove_then_checkpoint)
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
 
@@ -1093,7 +1093,7 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
     assert recovered.spawn_allowed is False
     assert not (home / 'index.db.gen-0001').exists()
-    assert uninstall.read_orphaned_manifest(home) is not None
+    assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
 
 def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp_path, monkeypatch):
@@ -1123,7 +1123,7 @@ def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp
 
     assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED, recovered.reason
     assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert uninstall.read_orphaned_manifest(home) is not None
+    assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
 
 def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
@@ -1441,7 +1441,7 @@ def test_purge_payload_failure_never_deletes_key_material(
     tmp_path, monkeypatch,
 ):
     from daecore.cli.commands import setup as setup_commands
-    from daecore.setup.uninstall import UninstallItem, UninstallReport
+    from daecore.setup.uninstall_types import UninstallItem, UninstallReport
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1451,7 +1451,7 @@ def test_purge_payload_failure_never_deletes_key_material(
     calls = {'n': 0}
     _stub_key_deletion(monkeypatch, {}, calls=calls)
     monkeypatch.setattr(
-        uninstall,
+        uninstall_home,
         'remove_bundle_payload',
         lambda *_args, **_kwargs: [UninstallReport(
             item=UninstallItem(
@@ -1682,7 +1682,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
-    monkeypatch.setattr(uninstall, 'home', lambda: home)
+    monkeypatch.setattr(uninstall_manifest, 'home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
@@ -1690,12 +1690,12 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     # Uninstall (default) leaves the bundle + manifest.
     setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     capsys.readouterr()
-    assert uninstall.read_orphaned_manifest(home) is not None
+    assert uninstall_manifest.read_orphaned_manifest(home) is not None
     # Install announces it but retains recovery evidence until live readiness.
     assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
     assert 'Retained memory store found' in out
-    assert uninstall.read_orphaned_manifest(home) is not None
+    assert uninstall_manifest.read_orphaned_manifest(home) is not None
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
 
@@ -1708,7 +1708,7 @@ def test_reduce_preserves_multiple_project_stores(tmp_path):
     other = home / 'projects' / 'other'
     other.mkdir()
     (other / 'store.enc').write_bytes(b'ENC2')
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert (home / 'projects' / 'other' / 'store.enc').exists()
 
@@ -1727,7 +1727,7 @@ def test_reduce_case_insensitive_projects_dir_preserved(tmp_path):
     proj.mkdir(parents=True)
     (proj / 'store.enc').write_bytes(b'ENC')
     (home / 'index.db').write_bytes(b'IDX')
-    uninstall.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
+    uninstall_home.reduce_home_to_bundle(home, dry_run=False, remove_runtime=_runtime_remover())
     assert (proj / 'store.enc').exists()  # store survives despite the capital P
     assert not (home / 'index.db').exists()  # system still swept
 
@@ -1769,7 +1769,7 @@ def test_bundle_proof_validates_counts_and_closes_connection(tmp_path, monkeypat
         return _FakeConn()
 
     monkeypatch.setattr(database, 'open_encrypted_db', fake_open)
-    proof = uninstall.prove_bundle_adoptable(home)
+    proof = uninstall_bundle_proof.prove_bundle_adoptable(home)
 
     assert proof.record_count == 5
     assert closed == [True]
@@ -1809,7 +1809,7 @@ def test_bundle_proof_opens_with_derived_project_key_not_master(tmp_path, monkey
     monkeypatch.setattr(_schema, 'validate_encrypted_schema', lambda _conn: None)
     monkeypatch.setattr(database, 'open_encrypted_db', fake_open)
     from daecore.security.key_material import derive_project_key
-    assert uninstall.prove_bundle_adoptable(home).record_count == 3
+    assert uninstall_bundle_proof.prove_bundle_adoptable(home).record_count == 3
     assert seen['key'] == derive_project_key(master, 'default')
     assert seen['key'] != master
     assert seen['mode'] == 'recovery-ro'
@@ -1821,8 +1821,8 @@ def test_remove_home_root_busy_reports_error(tmp_path, monkeypatch):
     def _boom(path):
         raise OSError('runtime venv in use')
 
-    monkeypatch.setattr(uninstall.shutil, 'rmtree', _boom)
-    report = uninstall.remove_home_root(home, dry_run=False)
+    monkeypatch.setattr(uninstall_home.shutil, 'rmtree', _boom)
+    report = uninstall_home.remove_home_root(home, dry_run=False)
     assert report.status == 'error'
     assert 'Review the retained path after Daecore processes exit' in report.detail
     assert home.exists()  # rmtree failed; home survives, receipt surfaces it
@@ -1841,7 +1841,7 @@ def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
     _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr(daecore, '__version__', '1.2.3')
-    monkeypatch.setattr(uninstall, 'write_orphaned_manifest', lambda *a, **kw: (False, 'disk full'))
+    monkeypatch.setattr(uninstall_manifest, 'write_orphaned_manifest', lambda *a, **kw: (False, 'disk full'))
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     assert rc != 0
     out = capsys.readouterr().out
@@ -1856,7 +1856,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     # that says only "uninstalled" would misreport what survived. The
     # conservative refusal itself is designed behavior, so the exit stays 0.
     from daecore.cli.commands import setup as setup_commands
-    from daecore.setup.uninstall import UninstallItem
+    from daecore.setup.uninstall_types import UninstallItem
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
@@ -1913,7 +1913,7 @@ def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(
     # not merely the generated-memory database.
     from daecore.cli.commands import setup as setup_commands
     home = _make_home(tmp_path)
-    uninstall.write_orphaned_manifest(
+    uninstall_manifest.write_orphaned_manifest(
         home, version='1.0.0', record_count=3,
         created_at='2026-01-01T00:00:00+00:00',
     )
@@ -2008,7 +2008,7 @@ def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(t
     else:
         assert transaction.disposition == 'uninstalled'
         assert (home / 'projects' / 'default' / 'store.enc').exists()
-        assert uninstall.read_orphaned_manifest(home) is not None
+        assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
 
 def _command_removal(monkeypatch, tmp_path, *, in_process: bool, outcome: str | None = None) -> list:
@@ -2061,7 +2061,7 @@ def test_a_failed_uninstall_keeps_the_daecore_command_for_its_retry(tmp_path, mo
     _stub_stopped_daemon(monkeypatch, home)
     _run_from_runtime(monkeypatch, home)
     asked = _command_removal(monkeypatch, tmp_path, in_process=True)
-    monkeypatch.setattr(uninstall, 'write_orphaned_manifest', lambda *_a, **_kw: (False, 'the disk is full'))
+    monkeypatch.setattr(uninstall_manifest, 'write_orphaned_manifest', lambda *_a, **_kw: (False, 'the disk is full'))
 
     assert setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
     assert asked == []
@@ -2076,14 +2076,14 @@ def test_retrying_a_failed_uninstall_leaves_the_runtime_to_the_launcher_again(tm
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
     running = _run_from_runtime(monkeypatch, home)
-    write_manifest = uninstall.write_orphaned_manifest
+    write_manifest = uninstall_manifest.write_orphaned_manifest
     writes = []
 
     def fails_once(*args, **kwargs):
         writes.append(args)
         return (False, 'the disk is full') if len(writes) == 1 else write_manifest(*args, **kwargs)
 
-    monkeypatch.setattr(uninstall, 'write_orphaned_manifest', fails_once)
+    monkeypatch.setattr(uninstall_manifest, 'write_orphaned_manifest', fails_once)
     args = _uninstall_args(purge=False, yes=True, tmp=tmp_path)
 
     assert setup_commands.cmd_uninstall(args) == 1
@@ -2095,7 +2095,7 @@ def test_retrying_a_failed_uninstall_leaves_the_runtime_to_the_launcher_again(tm
     assert read_uninstall_transaction().phase == 'complete'
     assert (running / 'Scripts' / 'python.exe').read_text(encoding='utf-8') == 'running'
     assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert uninstall.read_orphaned_manifest(home) is not None
+    assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
 
 def test_retrying_a_failed_purge_leaves_the_runtime_and_clears_the_home(tmp_path, monkeypatch):

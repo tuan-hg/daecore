@@ -1,13 +1,56 @@
-"""Frozen uninstall intent and structured notices and outcomes."""
+"""What uninstall removes, the frozen intent it applies, and its structured notices and outcomes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from daecore.security.key_material import KeyDeletionPlan
-    from daecore.setup.uninstall import UninstallItem
+
+
+@dataclass
+class UninstallItem:
+    """One target-file removal action.
+
+    `kind` selects the removal strategy:
+        delete-file               — unlink a whole file whose ownership line names a sentinel
+        json-remove-by-sentinel   — every marked JSON object
+        json-remove-by-key        — marked objects and stamp-proven declared keys
+        markdown-remove-section   — `<!-- daecore-setup:begin/end -->` section
+        toml-remove-blocks        — `# _daecore_owned: <s>` blocks
+    """
+
+    target_path: Path
+    kind: str
+    sentinels: list[str] = field(default_factory=list)
+    # Declared JSON pointers also permit exact stamp-proven markerless removal.
+    json_paths: list[str] = field(default_factory=list)
+    # For markdown: the section name in `MarkdownSectionEngine(section=...)`.
+    md_section: str | None = None
+    # Human-readable rationale shown in --dry-run output.
+    rationale: str = ''
+    # Concrete action resolved before approval. ``unresolved`` is accepted only
+    # as a construction state; :func:`resolve_uninstall_plan` replaces it.
+    planned_status: str = 'unresolved'
+    planned_detail: str = ''
+    preimage_exists: bool | None = None
+    preimage_hash: str | None = None
+    # SHA-256 of the content approved for removal from a shared file. None authorizes no new removal.
+    reviewed_entry: str | None = None
+    # The removal recipe above survives resolution and journal replay. Its
+    # outcome is separate: publish payload bytes or unlink the target.
+    payload: bytes | None = None
+    unlink: bool = False
+
+
+@dataclass
+class UninstallReport:
+    """Result of running an `UninstallItem`."""
+
+    item: UninstallItem
+    status: str  # 'removed' | 'noop' | 'skip' | 'warn' | 'deferred' | 'error'
+    detail: str = ''
 
 
 @dataclass(frozen=True)

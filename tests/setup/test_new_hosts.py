@@ -13,7 +13,8 @@ from daecore.setup.merge.syntax import JSONC
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.plan import build_plan
 from daecore.setup.render import RenderParams
-from daecore.setup.uninstall import UninstallItem, resolve_uninstall_plan
+from daecore.setup.uninstall import resolve_uninstall_plan
+from daecore.setup.uninstall_types import UninstallItem
 
 
 @pytest.fixture

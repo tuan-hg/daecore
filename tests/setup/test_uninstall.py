@@ -20,12 +20,8 @@ import pytest
 from daecore import exit_codes, term
 from daecore.cli.commands.setup import cmd_uninstall
 from daecore.setup.hosts import host_integration
-from daecore.setup.uninstall import (
-    UninstallItem,
-    apply_uninstall,
-    build_uninstall_plan,
-    resolve_uninstall_plan,
-)
+from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan, resolve_uninstall_plan
+from daecore.setup.uninstall_types import UninstallItem
 from tests.term.shape import closing_verdicts
 
 _OWNED_SECTION = (
@@ -52,7 +48,7 @@ def fake_home(monkeypatch, tmp_path):
     else:
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
-    from daecore.setup import uninstall
+    from daecore.setup import uninstall_bundle_proof
 
     def _proved_bundle(target, *, config=None):
         del config
@@ -61,7 +57,7 @@ def fake_home(monkeypatch, tmp_path):
         stores = ()
         if store.is_file():
             stat_result = store.stat()
-            stores = (uninstall.BundleStoreProof(
+            stores = (uninstall_bundle_proof.BundleStoreProof(
                 relative_path=str(Path('projects') / 'default'),
                 physical_path=store.parent.resolve(strict=False),
                 identity=(
@@ -72,11 +68,11 @@ def fake_home(monkeypatch, tmp_path):
                 ),
                 record_count=0,
             ),)
-        return uninstall.BundleAdoptionProof(
+        return uninstall_bundle_proof.BundleAdoptionProof(
             root, None, 'test-provider', stores, False, 0,
         )
 
-    monkeypatch.setattr(uninstall, 'prove_bundle_adoptable', _proved_bundle)
+    monkeypatch.setattr(uninstall_bundle_proof, 'prove_bundle_adoptable', _proved_bundle)
     return home
 
 

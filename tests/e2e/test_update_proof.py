@@ -47,7 +47,7 @@ if sys.argv[2:] == ['behind-uninstall']:
         commit_uninstall_transaction,
         complete_uninstall_transaction,
     )
-    from daecore.setup.uninstall import prove_bundle_adoptable
+    from daecore.setup.uninstall_bundle_proof import prove_bundle_adoptable
 
     root = home.resolve()
     bundle = prove_bundle_adoptable(root, config=config)

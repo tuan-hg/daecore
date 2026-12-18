@@ -46,7 +46,7 @@ def _connect(fake_home):
 
 def _uninstall_keeping_memory():
     from daecore.paths import home
-    from daecore.setup.uninstall import reduce_home_to_bundle
+    from daecore.setup.uninstall_home import reduce_home_to_bundle
 
     reduce_home_to_bundle(home())
 

@@ -55,7 +55,7 @@ def _adopt_orphaned_bundle() -> dict | None:
 
     An unreadable marker must stop planning before any provisioning.
     """
-    from daecore.setup.uninstall import read_orphaned_manifest
+    from daecore.setup.uninstall_manifest import read_orphaned_manifest
     from daecore.time_utils import calendar, parse_time
 
     manifest = read_orphaned_manifest()
@@ -96,7 +96,10 @@ def _finalize_orphaned_bundle(
             erasure_admission,
         )
         from daecore.memory.store import MemoryStore
-        from daecore.setup.uninstall import delete_orphaned_manifest, read_orphaned_manifest
+        from daecore.setup.uninstall_manifest import (
+            delete_orphaned_manifest,
+            read_orphaned_manifest,
+        )
 
         if read_orphaned_manifest() != manifest:
             raise RuntimeError('the orphaned manifest changed during installation')

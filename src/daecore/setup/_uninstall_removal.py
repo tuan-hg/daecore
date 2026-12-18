@@ -129,7 +129,8 @@ class RemovalExecution:
             self.complete_step('moves-finished')
 
     def _unwire_and_reduce(self):
-        from daecore.setup.uninstall import apply_uninstall, reduce_home_to_bundle
+        from daecore.setup.uninstall import apply_uninstall
+        from daecore.setup.uninstall_home import reduce_home_to_bundle
 
         # 2. Use only the record count frozen before approval.
         self.record_count = self.frozen_record_count
@@ -182,13 +183,13 @@ class RemovalExecution:
             if not self.key_material_failed:
                 self._remove_custody()
         elif self.dry_run:
-            from daecore.setup.uninstall import remove_bundle_custody, remove_home_root
+            from daecore.setup.uninstall_home import remove_bundle_custody, remove_home_root
 
             self.system_reports.extend(remove_bundle_custody(self.system_home, dry_run=True))
             self.system_reports.append(remove_home_root(self.system_home, dry_run=True))
 
     def _remove_payload(self):
-        from daecore.setup.uninstall import remove_bundle_payload
+        from daecore.setup.uninstall_home import remove_bundle_payload
 
         if self.dry_run:
             self.system_reports.extend(
@@ -270,7 +271,7 @@ class RemovalExecution:
                     self.complete_step('key-material-removed')
 
     def _remove_custody(self):
-        from daecore.setup.uninstall import remove_bundle_custody, remove_home_root
+        from daecore.setup.uninstall_home import remove_bundle_custody, remove_home_root
 
         if 'custody-removed' not in self.completed:
             custody_reports = remove_bundle_custody(
@@ -292,7 +293,7 @@ class RemovalExecution:
                 self.complete_step('home-removed')
 
     def _retain_bundle(self):
-        from daecore.setup.uninstall import write_orphaned_manifest
+        from daecore.setup.uninstall_manifest import write_orphaned_manifest
 
         if not self.dry_run and 'manifest-written' in self.completed:
             self.manifest_ok = True

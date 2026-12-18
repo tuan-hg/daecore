@@ -543,7 +543,7 @@ def fail_uninstall_transaction(
 
 
 def _descriptor_item(value: dict[str, Any]) -> Any:
-    from daecore.setup.uninstall import UninstallItem
+    from daecore.setup.uninstall_types import UninstallItem
 
     reviewed = value.get('reviewed_entry')
     if reviewed is not None and (

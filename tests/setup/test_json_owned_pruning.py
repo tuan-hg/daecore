@@ -11,7 +11,8 @@ from daecore.setup.execute import apply_plans
 from daecore.setup.merge.json_patch import SETUP_HASH_BASIS_KEY, JsonPatchEngine
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.plan import HostPlan, PlanItem
-from daecore.setup.uninstall import UninstallItem, apply_uninstall, resolve_uninstall_plan
+from daecore.setup.uninstall import apply_uninstall, resolve_uninstall_plan
+from daecore.setup.uninstall_types import UninstallItem
 
 
 def _key(path='/mcpServers/daecore', sentinel='example.mcp@1', **values):
