@@ -1186,3 +1186,63 @@ def test_buffered_native_work_defers_for_observation_and_drops_only_on_disable(n
             assert calls == [True]
     finally:
         controller.reopen_after_failed_maintenance()
+
+
+def test_a_source_another_transition_holds_puts_an_event_off_without_a_failed_attempt(tmp_path, monkeypatch):
+    from daecore.memory.consent import SourceTransitionBusy
+
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+
+    def held(*_args, **_kwargs):
+        raise SourceTransitionBusy
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', held)
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.DEFER
+    assert sync.sync_failures() == ([], 0)
+
+
+def test_an_event_whose_disconnection_waits_for_its_turn_is_put_off(tmp_path, monkeypatch):
+    from daecore.memory.consent import SourceTransitionBusy
+
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+
+    def held(_gone):
+        raise SourceTransitionBusy
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
+                        lambda *_a, **_kw: native_import.NativeImportReport(gone_sources=['imported:x']))
+    monkeypatch.setattr('daecore.sync.consent.iter_disconnection_errors', held)
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.DEFER
+
+
+def test_a_full_sync_whose_disconnection_waits_for_its_turn_keeps_the_earlier_failures(tmp_path, monkeypatch):
+    from daecore.memory.consent import SourceTransitionBusy
+
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    locked = f'{notes[0]}: the file is locked'
+    reports = [native_import.NativeImportReport(errors=[locked]), native_import.NativeImportReport(gone_sources=['imported:x'])]
+
+    def held(_gone):
+        raise SourceTransitionBusy
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: reports.pop(0))
+    monkeypatch.setattr('daecore.sync.consent.iter_disconnection_errors', held)
+    assert [sync.sync_sources(object(), sources) for _ in range(2)] == [False, False]
+    assert sync.sync_failures() == ([locked], 1)
+
+
+def test_a_listed_files_failed_import_is_cleared_by_its_next_good_one(tmp_path, monkeypatch):
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    broken = True
+
+    def imported(*_args, **_kwargs):
+        if broken:
+            raise OSError('the file is locked')
+        return native_import.NativeImportReport(file_outcomes={notes[0]: None})
+
+    monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.RETRY
+    assert sync.sync_failures() == ([f'{notes[0]}: the file is locked'], 1)
+    broken = False
+    assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.APPLIED
+    assert sync.sync_failures() == ([], 0)

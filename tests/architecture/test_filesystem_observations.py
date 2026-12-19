@@ -27,7 +27,7 @@ SAFETY_OWNERS = (
     'daemon/fence.py', 'daemon/identity.py', 'daemon/drift_state.py', 'daemon/tls.py',
     'daemon/maintenance/', 'daemon/assurance_provider.py', 'daemon/runtime/', 'daemon/pidfile.py',
     'setup/uninstall', 'setup/execute.py', 'setup/bootstrap/',
-    'server/boot.py', 'server/watch/native_sync.py', 'server/watch/corpus_mutation.py',
+    'server/boot.py', 'server/watch/native_sync.py', 'server/watch/native_findings.py', 'server/watch/corpus_mutation.py',
     'server/watch/relevance.py', 'server/watch/update_policy.py', 'server/watch/rescans.py',
     'server/maintenance.py', 'inference/model/cache/', 'inference/model/blob_store.py',
     'inference/assurance_provider.py', '_atomic_file.py', 'private_files.py', 'paths.py',
