@@ -100,22 +100,28 @@ def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypa
     (('background.live-updates.health',), 'healthy', 'ok'),
     (('background.tasks.health',), 'healthy', 'ok'),
     (('storage.integrity-signals.health',), 'changed_again', 'failed'),
+    (('storage.integrity-signals.health',), 'changed_twice', 'ok'),
     (('storage.integrity-signals.health',), 'unhealthy', 'failed'),
     (('configuration', 'project_stores'), None, 'failed'),
     (('background.live-updates.health', 'assurance_record'), None, 'failed'),
     (('unrecognized.health',), None, 'failed'),
     ((), None, 'failed'),
 ])
-def test_setup_rechecks_changing_observations_once(switched, monkeypatch, changed, second, expected):
+def test_setup_rechecks_changing_observations(switched, monkeypatch, changed, second, expected):
     config, _target = switched
     monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime',
                         lambda _: SimpleNamespace(require_target=lambda: None))
+    monkeypatch.setattr(doctor.time, 'sleep', lambda _seconds: None)
     voided = doctor_result(completeness=ScanCompleteness.INVALIDATED, evidence_persisted=False)
     voided = replace(voided, scan=replace(voided.scan, changed=changed))
     scans = [voided]
-    if second is not None:
+    if second == 'changed_again':
+        scans.extend([voided] * doctor.DOCTOR_INVALIDATION_RETRIES)
+    elif second == 'changed_twice':
+        scans.extend([voided, voided, doctor_result()])
+    elif second is not None:
         scans.append({'healthy': doctor_result(), 'unhealthy': doctor_result(DoctorVerdict.FAILED),
-                      'changed_again': voided}[second])
+                      }[second])
     monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **_: scans.pop(0))
 
     assert doctor.verify(config).status == expected

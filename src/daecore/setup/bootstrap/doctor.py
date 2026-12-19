@@ -20,6 +20,8 @@ from daecore import term
 from daecore.setup.bootstrap.types import StepResult
 
 HEALTH_RECORD_WAIT_SECONDS = 30.0
+DOCTOR_INVALIDATION_RETRIES = 3
+DOCTOR_INVALIDATION_RETRY_DELAY_SECONDS = 1.0
 
 
 def _inspect(config):
@@ -32,15 +34,21 @@ def _inspect(config):
     with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI,
                          on_wait=lambda: term.step('info', WAITING,
                                                    detail='Ctrl-C stops only verification', stream=sys.stderr)) as context:
-        result = run_doctor(config_override=config)
-        # A background write can change the memory store or the inputs to one
-        # of the checks Doctor actually ran. A change of installation identity
-        # or an unidentifiable change still ends verification immediately.
-        changed = result.scan.changed
-        observations = {'project_stores', *(record.health_id for record in result.scan.providers)}
-        if result.scan.completeness is ScanCompleteness.INVALIDATED and changed and observations.issuperset(changed):
-            term.step('info', 'Data changed during verification', detail='running Doctor again', stream=sys.stdout)
+        for retry in range(DOCTOR_INVALIDATION_RETRIES + 1):
             result = run_doctor(config_override=config)
+            observations = {'project_stores', *(record.health_id for record in result.scan.providers)}
+            # A background write can change the memory store or the inputs to
+            # one of the checks Doctor actually ran. A change of installation
+            # identity or an unidentifiable change still ends verification.
+            changed = result.scan.changed
+            retryable = (
+                result.scan.completeness is ScanCompleteness.INVALIDATED
+                and changed and observations.issuperset(changed)
+            )
+            if not retryable or retry == DOCTOR_INVALIDATION_RETRIES:
+                break
+            term.step('info', 'Data changed during verification', detail='running Doctor again', stream=sys.stdout)
+            time.sleep(DOCTOR_INVALIDATION_RETRY_DELAY_SECONDS)
         # Setup's own flow and receipt carry the verdict; Doctor adds a row for each area with a problem.
         with term.child_flow(stream=sys.stdout) as flow:
             render_human(result, flow=flow, stream=sys.stdout, only_problems=True)
