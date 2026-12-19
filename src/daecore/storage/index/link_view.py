@@ -303,11 +303,6 @@ class IndexLinkView:
         ).fetchall()
         return tuple((entry_from_row(row), str(row['id'])) for row in rows)
 
-    def child_count(self, document: VisibleDocument, parent: int) -> int:
-        return int(self._conn.execute(
-            'SELECT COUNT(*) FROM document_outline WHERE document_id = ? AND parent_ordinal = ?', (document.id, parent),
-        ).fetchone()[0])
-
     def document_selection(self) -> tuple[str, tuple]:
         """Visible file ids, for bounded lookups that must filter before paging."""
         predicate, parameters = self.document_predicate()

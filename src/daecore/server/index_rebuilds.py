@@ -9,7 +9,6 @@ from collections.abc import Callable
 from daecore import exception_text
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.server import boot_profile
 from daecore.server.work import ServingClosed, ServingWork
 
 _FIRST_BUILD = 'daecore-first-build'
@@ -90,12 +89,6 @@ class IndexRebuilds:
         """Wait for the owned first build to end; a stopping daemon raises instead."""
         if not self._work.wait_for(_FIRST_BUILD):
             raise ServingClosed('the daemon stopped during the first index build')
-
-    def start_background_rebuild(self, reason: str) -> bool:
-        started = self._work.run_background('daecore-rebuild', self._run_automatic_index_build)
-        if started:
-            boot_profile.state(background_rebuild_started=reason)
-        return started
 
     def _background_first_build(self) -> None:
         from daecore.storage.index import generations as gens

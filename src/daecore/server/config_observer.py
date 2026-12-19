@@ -37,7 +37,6 @@ from daecore.relay_support.diagnostics import stderr_note
 REASON_INVALID = 'global_config_invalid'
 REASON_MISSING = 'global_config_missing'
 REASON_CUSTODY = 'global_config_custody_failed'
-REASON_REBUILD_FAILED = 'global_config_rebuild_failed'
 
 _REQUIRED_ACTION_INVALID = (
     'fix ~/.daecore/daecore.toml; saving a valid file resumes automatically'

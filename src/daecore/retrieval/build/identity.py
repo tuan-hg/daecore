@@ -13,7 +13,6 @@ from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
     ArtifactDigest,
     BuildSemanticContract,
-    embedding_semantic_sha256,
 )
 from daecore.storage.index import metadata, model_policy, schema
 
@@ -77,37 +76,6 @@ def _embedder_artifact_sets(
     return (
         tuple(item for item in artifacts if item not in tokenizer_artifacts),
         tokenizer_artifacts,
-    )
-
-
-def embedding_semantic_sha256_for_config(
-    config,
-    *,
-    embedder_bundle_path: str | Path | None = None,
-) -> str:
-    """Compute the cache key used by every generation producer."""
-    from daecore.config import effective_embedder_max_seq
-    from daecore.inference.model.registry import EMBEDDING_CONTRACT_VERSION
-    from daecore.inference.profile import ModelRole, active_profile
-
-    model_id = str(config.embedder_model)
-    bundle = (
-        Path(embedder_bundle_path)
-        if embedder_bundle_path is not None
-        else passage_geometry.resolve_staged_embedder_bundle(model_id)
-    )
-    artifacts, tokenizer_artifacts = _embedder_artifact_sets(model_id, bundle)
-    corpus = active_profile().profile.placement(ModelRole.CORPUS_EMBEDDING)
-    return embedding_semantic_sha256(
-        contract_version=EMBEDDING_CONTRACT_VERSION,
-        model=model_id,
-        dimension=model_policy.infer_embed_dim(model_id),
-        max_sequence=effective_embedder_max_seq(model_id),
-        artifacts=artifacts,
-        tokenizer_artifacts=tokenizer_artifacts,
-        precision="float32-le",
-        corpus_provider=str(corpus.provider),
-        corpus_realization=str(corpus.realization),
     )
 
 
@@ -221,7 +189,6 @@ def stamp_index_identity(
 
 __all__ = [
     "BuildIdentityError",
-    "embedding_semantic_sha256_for_config",
     "resolved_config_sha256_from_configs",
     "semantic_contract_for_build",
     "semantic_contract_for_workspaces",

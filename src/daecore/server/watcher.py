@@ -260,13 +260,6 @@ class WatcherService:
         finally:
             self._index_rebuild = None
 
-    def _remember_workspace_config(self, workspace_id: str, config: Config) -> None:
-        """Route later events for a discovered workspace through its resolved config."""
-        with self._config_lock:
-            if self._watcher_workspace_configs is not None:
-                self._watcher_workspace_configs[workspace_id] = config
-
-
     def _enqueue_event(self, abs_path: str, *, replay: bool = False) -> bool:
         """Route one filesystem event into a bounded domain-specific queue.
 

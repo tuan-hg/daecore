@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextvars
-import secrets
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -40,7 +39,6 @@ class OperationContext:
     models_only: bool = False
     _content_commit: tuple[str, int, int] | None = field(default=None, init=False, repr=False)
     _capability: object = field(default_factory=object, repr=False)
-    _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     _lease: OperationAdmissionLease | None = field(default=None, repr=False)
     _admission_parent: OperationContext | None = field(default=None, repr=False)
     _active: bool = field(default=True, repr=False)

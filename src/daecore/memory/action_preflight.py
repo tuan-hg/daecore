@@ -76,9 +76,6 @@ class MemoryActionRefusal:
     reference_error: EvidenceIdentityError | None = None
     memory_hint: RevertMemoryHint | None = None
 
-    def as_text(self) -> str:
-        return f"REFUSED [{self.code}]: {self.message}"
-
 
 @dataclass(frozen=True)
 class PreparedMemoryAction:
