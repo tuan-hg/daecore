@@ -234,26 +234,25 @@ class ServingContext:
                             rerank_pace=None if reranker is None else reranker.measured_pace())
 
     def _document_contract_fault(self, exc):
-        from daecore.server.watch import events as watch_events
-        from daecore.server.watch import routing as watch_routing
+        from daecore.server.watch import event_log, update_policy
         from daecore.storage.index.errors import EmbeddingCompatibilityMismatchError
 
         reason = ('embedding_compatibility_drift' if isinstance(exc, EmbeddingCompatibilityMismatchError)
                   else 'passage_geometry_drift')
         action = 'daecore refresh --all'
-        latched = watch_routing._latch_corpus_pause_guarded(scope='*', reason=reason, detail=str(exc), required_action=action)
+        latched = update_policy.pause_corpus_updates(scope='*', reason=reason, detail=str(exc), required_action=action)
         if latched is None:
             raise exc
         if latched:
             import os
-            watch_events.append_reindex_event({'kind': 'watcher_paused', 'scope': '*', 'reason': reason,
-                                              'detail': str(exc), 'required_action': action, 'pid': os.getpid()})
+            event_log.append_reindex_event({'kind': 'watcher_paused', 'scope': '*', 'reason': reason,
+                                            'detail': str(exc), 'required_action': action, 'pid': os.getpid()})
 
     def document_write_withheld(self, scope):
         if self.index_fault() is None:
             return False
         from daecore.relay_support.diagnostics import stderr_note
-        from daecore.server.watch.events import append_reindex_event
+        from daecore.server.watch.event_log import append_reindex_event
 
         append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': '*', 'reason': 'index-fault'})
         stderr_note(f'daecore live-reindex: updates to {scope} withheld; the index needs `daecore refresh --all`')

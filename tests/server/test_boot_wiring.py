@@ -18,10 +18,12 @@ from watchdog.observers.polling import PollingObserver
 from daecore import paths
 from daecore.daemon import sync_policy
 from daecore.observability.query_log import reindex_log_path
+from daecore.retrieval.file_turns import Walked
 from daecore.security import posture
 from daecore.server import boot as server_boot
 from daecore.server import health as server_health
 from daecore.server import lifecycle, transport
+from daecore.server.watch.corpus_mutation import CorpusMutation
 from tests._helpers.boot import boot_stages, isolated_content_plane
 from tests._helpers.serving_index import config_for_index
 
@@ -519,16 +521,19 @@ def test_a_rebuild_in_progress_reports_its_latest_stage_until_it_ends(monkeypatc
     from daecore import term
 
     seen = []
+    _workspaces(tmp_path, ['docs'])
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
         service = serving.watchers
 
-        def rebuild():
+        def walk(_mutation, _config, *, trigger, **_options):
+            if trigger != 'policy':
+                return Walked.COMPLETE  # The new watch compares the workspace too.
             with term.Progress('Embedding texts', 8, stream=io.StringIO()) as bar:
                 bar.update(3)
                 seen.append(service.snapshot()['corpus']['index_rebuild'])
-            return True
+            return Walked.COMPLETE
 
-        monkeypatch.setattr(service._corpus_mutation, 'apply_all_workspace_policies', rebuild)
+        monkeypatch.setattr(CorpusMutation, 'reconcile', walk)
         assert service.apply_all_workspace_policies() is True
         (running,) = seen
         assert (running['stage'], running['done'], running['total']) == ('Embedding texts', 3, 8)
@@ -542,18 +547,21 @@ def test_a_single_workspace_catch_up_reports_its_workspace_phase_and_file(monkey
     from daecore import term
 
     seen = []
+    _workspaces(tmp_path, ['handbook'])
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
         service = serving.watchers
 
-        def apply(scope):
+        def walk(_mutation, _config, *, trigger, **_options):
+            if trigger != 'policy':
+                return Walked.COMPLETE  # The new watch compares the workspace too.
             with term.Progress('Indexing files', 8, heading=('Handbook', None), settle=False,
                                stream=io.StringIO()) as bar:
                 bar.update(3)
                 bar.set_place('docs/install.md')
                 seen.append(service.snapshot()['corpus']['index_rebuild'])
-            return True
+            return Walked.COMPLETE
 
-        monkeypatch.setattr(service._corpus_mutation, 'apply_workspace_policy', apply)
+        monkeypatch.setattr(CorpusMutation, 'reconcile', walk)
         assert service.apply_workspace_policy('ws-handbook') is True
         (running,) = seen
         assert (running['stage'], running['done'], running['total']) == ('Indexing files', 3, 8)

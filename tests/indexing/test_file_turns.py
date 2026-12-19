@@ -251,7 +251,7 @@ def test_a_burst_into_an_ignored_folder_asks_the_index_once(tmp_path, monkeypatc
 
     from daecore import file_watch
     from daecore.retrieval import applied_rules
-    from daecore.server.watch import routing as watch_routing
+    from daecore.server.watch import relevance
 
     class ManualEmitter(EventEmitter):
         def queue_events(self, timeout):
@@ -264,8 +264,8 @@ def test_a_burst_into_an_ignored_folder_asks_the_index_once(tmp_path, monkeypatc
     monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
     asked, walked_under = [], applied_rules.index_walked_under
     monkeypatch.setattr(applied_rules, 'index_walked_under', lambda config, files: asked.append(1) or walked_under(config, files))
-    compared, matters = [], watch_routing.folder_event_matters
-    monkeypatch.setattr(watch_routing, 'folder_event_matters',
+    compared, matters = [], relevance.folder_event_matters
+    monkeypatch.setattr(relevance, 'folder_event_matters',
                         lambda config, folder: (result := matters(config, folder)) and compared.append(folder) or result)
     work = _Workspace(tmp_path, {'anchor.md': _NOTE, '.gitignore': b'/build/\n'}, git=True, stanza=_DISCOVERY)
     with ServingContext(work.config) as serving:
@@ -277,7 +277,7 @@ def test_a_burst_into_an_ignored_folder_asks_the_index_once(tmp_path, monkeypatc
         if changed:
             # A new line no walk has applied, read since by the watcher.
             work.write('.gitignore', b'/build/\n/out/\n')
-            watch_routing.forget_ignore_rules(work.root)
+            relevance.forget_ignore_rules(work.root)
             folder = 'out'
         asked.clear()
         for i in range(20):
@@ -451,10 +451,10 @@ def test_a_case_only_rename_moves_the_searchable_file_and_reuses_its_text(
 
 
 def test_an_index_fault_precedes_each_served_document_write(tmp_path, monkeypatch):
-    from daecore.server.watch import events as watch_events
+    from daecore.server.watch import event_log
 
     events = []
-    monkeypatch.setattr(watch_events, "append_reindex_event", events.append)
+    monkeypatch.setattr(event_log, "append_reindex_event", events.append)
     workspace, keys = _backlog(tmp_path, 2)
     cfg = workspace.config
     before = _stored_files(workspace), workspace.workspace()
@@ -1292,7 +1292,7 @@ def test_a_lost_edit_after_its_listing_is_found_by_the_next_hourly_start(tmp_pat
     monkeypatch.setattr(corpus_mutation, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(eligibility, 'survey_workspace', timed)
     with ServingContext(workspace.config) as serving:
-        mutation = corpus_mutation.CorpusMutation(None, serving)
+        mutation = corpus_mutation.CorpusMutation(None, serving, stopping=Event())
         monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
 
         def tick():
@@ -1365,7 +1365,7 @@ def test_timer_services_an_already_due_edit_before_its_cold_listing(tmp_path, mo
 
     monkeypatch.setattr(eligibility, 'survey_workspace', looked)
     with ServingContext(workspace.config) as serving:
-        mutation = CorpusMutation(None, serving)
+        mutation = CorpusMutation(None, serving, stopping=Event())
         monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
         assert mutation.reconcile(workspace.config, trigger='timer', after_survey=lambda: None) == 'complete'
     assert observations == [('indexed', None)]

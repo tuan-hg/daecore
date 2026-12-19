@@ -10,8 +10,7 @@ from pathlib import Path
 from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.server.watch import events as watch_events
-from daecore.server.watch import routing as watch_routing
+from daecore.server.watch import event_log, update_policy
 from daecore.server.watch.change_queue import QueueOutcome
 from daecore.time_utils import utc_now
 
@@ -161,7 +160,7 @@ class NativeSync:
                 (source.path for source in sources if abs_path.is_relative_to(source.path)), abs_path)
             error = f'{origin}: {exception_text.reason(e)}'
             self._record_failures((error,), order, full=False, file_outcomes={abs_path: error} if one_file else None)
-            watch_events.append_reindex_event({
+            event_log.append_reindex_event({
                 'kind': 'error',
                 'source_path': str(abs_path),
                 'inserted': 0,
@@ -173,7 +172,7 @@ class NativeSync:
             return QueueOutcome.RETRY
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
-        watch_events.append_reindex_event(watch_events._native_sync_event(report, str(abs_path), duration_ms))
+        event_log.append_reindex_event(event_log.native_sync_event(report, str(abs_path), duration_ms))
         if report.pending_removal_sources and self._on_pending_removal is not None:
             self._on_pending_removal([item for item in source_group if item.path in report.pending_removal_sources])
         self._record_scan(source_group)
@@ -285,7 +284,7 @@ class NativeSync:
         except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
             stderr_note(f"daecore: native memory startup sync skipped ({e})")
             self._record_failures((f'agent memory sync: {exception_text.reason(e)}',), order, full=True)
-            watch_events.append_reindex_event({
+            event_log.append_reindex_event({
                 'kind': 'error',
                 'source_path': 'native-memory',
                 'inserted': 0,
@@ -296,10 +295,10 @@ class NativeSync:
             })
             return False
         duration_ms = int((time.perf_counter() - t0) * 1000)
-        event = watch_events._native_sync_event(report, 'native-memory', duration_ms)
+        event = event_log.native_sync_event(report, 'native-memory', duration_ms)
         if startup:
             event['startup'] = True
-        watch_events.append_reindex_event(event)
+        event_log.append_reindex_event(event)
         # A pass judged every file only when it could read every source.
         complete = all(source.readable and source.scan_complete for source in sources)
         self._record_skips(report.skipped, None if complete else {
@@ -329,7 +328,7 @@ class NativeSync:
     def synchronize(self, config: Config, *, startup: bool = True) -> bool | None:
         """Synchronize native memory through file-sized admission checkpoints. Return whether the next pass can
         wait for its regular schedule, or None when other work holding Daecore kept this one from starting."""
-        if not watch_routing._automatic_sync_enabled():
+        if not update_policy.automatic_sync_enabled():
             return False
         from daecore.sync.full_scan import FullScan
 
@@ -380,7 +379,7 @@ class NativeSync:
         from daecore.sync.discovery import FULL_DISCOVERY_INTERVAL_SECONDS
 
         while True:
-            if not watch_routing._automatic_sync_enabled():
+            if not update_policy.automatic_sync_enabled():
                 return
             try:
                 from daecore.sync.discovery import seconds_until_native_discovery
@@ -393,7 +392,7 @@ class NativeSync:
                 delay = 0.0
             if self._lifecycle_stopping.wait(max(0.0, delay)):
                 return
-            if not watch_routing._automatic_sync_enabled():
+            if not update_policy.automatic_sync_enabled():
                 return
             # Each failed pass doubles the wait for the next, up to the daily interval, so a failure that lasts
             # costs eight retries on its first day and one a day after. A pass that other work kept from starting
@@ -409,7 +408,7 @@ class NativeSync:
                         f"daecore: periodic native memory sync skipped ({e})"
                     )
                     completed = False
-                if not watch_routing._automatic_sync_enabled():
+                if not update_policy.automatic_sync_enabled():
                     return
                 if completed:
                     break

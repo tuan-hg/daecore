@@ -21,17 +21,9 @@ def _record_build_error(error: str, chunk_count: int = 0) -> None:
 
     The append is best-effort and reports its own write failures.
     """
-    from daecore.server.watch.events import append_reindex_event
+    from daecore.server.watch.event_log import update_failed
 
-    append_reindex_event({
-        "kind": "error",
-        "source_path": "<automatic-index-build>",
-        "error": error,
-        "inserted": 0,
-        "deleted": 0,
-        "unchanged": 0,
-        "chunk_count": chunk_count,
-    })
+    update_failed('<automatic-index-build>', error, chunk_count=chunk_count)
 
 
 def _wait_for_valid_settings(stopping: threading.Event) -> bool:

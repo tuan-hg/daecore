@@ -129,18 +129,22 @@ def test_shutdown_during_native_scheduling_keeps_the_captured_coverage(native, m
 
 
 def test_native_start_receipt_keeps_its_original_requested_coverage(native, monkeypatch):
+    from daecore.server.watch.observer_lifetime import ObserverLifetime
+
     watchers, routes, sources, _observers = native
     routes.append(sources[0])
-    published = watchers._native_published
+    start = ObserverLifetime.start
 
-    def refresh_before_receipt(started):
-        # The native coverage tick can run after publication, without taking
-        # the startup lock. Exercise that window with real OS watch changes.
-        routes[:] = sources
-        watchers.reconcile_native_coverage()
-        published(started)
+    def refresh_before_receipt(lifetime, prepare, published):
+        def refreshed(started):
+            # The native coverage tick can run after publication, without taking
+            # the startup lock. Exercise that window with real OS watch changes.
+            routes[:] = sources
+            watchers.reconcile_native_coverage()
+            published(started)
+        return start(lifetime, prepare, refreshed)
 
-    monkeypatch.setattr(watchers, '_native_published', refresh_before_receipt)
+    monkeypatch.setattr(ObserverLifetime, 'start', refresh_before_receipt)
     watchers.reconcile_native_coverage()
     events = [json.loads(line) for line in query_log.reindex_log_path().read_text(encoding='utf-8').splitlines()]
     receipt = next(row for row in events if row['kind'] == 'native_watcher_started')
@@ -164,3 +168,29 @@ def test_shutdown_while_native_roots_are_read_schedules_nothing_afterwards(nativ
     monkeypatch.setattr(native_import, 'consented_native_memory_routes', retired_meanwhile)
     watchers.reconcile_native_coverage()
     assert not observers[0].is_alive() and not observers[0].emitters
+
+
+def test_turning_automatic_sync_off_leaves_the_watched_folders_as_they_are(native, monkeypatch):
+    watchers, routes, sources, observers = native
+    routes.append(sources[0])
+    watchers.reconcile_native_coverage()
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=False))
+    routes[:] = sources
+    watchers.reconcile_native_coverage()
+    assert {emitter.watch.path for emitter in observers[0].emitters} == {str(sources[0].path)}
+
+
+def test_a_failed_startup_import_still_leaves_the_folders_watched(native, monkeypatch, capsys):
+    from daecore.server.watch.native_sync import NativeSync
+
+    watchers, routes, sources, _observers = native
+    routes[:] = sources
+
+    def unreadable(_sync, _config, **_options):
+        raise OSError('a memory file cannot be read')
+
+    monkeypatch.setattr(NativeSync, 'synchronize', unreadable)
+    monkeypatch.setattr(NativeSync, 'start', lambda _sync, _config: None)
+    watchers.start_native()
+    assert 'a memory file cannot be read' in capsys.readouterr().err
+    assert watchers.snapshot()['native_memory']['watch_count'] == 2

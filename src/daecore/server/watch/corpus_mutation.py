@@ -1,25 +1,19 @@
-"""Apply watched file changes and workspace policy to the served ledger."""
+"""Apply watched file changes to the served ledger, and compare workspaces with it."""
 
 from __future__ import annotations
 
 import os
+import threading
 import time
-from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-from daecore import exception_text
 from daecore.config import Config
 from daecore.filesystem_walk import logical_path, logical_relative_path
-from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.file_turns import MarkedEdit, NextStep, Walked
-from daecore.server.watch import events as watch_events
-from daecore.server.watch import routing as watch_routing
+from daecore.server.watch import event_log, relevance, update_policy
+from daecore.server.watch.workspaces import WatchedWorkspaces
 from daecore.stage_timings import FILE_OPEN_DETAILS, FILE_UPDATE_STAGES, CallTimings, bind_timings
-
-if TYPE_CHECKING:
-    from daecore.server.watch.service import WatcherService
 
 
 def _event_key(path, root):
@@ -35,7 +29,7 @@ def _event_key(path, root):
 def _walk_record(trigger, checked, started, *, replayed):
     """Log one walk: what started it, how it ended and what it cost. A walk that stopped before recording its
     comparison counts as degraded."""
-    watch_events.append_reindex_event({
+    event_log.append_reindex_event({
         'kind': 'watcher_sweep', 'pid': os.getpid(), 'workspace_count': 1, 'skipped': 0,
         'degraded': int(checked.kind.next_step is not NextStep.NOBODY), 'enumerated': checked.examined,
         'replay_count': replayed, 'substages': {'total_ms': (time.monotonic() - started) * 1000},
@@ -43,17 +37,30 @@ def _walk_record(trigger, checked, started, *, replayed):
     })
 
 
+def _turn_record(key, action, timings, *, replay):
+    """Log one file's turn and where its time went, the opening of its index apart."""
+    ended = time.perf_counter()
+    stages = {name.removesuffix('_ms'): spent for name, spent in timings.snapshot(ended).items()}
+    opening = {'database': stages['open'], **{name: stages.pop(name) for name in FILE_OPEN_DETAILS}}
+    stages['open'] = sum(opening.values())
+    event_log.append_reindex_event({
+        'kind': 'file_turn', 'source_path': key, 'action': 'attempt' if action == 'retry_read' else action or 'waiting',
+        'replay': replay,
+        'duration_ms': int((ended - timings.started) * 1000),
+        'stage_ms': {name: round(spent, 1) for name, spent in stages.items()},
+        'open_detail_ms': {name: round(spent, 1) for name, spent in opening.items()},
+    })
+
+
 class CorpusMutation:
-    """Apply watched-file turns and workspace policy to the served index.
+    """Give watched files their turns and workspaces their comparisons in the served index."""
 
-    Routing stays with the watcher: this owner asks it which workspace owns a
-    path and tells it when the routing view or the watch coverage must change.
-    """
-
-    def __init__(self, watcher: WatcherService, serving) -> None:
-        self._watcher = watcher
+    def __init__(self, workspaces: WatchedWorkspaces, serving, *, stopping: threading.Event) -> None:
+        self._workspaces = workspaces
         self._serving = serving
-        self._next = {}
+        self._stopping = stopping
+        # When each workspace's next regular sweep is due.
+        self._next: dict[str | None, float] = {}
 
     def _embed(self, chunks):
         from daecore.retrieval.embedders import embed_passages
@@ -77,15 +84,18 @@ class CorpusMutation:
                     return None
         return config
 
-    def apply_delta_event(self, abs_path: Path, config: Config | MarkedEdit | None = None, *, replay: bool = False) -> bool | None:
-        """Consume a coalesced edit and decide this file under the writer on the current serving generation."""
+    def apply_delta_event(self, abs_path: Path, config: Config | MarkedEdit | None = None, *,
+                          replay: bool = False) -> bool | None:
+        """Consume a coalesced edit and decide this file under the writer on the current serving generation.
+
+        True finishes the event, False retries it after a failed attempt and None puts it off."""
         marked = config if isinstance(config, MarkedEdit) else None
         if marked is not None:
             config = marked.config
         if config is None:
-            if self._watcher._unverified_workspace(abs_path) is not None:
+            if self._workspaces.unverified_owner(abs_path) is not None:
                 return None
-            config = self._watcher._config_for_event_path(abs_path)
+            config = self._workspaces.config_for(abs_path)
         if config is None:
             return True
         try:
@@ -95,41 +105,70 @@ class CorpusMutation:
         timings = CallTimings(time.perf_counter(), FILE_UPDATE_STAGES + FILE_OPEN_DETAILS)
         with bind_timings(timings):
             action = self._serving.file_turns.observe(config, key, embed=self._embed, marked=marked)
-        if action in {'policy', 'survey'}:
-            # The turn left its need in the ledger, a sweep owed or a policy not yet applied. The event is tried again
-            # only when the walk may succeed then. Any other next step belongs to someone else, such as the timer for
-            # a walk under way or cut short, the regular sweep for a folder no walk can list, or the user.
-            if self.reconcile(config, trigger='event').next_step in {NextStep.RETRY_SOON, NextStep.LATER}:
-                return None
+        if action in {'policy', 'survey'} and self._walk_comes_back(config):
+            return None
         if action in {'index-fault', 'contract'}:
             return True
         if action in {'deferred', 'no-index'}:
             return None
-        ended = time.perf_counter()
-        stages = {name.removesuffix('_ms'): spent for name, spent in timings.snapshot(ended).items()}
-        opening = {'database': stages['open'], **{name: stages.pop(name) for name in FILE_OPEN_DETAILS}}
-        stages['open'] = sum(opening.values())
-        watch_events.append_reindex_event({
-            'kind': 'file_turn', 'source_path': key, 'action': 'attempt' if action == 'retry_read' else action or 'waiting',
-            'replay': replay,
-            'duration_ms': int((ended - timings.started) * 1000),
-            'stage_ms': {name: round(spent, 1) for name, spent in stages.items()},
-            'open_detail_ms': {name: round(spent, 1) for name, spent in opening.items()},
-        })
+        _turn_record(key, action, timings, replay=replay)
         return action not in {'retry_read', 'unexamined'}
 
-    def settled(self, config) -> str | None:
+    def _walk_comes_back(self, config: Config) -> bool:
+        """Walk the workspace of a file whose turn needs it. Whether the file is worth another try soon.
+
+        The turn left its need in the ledger, a sweep owed or a policy not yet applied. The event is tried again only
+        when the walk may succeed then. Any other next step belongs to someone else, such as the timer for a walk
+        under way or cut short, the regular sweep for a folder no walk can list, or the user."""
+        return self.reconcile(config, trigger='event').next_step in {NextStep.RETRY_SOON, NextStep.LATER}
+
+    def reconcile_watched(self, trigger: str, *, roots=None) -> dict[str, Walked | str]:
+        """Give each watched registration a survey when due and drain its durable file marks.
+
+        Each workspace's answer is how its walk ended, ``failed`` when settling it raised, or, on a timer tick
+        that found nothing owed, what that look found. ``roots`` limits the pass to the workspaces there."""
+        from functools import cache
+
+        from daecore.document_extraction.level import check_daemon_sweep
+        from daecore.workspace.identity import root_key
+
+        after_survey = cache(check_daemon_sweep)  # All surveyed workspaces share this one check.
+        return {scope: self._reconcile_one(scope, config, trigger, after_survey)
+                for scope, config in self._workspaces.configs().items()
+                if roots is None or root_key(config.repo_root) in roots}
+
+    def _reconcile_one(self, scope: str, config: Config, trigger: str, after_survey) -> Walked | str:
+        from daecore.daemon.quiescence import background_mutation_unit
+
+        if self._stopping.is_set() or not update_policy.automatic_sync_enabled():
+            return Walked.DEFERRED
+        if trigger == 'timer' and (settled := self._settled(config)) is not None:
+            return settled
+        with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
+            if not admitted:
+                return Walked.DEFERRED
+            try:
+                end = self.reconcile(config, trigger=trigger, after_survey=after_survey)
+            except Exception as exc:  # noqa: BLE001 - a workspace cannot prevent its neighbors running
+                end = 'failed'
+                event_log.queue_error('corpus-sweep', scope, exc)
+            # The comparison may have applied other rules: the next skip asks the index again.
+            relevance.forget_index_answer(Path(config.repo_root))
+            return end
+
+    def _settled(self, config: Config) -> str | None:
         """A timer pass's answer when the pass would change nothing, else None.
 
         An unusable index waits for the operator, so its ticks neither open it nor repeat the warning.
         """
         if self._serving.index_fault() is not None:
             return 'index-fault'
-        if time.monotonic() >= self._next.get(config.workspace_id, 0):
-            return None
-        return self._serving.file_turns.settled(config)
+        return None if self._sweep_due(config) else self._serving.file_turns.settled(config)
 
-    def reconcile(self, config, *, trigger, survey_with=None, after_survey=None, watch=None) -> Walked:
+    def _sweep_due(self, config: Config) -> bool:
+        return time.monotonic() >= self._next.get(config.workspace_id, 0)
+
+    def reconcile(self, config: Config, *, trigger: str, after_survey=None, watch=None) -> Walked:
         """Settle a workspace in place. The dispatcher takes and releases the writer for each operation.
         ``watch`` hears the look, the comparison and the reads, so health can report them.
 
@@ -141,160 +180,40 @@ class CorpusMutation:
 
         from daecore.document_extraction.level import check_daemon_sweep
         from daecore.retrieval.file_ingest import FileRun
-        from daecore.retrieval.sweep import next_sweep_after
 
         check_level = cache(after_survey or check_daemon_sweep)
         turns = self._serving.file_turns
-        scheduled = time.monotonic() >= self._next.get(config.workspace_id, 0)
-        first = None
+        scheduled = self._sweep_due(config)
+        replayed = 0
         with FileRun(config.workspace_id) as run:
             if trigger in {'startup', 'timer'} and scheduled:
                 first = turns.read_before_survey(config, embed=self._embed, run=run, before_read=check_level)
+                replayed += first is not None
                 if first:
                     run.next_pass()
             started = time.monotonic()
-            checked = turns.check_workspace(config, trigger=trigger, survey_with=survey_with, scheduled=scheduled,
-                                            watch=watch, when_busy='wait' if trigger == 'policy' else 'skip')
+            checked = turns.check_workspace(config, trigger=trigger, scheduled=scheduled, watch=watch,
+                                            when_busy='wait' if trigger == 'policy' else 'skip')
             if checked.kind is Walked.BUSY and trigger == 'startup':
                 # Let the running walk record its comparison first. Going ahead of it would undo that record.
                 owed = turns.request(config, 'watch started during a walk', foreground=False)
                 return Walked.BUSY if owed == 'owed' else Walked(owed)
             # From when the walk took its turn, not from when it began to wait for one.
             started += checked.turn_wait
-            if not checked.kind.compared:
-                if checked.listed:
-                    _walk_record(trigger, checked, started, replayed=int(first is not None))
-                return checked.kind
-            if checked.kind is not Walked.CURRENT:
-                check_level()
-                elapsed = timedelta(seconds=time.monotonic() - started)
-                # Limit the share from start to start. Adding the full interval after the
-                # finish would count this pass twice against the lost-event deadline.
-                self._next[config.workspace_id] = started + next_sweep_after(elapsed).total_seconds()
-            done = turns.drain_ready(config, embed=self._embed, run=run, watch=watch)
-        if trigger == 'startup' or checked.kind is not Walked.CURRENT:
-            _walk_record(trigger, checked, started, replayed=int(first is not None) + sum(done.counts.values()))
+            if checked.kind.compared:
+                if checked.kind is not Walked.CURRENT:
+                    check_level()
+                    self._put_off_sweep(config, started)
+                done = turns.drain_ready(config, embed=self._embed, run=run, watch=watch)
+                replayed += sum(done.counts.values())
+        if checked.listed or (trigger == 'startup' and checked.kind.compared):
+            _walk_record(trigger, checked, started, replayed=replayed)
         return Walked.COMPLETE if checked.kind is Walked.CURRENT else checked.kind
 
-    def apply_workspace_policy(self, scope: str, *, position: int | None = None,
-                               count: int | None = None) -> bool | None:
-        """Apply workspace policy in place. A returning root stays hidden until its scoped publication succeeds.
-        Its progress reaches health as the live row would show it; ``position`` of ``count`` places it among the
-        workspaces one catch-up applies."""
-        from daecore.retrieval.build.vectors import BuildCancelled
-        from daecore.retrieval.build.workspace_progress import WorkspaceProgress
-        from daecore.retrieval.rebuild import rebuild_index
-        from daecore.storage.index.generations import GenerationLeaseHeldError
-        try:
-            registry = self._watcher._cached_registry()
-            entry = registry.get(scope) if registry is not None else None
-            if entry is None or entry.disabled or entry.availability not in {'available', 'catchup'}:
-                reason = 'unregistered' if entry is None else 'disabled' if entry.disabled else entry.availability
-                watch_events.append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': scope, 'reason': reason})
-                return True
-            if self._serving.document_write_withheld(scope):
-                return True
-            global_config = watch_routing.automatic_corpus_config(self._serving.config(), registry)
-            if global_config is None:
-                return False
-            if entry.availability == 'available':
-                self._watcher._invalidate_workspace_routing()
-                config = replace(global_config, repo_root=Path(entry.root_path), workspace_id=scope)
-                with WorkspaceProgress(entry.display_name, position, count, entry.root_path, report=False) as watch:
-                    outcome = self.reconcile(config, trigger='policy', watch=watch)
-                # A walk that may succeed soon is tried again with a growing delay, and one put off waits for the
-                # workspace or the index to be free. Any other next step is someone else's, so nothing is left for
-                # the observer: the regular sweep for a folder that could not be listed, workspace availability for
-                # a missing root, the timer for a walk cut short, the user for a held loss or an unusable index.
-                if outcome.next_step is NextStep.RETRY_SOON:
-                    return False
-                if outcome.next_step in {NextStep.LATER, NextStep.CALLER}:
-                    return None
-                self._watcher._ensure_corpus_watch_coverage()
-                return True
-            with self._serving.index_updates():
-                result = rebuild_index(
-                    global_config,
-                    registry,
-                    workspace_id=scope,
-                    embedder_factory=self._serving.index_rebuilds.build_embedder,
-                    # Automatic background work: steps aside for a live manual
-                    # refresh (the BuildCancelled handler below) instead of
-                    # holding the generation lease against it. Operator absorb
-                    # calls the same function WITHOUT this flag on purpose.
-                    yield_to_manual_priority=True,
-                )
-        except BuildCancelled as exc:
-            # The build yielded to a manual refresh's priority fence at a durable
-            # batch boundary. The queue retries it after the fence clears (new
-            # admissions defer at the quiescence gate meanwhile).
-            watch_events.append_reindex_event({
-                'kind': 'watcher_rebuild_preempted',
-                'scope': scope,
-                'detail': str(exc),
-                'pid': os.getpid(),
-            })
-            stderr_note(
-                f'daecore live-reindex: workspace rebuild for {scope} yielded '
-                'to a manual refresh; it retries after the manual run completes'
-            )
-            return None
-        except GenerationLeaseHeldError:
-            # Another process is publishing; ordinary writer backpressure.
-            return None
-        except Exception as exc:  # noqa: BLE001 - classify below; queue stays alive
-            stderr_note(
-                f'daecore live-reindex: workspace policy rebuild failed for '
-                f'{scope} ({exception_text.reason(exc)})'
-            )
-            watch_events.append_reindex_event({
-                'kind': 'watcher_policy_rebuild_failed',
-                'scope': scope,
-                'detail': exception_text.reason(exc),
-                'pid': os.getpid(),
-            })
-            return False
+    def _put_off_sweep(self, config: Config, started: float) -> None:
+        """Limit the share from start to start. Adding the full interval after the finish would count this pass twice
+        against the lost-event deadline."""
+        from daecore.retrieval.sweep import next_sweep_after
 
-        withheld = result.get('publication_incomplete')
-        if withheld:
-            watch_events.append_reindex_event({
-                'kind': 'watcher_rebuild_withheld',
-                'scope': scope,
-                'detail': str(withheld),
-                'recovery': 'workspace-policy-rebuild',
-            })
-            return False
-
-        # Reload routing after a returning workspace was published. The
-        # pre-publication sentinel may be `{}`, and filling only this scope
-        # would strand every other workspace outside live routing.
-        self._watcher._invalidate_workspace_routing()
-        if scope in result.get('unavailable_workspaces', {}):
-            watch_events.append_reindex_event({
-                'kind': 'watcher_rebuild_skipped', 'scope': scope,
-                'reason': 'workspace-unavailable-after-publication',
-                'detail': result['unavailable_workspaces'][scope],
-            })
-            self._watcher._ensure_corpus_watch_coverage()
-            return True
-        recovery = (
-            'workspace-policy-rebuild'
-            if result.get('scoped') is True
-            else 'global-policy-rebuild'
-        )
-        watch_events.append_reindex_event({
-            'kind': 'watcher_recovered',
-            'scope': scope,
-            'recovery': recovery,
-            'path_count': int(result.get('chunk_count', 0) or 0),
-        })
-        self._watcher._ensure_corpus_watch_coverage()
-        return True
-
-    def apply_all_workspace_policies(self) -> bool | None:
-        """Apply installation policy to each enabled workspace through its own ledger."""
-        registry = self._watcher._cached_registry()
-        enabled = registry.enabled_workspaces()
-        outcomes = [self.apply_workspace_policy(entry.workspace_id, position=position, count=len(enabled))
-                    for position, entry in enumerate(enabled, 1)]
-        return False if False in outcomes else None if None in outcomes else True
+        elapsed = timedelta(seconds=time.monotonic() - started)
+        self._next[config.workspace_id] = started + next_sweep_after(elapsed).total_seconds()

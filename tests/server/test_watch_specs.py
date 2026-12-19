@@ -231,29 +231,31 @@ def test_workspace_root_return_is_detected_without_an_existing_observer(watched_
 def test_failed_watch_removal_keeps_ownership_for_retry(watched_corpus, monkeypatch):
     from daecore.workspace.config_transaction import set_workspace_disabled
 
-    service = watched_corpus.serving.watchers
+    corpus = watched_corpus.serving.watchers._corpus
     observer = watched_corpus.observers[-1]
     original = observer.unschedule
-    owned = dict(service._corpus.watch_snapshot())
+    owned = dict(corpus.lifetime.watch_snapshot())
     assert owned
     set_workspace_disabled('ws-test', True)
-    service._invalidate_workspace_routing()
+    corpus._workspaces.invalidate()
 
     def fail(_watch):
         raise OSError('emitter temporarily busy')
 
     monkeypatch.setattr(observer, 'unschedule', fail)
-    assert service._ensure_corpus_watch_coverage() is False
-    assert service._corpus.watch_snapshot() == owned
+    assert corpus.ensure_coverage() is False
+    assert corpus.lifetime.watch_snapshot() == owned
     monkeypatch.setattr(observer, 'unschedule', original)
-    assert service._ensure_corpus_watch_coverage() is True
-    assert not service._corpus.watch_snapshot() and not observer.emitters
+    assert corpus.ensure_coverage() is True
+    assert not corpus.lifetime.watch_snapshot() and not observer.emitters
 
 
 def test_empty_routing_view_keeps_existing_healthy_watches(watched_corpus, monkeypatch):
-    service = watched_corpus.serving.watchers
-    owned = dict(service._corpus.watch_snapshot())
+    from daecore.server.watch.workspaces import WatchedWorkspaces
+
+    corpus = watched_corpus.serving.watchers._corpus
+    owned = dict(corpus.lifetime.watch_snapshot())
     assert owned
-    monkeypatch.setattr(service, '_resolve_watch_specs', lambda _config: [])
-    assert service._ensure_corpus_watch_coverage() is False
-    assert service._corpus.watch_snapshot() == owned
+    monkeypatch.setattr(WatchedWorkspaces, 'watch_specs', lambda _self, _config: [])
+    assert corpus.ensure_coverage() is False
+    assert corpus.lifetime.watch_snapshot() == owned

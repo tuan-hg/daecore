@@ -390,7 +390,7 @@ identity matters beyond ranking search results.
 
 Suppose you edit the publishing guide of a registered static-site project:
 
-1. The [watcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/service.py)
+1. The [watcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/intake.py)
    routes the notification to its workspace, filters out irrelevant events and
    queues the path. Before doing the work, it checks again that the workspace is
    still registered, enabled and available.

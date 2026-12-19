@@ -13,7 +13,7 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from daecore.server.watch import events as watch_events
+from daecore.server.watch import event_log, file_events
 from daecore.server.watch import queues as watch_queues
 from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import load_registry
@@ -102,7 +102,7 @@ def test_a_declared_file_of_any_suffix_is_updated_live(watched_corpus):
 @pytest.fixture
 def saves_stay_fresh(monkeypatch):
     """Keep a save that reuses an earlier timestamp inside the settle window, however slow this machine is."""
-    monkeypatch.setattr(watch_events, 'SETTLE_SECONDS', 3600.0)
+    monkeypatch.setattr(file_events, 'SETTLE_SECONDS', 3600.0)
 
 
 @pytest.mark.usefixtures('saves_stay_fresh')
@@ -263,7 +263,7 @@ def test_the_second_look_waits_on_the_native_queue_and_runs_under_admission(monk
     native = SimpleNamespace(apply_event=lambda path, sources: looks.append((path, sources, list(units))) or QueueOutcome.APPLIED)
     config = SimpleNamespace(live_reindex=SimpleNamespace(quiet_window_ms=50, max_wait_ms=100))
     queues = watch_queues.WatchQueues(SimpleNamespace(), SimpleNamespace(config=lambda: config),
-                                      stopping=threading.Event(), native_sync=native, mutation=None)
+                                      stopping=threading.Event(), native_sync=native, mutation=None, rescans=None)
     source = native_import.NativeMemorySource('codex', tmp_path, (), 'imported:codex')
 
     queues.recheck_native_removals([source])
@@ -423,10 +423,10 @@ class WindowsNotifyMaskTests:
 def test_an_unwritable_event_log_and_broken_stderr_lose_only_the_event(tmp_path, monkeypatch, stream_error):
     blocked = tmp_path / 'a-file-not-a-directory'
     blocked.write_text('')
-    monkeypatch.setattr(watch_events.query_log, 'reindex_log_path', lambda: blocked / 'reindex_events.jsonl')
+    monkeypatch.setattr(event_log.query_log, 'reindex_log_path', lambda: blocked / 'reindex_events.jsonl')
     monkeypatch.setattr(sys, 'stderr', BrokenStream(stream_error))
 
-    watch_events.append_reindex_event({
+    event_log.append_reindex_event({
         'kind': 'error', 'source_path': '<automatic-index-build>', 'error': 'build failed: OSError',
         'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
     })

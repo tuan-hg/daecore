@@ -92,7 +92,7 @@ class BackgroundRebuildKeyUnavailableTests:
                     side_effect=IndexKeyUnavailable('keychain locked'),
                 ),
                 patch(
-                    'daecore.server.watch.events.append_reindex_event'
+                    'daecore.server.watch.event_log.append_reindex_event'
                 ) as append_event,
                 contextlib.redirect_stderr(stderr),
             ):

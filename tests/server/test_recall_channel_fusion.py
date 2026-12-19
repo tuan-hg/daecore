@@ -437,7 +437,7 @@ def test_recall_logging_uses_its_serving_settings_and_keeps_history(fused_recall
         {'earlier query', 'render a page', 'render another page'} if enabled else {'earlier query'}
     )
     assert serving_context().config().query_log.enabled is enabled
-    from daecore.server.watch.events import append_reindex_event
+    from daecore.server.watch.event_log import append_reindex_event
 
     reindex_log = tmp_path / 'reindex.jsonl'
     monkeypatch.setenv('DAECORE_REINDEX_LOG_PATH', str(reindex_log))

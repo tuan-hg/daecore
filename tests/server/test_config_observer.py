@@ -24,8 +24,7 @@ from daecore.server.config_observer import (
     start_config_observer,
 )
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.watch import events as watch_events
-from daecore.server.watch import routing as watch_routing
+from daecore.server.watch import event_log, update_policy
 from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority
 from tests._helpers.workspace_registry import register_workspace
@@ -1056,9 +1055,9 @@ def test_automatic_build_refuses_new_geometry_until_daemon_restart(
     )
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _cfg: False)
     events = []
-    monkeypatch.setattr(watch_events, 'append_reindex_event', events.append)
+    monkeypatch.setattr(event_log, 'append_reindex_event', events.append)
 
-    assert watch_routing.automatic_corpus_config(pinned, object()) is None
+    assert update_policy.automatic_corpus_config(pinned, object()) is None
     assert events[-1]['required_action'] == 'daecore restart'
 
 

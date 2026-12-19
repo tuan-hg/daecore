@@ -2,7 +2,7 @@
 
 Watchdog monitors source directories resolved from the configuration authority. Each
 file-system event routes into a bounded coalescing change queue
-(``server.change_queue``) that collapses repeat edits behind a quiet window,
+(``server.watch.change_queue``) that collapses repeat edits behind a quiet window,
 retries transient failures with bounded attempts, escalates overload to an
 authoritative workspace rescan, and defers fenced work without consuming its
 retry budget. The served file-turn dispatcher applies document edits to the
@@ -16,36 +16,22 @@ drains accepted work before releasing its resources at shutdown.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
-from contextlib import contextmanager
-from pathlib import Path
 
 from daecore import exception_text
-from daecore.config import Config
-from daecore.relay_support.diagnostics import stderr_note
-from daecore.server.watch import events as watch_events
-from daecore.server.watch import routing as watch_routing
+from daecore.server.watch import event_log, health, update_policy
 from daecore.server.watch.corpus_mutation import CorpusMutation
+from daecore.server.watch.corpus_watch import CorpusWatch
+from daecore.server.watch.intake import EventIntake
+from daecore.server.watch.native_sources import NativeSources
 from daecore.server.watch.native_sync import NativeSync
-from daecore.server.watch.observer_lifetime import ObserverLifetime, ObserverPlan, WatcherAutomation
+from daecore.server.watch.native_watch import NativeWatch
+from daecore.server.watch.observer_lifetime import WatcherAutomation
 from daecore.server.watch.queues import WatchQueues
-
-# Maximum number of skipped native items named in the health snapshot.
-_SKIPPED_SHOWN = 20
-# Seconds between retries of a stopped native observer's failed cleanup.
-_NATIVE_RETIRE_RETRY_SECONDS = 30.0
-# Retries of a newly watched root's failed catch-up sweep before the next start.
-_NEW_ROOT_SWEEP_RETRIES = 3
-# What asks for a workspace rescan, as its log line names it; the key is the
-# `config_rebuild_queued` event's trigger.
-_RESCAN_CAUSES = {
-    'ignore-files': 'ignore files of workspace {scope} changed',
-    'folder-changed': 'a folder in workspace {scope} changed',
-    'events-lost': 'the system dropped file events in workspace {scope}',
-    'queue-overflow': 'workspace {scope} had more changes than its queue holds',
-}
+from daecore.server.watch.rescans import Rescans
+from daecore.server.watch.settings_updates import SettingsUpdates
+from daecore.server.watch.workspaces import WatchedWorkspaces
 
 
 class WatcherService:
@@ -53,285 +39,98 @@ class WatcherService:
 
     def __init__(self, serving) -> None:
         self._serving = serving
-        self._lifecycle_stopping = threading.Event()
-        self._corpus = ObserverLifetime('corpus', self._lifecycle_stopping, self._corpus_observer_failure)
-        # The installation-wide rebuild in progress, for health.
-        self._index_rebuild: dict[str, object] | None = None
-        self._native = ObserverLifetime('native', self._lifecycle_stopping, self._native_observer_failure)
-        # Native failures recorded since coverage was last whole. The one-second
-        # tick retries a failing start or watch, and each records once.
-        self._native_failures: set[str] = set()
-        self._native_failures_lock = threading.Lock()
+        self._stopping = stopping = threading.Event()
+        workspaces, sources = WatchedWorkspaces(serving), NativeSources()
         # A full native-memory sync covers every scope a failure blocked.
         self._native_sync = NativeSync(
-            serving, self._lifecycle_stopping,
-            on_reconciled=lambda: self._watch_queues.unblock_native_scopes(),
-            on_pending_removal=lambda sources: self._watch_queues.recheck_native_removals(sources),
+            serving, stopping,
+            on_reconciled=lambda: self._queues.unblock_native_scopes(),
+            on_pending_removal=lambda sources: self._queues.recheck_native_removals(sources),
         )
-        self._corpus_mutation = CorpusMutation(self, serving)
-        self._watch_queues = WatchQueues(
-            self, serving, stopping=self._lifecycle_stopping,
-            native_sync=self._native_sync, mutation=self._corpus_mutation,
+        self._workspaces = workspaces
+        self._rescans = Rescans(serving, workspaces, stopping)
+        self._mutation = CorpusMutation(workspaces, serving, stopping=stopping)
+        self._queues = WatchQueues(
+            workspaces, serving, stopping=stopping,
+            native_sync=self._native_sync, mutation=self._mutation, rescans=self._rescans,
         )
-        self._watcher_workspace_configs: dict[str, object] | None = None
-        self._config_lock = threading.RLock()
-        self._routing_memo_lock = threading.Lock()
-        self._registry_memo = None
-        self._native_routes_memo = None
-        self._workspace_lifecycle = None
-        # Workspaces owed a rescan, each with what asked for it (see _RESCAN_CAUSES):
-        # each is re-checked by an ordinary rebuild, as after a configuration edit,
-        # once the maintenance tick hands it to the configuration observer.
-        self._rescans: dict[str, str] = {}
-        self._rescan_lock = threading.Lock()
+        self._intake = EventIntake(
+            serving, workspaces, sources, queues=self._queues, mutation=self._mutation, rescans=self._rescans,
+        )
+        self._corpus = CorpusWatch(
+            serving, workspaces, self._intake, self._rescans, stopping=stopping,
+            compare=self.reconcile_documents, catch_up=self._catch_up,
+        )
+        self._native = NativeWatch(serving, sources, self._intake, self._native_sync, stopping=stopping)
+        self._settings = SettingsUpdates(serving, workspaces, self._mutation, cover=self._corpus.ensure_coverage)
+        self._lifecycle = None
 
+    def start_corpus(self) -> None:
+        """Watch the registered workspaces and replay what changed before."""
+        self._corpus.start()
 
-    def _workspace_config_map(self) -> dict[str, Config] | None:
-        """Bind watch roots to the current settings without walking or reading their documents."""
-        from daecore.config import load_authority_document, resolve_workspace_policy
-        from daecore.retrieval.build.workspaces import CandidateWorkspace
+    def start_native(self) -> None:
+        """Synchronize consented agent memory and keep it current. Never raises into boot."""
+        self._native.start()
 
-        with self._config_lock:
-            if self._watcher_workspace_configs is not None:
-                return self._watcher_workspace_configs
-        reg = self._cached_registry()
-        doc = load_authority_document()
-        resolved = {}
-        for entry in reg.serving_workspaces():
-            if self._workspace_lifecycle is not None and not self._workspace_lifecycle.verified_for_watching(entry):
-                continue
-            policy = resolve_workspace_policy(doc, entry.workspace_id)
-            resolved[entry.workspace_id] = CandidateWorkspace.from_policy(self._serving.config(), entry, policy).config
-        with self._config_lock:
-            self._watcher_workspace_configs = resolved
-        return resolved
-
-
-    def _cached_registry(self):
-        """Load the workspace registry through the stat-guarded routing memo."""
-
-        from daecore.workspace.registry import load_registry, registry_path
-
-        identity = watch_events._stat_identity(registry_path())
-        if identity is not None:
-            with self._routing_memo_lock:
-                memo = self._registry_memo
-                if memo is not None and memo[0] == identity:
-                    return memo[1]
-        registry = load_registry()
-        if identity is not None:
-            with self._routing_memo_lock:
-                self._registry_memo = (identity, registry)
-        return registry
-
-
-    def _config_for_event_path(self, abs_path: Path) -> Config | None:
-        """Resolve the indexing Config for a watched file event.
-
-        Looks up the registered workspace CONTAINING the file (longest-root-wins)
-        in the cached workspace-config map. Returns None when no registered workspace
-        owns the path (an un-absorbed edit is not indexed) so the caller can skip
-        rather than misattribute the edit to daecore's own corpus.
-        """
-        ws_map = self._workspace_config_map()
-        reg = self._cached_registry()
-        entry = reg.workspace_for_path(abs_path)
-        if entry is None:
-            return None
-        return ws_map.get(entry.workspace_id)
-
-    def _unverified_workspace(self, abs_path: Path):
-        """Retain events while the first root probe is pending, without source I/O."""
-        if self._workspace_lifecycle is None:
-            return None
-        entry = self._cached_registry().workspace_for_path(abs_path)
-        if (entry is not None and not entry.disabled and entry.availability == 'available'
-                and not self._workspace_lifecycle.verified_for_watching(entry)):
-            return entry
-        return None
-
+    def _catch_up(self) -> None:
+        self.reconcile_documents('startup')
+        self._intake.deliver_owed(self._queues.pending_replays())
 
     def reconcile_corpus(self, *, on_available=None) -> None:
-        """Wake bounded availability checks without touching source roots on this tick."""
-        if self._lifecycle_stopping.is_set():
+        """Wake bounded availability checks without touching source roots on this tick.
+
+        ``on_available`` rescans one workspace. It is given once the settings observer runs, from the second tick on."""
+        if self._stopping.is_set():
             return
-        if watch_routing._automatic_sync_enabled():
+        automatic = update_policy.automatic_sync_enabled()
+        if automatic:
             # A quiet workspace has no new event after a manual refresh. The
             # daemon's existing maintenance tick owns recovery; health only
             # reports the queue and never schedules index changes.
-            self._watch_queues.unblock_recovered_scopes()
-            if self._corpus.running:
-                self._serving.run_background('daecore-file-turns', lambda: self.reconcile_documents('timer'))
-            else:
-                self._serving.file_turns.close()
+            self._queues.unblock_recovered_scopes()
+        if automatic and self._corpus.lifetime.running:
+            self._serving.run_background('daecore-file-turns', lambda: self.reconcile_documents('timer'))
         else:
             self._serving.file_turns.close()
-        if self._workspace_lifecycle is None:
-            from daecore.server.workspace_lifecycle import WorkspaceLifecycle
-
-            self._workspace_lifecycle = WorkspaceLifecycle(
-                self._serving, on_change=self._invalidate_workspace_routing,
-                on_watch=self._refresh_workspace_watches,
-            )
-        self._workspace_lifecycle.wake(on_available=on_available)
-        owed = self._watch_queues.pending_replays()
+        self._wake_lifecycle(on_available)
+        owed = self._queues.pending_replays()
         if owed:
             # Route deferred hints on the worker so a slow workspace cannot block the tick.
-            self._serving.run_background('daecore-watch-hint-replay', lambda: self._deliver_replays(owed))
-        # The configuration observer exists from the second tick on; a request
-        # made before then waits here for it.
+            self._serving.run_background('daecore-watch-hint-replay', lambda: self._intake.deliver_owed(owed))
         if on_available is not None:
-            with self._rescan_lock:
-                rescans = sorted(self._rescans.items())
-            for scope, trigger in rescans:
-                try:
-                    on_available(scope)
-                except Exception:  # noqa: BLE001 - the request stays pending; the next tick retries
-                    return
-                with self._rescan_lock:
-                    self._rescans.pop(scope, None)
-                watch_events.append_reindex_event({
-                    'kind': 'config_rebuild_queued', 'scope': scope, 'trigger': trigger,
-                })
+            self._rescans.hand_over(on_available)
 
-    def _deliver_replays(self, owed) -> None:
-        for path, token in owed:
-            try:
-                accepted = self._enqueue_event(str(path), replay=True)
-            except Exception as exc:  # noqa: BLE001 - retain this and remaining delivery for the next tick
-                watch_events._queue_error('corpus-change', str(path), exc)
-                return
-            if accepted:
-                self._watch_queues.acknowledge_replay(path, token)
+    def _wake_lifecycle(self, on_available) -> None:
+        if self._lifecycle is None:
+            from daecore.server.workspace_lifecycle import WorkspaceLifecycle
 
+            self._lifecycle = lifecycle = WorkspaceLifecycle(
+                self._serving, on_change=self._workspaces.invalidate, on_watch=self._corpus.refresh,
+            )
+            self._workspaces.verify_with(lifecycle.verified_for_watching)
+            self._corpus.retry_through(lifecycle.queue_coverage)
+        self._lifecycle.wake(on_available=on_available)
 
-    def _invalidate_workspace_routing(self) -> None:
-        with self._config_lock:
-            self._watcher_workspace_configs = None
+    def reconcile_native_coverage(self) -> None:
+        """Reconcile native watches after consent changes without a restart."""
+        self._native.ensure_coverage()
 
-    def _refresh_workspace_watches(self) -> bool:
-        if not watch_routing._automatic_sync_enabled() or self._lifecycle_stopping.is_set():
-            return True
-        if self._serving.index_build_in_progress():
-            return False
-        if not self._corpus.running and not self._cached_registry().serving_workspaces():
-            return True
-        return self._ensure_corpus_watch_coverage()
-
+    def reconcile_documents(self, trigger: str, *, roots=None) -> dict[str, object]:
+        """Compare each watched workspace, or only those at ``roots``, and read what is owed. Answers how each ended."""
+        return self._mutation.reconcile_watched(trigger, roots=roots)
 
     def apply_workspace_policy(self, scope: str) -> bool | None:
         """Apply the policy of one workspace; True when finished, None when an expected fence deferred it.
 
-        While it runs, health reports its progress as :meth:`_reporting_progress` records it.
-        """
-        with self._reporting_progress():
-            return self._corpus_mutation.apply_workspace_policy(scope)
+        While it runs, health reports its progress."""
+        return self._settings.apply(scope)
 
     def apply_all_workspace_policies(self) -> bool | None:
         """Apply the policy of every enabled workspace; None when an expected fence deferred it.
 
-        While it runs, health reports its progress as :meth:`_reporting_progress` records it.
-        """
-        with self._reporting_progress():
-            return self._corpus_mutation.apply_all_workspace_policies()
-
-    @contextmanager
-    def _reporting_progress(self):
-        """Record when background indexing started and what a terminal's live row would show now: the
-        workspace it works on, the step with its count, and the folder or file it is on."""
-        from daecore import term
-
-        def observe(event):
-            self._index_rebuild = {**rebuild, 'stage': event.label, 'done': event.done, 'total': event.total,
-                                   'note': event.note or None, 'tally': event.tally, 'place': event.place or None,
-                                   'heading': list(event.heading) if event.heading else None}
-
-        rebuild = {'started_at': time.time(), 'stage': None, 'done': None, 'total': None, 'note': None,
-                   'tally': None, 'place': None, 'heading': None}
-        self._index_rebuild = rebuild
-        try:
-            with term.observe_progress(observe):
-                yield
-        finally:
-            self._index_rebuild = None
-
-    def _enqueue_event(self, abs_path: str, *, replay: bool = False) -> bool:
-        """Route one filesystem event into a bounded domain-specific queue.
-
-        A path the startup sweep claimed as replay work reaches the delta worker
-        only through the corpus queue. Every other outcome here is terminal for
-        that claim, so it is released at once rather than left to tag a later
-        live edit of the same path.
-        """
-        accepted = self._route_event(abs_path, replay=replay)
-        if not accepted:
-            self._watch_queues.consume_replay_claim(abs_path)
-        return accepted
-
-
-    def _route_event(self, abs_path: str, *, replay: bool = False) -> bool:
-        """Enqueue one event; ``True`` only when the corpus queue accepted it."""
-        config = self._serving.config()
-        automatic, policy_error = watch_routing._automatic_sync_state()
-        if policy_error is not None:
-            stderr_note(f'daecore: automatic sync policy unreadable: {policy_error}', bounded=True)
-            return False
-        if automatic is not True:
-            return False
-        path = Path(abs_path)
-        route = self._matching_native_memory_source(config, path)
-        if route is not None:
-            try:
-                from daecore.memory.native_import import is_importable_native_memory_file
-
-                if is_importable_native_memory_file(route, path):
-                    # The route's files are read again before every attempt.
-                    native_queue = self._watch_queues.native_queue(config)
-                    if native_queue is not None:
-                        native_queue.enqueue(
-                            str(path), scope=str(route.path), payload=(route,),
-                        )
-                    return False
-            except Exception:  # noqa: BLE001 - native routing is best-effort
-                return False
-        try:
-            unverified = self._unverified_workspace(path)
-            if unverified is not None:
-                queue = self._watch_queues.corpus_queue(config)
-                return bool(queue and queue.enqueue(str(path), scope=unverified.workspace_id, payload=None))
-            corpus_config = self._config_for_event_path(path)
-        except Exception:  # noqa: BLE001 - routing cannot read the registry or a workspace's settings now
-            # Owed, so the maintenance tick delivers it once routing reads them again.
-            self._watch_queues.pending_replays((path,))
-            return False
-        if corpus_config is None:
-            return False
-        scope = str(corpus_config.workspace_id or Path(corpus_config.repo_root).resolve())
-        queue = self._watch_queues.corpus_queue(config)
-        if queue is None:
-            return False
-        try:
-            payload = self._corpus_mutation.record_edit(corpus_config, path)
-        except Exception as exc:  # noqa: BLE001 - keep the edit queued for another attempt
-            watch_events._queue_error('corpus-mark', str(path), exc)
-            payload = corpus_config
-        if payload is None:
-            return False
-        self._watch_queues.maybe_unblock_corpus_scope(queue, scope)
-        blocked = self._watch_queues.corpus_scope_blocked(scope)
-        if blocked:
-            # The queue absorbs the event into the blocked scope's recovery
-            # payload; the path itself never reaches the worker.
-            self._watch_queues.consume_replay_claim(abs_path)
-            return bool(queue.enqueue(str(path), scope=scope, payload=payload))
-        if replay:
-            # Overlapping roots can discover the same path. Stamp the actual
-            # routing owner, so its pause, overflow, or shutdown can release it.
-            self._watch_queues.claim_replay(path, scope)
-        return bool(queue.enqueue(
-            str(path), scope=scope, payload=payload,
-        ))
-
+        While it runs, health reports its progress."""
+        return self._settings.apply_all()
 
     def native_sync_failure_count(self) -> int:
         """The count visible to an agent, without private paths or error text."""
@@ -339,647 +138,41 @@ class WatcherService:
 
     def snapshot(self) -> dict[str, object]:
         """Cheap JSON-ready watcher coverage, backlog, and durable pause state."""
-        from dataclasses import asdict
-
-        from daecore.corpus_pause import read_corpus_pauses
-
-        enabled, policy_error = watch_routing._automatic_sync_state()
-        pauses = read_corpus_pauses()
-        # Only a wildcard pause is an installation-wide fact. Scoped pauses stop
-        # one workspace's updates while every other workspace stays live, so they
-        # must not flip the daemon-level state (nor mask a genuinely disabled or
-        # never-started watcher); they surface through `pauses`/`paused_scopes`.
-        wildcard_pause = next((item for item in pauses if item.scope == '*'), None)
-        queues = self._watch_queues.snapshot()
-        skipped = self._native_sync.skipped_items()
-        failures, failure_count = self._native_sync.sync_failures()
-        try:
-            from daecore.config import inspect_config_application
-
-            configuration = inspect_config_application(
-                daemon_running=True,
-            ).as_dict()
-        except Exception as exc:  # noqa: BLE001 - health must stay serializable
-            configuration = {
-                'valid': False,
-                'error': exception_text.reason(exc),
-            }
-
-        def _queue_fields(snapshot) -> dict[str, object]:
-            if snapshot is None:
-                return {
-                    'queue_depth': 0,
-                    'inflight': 0,
-                    'dirty_scopes': 0,
-                    'blocked_scopes': 0,
-                    'worker_running': False,
-                    'oldest_deferred_age_seconds': None,
-                }
-            return {
-                'queue_depth': snapshot.pending_paths,
-                'inflight': snapshot.inflight,
-                'dirty_scopes': len(snapshot.dirty_scopes),
-                'blocked_scopes': len(snapshot.blocked_scopes),
-                'worker_running': snapshot.worker_running,
-                'oldest_deferred_age_seconds': snapshot.oldest_deferred_age_seconds,
-            }
-
-        corpus, native = self._corpus.status(), self._native.status()
-        automation = WatcherAutomation(enabled, policy_error, self._lifecycle_stopping.is_set())
+        automation = WatcherAutomation(*update_policy.automatic_sync_state(), self._stopping.is_set())
+        queues = self._queues.snapshot()
         return {
-            'corpus': {
-                'enabled': enabled,
-                'state': automation.corpus(corpus, wildcard_pause),
-                # Any installation-wide rebuild in progress: start time and latest measured stage.
-                'index_rebuild': self._index_rebuild,
-                'policy_error': policy_error,
-                'watch_count': corpus.count,
-                'requested_watch_count': corpus.requested,
-                'pause': asdict(wildcard_pause) if wildcard_pause is not None else None,
-                'pauses': [asdict(item) for item in pauses],
-                'paused_scopes': len(pauses),
-                **_queue_fields(queues['corpus']),
-            },
-            'native_memory': {
-                'state': automation.native(native),
-                'watch_count': native.count,
-                'requested_watch_count': native.requested,
-                **_queue_fields(queues['native']),
-                # Files refused for their own content until they change: a warning, never a fault or retry.
-                # Local probes read the health document whole, within 64 KiB.
-                'skipped': skipped[:_SKIPPED_SHOWN],
-                'skipped_count': len(skipped),
-                # What the latest sync could not import, each with its file or source and why: the first few, and
-                # how many.
-                'failures': failures,
-                'failure_count': failure_count,
-            },
-            'configuration': configuration,
+            'corpus': health.corpus(
+                automation, self._corpus.lifetime.status(), queues['corpus'], self._settings.progress),
+            'native_memory': health.native_memory(
+                automation, self._native.lifetime.status(), queues['native'], self._native_sync),
+            'configuration': health.configuration(),
             'workspace_lifecycle': (
-                self._workspace_lifecycle.snapshot() if self._workspace_lifecycle is not None
-                else {'errors': {}, 'pending': []}
+                self._lifecycle.snapshot() if self._lifecycle is not None else {'errors': {}, 'pending': []}
             ),
         }
-
-
-    def _consented_native_memory_routes(self, config: Config) -> list:
-        """Read cheap event-routing descriptors from consent, without tree scans.
-
-        Route descriptors are memoized behind the consent file's stat identity —
-        they are consulted for every filesystem notification, while consent
-        changes only on explicit grants. Only the descriptors are cached; the
-        import path still refreshes the source immediately before use.
-        """
-
-        try:
-            from daecore.memory.consent import consent_path
-            from daecore.memory.native_import import consented_native_memory_routes
-
-            del config
-            identity = watch_events._stat_identity(consent_path())
-            if identity is not None:
-                with self._routing_memo_lock:
-                    memo = self._native_routes_memo
-                    if memo is not None and memo[0] == identity:
-                        return list(memo[1])
-            routes = consented_native_memory_routes()
-            if identity is not None:
-                with self._routing_memo_lock:
-                    self._native_routes_memo = (identity, list(routes))
-            return routes
-        except Exception:  # noqa: BLE001 - native event routing is best-effort
-            return []
-
-
-    def _matching_native_memory_source(self, config: Config, path: Path):
-        for source in self._consented_native_memory_routes(config):
-            if watch_routing._lexically_within_or_equal(path, source.path):
-                return source
-        return None
-
-
-    def _is_native_memory_event_path(self, config: Config, path: Path) -> bool:
-        source = self._matching_native_memory_source(config, path)
-        if source is None:
-            return False
-        try:
-            from daecore.memory.native_import import is_importable_native_memory_file
-            return is_importable_native_memory_file(source, path)
-        except Exception:  # noqa: BLE001 - an unclassifiable path is left to corpus routing
-            return False
-
-
-    def _ignore_file_changed(self, path: Path) -> None:
-        """Re-check a workspace after one of its ignore files changed.
-
-        The cached rules are dropped so later events read the new file, and the
-        workspace is owed a sweep unless the file sits in a folder discovery never
-        enters, so tool caches full of `.gitignore` files cost nothing. The timer's
-        next walk applies the new rules. Only when the sweep cannot be recorded
-        does the settings observer rescan the workspace instead, as for lost events.
-        """
-        try:
-            match_cfg = self._config_for_event_path(path)
-        except Exception:  # noqa: BLE001 - an unmatched path changes no workspace's rules
-            return
-        if match_cfg is None:
-            return
-        watch_routing.forget_ignore_rules(Path(match_cfg.repo_root))
-        if not match_cfg.discovery.enabled:
-            return
-        try:
-            matters = watch_routing.ignore_file_matters(match_cfg, path)
-        except Exception:  # noqa: BLE001 - an unreadable answer rescans rather than misses
-            matters = True
-        if matters:
-            from daecore.daemon.quiescence import background_mutation_unit
-
-            with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
-                if admitted and self._serving.file_turns.request(match_cfg, 'ignore files changed') == 'owed':
-                    return
-            self._request_rescan(match_cfg, 'ignore-files', str(path))
-
-    def _request_rescan(self, config: Config, trigger: str, detail: str) -> None:
-        """Hand the settings observer a walk the ledger could not record as owed."""
-        self._serving.file_turns.note_unrecorded(config)
-        scope = str(config.workspace_id)
-        with self._rescan_lock:
-            new = scope not in self._rescans
-            self._rescans[scope] = trigger
-        if new:
-            stderr_note(
-                f'daecore live-reindex: {_RESCAN_CAUSES[trigger].format(scope=scope)}; '
-                f'rescanning it in the background ({detail})'
-            )
-
-    def _accept_corpus_event(self, path: str) -> bool:
-        candidate = Path(path)
-        if watch_routing.is_ignore_file_event(candidate):
-            self._ignore_file_changed(candidate)
-            return False
-        if self._is_native_memory_event_path(self._serving.config(), candidate):
-            return False
-        document = watch_routing.is_corpus_event_candidate(candidate)
-        try:
-            # A declaration takes files of any suffix; other paths need a document suffix.
-            if not document and not self._declared_source_may_hold(candidate):
-                return False
-            if self._unverified_workspace(candidate) is not None:
-                return True
-            match_cfg = self._config_for_event_path(candidate)
-        except Exception:  # noqa: BLE001 - routing cannot read the registry or a workspace's settings now
-            # A document event goes on to routing, which keeps it owed until it can.
-            return document
-        if match_cfg is None:
-            return False
-        # A stored key may now be ignored, empty, or gone, and its turn decides. A file the rules
-        # exclude is skipped only while the index agrees it walked under them, so it holds nothing.
-        return watch_routing.file_event_matters(match_cfg, candidate)
-
-    def _declared_source_may_hold(self, candidate: Path) -> bool:
-        match_cfg = self._config_for_event_path(candidate)
-        return match_cfg is not None and watch_routing.declared_source_may_hold(match_cfg, candidate)
-
-
-    def _accept_corpus_deletion(self, path: str) -> bool:
-        return self._accept_corpus_event(path)
-
-
-    def _make_watcher_handler(self):
-        return watch_events.make_handler(
-            accept=self._accept_corpus_event, accept_deleted=self._accept_corpus_deletion,
-            enqueue=self._enqueue_event, folder_changed=self._folder_changed,
-        )
-
-
-    def _make_native_watcher_handler(self):
-        return watch_events.make_handler(
-            accept=lambda path: self._is_native_memory_event_path(self._serving.config(), Path(path)),
-            enqueue=self._enqueue_event,
-        )
-
-
-    def _resolve_watch_specs(self, config: Config) -> list[tuple[Path, bool]]:
-        """Resolve one recursive corpus watch root per registered workspace.
-
-        Watching every declared or discovered source creates hundreds of watchdog
-        emitter threads and thousands of Windows handles in larger installations.
-        The event handler already applies the workspace's parser, source, and ignore
-        policy, so one recursive workspace-root observer has the same admission
-        boundary with bounded operating-system resources.
-        """
-        ws_map = self._workspace_config_map()
-        configs = (
-            list(ws_map.values())
-            if ws_map
-            else []
-            if getattr(config, 'is_global', False)
-            else [config]
-        )
-        roots: dict[str, Path] = {}
-        for workspace_config in configs:
-            try:
-                root = Path(workspace_config.repo_root).resolve()
-            except OSError:
-                continue
-            if root.exists() and root.is_dir():
-                roots.setdefault(os.path.normcase(str(root)), root)
-        return [(root, True) for root in roots.values()]
-
-
-    def _resolve_native_watch_specs(self, config: Config) -> list[tuple[Path, bool]]:
-        """Resolve consented native-memory roots for their separate observer."""
-        from daecore.workspace.identity import root_key
-
-        roots: dict[str, Path] = {}
-        for source in self._consented_native_memory_routes(config):
-            try:
-                root = Path(source.path).resolve()
-            except OSError:
-                continue
-            if root.exists() and root.is_dir():
-                roots.setdefault(root_key(root), root)
-        return [(root, True) for root in roots.values()]
-
-
-    def _ensure_corpus_watch_coverage(self) -> bool:
-        """Reconcile corpus watches with the fully published routing view.
-
-        Config reconciliation may finish before the file watcher starts, or may
-        make a previously unavailable workspace routable while an observer is
-        already running. In the first case the ordinary start path owns setup; in
-        the second, retire obsolete watches and add uncovered roots, replaying
-        edits made before each new root's watch existed; a failed replay is
-        retried by later passes, at most three times. Calling this before
-        publication would race live policy against the served generation, so the
-        rebuild callbacks above are its only callers.
-        """
-        change = self._corpus.corpus_coverage(
-            self._resolve_watch_specs, self._retained_corpus_roots, self.start_corpus,
-        )
-        covered, roots = change.covered, change.roots
-        if not roots:
-            return covered
-        # Edits made before a root's watch existed, such as during `add`,
-        # have no event; replay them as the startup sweep does. Only a walk
-        # that may succeed soon, one put off and one that failed are repeated.
-        # A workspace another walk holds is owed a sweep, which a later walk
-        # answers, and any other next step belongs to someone else.
-        from daecore.retrieval.file_turns import NextStep, Walked
-
-        try:
-            swept = all(isinstance(end, Walked) and end.next_step not in {NextStep.RETRY_SOON, NextStep.LATER}
-                        for end in self.reconcile_documents('startup', roots=roots).values())
-        except Exception as exc:  # noqa: BLE001 - retried below
-            stderr_note(f'daecore: new workspace sweep skipped ({exc})')
-            swept = False
-        retry = self._corpus.finish_sweep(roots, swept, _NEW_ROOT_SWEEP_RETRIES)
-        lifecycle = self._workspace_lifecycle
-        if retry and lifecycle is not None:
-            # A publication callback ignores this result; the lifecycle repeats
-            # incomplete coverage every five seconds.
-            lifecycle.queue_coverage()
-        return covered and not retry
-
-
-    def _retained_corpus_roots(self, config):
-        from daecore.workspace.identity import root_key
-
-        if not getattr(config, 'is_global', False):
-            return set()
-        # Pending policy does not prove that existing healthy roots disappeared.
-        return {root_key(entry.root_path) for entry in self._cached_registry().serving_workspaces()}
-
-
-    def reconcile_native_coverage(self) -> None:
-        """Reconcile native watches after consent changes without a restart."""
-        if self._lifecycle_stopping.is_set() or not watch_routing._automatic_sync_enabled():
-            return
-        if not self._native.running:
-            try:
-                config = self._serving.config()
-            except Exception:  # noqa: BLE001 - the next lifecycle tick retries
-                return
-            if self._native.retire_stopped(_NATIVE_RETIRE_RETRY_SECONDS):
-                self._start_native_memory_watcher(config)
-            return
-        if self._native.native_coverage(self._resolve_native_watch_specs):
-            self._native_failures_cleared()
-
-
-    def _native_failed(self, error: str) -> None:
-        """Record a native-observer failure once until native coverage is whole again."""
-        with self._native_failures_lock:
-            if error in self._native_failures:
-                return
-            self._native_failures.add(error)
-        watch_events._append_native_watcher_failed(error)
-
-    def _native_failures_cleared(self) -> None:
-        with self._native_failures_lock:
-            self._native_failures.clear()
-
-
-    def reconcile_documents(self, trigger, *, roots=None):
-        """Give each watched registration a survey when due and drain its durable file marks.
-
-        Each workspace's answer is how its walk ended, ``failed`` when settling it raised, or, on a timer tick
-        that found nothing owed, what that look found."""
-        from functools import cache
-
-        from daecore.daemon.quiescence import background_mutation_unit
-        from daecore.document_extraction.level import check_daemon_sweep
-        from daecore.retrieval.file_turns import Walked
-        from daecore.workspace.identity import root_key
-
-        outcomes = {}
-        after_survey = cache(check_daemon_sweep)  # All surveyed workspaces share this one check.
-        for scope, config in self._workspace_config_map().items():
-            if roots is not None and root_key(config.repo_root) not in roots:
-                continue
-            if self._lifecycle_stopping.is_set() or not watch_routing._automatic_sync_enabled():
-                outcomes[scope] = Walked.DEFERRED
-                continue
-            if trigger == 'timer' and (settled := self._corpus_mutation.settled(config)) is not None:
-                outcomes[scope] = settled
-                continue
-            with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
-                if not admitted:
-                    outcomes[scope] = Walked.DEFERRED
-                    continue
-                try:
-                    outcomes[scope] = self._corpus_mutation.reconcile(config, trigger=trigger, after_survey=after_survey)
-                except Exception as exc:  # noqa: BLE001 - a workspace cannot prevent its neighbors running
-                    outcomes[scope] = 'failed'
-                    watch_events._queue_error('corpus-sweep', scope, exc)
-                # The comparison may have applied other rules: the next skip asks the index again.
-                watch_routing.forget_index_answer(Path(config.repo_root))
-        return outcomes
-
-    def _folder_changed(self, path):
-        """A folder was created, deleted or moved: files below it came or went without events."""
-        self._files_lost(path, 'folder-changed')
-
-    def _events_lost(self, path):
-        """The system dropped events under a watched root."""
-        self._files_lost(path, 'events-lost')
-
-    def _files_lost(self, path, trigger: str):
-        """Record the lost coverage even when there is no following file event.
-
-        A folder no walk enters, such as build output the ignore files exclude, loses nothing.
-        """
-        from daecore.daemon.quiescence import background_mutation_unit
-
-        if not watch_routing._automatic_sync_enabled() or self._lifecycle_stopping.is_set():
-            return
-        for config in self._workspace_config_map().values():
-            if not (watch_routing._lexically_within_or_equal(path, config.repo_root)
-                    or watch_routing._lexically_within_or_equal(config.repo_root, path)):
-                continue
-            if not watch_routing.folder_event_matters(config, path):
-                continue
-            # Ignore files may have come or gone unseen too: later events read the rules again.
-            watch_routing.forget_ignore_rules(Path(config.repo_root))
-            with background_mutation_unit('live-reindex-watcher', trace_routine_lifecycle=False) as admitted:
-                if admitted and self._serving.file_turns.request(config, 'watch coverage lost') == 'owed':
-                    continue
-            self._request_rescan(config, trigger, str(path))
-
-    def start_native(self) -> None:
-        """Boot native-memory reconciliation: one startup pass, then a daily loop.
-
-        Deliberately independent of the corpus file watcher. This previously ran at
-        the tail of ``_start_file_watcher``, which put it behind that function's
-        early returns — no ``watchdog`` package, no resolved corpus watch specs,
-        automatic sync being off, or a failed ``Observer.start()`` each silently
-        took native memory down with it. Mirrored native sources have nothing to do
-        with corpus watching, so a corpus-side problem must not strand them.
-
-        Idempotent and best-effort: never raises into boot.
-        """
-        if self._lifecycle_stopping.is_set():
-            return
-        try:
-            config = self._serving.config()
-        except Exception as exc:  # noqa: BLE001 — native sync must not fail boot
-            stderr_note(
-                f"daecore: native memory sync boot skipped ({exc})"
-            )
-            return
-        if not watch_routing._automatic_sync_enabled():
-            return
-        # The startup pass is one reconciliation; LIVE coverage (the observer and
-        # the periodic loop) must survive its failure — an unreadable memory file
-        # at boot would otherwise leave native sync dead for the daemon lifetime.
-        try:
-            self._native_sync.synchronize(config)
-        except Exception as exc:  # noqa: BLE001 - live coverage must survive a failed startup pass
-            stderr_note(
-                f"daecore: native memory startup sync skipped ({exc})"
-            )
-        for start in (self._native_sync.start, self._start_native_memory_watcher):
-            try:
-                start(config)
-            except Exception as exc:  # noqa: BLE001 - one native service failing must not stop the other
-                stderr_note(f"daecore: native memory service start failed ({exc})")
-
-
-    def _start_native_memory_watcher(self, config: Config) -> None:
-        """Start the consented observer under its existing independent policy."""
-        if self._lifecycle_stopping.is_set() or not watch_routing._automatic_sync_enabled():
-            return
-        self._native.start(
-            lambda: ObserverPlan(config, self._resolve_native_watch_specs(config), self._make_native_watcher_handler),
-            self._native_published,
-        )
-
-    def _native_published(self, started):
-        observer = started.observer
-        watch_events.append_reindex_event({
-            'kind': 'native_watcher_started', 'pid': os.getpid(),
-            'watch_count': started.count, 'requested_watch_count': started.requested,
-        })
-        self._serving.run_background(
-            f'daecore-native-watcher-supervisor-{id(observer)}',
-            lambda: self._native.supervise(observer), supervisor=True,
-        )
-
-
-    def _prepare_corpus_start(self):
-        config = self._serving.config()
-        if not watch_routing._automatic_sync_enabled():
-            return
-        # Every enabled boot attempt records an outcome. These paths used to
-        # return silently, so a PREVIOUS boot's `watcher_started` stayed the
-        # last lifecycle event and answered for a watcher that no longer
-        # exists — the check reported healthy while nothing was watching.
-        try:
-            import watchdog.observers  # noqa: F401 - distinguish dependency failure from construction
-        except Exception as exc:  # noqa: BLE001 — a broken import is a boot outcome
-            stderr_note(
-                "daecore: automatic source sync requested but the active runtime is "
-                "unable to load its `watchdog` dependency. Repair it with "
-                "`daecore update`. "
-                "Use `daecore sync` for a one-time catch-up until then."
-            )
-            watch_events._append_watcher_failed(
-                f'watchdog dependency could not be loaded: {exc}'
-            )
-            return
-
-        try:
-            # Decide before resolving/caching the routing view. A root can
-            # finish verification during this check; its owner will retry
-            # coverage after this startup lock is released.
-            lifecycle = self._workspace_lifecycle
-            entries = self._cached_registry().serving_workspaces()
-            if (lifecycle is not None and entries
-                    and not any(lifecycle.verified_for_watching(entry) for entry in entries)):
-                watch_events.append_reindex_event({
-                    'kind': 'watcher_deferred', 'reason': 'workspace_verification',
-                    'workspace_count': len(entries), 'pid': os.getpid(),
-                })
-                return
-            specs = self._resolve_watch_specs(config)
-        except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
-            watch_events._append_watcher_failed(
-                f'watch directories could not be resolved: {exc}'
-            )
-            return
-        return ObserverPlan(config, specs, self._make_watcher_handler,
-                            self._empty_corpus_start, on_lost=self._events_lost)
-
-    def _empty_corpus_start(self):
-        stderr_note(
-            "daecore: automatic sync is on but no source dirs resolved; "
-            "skipping watcher."
-        )
-        watch_events._append_watcher_failed('no source directories resolved to watch')
-
-
-    def _corpus_published(self, started):
-        config, scheduled_specs = started.config, started.specs
-        # The lifecycle availability monitor owns the boot-time baseline.
-        # Do not reseed it here: this watcher may start after a config rebuild
-        # discovered a returned root, and folding that transition into a new
-        # baseline would lose the pending workspace catch-up.
-        # Recovery marker for doctor's event-log view: a successful start clears
-        # any prior watcher_failed. After a failed start or the observer
-        # thread's death, workspace coverage re-enters this path every 5 s
-        # until a start succeeds.
-        watch_events.append_reindex_event({
-            'kind': 'watcher_started',
-            'pid': os.getpid(),
-            'watch_count': len(scheduled_specs),
-            'requested_watch_count': started.requested,
-        })
-        watch_summary = ', '.join(
-            f"{p.name}{' (recursive)' if r else ''}"
-            for p, r in scheduled_specs
-        )
-        stderr_note(
-            f"daecore: automatic source sync active (quiet={config.live_reindex.quiet_window_ms}ms "
-            f"max-wait={config.live_reindex.max_wait_ms}ms, "
-            f"watching: {watch_summary})"
-        )
-
-
-    def start_corpus(self) -> None:
-        """Start one owned observer, then replay the gap outside its startup lock."""
-        started = self._corpus.start(self._prepare_corpus_start, self._corpus_published)
-        if started is None:
-            return
-        observer = started.observer
-        # The observer is published. Its shutdown lock must not cover the disk
-        # sweep; serving ownership keeps resources alive even for direct callers.
-        from daecore.server.work import ServingClosed
-
-        try:
-            with self._serving.request():
-                # Each observer has its own supervisor: a stopped one's may
-                # still be returning when its replacement starts.
-                self._serving.run_background(
-                    f'daecore-watcher-supervisor-{id(observer)}',
-                    lambda: self._corpus.supervise(observer, self._corpus_observer_exited),
-                    supervisor=True,
-                )
-                self.reconcile_documents('startup')
-                self._deliver_replays(self._watch_queues.pending_replays())
-        except ServingClosed:
-            return  # Shutdown owns the already-published observer.
-        except Exception as e:  # noqa: BLE001 - the next sweep retries
-            stderr_note(f"daecore: startup file comparison deferred ({e})")
-
-
-    def _corpus_observer_exited(self):
-        lifecycle = self._workspace_lifecycle
-        if lifecycle is not None:
-            lifecycle.queue_coverage()
-
 
     def close(self, *, timeout: float = 10.0) -> None:
         """Fence startup, stop both observers, and close bounded queues."""
         deadline = time.monotonic() + max(0.0, timeout)
-        self._lifecycle_stopping.set()
+        self._stopping.set()
+
+        def remaining() -> float:
+            return max(0.0, deadline - time.monotonic())
+
+        lifecycle = self._lifecycle
+        steps = [] if lifecycle is None else [lambda: lifecycle.close(timeout=remaining())]
+        steps += [
+            lambda: self._corpus.lifetime.close(deadline),
+            lambda: self._native.lifetime.close(deadline),
+            lambda: self._queues.close(drain=True, timeout=remaining()),
+        ]
         failures = []
-        if self._workspace_lifecycle is not None:
+        for step in steps:
             try:
-                self._workspace_lifecycle.close(timeout=max(0.0, deadline - time.monotonic()))
+                step()
             except Exception as exc:  # noqa: BLE001 - collected and raised with the other shutdown failures
                 failures.append(exc)
-        for lane in (self._corpus, self._native):
-            try:
-                lane.close(deadline)
-            except Exception as exc:  # noqa: BLE001 - collect every shutdown failure
-                failures.append(exc)
-        try:
-            self._watch_queues.close(drain=True, timeout=max(0.0, deadline - time.monotonic()))
-        except Exception as exc:  # noqa: BLE001 - collected and raised with the other shutdown failures
-            failures.append(exc)
         if failures:
             for exc in failures:
-                watch_events._append_watcher_failed(f'shutdown incomplete: {exception_text.reason(exc)}')
+                event_log.watcher_failed(f'shutdown incomplete: {exception_text.reason(exc)}')
             raise ExceptionGroup('file watcher shutdown is incomplete', failures)
-
-    def _native_observer_failure(self, stage, detail=None, path=None):
-        if stage == 'schedule_start':
-            return  # Partial initial coverage is reported by its count.
-        messages = {
-            'construct': 'native watcher could not be constructed: {detail}',
-            'empty': 'every native-memory watch failed to schedule',
-            'cleanup': 'observer cleanup incomplete: {detail}',
-            'exit': 'observer thread terminated',
-            'remove': 'cannot stop obsolete native-memory watch {path}: {detail}',
-            'schedule': 'cannot watch {path}: {detail}',
-        }
-        template = messages.get(stage)
-        self._native_failed(str(detail) if template is None else template.format(detail=detail, path=path))
-
-    def _corpus_observer_failure(self, stage, detail=None, path=None):
-        if stage in ('schedule', 'schedule_start'):
-            stderr_note(f'daecore live-reindex: cannot watch {path} ({detail}); skipping')
-        elif stage == 'remove':
-            stderr_note(f'daecore live-reindex: cannot retire watch {path} ({detail})')
-        elif stage == 'resolve':
-            stderr_note('daecore live-reindex: refreshed watch coverage could not be '
-                        f'resolved ({detail})')
-        else:
-            self._corpus_lifetime_failure(stage, detail)
-
-    @staticmethod
-    def _corpus_lifetime_failure(stage, detail):
-        if stage == 'empty':
-            stderr_note('daecore live-reindex: no watch could be scheduled; it is tried again automatically')
-            message = 'every watch failed to schedule'
-        elif stage == 'start':
-            stderr_note(f'daecore live-reindex: Observer.start failed ({detail}); it is tried again automatically')
-            message = str(detail)
-        elif stage == 'exit':
-            stderr_note('daecore: live reindex watcher stopped; it starts again automatically', bounded=True)
-            message = 'observer thread terminated'
-        elif stage == 'construct':
-            message = f'watcher could not be constructed: {detail}'
-        else:
-            message = f'observer cleanup incomplete: {detail}'
-        watch_events._append_watcher_failed(message)

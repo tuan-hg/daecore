@@ -12,9 +12,11 @@ from daecore.config import LiveReindexConfig, load_config
 from daecore.inference import profile
 from daecore.retrieval.rebuild import rebuild_index
 from daecore.server.lifecycle import ServingContext
-from daecore.server.watch import events as watch_events
+from daecore.server.watch import event_log
 from daecore.server.watch.corpus_mutation import CorpusMutation
 from daecore.server.watch.queues import WatchQueues
+from daecore.server.watch.rescans import Rescans
+from daecore.server.watch.workspaces import WatchedWorkspaces
 from daecore.storage.index import connections, file_ledger, metadata
 from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import load_registry
@@ -31,8 +33,10 @@ def _watched(workspace, keys):
     # corpus queue synchronously, without an observer or scheduler race.
     cfg = replace(workspace.config, live_reindex=LiveReindexConfig(quiet_window_ms=600000, max_wait_ms=600000))
     with ServingContext(cfg) as serving, patch.object(ServingContext, 'delta_embedder', _Embedder()):
-        mutation = CorpusMutation(serving.watchers, serving)
-        with closing(WatchQueues(serving.watchers, serving, stopping=Event(), native_sync=None, mutation=mutation)) as queues:
+        stopping, workspaces = Event(), WatchedWorkspaces(serving)
+        mutation = CorpusMutation(workspaces, serving, stopping=stopping)
+        with closing(WatchQueues(workspaces, serving, stopping=stopping, native_sync=None, mutation=mutation,
+                                 rescans=Rescans(serving, workspaces, stopping))) as queues:
             queue = queues.corpus_queue(cfg)
             for key in keys:
                 path = workspace.write(key, _NOTE + key.encode())
@@ -72,7 +76,7 @@ def test_watched_drain_opens_and_checks_once_and_closes_before_idle(tmp_path, ke
     with _watched(ws, keys) as queue:
         with (_opened() as opens, patch.object(profile, 'embed_compat_mismatch',
                                                wraps=profile.embed_compat_mismatch) as checks,
-              patch.object(watch_events, 'append_reindex_event', wraps=watch_events.append_reindex_event) as log):
+              patch.object(event_log, 'append_reindex_event', wraps=event_log.append_reindex_event) as log):
             assert queue.drain_now() == len(keys)
             assert len(opens) == checks.call_count == 1
             _assert_closed(opens)
@@ -119,7 +123,7 @@ def test_publication_between_queued_turns_moves_the_next_read_and_write(tmp_path
     first, second = _KEYS
     old = resolve_index_path(ws.config.index_path)
     latest = _NOTE + b'Only the new generation should take this edit.'
-    append = watch_events.append_reindex_event
+    append = event_log.append_reindex_event
 
     def publish_after_first(row):
         append(row)
@@ -128,7 +132,7 @@ def test_publication_between_queued_turns_moves_the_next_read_and_write(tmp_path
             assert resolve_index_path(ws.config.index_path) != old
             ws.write(second, latest)
 
-    with _watched(ws, _KEYS) as queue, patch.object(watch_events, 'append_reindex_event', publish_after_first):
+    with _watched(ws, _KEYS) as queue, patch.object(event_log, 'append_reindex_event', publish_after_first):
         assert queue.drain_now() == 2
     with closing(connections.open_db_readonly(old, allow_wal=True)) as conn:
         previous = file_ledger.read_file(conn, ws.config.workspace_id, second)
@@ -166,7 +170,7 @@ def test_a_changed_contract_is_checked_inside_the_drain(tmp_path, monkeypatch, c
 
     ws = _Workspace(tmp_path, dict.fromkeys(_KEYS, _NOTE))
     first, second = _KEYS
-    append = watch_events.append_reindex_event
+    append = event_log.append_reindex_event
 
     def change_contract(row):
         append(row)
@@ -179,7 +183,7 @@ def test_a_changed_contract_is_checked_inside_the_drain(tmp_path, monkeypatch, c
                     metadata.set_meta(conn, 'embed_compat_contract', 'incompatible')
                     conn.commit()
 
-    with _watched(ws, _KEYS) as queue, patch.object(watch_events, 'append_reindex_event', change_contract):
+    with _watched(ws, _KEYS) as queue, patch.object(event_log, 'append_reindex_event', change_contract):
         assert queue.drain_now() == 2
     assert read_corpus_pause(scope='*').reason == 'embedding_compatibility_drift'
     assert ws.row(second).stored_fingerprint == sha256(_NOTE).hexdigest()

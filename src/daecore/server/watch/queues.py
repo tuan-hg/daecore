@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore.config import Config
-from daecore.server.watch import events as watch_events
-from daecore.server.watch import routing as watch_routing
+from daecore.server.watch import event_log, update_policy
+from daecore.server.watch.change_queue import CoalescingChangeQueue, QueueOutcome, QueueSnapshot
+from daecore.server.watch.rescans import Rescans
+from daecore.server.watch.workspaces import WatchedWorkspaces
 
 if TYPE_CHECKING:
     from daecore.server.watch.corpus_mutation import CorpusMutation
     from daecore.server.watch.native_sync import NativeSync
-    from daecore.server.watch.service import WatcherService
 
 CORPUS_CHANGE_QUEUE_LIMIT = 2048
 
@@ -30,27 +31,27 @@ NATIVE_REMOVAL_RECHECK_SECONDS = 3 * 60
 # new change to it re-arms recovery.
 BLOCKED_SCOPE_COOLDOWN_SECONDS = 60.0
 
+
 class WatchQueues:
     """Own the corpus and native-memory change queues and the recovery of their scopes.
 
     Each lane has one bounded coalescing queue, created on first use and never
     once shutdown has begun. The corpus lane also records scopes blocked against
-    a served generation and the startup sweep's replay claims. Routing stays with
-    the watcher: recovery asks it for the registry and workspace configurations.
+    a served generation and the startup sweep's replay claims.
     """
 
     def __init__(
-        self, watcher: WatcherService, serving, *, stopping: threading.Event,
-        native_sync: NativeSync, mutation: CorpusMutation,
+        self, workspaces: WatchedWorkspaces, serving, *, stopping: threading.Event,
+        native_sync: NativeSync, mutation: CorpusMutation, rescans: Rescans,
     ) -> None:
-        self._watcher = watcher
+        self._workspaces = workspaces
+        self._rescans = rescans
         self._serving = serving
-        self._lifecycle_stopping = stopping
+        self._stopping = stopping
         self._native_sync = native_sync
         self._mutation = mutation
         self._change_queues_lock: threading.Lock = threading.Lock()
-        self._corpus_queue = None
-        self._native_queue = None
+        self._queues: dict[str, CoalescingChangeQueue] = {}
         self._corpus_blocked_identities: dict = {}
         self._pending_replays: dict[str, tuple[Path, object]] = {}
         self._startup_replay_pending: dict[str, str] = {}
@@ -105,7 +106,7 @@ class WatchQueues:
         with self._change_queues_lock:
             self._corpus_blocked_identities[scope] = self._corpus_index_identity()
         self._release_replay_claims(scope)
-        watch_events._queue_exhausted(
+        event_log.queue_exhausted(
             scope,
             attempts,
             reason,
@@ -139,7 +140,7 @@ class WatchQueues:
             unblocked = queue.unblock_scope(scope)
             self._corpus_blocked_identities.pop(scope, None)
         if unblocked:
-            watch_events.append_reindex_event({
+            event_log.append_reindex_event({
                 'kind': 'watcher_unblocked',
                 'scope': scope,
                 'recovery': 'workspace-inventory-rescan',
@@ -147,22 +148,22 @@ class WatchQueues:
 
     def _corpus_scope_rearmed(self, scope: str) -> None:
         with self._change_queues_lock:
-            queue = self._corpus_queue
+            queue = self._queues.get('corpus')
             # The queue re-armed the scope itself, so a later publication has
             # nothing to unblock, unless the scope has already blocked again.
             if queue is None or scope not in queue.snapshot().blocked_scopes:
                 self._corpus_blocked_identities.pop(scope, None)
-        watch_events._scope_rearmed(scope)
+        event_log.scope_rearmed(scope)
 
     def unblock_native_scopes(self) -> None:
         """Re-arm every blocked native scope after a full native-memory sync completed."""
         with self._change_queues_lock:
-            native_queue = self._native_queue
+            native_queue = self._queues.get('native')
         if native_queue is None:
             return
         for scope in native_queue.snapshot().blocked_scopes:
             if native_queue.unblock_scope(scope):
-                watch_events.append_reindex_event({
+                event_log.append_reindex_event({
                     'kind': 'watcher_unblocked',
                     'scope': scope,
                     'recovery': 'native-full-sync',
@@ -172,7 +173,7 @@ class WatchQueues:
         """Re-arm every blocked corpus scope whose served generation has since changed."""
         with self._change_queues_lock:
             blocked_scopes = tuple(self._corpus_blocked_identities)
-            corpus_queue = self._corpus_queue
+            corpus_queue = self._queues.get('corpus')
         if corpus_queue is not None:
             for scope in blocked_scopes:
                 self.maybe_unblock_corpus_scope(corpus_queue, scope)
@@ -180,7 +181,6 @@ class WatchQueues:
     def corpus_scope_blocked(self, scope: str) -> bool:
         with self._change_queues_lock:
             return scope in self._corpus_blocked_identities
-
 
     def pending_replays(self, paths=()) -> list[tuple[Path, object]]:
         """Keep a separate token for each new delivery of a path that routing deferred."""
@@ -196,70 +196,40 @@ class WatchQueues:
             if current is not None and current[1] is token:
                 self._pending_replays.pop(key)
 
+    def corpus_queue(self, config: Config) -> CoalescingChangeQueue | None:
+        return self._queue(
+            'corpus', config, limit=CORPUS_CHANGE_QUEUE_LIMIT,
+            apply=self._apply_corpus_queued_event, recover=self._recover_corpus_scope,
+            path_batch=self._serving.file_turns.drain_index,
+            on_overflow=self._corpus_overflow, on_exhausted=self._corpus_queue_exhausted,
+            on_rearmed=self._corpus_scope_rearmed,
+        )
 
-    def corpus_queue(self, config: Config):
-        from daecore.server.watch.change_queue import CoalescingChangeQueue
+    def native_queue(self, config: Config) -> CoalescingChangeQueue | None:
+        return self._queue(
+            'native', config, limit=NATIVE_CHANGE_QUEUE_LIMIT,
+            apply=self._apply_native_queued_event, recover=self._recover_native_scope,
+            on_overflow=event_log.native_queue_overflowed, on_exhausted=event_log.native_queue_exhausted,
+            on_rearmed=event_log.scope_rearmed,
+        )
 
+    def _queue(self, lane: str, config: Config, **options) -> CoalescingChangeQueue | None:
+        """One lane's queue. None when shutdown began first: an in-flight event racing it must not lazily create a
+        queue, and its worker thread, that nothing will ever close."""
         with self._change_queues_lock:
-            queue = self._corpus_queue
-            if queue is None and self._lifecycle_stopping.is_set():
-                # An in-flight event racing shutdown must not lazily recreate a
-                # queue (and its worker thread) that nothing will ever close.
-                return None
-            if queue is None:
+            if lane not in self._queues:
+                if self._stopping.is_set():
+                    return None
                 quiet = max(0.05, config.live_reindex.quiet_window_ms / 1000)
-                queue = CoalescingChangeQueue(
-                    name='corpus-change',
-                    quiet_seconds=quiet,
-                    max_wait_seconds=max(
-                        quiet, config.live_reindex.max_wait_ms / 1000,
-                    ),
-                    limit=CORPUS_CHANGE_QUEUE_LIMIT,
-                    apply=self._apply_corpus_queued_event,
-                    path_batch=self._serving.file_turns.drain_index,
-                    recover=self._recover_corpus_scope,
-                    on_overflow=self._corpus_overflow,
-                    on_error=watch_events._queue_error,
-                    on_exhausted=self._corpus_queue_exhausted,
-                    on_rearmed=self._corpus_scope_rearmed,
-                    blocked_cooldown_seconds=BLOCKED_SCOPE_COOLDOWN_SECONDS,
-                )
-                self._corpus_queue = queue
-            return queue
+                self._queues[lane] = CoalescingChangeQueue(
+                    name=f'{lane}-change', quiet_seconds=quiet,
+                    max_wait_seconds=max(quiet, config.live_reindex.max_wait_ms / 1000),
+                    on_error=event_log.queue_error, blocked_cooldown_seconds=BLOCKED_SCOPE_COOLDOWN_SECONDS, **options)
+            return self._queues[lane]
 
-    def _corpus_overflow(self, scope, dropped):
-        watch_events._on_corpus_queue_overflow(scope, dropped)
-        config = self._watcher._workspace_config_map().get(scope)
-        if config is not None:
-            self._watcher._files_lost(config.repo_root, 'queue-overflow')
-
-    def native_queue(self, config: Config):
-        from daecore.server.watch.change_queue import CoalescingChangeQueue
-
-        with self._change_queues_lock:
-            queue = self._native_queue
-            if queue is None and self._lifecycle_stopping.is_set():
-                # Symmetric with the corpus queue: no lazy recreation mid-shutdown.
-                return None
-            if queue is None:
-                quiet = max(0.05, config.live_reindex.quiet_window_ms / 1000)
-                queue = CoalescingChangeQueue(
-                    name='native-change',
-                    quiet_seconds=quiet,
-                    max_wait_seconds=max(
-                        quiet, config.live_reindex.max_wait_ms / 1000,
-                    ),
-                    limit=NATIVE_CHANGE_QUEUE_LIMIT,
-                    apply=self._apply_native_queued_event,
-                    recover=self._recover_native_scope,
-                    on_overflow=watch_events._on_native_queue_overflow,
-                    on_error=watch_events._queue_error,
-                    on_exhausted=watch_events._native_queue_exhausted,
-                    on_rearmed=watch_events._scope_rearmed,
-                    blocked_cooldown_seconds=BLOCKED_SCOPE_COOLDOWN_SECONDS,
-                )
-                self._native_queue = queue
-            return queue
+    def _corpus_overflow(self, scope: str, dropped: int) -> None:
+        event_log.corpus_queue_overflowed(scope, dropped)
+        self._rescans.queue_overflowed(scope)
 
     def recheck_native_removals(self, sources) -> None:
         """Queue the second look at each source a record awaits removal in.
@@ -273,25 +243,6 @@ class WatchQueues:
         for source in sources:
             queue.enqueue(str(source.path), scope=str(source.path), payload=(source,),
                           delay_seconds=NATIVE_REMOVAL_RECHECK_SECONDS)
-
-    def _scope_workspace_disabled(self, scope: str) -> bool:
-        """True when ``scope`` names a registered workspace the operator disabled.
-
-        Queue payloads carry the Config resolved at enqueue time, so a drain that
-        runs after ``daecore disable <workspace>`` must re-check the registry:
-        buffered work for a disabled workspace is dropped, per the availability
-        contract — an event can otherwise sit deferred behind a maintenance fence
-        for minutes and then index a workspace the operator turned off. A
-        path-shaped scope (single-repo mode, no workspace id) never matches; a
-        registry read failure fails open so a transient fault cannot drop live
-        work for an enabled workspace.
-        """
-        try:
-            reg = self._watcher._cached_registry()
-            entry = reg.get(scope) if reg is not None else None
-        except Exception:  # noqa: BLE001 - fail open on registry read faults
-            return False
-        return entry is not None and entry.disabled
 
     def _apply_delta(self, abs_path: Path, config: Config | None):
         # A path the startup sweep enqueued is a replay. The claim is consumed
@@ -317,16 +268,15 @@ class WatchQueues:
     def _apply_corpus_queued_event(self, abs_path: str, scope: str, config: Config):
         """Apply one corpus path under the workspace config resolved at enqueue."""
         from daecore.corpus_pause import read_corpus_pause
-        from daecore.server.watch.change_queue import QueueOutcome
 
-        if self._scope_workspace_disabled(scope) or self._serving.document_write_withheld(scope):
+        if self._workspaces.is_disabled(scope) or self._serving.document_write_withheld(scope):
             self.consume_replay_claim(abs_path)
             return QueueOutcome.DROP
         # A pause is a temporary admission fence. Retain the event so a repaired
         # configuration applies every edit observed while convergence was paused.
         pause = read_corpus_pause(scope=scope)
         if pause is not None:
-            if watch_routing._pause_retains_corpus_work(pause):
+            if update_policy.pause_retains_corpus_work(pause):
                 return QueueOutcome.DEFER
             self.consume_replay_claim(abs_path)
             return QueueOutcome.DROP
@@ -334,7 +284,7 @@ class WatchQueues:
 
         with background_mutation_unit('live-reindex-watcher') as admitted:
             if not admitted:
-                outcome = watch_routing.refused_queue_outcome()
+                outcome = update_policy.refused_queue_outcome()
                 if outcome is QueueOutcome.DROP:
                     self.consume_replay_claim(abs_path)
                 return outcome
@@ -350,21 +300,20 @@ class WatchQueues:
 
         with background_mutation_unit('native-memory-sync') as admitted:
             if not admitted:
-                return watch_routing.refused_queue_outcome()
+                return update_policy.refused_queue_outcome()
             return self._native_sync.apply_event(Path(abs_path), source)
 
     def _recover_corpus_scope(self, scope: str, payload):
         from daecore.daemon.quiescence import background_mutation_unit
         from daecore.retrieval.file_turns import NextStep
-        from daecore.server.watch.change_queue import QueueOutcome
 
         del payload  # Re-resolve the scope in the current registry.
-        if self._scope_workspace_disabled(scope):
+        if self._workspaces.is_disabled(scope):
             return QueueOutcome.DROP
         with background_mutation_unit('live-reindex-watcher') as admitted:
             if not admitted:
-                return watch_routing.refused_queue_outcome()
-            config = self._watcher._workspace_config_map().get(scope)
+                return update_policy.refused_queue_outcome()
+            config = self._workspaces.configs().get(scope)
             if config is None:
                 return QueueOutcome.DEFER
             outcome = self._mutation.reconcile(config, trigger='overflow')
@@ -379,50 +328,36 @@ class WatchQueues:
             return QueueOutcome.APPLIED
 
     def _recover_native_scope(self, scope: str, sources):
-        from daecore.server.watch.change_queue import QueueOutcome
-
         # Overflow lost individual observations. Reconcile the physical root without
         # claiming a deletion or judging sibling roots in the same consent unit.
         outcome = self._apply_native_queued_event(scope, scope, sources)
         if outcome is not QueueOutcome.APPLIED:
             return outcome
-        watch_events.append_reindex_event({
+        event_log.append_reindex_event({
             'kind': 'native_watcher_recovered',
             'scope': scope,
             'recovery': 'native-source-reconciliation',
         })
         return QueueOutcome.APPLIED
 
-    def snapshot(self) -> dict[str, object]:
+    def snapshot(self) -> dict[str, QueueSnapshot | None]:
         with self._change_queues_lock:
-            corpus = self._corpus_queue
-            native = self._native_queue
-        return {
-            'corpus': corpus.snapshot() if corpus is not None else None,
-            'native': native.snapshot() if native is not None else None,
-        }
+            queues = dict(self._queues)
+        return {lane: queues[lane].snapshot() if lane in queues else None for lane in ('corpus', 'native')}
 
     def close(self, *, drain: bool = False, timeout: float = 2.0) -> None:
+        """Stop both workers. A queue that did not finish stays open, so another close can."""
         deadline = time.monotonic() + max(0.0, timeout)
         with self._change_queues_lock:
-            corpus = self._corpus_queue
-            native = self._native_queue
+            queues = sorted(self._queues.items())
         failures = []
-        for lane, queue in (('corpus', corpus), ('native', native)):
-            if queue is None:
-                continue
+        for lane, queue in queues:
             try:
                 queue.close(drain=drain, timeout=max(0.0, deadline - time.monotonic()))
-                state = queue.snapshot()
-                if state.worker_running or state.inflight:
-                    raise TimeoutError(f'{lane} change queue is still running')
             except Exception as exc:  # noqa: BLE001 - collected and raised with the other shutdown failures
                 failures.append(exc)
             else:
                 with self._change_queues_lock:
-                    if lane == 'corpus':
-                        self._corpus_queue = None
-                    else:
-                        self._native_queue = None
+                    self._queues.pop(lane, None)
         if failures:
             raise ExceptionGroup('change queues have not finished draining', failures)
