@@ -216,7 +216,8 @@ def prefix_depth(probabilities: list[float]) -> int:
 def select_prefix(
     ranked: list[dict], *, calibration: Calibration | None,
     binding: CalibrationBinding | None, healthy: bool, calibration_error: str | None = None,
-    limit: int = MAX_SELECTED, reranker_configured: bool = True, lexical_only: bool = False,
+    limit: int = MAX_SELECTED, fixed: bool = False, reranker_configured: bool = True,
+    lexical_only: bool = False,
 ) -> SelectedPrefix:
     """Select without sorting, mutating inputs or trusting partial rerank scores.
 
@@ -226,9 +227,14 @@ def select_prefix(
     apart from a reranker that should have served and did not. An unconfirmed
     selection of candidates that keyword matching alone found (``lexical_only``)
     returns only the fallback size.
+
+    A ``fixed`` limit is the number the user chose: that many return whenever
+    that many were found, whatever their estimated relevance and even when it is
+    unconfirmed. Each item still says whether it met the threshold.
     """
     if type(limit) is not int or not FALLBACK_RESULTS <= limit <= MAX_SELECTED:
         raise ValueError(f'selection limit must be between {FALLBACK_RESULTS} and {MAX_SELECTED}')
+    fewest = limit if fixed else FALLBACK_RESULTS
     if not ranked:
         return SelectedPrefix((), 'no_candidates')
     status = None
@@ -249,13 +255,13 @@ def select_prefix(
     ):
         status = 'ranking_invalid'
     if status is not None:
-        depth = FALLBACK_RESULTS if lexical_only else UNCONFIRMED_RESULTS
+        depth = fewest if lexical_only else max(fewest, UNCONFIRMED_RESULTS)
         return SelectedPrefix(tuple({**item, 'usefulness_probability': None, 'selection_confident': False}
                                     for item in ranked[:min(limit, depth)]), status)
     probabilities = [calibration.probability(score) for score in scores[:limit]]
     selected = prefix_depth(probabilities)
     confident = selected > 0
-    depth = min(len(ranked), max(FALLBACK_RESULTS, selected))
+    depth = min(len(ranked), max(fewest, selected))
     return SelectedPrefix(
         tuple({**item, 'usefulness_probability': probabilities[i],
                'selection_confident': i < selected} for i, item in enumerate(ranked[:depth])),

@@ -17,6 +17,7 @@ from daecore.config import (
     PostureConfig,
     QueryLogConfig,
     ResourcesConfig,
+    SearchConfig,
     Setting,
     SetupConfig,
     UpdatesConfig,
@@ -53,9 +54,11 @@ def test_empty_settings_use_catalogue_and_dataclass_defaults() -> None:
     assert config.daemon == DaemonConfig()
     assert config.posture == PostureConfig()
     assert config.query_log == QueryLogConfig()
+    assert config.search == SearchConfig()
     assert config.updates == UpdatesConfig()
     assert config.resources == ResourcesConfig()
     assert asdict(config.query_log) == {'enabled': defaults['query_log.enabled']}
+    assert asdict(config.search) == {'results': defaults['search.results']}
     assert asdict(config.updates) == {'check': defaults['updates.check']}
     assert asdict(config.resources) == {'gpu_reserve_mb': defaults['resources.gpu_reserve_mb']}
     assert setup == SetupConfig()
@@ -93,6 +96,12 @@ def test_boot_stamp_uses_the_extended_process_projection():
     ('daemon.keep_running', 'yes', 'must be a boolean'),
     ('query_log.enabled', 'false', 'must be a boolean'),
     ('query_log.enabled', 0, 'must be a boolean'),
+    ('search.results', '8', 'must be auto or an integer'),
+    ('search.results', 'all', 'must be auto or an integer'),
+    ('search.results', True, 'must be auto or an integer'),
+    ('search.results', 8.0, 'must be auto or an integer'),
+    ('search.results', 2, 'must be from 3 to 20'),
+    ('search.results', 21, 'must be from 3 to 20'),
     ('updates.check', 'true', 'must be a boolean'),
     ('updates.check', 1, 'must be a boolean'),
     ('resources.gpu_reserve_mb', True, 'must be an integer'),
@@ -119,12 +128,20 @@ def test_catalogue_errors_name_the_rule_and_put_the_value_last(key, value, rule)
     ('setup.codex.approval_mode', 'approve'), ('setup.codex.approval_mode', 'auto'),
     ('daemon.keep_running', True), ('daemon.keep_running', False),
     ('query_log.enabled', True), ('query_log.enabled', False),
+    ('search.results', 'auto'), ('search.results', 3), ('search.results', 20),
     ('updates.check', True), ('updates.check', False),
     ('resources.gpu_reserve_mb', 0), ('resources.gpu_reserve_mb', 768),
 ])
 def test_allowed_values_and_range_boundaries_resolve_unchanged(key, value) -> None:
     document = _document(key, value)
     assert resolve_setting(document.raw, key) == value
+
+
+@pytest.mark.parametrize(('value', 'fixed'), [('auto', None), (8, 8)])
+def test_the_result_count_is_the_selectors_unless_a_number_fixes_it(value, fixed) -> None:
+    config, _ = resolve_authority_values(_document('search.results', value), Registry())
+    assert config.search.results == value
+    assert config.search.fixed_results == fixed
 
 
 @pytest.mark.parametrize(('limits', 'accepted', 'rejected', 'rule'), [

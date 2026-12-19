@@ -287,6 +287,24 @@ meaning, or silently replace a selected item with something easier to fit. If
 even the required response framing cannot fit, it returns an explicit
 composition failure.
 
+### Set a fixed number
+
+The rules above decide the count by default. To decide it yourself, set
+`results` in the `[search]` table of the
+[settings file](../configuring.md#installation-wide-tables) to a whole number
+from 3 to 20.
+
+- Every reply shows that many of the leading results, in the same order. It
+  shows fewer only when fewer were found.
+- Results below 75% fill the remaining places and keep their mark. An
+  unconfirmed ranking shows the full number too, still marked unconfirmed.
+- The number is a cutoff, so the reply has no cursor. It still counts the
+  results past the number that met the threshold.
+- `daecore search` shows at most 10, even when the number is higher.
+
+A fixed number makes the size of each reply predictable. In exchange, a narrow
+question can bring weak results, and a broad one can leave out relevant ones.
+
 ## Read the result as evidence
 
 Each item's id distinguishes owned memory (`mem_`), imported memory (`imp_`) and

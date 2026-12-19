@@ -56,10 +56,14 @@ Unset settings use their defaults. An invalid value keeps the last accepted sett
 |---|---|---|---|---|---|
 | `[daemon]` `keep_running` | boolean | `true` or `false` | `false` | next daemon start (`daecore restart`) | Keep the background service running after the last agent disconnects. |
 | `[query_log]` `enabled` | boolean | `true` or `false` | `true` | next daemon start (`daecore restart`) | Write local sealed recall logs. Disabling stops future entries after restart; retained history is unchanged. |
+| `[search]` `results` | string or integer | `"auto"`, or 3 to 20 | `"auto"` | next daemon start (`daecore restart`) | How many results a `recall` or `daecore search` reply shows. `auto` decides from their estimated relevance. A number always shows that many, or every result when fewer were found. `daecore search` shows at most 10. |
 | `[updates]` `check` | boolean | `true` or `false` | `true` | daemon: next start (`daecore restart`); commands run without it: when they start | Check for stable releases and show cached update notices. Explicit `daecore update` still checks for updates. |
 | `[resources]` `gpu_reserve_mb` | integer | at least 0 | `0` | daemon: next start (`daecore restart`); commands run without it: when they start | Extra GPU headroom in MiB beyond memory other programs are measured to use and its recent peak. Zero adds no fixed reserve. |
 | `[setup.codex]` `approval_mode` | string | `"approve"` or `"auto"` | `"approve"` | next `daecore setup` or `daecore update` | Allow Daecore tools without asking (`approve`) or follow Codex's approval policy (`auto`). |
 <!-- End of the generated settings table. -->
+
+[Set a fixed number](architecture/search.md#set-a-fixed-number) explains what a
+number in `[search]` changes in a reply.
 
 The table lists settings intended for routine use. For a port conflict, use
 [the port repair instructions](troubleshooting.md#the-daemon-cannot-bind-its-port).

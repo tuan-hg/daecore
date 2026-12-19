@@ -42,6 +42,7 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
         'daemon': asdict(cfg.daemon),
         'posture': asdict(cfg.posture),
         'query_log': asdict(cfg.query_log),
+        'search': asdict(cfg.search),
         'updates': asdict(cfg.updates),
         'resources': asdict(cfg.resources),
     }

@@ -136,6 +136,17 @@ class QueryLogConfig:
 
 
 @dataclass(frozen=True)
+class SearchConfig:
+    """`[search]` table: how many results a recall or command-line search reply shows."""
+    results: int | str = SETTINGS_BY_KEY['search.results'].default
+
+    @property
+    def fixed_results(self) -> int | None:
+        """The number the user fixed, or None while the selector decides."""
+        return self.results if isinstance(self.results, int) else None
+
+
+@dataclass(frozen=True)
 class UpdatesConfig:
     check: bool = SETTINGS_BY_KEY['updates.check'].default
 
@@ -221,6 +232,7 @@ class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     posture: PostureConfig = field(default_factory=PostureConfig)
     query_log: QueryLogConfig = field(default_factory=QueryLogConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     resources: ResourcesConfig = field(default_factory=ResourcesConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)

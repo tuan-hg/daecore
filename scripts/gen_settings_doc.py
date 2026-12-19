@@ -27,9 +27,19 @@ END = '<!-- End of the generated settings table. -->'
 TYPE_NAMES = {bool: 'boolean', int: 'integer', str: 'string', list: 'array'}
 
 
+def _type(setting: Setting) -> str:
+    """The TOML type, or both when a number setting also takes a word."""
+    return ('string or ' if setting.allowed and setting.type is int else '') + TYPE_NAMES[setting.type]
+
+
 def _values(setting: Setting) -> str:
-    if setting.allowed:
-        return ' or '.join(f'`{json.dumps(value)}`' for value in setting.allowed)
+    words = ' or '.join(f'`{json.dumps(value)}`' for value in setting.allowed)
+    if words and setting.type is str:
+        return words
+    return f'{words}, or {_limits(setting)}' if words else _limits(setting)
+
+
+def _limits(setting: Setting) -> str:
     if setting.type is bool:
         return '`true` or `false`'
     if setting.minimum is not None and setting.maximum is not None:
@@ -54,7 +64,7 @@ def render() -> str:
         table, _, key = setting.key.rpartition('.')
         description = setting.description.replace('|', r'\|')
         lines.append(
-            f'| `[{table}]` `{key}` | {TYPE_NAMES[setting.type]} | {_values(setting)} '
+            f'| `[{table}]` `{key}` | {_type(setting)} | {_values(setting)} '
             f'| `{json.dumps(setting.default)}` | {SETTINGS_APPLIES[setting.applies]} '
             f'| {description} |'
         )

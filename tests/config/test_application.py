@@ -148,6 +148,7 @@ def test_startup_distinguishes_initial_build_from_unapplied_geometry(monkeypatch
 @pytest.mark.parametrize('setting', [
     '[daemon]\nkeep_running = true',
     '[query_log]\nenabled = false',
+    '[search]\nresults = 8',
     '[updates]\ncheck = false',
     '[resources]\ngpu_reserve_mb = 768',
 ])

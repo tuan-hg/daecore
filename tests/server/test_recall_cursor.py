@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
+from daecore.config import SearchConfig
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads import recall_pages
 from daecore.server.reads.continuations import ContinuationCache
@@ -66,6 +68,40 @@ def test_a_cursor_reads_every_result_that_cleared_the_bar_once_and_in_order(ask,
     assert [*_ids(first), *_ids(second), *_ids(third)] == [shown(corp_ref(str(rank))) for rank in range(45)]
     # The last page used nothing up either: sent again, its cursor reads that page again.
     assert ask(cursor=second['cursor'])['items'] == third['items']
+
+
+def _fix_results(monkeypatch, number: int) -> None:
+    config = replace(serving_context().config(), search=SearchConfig(results=number))
+    monkeypatch.setattr(serving_context(), 'config', lambda: config)
+
+
+def test_a_fixed_result_count_is_a_cutoff_with_no_next_page(ask, monkeypatch):
+    """The reply counts what qualified past the number, holds none of it and points to the exact search."""
+    _ranked(monkeypatch, [2.] * 25 + [0.] * 5, text=PASSAGE)
+    chosen = ask()
+    assert len(chosen['items']) == 20 and 'cursor' in chosen
+
+    _fix_results(monkeypatch, 8)
+    reply = ask()
+    assert _ids(reply) == _ids(chosen)[:8]
+    assert 'cursor' not in reply
+    assert '17 additional ranked candidate(s) met the relevance threshold and were omitted.' in _notice(
+        reply, 'recall_limit_reached')['message']
+    (search,) = [call for call in reply['next'] if call['tool'] == 'browse']
+    assert search['reason'].startswith('Recall shows only its best results. ')
+
+
+def test_a_fixed_result_count_shows_weaker_results_and_marks_them(ask, monkeypatch):
+    _ranked(monkeypatch, [2.] + [0.] * 11)
+    assert [item['rank'] for item in ask()['items']] == [1, 2, 3]
+
+    _fix_results(monkeypatch, 8)
+    reply = ask()
+    assert [(item['rank'], bool(item.get('below_relevance_threshold'))) for item in reply['items']] == [
+        (rank, rank > 1) for rank in range(1, 9)]
+    # The threshold left nothing out, so nothing is reported as missing.
+    assert _notice(reply, 'recall_limit_reached') is None and 'cursor' not in reply
+    assert not [call for call in reply.get('next', ()) if call['tool'] == 'browse']
 
 
 def test_each_page_of_a_partly_reranked_search_says_the_ranking_was_cut_short(ask, monkeypatch):

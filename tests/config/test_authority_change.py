@@ -94,6 +94,8 @@ def test_explicit_defaults_are_a_semantic_noop() -> None:
 keep_running = false
 [query_log]
 enabled = true
+[search]
+results = "auto"
 [updates]
 check = true
 [resources]
@@ -108,6 +110,7 @@ gpu_reserve_mb = 0
 @pytest.mark.parametrize(('table', 'key'), [
     ('daemon', 'keep_running = true'),
     ('query_log', 'enabled = false'),
+    ('search', 'results = 8'),
     ('updates', 'check = false'),
     ('resources', 'gpu_reserve_mb = 768'),
     ('posture', 'trusted_principals = ["CodexSandboxUsers"]'),
@@ -140,5 +143,5 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
-        'setup', 'daemon', 'posture', 'query_log', 'updates', 'resources',
+        'setup', 'daemon', 'posture', 'query_log', 'search', 'updates', 'resources',
     }

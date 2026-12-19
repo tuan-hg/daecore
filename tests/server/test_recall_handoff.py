@@ -9,7 +9,7 @@ from daecore.server.recall_handoff import recall_next
 from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
 _REASON = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
-                     r"unconfirmed|Recall shows only its best 20 results)\. This lists (?:records whose text "
+                     r"unconfirmed|Recall shows only its best results)\. This lists (?:records whose text "
                      r"contains all these words|memories that name this file(?: and contain all these words)?); "
                      r"it cannot apply the question's meaning, so an empty result is not proof\.")
 
@@ -41,7 +41,7 @@ def test_identifiers_and_distinctive_spellings_lead_the_search():
     ('empty', 'Nothing matched by relevance.'),
     ('low_confidence', 'No result reached the relevance threshold.'),
     ('unconfirmed', 'Relevance is unconfirmed.'),
-    ('full', 'Recall shows only its best 20 results.'),
+    ('full', 'Recall shows only its best results.'),
 ])
 def test_the_reason_says_what_the_recall_delivered(state, lead):
     call = recall_next('retry budget', workspaces='current', id_prefix=None, state=state)

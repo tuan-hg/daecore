@@ -101,10 +101,42 @@ def test_a_lower_ceiling_keeps_the_threshold_and_fallback(calibrated):
         )
 
 
+@pytest.mark.parametrize('fixed', [False, True])
 @pytest.mark.parametrize('limit', [True, 2, 21])
-def test_a_delivery_ceiling_cannot_leave_the_qualified_policy(limit):
+def test_a_delivery_ceiling_cannot_leave_the_qualified_policy(limit, fixed):
     with pytest.raises(ValueError, match='selection limit'):
-        select_prefix([], calibration=None, binding=None, healthy=True, limit=limit)
+        select_prefix([], calibration=None, binding=None, healthy=True, limit=limit, fixed=fixed)
+
+
+@pytest.mark.parametrize('limit', [3, 8, 20])
+@pytest.mark.parametrize(('qualified', 'status', 'omitted'), [
+    (0, 'low_confidence_best_available', None), (1, 'confident', None), (30, 'confident', 'the rest'),
+])
+def test_a_fixed_count_shows_that_many_and_marks_each_by_the_threshold(limit, qualified, status, omitted):
+    rows = _rows([.9] * qualified + [.1] * (45 - qualified))
+    result = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True, limit=limit, fixed=True)
+    assert [item['id'] for item in result.items] == list(range(limit))
+    assert [item['selection_confident'] for item in result.items] == [rank < qualified for rank in range(limit)]
+    assert result.status == status
+    assert result.omitted_qualifying == (None if omitted is None else qualified - limit)
+
+
+@pytest.mark.parametrize('change', [
+    {'healthy': False}, {'reranker_configured': False}, {'healthy': False, 'lexical_only': True},
+])
+@pytest.mark.parametrize('limit', [5, 15])
+def test_a_fixed_count_holds_when_nothing_estimates_relevance(change, limit):
+    settings = dict(calibration=_calibration(), binding=BINDING, healthy=True, limit=limit, fixed=True) | change
+    result = select_prefix(_rows([.99] * 30), **settings)
+    assert [item['id'] for item in result.items] == list(range(limit))
+    assert not any(item['selection_confident'] for item in result.items)
+
+
+@pytest.mark.parametrize('healthy', [False, True])
+def test_a_fixed_count_never_invents_a_result(healthy):
+    result = select_prefix(_rows([.9, .1, .1, .1]), calibration=_calibration(), binding=BINDING, healthy=healthy,
+                           limit=8, fixed=True)
+    assert [item['id'] for item in result.items] == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize('qualified,total,omitted', [

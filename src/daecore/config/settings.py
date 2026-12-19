@@ -28,6 +28,7 @@ class Setting:
     default: object
     applies: str
     description: str
+    # The words a text setting takes, or that a number setting takes in place of a number.
     allowed: tuple[str, ...] = ()
     minimum: int | None = None
     maximum: int | None = None
@@ -35,11 +36,14 @@ class Setting:
 
     def problem(self, value: object) -> str | None:
         """The rule a value breaks, without echoing the value."""
+        words = self.allowed if self.type is int else ()
+        if type(value) is str and value in words:
+            return None
         if type(value) is not self.type:
-            return f'must be {_TYPE_NAMES[self.type]}'
+            return 'must be ' + ' or '.join((*words, _TYPE_NAMES[self.type]))
         if self.type is str and not value.strip():
             return 'must not be empty'
-        if self.allowed and value not in self.allowed:
+        if self.type is str and self.allowed and value not in self.allowed:
             return 'must be ' + ' or '.join(self.allowed)
         below = self.minimum is not None and value < self.minimum
         above = self.maximum is not None and value > self.maximum
@@ -61,6 +65,13 @@ SETTINGS_CATALOGUE = (
         'query_log.enabled', bool, True, 'restart',
         'Write local sealed recall logs. Disabling stops future entries after '
         'restart; retained history is unchanged.',
+    ),
+    Setting(
+        'search.results', int, 'auto', 'restart',
+        'How many results a `recall` or `daecore search` reply shows. `auto` decides from '
+        'their estimated relevance. A number always shows that many, or every result when '
+        'fewer were found. `daecore search` shows at most 10.',
+        allowed=('auto',), minimum=3, maximum=20,
     ),
     Setting(
         'updates.check', bool, True, 'command',

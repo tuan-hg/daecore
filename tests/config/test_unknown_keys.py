@@ -29,6 +29,7 @@ _TABLES = {
     'daemon': 'schema_version = 2\n[daemon]\n{line}\n',
     'posture': 'schema_version = 2\n[posture]\n{line}\n',
     'query_log': 'schema_version = 2\n[query_log]\n{line}\n',
+    'search': 'schema_version = 2\n[search]\n{line}\n',
     'updates': 'schema_version = 2\n[updates]\n{line}\n',
     'resources': 'schema_version = 2\n[resources]\n{line}\n',
     'setup': 'schema_version = 2\n[setup]\n{line}\n',
@@ -49,11 +50,12 @@ _TABLES = {
 # Every key each table accepts in this release.
 CURRENT = {
     '': ('schema_version', 'workspace', 'ignore', 'daemon', 'posture', 'setup',
-         'query_log', 'updates', 'resources'),
+         'query_log', 'search', 'updates', 'resources'),
     'ignore': ('patterns',),
     'daemon': ('keep_running',),
     'posture': ('trusted_principals',),
     'query_log': ('enabled',),
+    'search': ('results',),
     'updates': ('check',),
     'resources': ('gpu_reserve_mb',),
     'setup': ('daemon', 'codex'),

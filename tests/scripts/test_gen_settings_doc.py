@@ -23,9 +23,10 @@ def test_settings_page_matches_the_catalogue() -> None:
     assert generator.main(['--check']) == 0
     rendered = generator.render()
     assert '`[daemon]` `keep_running`' in rendered
-    assert '`[setup.codex]` `approval_mode`' in rendered
     lines = rendered.splitlines()
-    for table, key in (('query_log', 'enabled'), ('daemon', 'keep_running')):
+    assert '| `[search]` `results` | string or integer | `"auto"`, or 3 to 20 | `"auto"` |' in rendered
+    assert '| `[setup.codex]` `approval_mode` | string | `"approve"` or `"auto"` | `"approve"` |' in rendered
+    for table, key in (('query_log', 'enabled'), ('search', 'results'), ('daemon', 'keep_running')):
         row = next(line for line in lines if f'`[{table}]` `{key}`' in line)
         assert '| next daemon start (`daecore restart`) |' in row
     for table, key in (('updates', 'check'), ('resources', 'gpu_reserve_mb')):

@@ -39,7 +39,7 @@ _LEADS = {
     'empty': 'Nothing matched by relevance.',
     'low_confidence': 'No result reached the relevance threshold.',
     'unconfirmed': 'Relevance is unconfirmed.',
-    'full': 'Recall shows only its best 20 results.',
+    'full': 'Recall shows only its best results.',
     'exhausted': 'No ranked result is left to show.',
 }
 

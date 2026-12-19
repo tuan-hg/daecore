@@ -256,17 +256,16 @@ def recall(
     import logging
 
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
-    from daecore.retrieval.prefix_selection import MAX_SELECTED
     from daecore.server.recall_handoff import recall_next
 
     names = {}
     support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd, names=names)
     view = reply_view(workspaces, corpus_selection.workspace_ids if corpus_selection is not None else (), names=names or None)
     status = (execution.response.selection or {}).get('status')
-    # Reranking turned off always ranks unconfirmed, so it counts as settled. A settled
-    # recall offers the exact search only when empty or full, since a full set may leave matches out.
+    # Reranking turned off always ranks unconfirmed, so it counts as settled. A settled recall offers
+    # the exact search only when empty or full: its limit, not the threshold, ended the list.
     settled = status in ('confident', 'reranker_not_configured')
-    full = len(bundle['items']) >= MAX_SELECTED
+    full = execution.omitted_qualifying is not None
     page = execution.page
     continues = page is not None and page.cursor is not None
     # While a cursor reads on, the exact search waits for its last page.

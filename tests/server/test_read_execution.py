@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.config import SearchConfig
 from daecore.inference.failures import AcceleratorError
 from daecore.memory.canonical.errors import MemoryQueryChanged
 from daecore.retrieval.contracts import RetrievalRequest
@@ -24,8 +25,9 @@ def _pin_workspace(monkeypatch):
                         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'))
 
 
-def _config():
+def _config(results='auto'):
     return SimpleNamespace(
+        search=SearchConfig(results=results),
         index_path='missing-index',
         embedder_model='embedder',
         reranker_model='reranker',
@@ -427,32 +429,38 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     assert {'code': 'rerank-failed', 'message': 'reranking failed; fused order served'} in response.notices
 
 
+def _ranked_search(monkeypatch, surface, *, qualified, total, results='auto'):
+    """One healthy search, by recall or the command line, whose first ``qualified`` candidates meet the threshold."""
+    from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
+    from daecore.server.reads import execution as read_execution
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
+    calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
+    ranked = RecallCorpusResults([
+        {'chunk_id': corp_ref(str(i)), 'text': f'Source passage {i}.',
+         'score': 2. if i < qualified else 0., 'rerank_score': 2. if i < qualified else 0.,
+         'fused_rank': i + 1} for i in range(total)
+    ], calibration_binding=binding)
+    monkeypatch.setattr(get_context(), 'config', lambda: _config(results))
+    _pin_workspace(monkeypatch)
+    monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (ranked, None, {}))
+    monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
+    execute = read_execution.execute_retrieval if surface == 'cli' else read_execution.execute_search
+    return execute(RetrievalRequest.search('query', id_prefix=['corp_']))
+
+
 @pytest.mark.parametrize('surface,limit', [('mcp', 20), ('cli', 10)])
 @pytest.mark.parametrize('offset,total', [(-1, 50), (0, None), (0, 50), (1, 50)])
 def test_recall_limit_notice_survives_service_wire_and_packet_without_degradation(
     monkeypatch, surface, limit, offset, total,
 ):
     from daecore.retrieval.contracts import RetrievalResponse
-    from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
     from daecore.server.packets import recall_packet
-    from daecore.server.reads import execution as read_execution
-    from daecore.server.reads.recall import RecallCorpusResults
 
     qualified, total = limit + offset, total if total is not None else limit
-    binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
-    calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
-    results = RecallCorpusResults([
-        {'chunk_id': corp_ref(str(i)), 'text': f'Source passage {i}.',
-         'score': 2. if i < qualified else 0., 'rerank_score': 2. if i < qualified else 0.,
-         'fused_rank': i + 1} for i in range(total)
-    ], calibration_binding=binding)
-    monkeypatch.setattr(get_context(), 'config', _config)
-    _pin_workspace(monkeypatch)
-    monkeypatch.setattr(read_execution, 'search_channels', lambda *_a, **_kw: (results, None, {}))
-    monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
-    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
-    execute = read_execution.execute_retrieval if surface == 'cli' else read_execution.execute_search
-    execution = execute(RetrievalRequest.search('query', id_prefix=['corp_']))
+    execution = _ranked_search(monkeypatch, surface, qualified=qualified, total=total)
     response = execution.response
     assert response.ok and len(response.items) == min(qualified, limit)
     assert not response.channels['corpus']['degraded']
@@ -468,6 +476,17 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
     packet = recall_packet(response=response, bundle=execution.bundle, duration_ms=0)
     assert packet['outcome'] == 'served' and packet['notices'] == list(response.notices)
     assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, limit))]
+
+
+@pytest.mark.parametrize(('surface', 'fixed', 'shown'), [('mcp', 8, 8), ('mcp', 20, 20), ('cli', 8, 8), ('cli', 20, 10)])
+@pytest.mark.parametrize('qualified', [1, 30])
+def test_a_fixed_result_count_decides_for_recall_and_command_line_search(monkeypatch, surface, fixed, shown, qualified):
+    execution = _ranked_search(monkeypatch, surface, qualified=qualified, total=45, results=fixed)
+    assert [item['reference'] for item in execution.response.items] == [corp_ref(str(i)) for i in range(shown)]
+    assert [item['selection_confident'] for item in execution.response.items] == [i < qualified for i in range(shown)]
+    # What qualified past the number is counted, as at the selector's own limit.
+    counts = [notice['count'] for notice in execution.response.notices if notice['code'] == 'recall_limit_reached']
+    assert counts == ([qualified - shown] if qualified > shown else [])
 
 
 @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_execution_timeout'])

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.config import SETTINGS_CATALOGUE
 from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTES, WORKER_SECONDS
 from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
@@ -75,3 +76,9 @@ def _minutes(interval) -> str:
 ])
 def test_guide_states_the_limit_in_force(guide, statement):
     assert statement in ' '.join((GUIDES / guide).read_text(encoding='utf-8').split())
+
+
+def test_a_fixed_result_count_stays_within_the_selectors_own_bounds():
+    """Settings load below search, so the range is written in both places and must agree."""
+    (setting,) = [entry for entry in SETTINGS_CATALOGUE if entry.key == 'search.results']
+    assert (setting.minimum, setting.maximum) == (FALLBACK_RESULTS, MAX_SELECTED)

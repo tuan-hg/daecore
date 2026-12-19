@@ -194,7 +194,9 @@ passage text remains to shorten. A note is shown whole or not at all.
 
 Recall returns at most twenty results per page. When more ranked results met the
 relevance threshold, the reply carries `cursor`, and its `recall_limit_reached`
-notice counts them ("at least" when every ranked candidate qualified).
+notice counts them ("at least" when every ranked candidate qualified). With a
+[fixed number of results](../architecture/search.md#set-a-fixed-number) there
+are no later pages, and the notice counts the results left out.
 
 When a device has time to rerank only part of the candidate list, the
 `ranking_partial` notice gives the number scored and the number available.

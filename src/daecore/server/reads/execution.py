@@ -95,6 +95,8 @@ class _SearchRun:
     display_calendar: Calendar
     # Where a reply's unshown qualifying results are kept for a cursor; None keeps none.
     continuations: Any = None
+    # Whether the limit is the number the user fixed in the settings.
+    fixed_limit: bool = False
 
     def ended(self, *, code: str, error: str, retryable: bool = False, field: str | None = None) -> _SearchEnded:
         """The one way a search stops before it can reply with evidence."""
@@ -158,6 +160,10 @@ def execute_search(
     shows the reply's times; each is UTC unless the caller passes one. With
     ``continuations``, the qualifying results past the limit are held there
     for a cursor.
+
+    ``result_limit`` is the most this caller shows. A number the user fixed in
+    the settings is shown instead, up to that, and is a cutoff: nothing past it
+    is held for a cursor.
     """
     from daecore.inference.execution import inference_request
 
@@ -166,11 +172,15 @@ def execute_search(
     with inference_request(deadline=None):
         if request.mode != 'search':
             raise ValueError('execute_search requires search mode')
+        query = validate_query(request.query or '')
+        fixed = get_context().config().search.fixed_results
         run = _SearchRun(
-            request=request, query=validate_query(request.query or ''),
+            request=request, query=query,
             operation_now=read_posture.content_time(utc_now), bounded=bounded,
-            result_limit=result_limit, selection_calendar=selection_calendar or UTC_CALENDAR,
-            display_calendar=display_calendar or UTC_CALENDAR, continuations=continuations,
+            result_limit=result_limit if fixed is None else min(fixed, result_limit),
+            selection_calendar=selection_calendar or UTC_CALENDAR,
+            display_calendar=display_calendar or UTC_CALENDAR,
+            continuations=continuations if fixed is None else None, fixed_limit=fixed is not None,
         )
         try:
             return _search(run)
@@ -474,6 +484,7 @@ def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context:
         calibration=calibration, calibration_error=calibration_error,
         binding=binding,
         limit=run.result_limit,
+        fixed=run.fixed_limit,
         healthy=ranked.rerank_served and faults.clear,
         reranker_configured=ranked.rerank_served or rerank_requested(),
         # Without the query embedder no channel ran dense search, so keyword
