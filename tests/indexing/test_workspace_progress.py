@@ -5,7 +5,7 @@ import io
 
 from daecore import term
 from daecore.retrieval.build.workspace_progress import WorkspaceProgress
-from daecore.retrieval.sweep import SweepResult
+from daecore.retrieval.ledger_comparison import SweepResult
 
 
 def _settled(due: dict[str, str], outcomes: dict[str, str], files: int, *, stream=None):

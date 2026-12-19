@@ -87,7 +87,8 @@ def test_interleaved_read_only_proofs_and_early_close(tmp_path, decoders):
 @pytest.mark.parametrize('route', ['candidate', 'served'])
 def test_a_later_pass_renews_git_dates_and_keeps_the_decoder(tmp_path, decoders, route):
     from daecore.ignore_policy import WorkspaceIgnore
-    from daecore.retrieval import sweep
+    from daecore.retrieval.build import settling
+    from daecore.retrieval.due_files import Reading
     from daecore.storage.index import file_ledger
     from tests._helpers.git import run_git
     from tests.indexing.test_sweep import _candidate
@@ -117,10 +118,8 @@ def test_a_later_pass_renews_git_dates_and_keeps_the_decoder(tmp_path, decoders,
 
         policy = work.policy()
         with _candidate(work) as (_, conn):
-            sweep.settle_candidate(
-                work.config, conn, 'ws-a', work.root, survey_for=survey, sources=work.sources(),
-                policy_sha256=policy.policy_hash, ignore_rules_for=lambda: WorkspaceIgnore(work.root, policy.ignore_patterns),
-                embed=_embed, now=_T0)
+            settling.settle_candidate(conn, work.rules(), Reading(work.config, _embed, _T0), survey_for=survey,
+                                      ignore_rules_for=lambda: WorkspaceIgnore(work.root, policy.ignore_patterns))
     else:
         assert key in work.sweep(_T0).due
 

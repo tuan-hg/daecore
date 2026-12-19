@@ -8,7 +8,8 @@ import pytest
 
 from daecore import file_probe
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.retrieval import sweep
+from daecore.retrieval import due_files
+from daecore.retrieval.due_files import Reading
 from daecore.storage.index import file_ledger
 from tests.indexing.test_sweep import _NOTE, _T0, _embed, _marked, _opens, _Workspace
 
@@ -23,7 +24,6 @@ def test_a_drain_settles_every_runnable_page_in_path_order_and_returns_counts(tm
         workspace.write(key, _NOTE)
     assert set(workspace.sweep(_T0).due) == set(keys)
     waiting = set(keys[:65]) if prefix != 'ready' else set()
-    policy = workspace.policy()
     with workspace.connect() as conn:
         if prefix == 'retry delayed':
             file_ledger.write_files(conn, [
@@ -45,9 +45,8 @@ def test_a_drain_settles_every_runnable_page_in_path_order_and_returns_counts(tm
 
             monkeypatch.setattr(file_probe, 'path_stat', stat)
         with _opens() as opened:
-            counts = sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=workspace.sources(),
-                                 policy_sha256=policy.policy_hash, ignore_rules=WorkspaceIgnore(workspace.root),
-                                 embed=_embed, now=_T0)
+            counts = due_files.drain(conn, workspace.rules(), WorkspaceIgnore(workspace.root),
+                                     Reading(workspace.config, _embed, _T0))
         rows = file_ledger.read_files(conn, 'ws-a')
 
     successful = [key for key in keys if key not in waiting]
@@ -74,9 +73,8 @@ def test_a_drain_leaves_a_new_mark_behind_its_cursor_and_skips_a_later_key_now_h
                 file_ledger.mark(conn, 'ws-a', {keys[0]: 'read', keys[1]: 'held'}, _T0.isoformat())
                 conn.commit()
 
-        counts = sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=workspace.sources(),
-                             policy_sha256=workspace.policy().policy_hash, ignore_rules=WorkspaceIgnore(workspace.root),
-                             embed=_embed, now=_T0, on_turn=finished)
+        counts = due_files.drain(conn, workspace.rules(), WorkspaceIgnore(workspace.root),
+                                 Reading(workspace.config, _embed, _T0), on_turn=finished)
         rows = file_ledger.read_files(conn, 'ws-a')
 
     assert actions == [(keys[0], 'indexed'), (keys[2], 'indexed')]
@@ -98,9 +96,8 @@ def test_an_interrupted_drain_preserves_the_first_confirmation_and_its_sweep_req
         raise InterruptedError('stop after the first confirmation')
 
     with workspace.connect() as conn, pytest.raises(InterruptedError, match='stop after the first confirmation'):
-        sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=workspace.sources(),
-                    policy_sha256=workspace.policy().policy_hash, ignore_rules=WorkspaceIgnore(workspace.root),
-                    embed=_embed, now=_T0, on_turn=stop)
+        due_files.drain(conn, workspace.rules(), WorkspaceIgnore(workspace.root),
+                        Reading(workspace.config, _embed, _T0), on_turn=stop)
 
     with workspace.connect() as reopened:
         rows = file_ledger.read_files(reopened, 'ws-a')

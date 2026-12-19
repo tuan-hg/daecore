@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from itertools import islice
 
-from daecore.retrieval import sweep
+from daecore.retrieval import ledger_comparison
 from daecore.retrieval.build import state
 from daecore.retrieval.build.loss_checks import EmptyRebuildError
 from daecore.retrieval.build.served_evidence import record_json
@@ -40,45 +40,59 @@ def verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, worksp
 
 def _settled_faults(conn, workspace: CandidateWorkspace, look: Look) -> list[str]:
     workspace_id, survey = workspace.workspace_id, look.survey
-    faults = []
     record = file_ledger.read_workspace(conn, workspace_id)
     # Rules the policy was not applied with, met while the files were read, leave the policy pass owed and the rows as
     # the last look written left them; with none written, as the policy pass or the copy left them.
     owed = workspace.policy.policy_hash if look.policy_owed else None
-    if record is None or record.policy_sha256 != workspace.policy.policy_hash or record.policy_owed != owed:
-        faults.append(f'{workspace_id} does not record the policy the build applied')
+    recorded = record is not None and (record.policy_sha256, record.policy_owed) == (workspace.policy.policy_hash, owed)
+    faults = [] if recorded else [f'{workspace_id} does not record the policy the build applied']
     if survey is None:
         return faults
-    anchors = json.loads(record.declared_anchors) if record is not None else {}
+    found = _anchor_faults(workspace_id, survey, json.loads(record.declared_anchors) if record is not None else {})
+    rows = file_ledger.read_files(conn, workspace_id)
+    found += _selected_faults(survey, look.result.membership_wait, rows)
+    found += _unselected_faults(survey, look.result.unexamined, rows)
+    return faults + [f'{workspace_id}: {fault}' for fault in found]
+
+
+def _anchor_faults(workspace_id: str, survey, anchors: dict) -> list[str]:
+    """Where a declaration's recorded evidence differs from what the last look found."""
+    faults = []
     for name, (path, kind) in survey.anchors.items():
         previous = anchors.get(name)
-        if kind in ('folder', 'file') and previous != [path, kind]:
-            faults.append(f'{workspace_id}: declaration {name!r} has different anchor evidence from its survey')
         if kind == 'missing' and previous == [path, 'folder']:
             raise EmptyRebuildError(f'{workspace_id}: declared folder {path!r} of {name!r} disappeared')
-    rows = file_ledger.read_files(conn, workspace_id)
-    for key, expected in look.result.membership_wait.items():
-        if rows.get(key) != expected:
-            faults.append(f'{workspace_id}: {key} changed while its membership was unresolved')
+        if kind in ('folder', 'file') and previous != [path, kind]:
+            faults.append(f'declaration {name!r} has different anchor evidence from its survey')
+    return faults
+
+
+def _selected_faults(survey, waiting: dict, rows: dict) -> list[str]:
+    """Where a row differs from the file the last look selected for it, or from the row an unresolved file had."""
+    faults = [f'{key} changed while its membership was unresolved'
+              for key, expected in waiting.items() if rows.get(key) != expected]
     for key, seen in survey.files.items():
-        if key in look.result.membership_wait:
+        if key in waiting:
             continue  # The comparison withheld this observation; it authorized no row or owner change.
         row = rows.get(key)
         if row is None:
-            faults.append(f'{workspace_id}: {key} is selected but has no row')
+            faults.append(f'{key} is selected but has no row')
             continue
         held = (row.lane, row.source_name, row.selected_as)
         chosen = (seen.lane, seen.source_name, seen.spelling)
         if held != chosen:
-            faults.append(f'{workspace_id}: {key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
+            faults.append(f'{key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
         if tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
-            faults.append(f'{workspace_id}: {key} has different selecting declarations from its survey')
-    for key, row in rows.items():
-        # A row the look did not select stays while a loss is owed for it, or where the look could not see.
-        if key not in survey.files and row.pending not in file_ledger.LOSS_PENDING and key not in look.result.unexamined \
-                and not sweep.within(key, survey.inaccessible):
-            faults.append(f'{workspace_id}: {key} has a row but is neither selected nor owed a loss')
+            faults.append(f'{key} has different selecting declarations from its survey')
     return faults
+
+
+def _unselected_faults(survey, unexamined: dict, rows: dict) -> list[str]:
+    """The rows of files the last look did not select. One stays while a loss is owed for it, or where the look could
+    not see."""
+    return [f'{key} has a row but is neither selected nor owed a loss' for key, row in rows.items()
+            if key not in survey.files and row.pending not in file_ledger.LOSS_PENDING and key not in unexamined
+            and not ledger_comparison.within(key, survey.inaccessible)]
 
 
 NO_ROWS = hashlib.sha256().hexdigest()

@@ -1,12 +1,33 @@
-"""Bring one workspace's rows in a candidate under its policy and up to its files."""
+"""Bring one workspace's rows in a candidate under its policy and up to its files.
+
+A build ends in one of three ways. An ordinary build settles its candidate against the workspace a bounded
+number of times and leaves what is still due as a sweep owed in the candidate. A setup or ``add`` build reads
+exactly its approved files and owes a sweep for the rest. A restore publishes the candidate whose evidence its
+proof sealed and owes a sweep for what changed after the seal. A transfer builds no document candidate and
+changes no row.
+"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
+from pathlib import Path
 
 from daecore import file_probe
-from daecore.retrieval import sweep
-from daecore.retrieval.build.workspaces import Approval, ApprovalStale, CandidateWorkspace
+from daecore.document_extraction.level import reading_paused
+from daecore.retrieval import due_files, file_ingest, sweep
+from daecore.retrieval.build import ledger_rows
+from daecore.retrieval.build.workspaces import CandidateWorkspace
+from daecore.retrieval.due_files import Reading
+from daecore.retrieval.ledger_comparison import Predecessor, SweepResult
+from daecore.retrieval.workspace_rules import WorkspaceRules
+from daecore.storage.index import file_ledger
+
+# How many times an ordinary build reads again what changed while it ran, before it leaves the rest owed.
+SETTLE_ROUNDS = 3
+# Favor a short overview so one large file need not delay the first useful result.
+_FIRST_SEARCH_BYTES = 64 * 1024
 
 
 def _available(workspace: CandidateWorkspace) -> bool:
@@ -20,29 +41,29 @@ def _available(workspace: CandidateWorkspace) -> bool:
 
 @dataclass(frozen=True)
 class Look:
-    """The last look a settled workspace's build wrote, what its rows are checked against before the seal, or None
-    when a look met rules its policy was not applied with before any was written; and whether its files met such
-    rules, so it owes its policy pass."""
+    """How a build left one workspace: the last comparison it wrote and the survey it compared, what the rows are
+    checked against before the seal. Both are None when none was written. ``policy_owed`` says a look or a file's turn
+    met rules the workspace's policy was not applied with, so it owes its policy pass and no later comparison was
+    written."""
 
     survey: object | None
-    result: sweep.SweepResult | None
+    result: SweepResult | None
     policy_owed: bool
 
 
 def policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_held: bool, predecessor,
-                 found=None):
+                found=None):
     """Bring one workspace's rows under its policy, reading no file, and say whether its files can be brought up
     to date (``ready``) or why its rows are carried as the candidate holds them: ``unavailable`` or
     ``root unlisted``. ``found`` receives each eligible file the look finds."""
     if not _available(workspace):
         return 'unavailable', None, False
-    policy_sha256 = workspace.policy.policy_hash
     # Compare this root's current listing. Checking only the old absolute ignore paths misses a moved root.
     first = workspace.survey(found=found)
-    if '.' in first.inaccessible or sweep.needs_policy_pass(conn, workspace.workspace_id, policy_sha256, survey=first):
-        passed = sweep.apply_policy(conn, workspace.workspace_id, workspace.root, lambda: first,
-                                    policy_sha256=policy_sha256, sources=sweep.workspace_sources(workspace.policy),
-                                    now=now, release_held=release_held, predecessor=predecessor)
+    if '.' in first.inaccessible or sweep.needs_policy_pass(
+            conn, workspace.workspace_id, workspace.policy.policy_hash, survey=first):
+        passed = sweep.apply_policy(conn, workspace.rules, lambda: first, now=now, release_held=release_held,
+                                    predecessor=predecessor)
         if not passed.applied:
             # No concurrent writer operates on this private candidate.
             return 'root unlisted', first, False
@@ -50,38 +71,132 @@ def policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_h
     return 'ready', first, False
 
 
-def settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, history, checkpoint, release_held, first,
-            predecessor, watch: sweep.SettleWatch) -> Look:
-    """Bring one workspace's rows in the candidate up to its files and return its last look; ``history`` is the
-    generation before the candidate, for a file the candidate holds no history of. ``watch`` shows the work."""
-    def survey():
-        nonlocal first
-        if first is None:
-            return workspace.survey(found=watch.found)
-        current, first = first, None
-        return current
+def settle_candidate(conn, rules: WorkspaceRules, reading: Reading, *, survey_for: Callable[[], object],
+                     ignore_rules_for: Callable[[], object], release_held: bool = False,
+                     predecessor: Predecessor | None = None) -> Look:
+    """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
+    times.
 
-    settled = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
-                                     survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
-                                     policy_sha256=workspace.policy.policy_hash,
-                                     ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history,
-                                     checkpoint=checkpoint, release_held=release_held, predecessor=predecessor,
-                                     watch=watch, can_prepare=embed.governor.can_prepare_next)
-    return Look(settled.survey, settled.last, settled.policy_owed)
+    Each round compares the candidate's rows with a fresh survey, then reads or withdraws what differs and what
+    was already waiting, such as an edit only a full check could see. A file that keeps changing never holds the
+    build: what is still due after the last round is left to a sweep the candidate records as owed, so it
+    survives the generation switch, an interrupted publication and a publisher that exits before any worker runs.
+    A failed read keeps its own retry time and needs no mark. Each round reads the ignore files again
+    (``ignore_rules_for``), so a look or a file's turn that meets rules other than those the workspace's policy was
+    applied with stops the workspace there, owing its policy pass: no further file is read and no further
+    comparison is taken.
+    """
+    looks = _Looks(conn, rules, reading, survey_for, partial(sweep.sweep_workspace, release_held=release_held,
+                                                             predecessor=predecessor))
+    result = looks.take()
+    at = ledger_rows.ledger_time(reading.now)
+    with file_ingest.FileRun(rules.workspace_id) as run:
+        for turn in range(SETTLE_ROUNDS):
+            if looks.owe_policy() or not result.due and not any(file_ledger.due_files(conn, rules.workspace_id, at)):
+                break
+            if turn:
+                run.next_pass()
+            completed = due_files.drain(conn, rules, ignore_rules_for(), reading, run=run)
+            if not completed and reading_paused():
+                break  # Remaining native reads stay queued until the installation recovers.
+            if looks.owe_policy():
+                break
+            result = looks.take()
+    if looks.owe_policy():
+        return replace(looks.written, policy_owed=True)
+    if result.due:
+        sweep.owe_sweep(conn, rules.workspace_id, 'files still due at publication', reading.now)
+    return looks.written
 
 
-def settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
-                     history, checkpoint, predecessor, watch: sweep.SettleWatch, initial_add: bool) -> Look:
-    """Bring an approved workspace's rows in the candidate to exactly the files its approval listed, from
-    ``survey``, the look that checked the approval, and return the look its rows are checked against.
-    ``watch`` shows the work."""
-    workspace_id = workspace.workspace_id
-    result = sweep.settle_approved(workspace.config, conn, workspace_id, workspace.root, survey, approval.files,
-                                   sources=sweep.workspace_sources(workspace.policy),
-                                   policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
-                                   embed=embed, now=now, history=history, checkpoint=checkpoint, predecessor=predecessor,
-                                   watch=watch, initial_add=initial_add, can_prepare=embed.governor.can_prepare_next)
-    if result is None:
-        raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
-                            f'listed, or a loss could not be proven')
-    return Look(survey.restricted_to(approval.files), result, False)
+class _Looks:
+    """The looks an ordinary build takes at one workspace while it settles. ``written`` is the last one whose comparison
+    the candidate holds."""
+
+    def __init__(self, conn, rules: WorkspaceRules, reading: Reading, survey_for: Callable[[], object],
+                 compare: Callable[..., SweepResult]):
+        self._conn, self._rules, self._reading = conn, rules, reading
+        self._survey_for, self._compare = survey_for, compare
+        self.written = Look(None, None, policy_owed=False)
+
+    def owe_policy(self) -> bool:
+        return file_ledger.read_workspace(self._conn, self._rules.workspace_id).policy_owed is not None
+
+    def take(self) -> SweepResult:
+        """Survey the workspace and compare the candidate with it."""
+        reading, taken = self._reading, []
+        reading.checkpoint()
+
+        def surveyed():
+            taken.append(self._survey_for())
+            return taken[0]
+
+        result = self._compare(self._conn, self._rules, surveyed, now=reading.now, watch=reading.watch)
+        reading.watch.looked(result)
+        # A look under rules the policy was not applied with writes nothing: the rows stay as the last one left them.
+        if not self.owe_policy():
+            self.written = Look(taken[0], result, policy_owed=False)
+        return result
+
+
+def _first_file(survey) -> str | None:
+    """Pick one local file to start with. A single-file workspace already publishes as soon as it is ready."""
+    files = survey.files
+    if not survey.complete or len(files) < 2:
+        return None
+
+    def priority(key):
+        path = Path(key)
+        seen = files[key]
+        return (seen.size > _FIRST_SEARCH_BYTES, path.stem.casefold() != 'readme',
+                path.suffix.lower() not in {'.md', '.rst', '.txt', '.adoc', '.org'}, len(path.parts), seen.size, key)
+
+    local = (key for key, seen in files.items() if seen.locality == 'local' and seen.size)
+    return min(local, key=priority, default=None)
+
+
+def settle_approved(conn, rules: WorkspaceRules, ignore_rules, reading: Reading, survey, roster: Collection[str], *,
+                    predecessor: Predecessor | None = None, initial_add: bool = False) -> SweepResult | None:
+    """End a setup or ``add`` build: bring the candidate to exactly the approved files, under the approved rules.
+
+    ``survey`` is a fresh look at the workspace under the rules the approval was made with, and ``roster`` the files
+    the approval listed. The policy pass takes the workspace's membership from the look restricted to the roster,
+    with the approval's leave to withdraw: a file that appeared after the approval, or one the candidate holds that
+    the approval did not list, is left out, and an approved file proven gone is withdrawn. An approval binds which
+    files, not their bytes, so every approved file is then compared by its content and read when it differs. The
+    candidate owes a sweep, so a file the approval did not list arrives once it is published. Returns the last
+    comparison, or None when the policy pass could not apply, as when part of the workspace could not be listed.
+    """
+    workspace_id, now = rules.workspace_id, reading.now
+    reading.checkpoint()
+    approved = survey.restricted_to(roster)
+    resuming = initial_add and file_ledger.initial_indexing(conn, (workspace_id,))
+    # Approval covers an exact roster. Ordinary policy passes can apply a visible subset.
+    if not approved.complete and file_ledger.holds_files(conn, workspace_id):
+        return None
+    passed = sweep.apply_policy(conn, rules, lambda: approved, now=now, release_held=True, predecessor=predecessor)
+    if not passed.applied:
+        return None
+    reading.checkpoint()
+    result = sweep.sweep_workspace(conn, rules, lambda: approved, now=now, fingerprint_all=True,
+                                   predecessor=predecessor, watch=reading.watch)
+    reading.watch.looked(result)
+    if (resuming and due_files.has_passages(conn, workspace_id)
+            and file_ledger.initial_indexing(conn, (workspace_id,), only_initial_reads=True)):
+        # The rechecked membership already carries its original sweep request.
+        # Publish the copy before giving another new file its turn.
+        return result
+    first = _first_file(approved) if initial_add and not resuming else None
+    due_files.drain(conn, rules, ignore_rules, reading, first_file=first)
+    waiting = first is not None and _publishes_before_the_rest(conn, workspace_id, now)
+    sweep.owe_sweep(conn, workspace_id, file_ledger.INITIAL_INDEXING if waiting else 'files the approval did not list', now)
+    return result
+
+
+def _publishes_before_the_rest(conn, workspace_id: str, now: datetime) -> bool:
+    """Whether the first files of an added workspace can be searched while others still wait for their first read."""
+    return due_files.has_passages(conn, workspace_id) and file_ledger.first_queued_read(
+        conn, workspace_id, ledger_rows.ledger_time(now)) is not None
+
+
+__all__ = ['SETTLE_ROUNDS', 'Look', 'policy_pass', 'settle_approved', 'settle_candidate']

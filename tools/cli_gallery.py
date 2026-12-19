@@ -472,7 +472,7 @@ def add():
     new workspace, then the verdict. The plan is typed here; the screen is the command's own."""
     from daecore.cli.commands import add as command
     from daecore.retrieval.build.workspace_progress import WorkspaceProgress
-    from daecore.retrieval.sweep import SweepResult
+    from daecore.retrieval.ledger_comparison import SweepResult
 
     root = r'C:\Users\person\atlas'
     plan = SimpleNamespace(entry=SimpleNamespace(display_name='atlas', workspace_id='ws-0a1b2c3d', git_remote=None),
@@ -835,7 +835,7 @@ def _refreshed_workspaces(*, pause: float = 0.0) -> None:
     import time
 
     from daecore.retrieval.build.workspace_progress import WorkspaceProgress, report_memory_search
-    from daecore.retrieval.sweep import SweepResult
+    from daecore.retrieval.ledger_comparison import SweepResult
 
     def wait(scale=1.0):
         if pause:

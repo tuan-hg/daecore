@@ -19,7 +19,7 @@ from daecore import envconf, file_probe
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import candidate, pipeline, state, vectors
+from daecore.retrieval.build import candidate, pipeline, settling, state, vectors
 from daecore.retrieval.build.candidate_start import CandidateRequest, start_against
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.counted_embedding import CountedEmbedding
@@ -39,9 +39,9 @@ from daecore.retrieval.build.served_evidence import (
     served_state,
     served_workspaces,
 )
-from daecore.retrieval.build.settling import Look, policy_pass, settle, settle_approved
 from daecore.retrieval.build.workspace_progress import WorkspaceProgress
-from daecore.retrieval.build.workspaces import CandidateWorkspace, check_approval
+from daecore.retrieval.build.workspaces import ApprovalStale, CandidateWorkspace, check_approval
+from daecore.retrieval.due_files import Reading
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.storage.index import chunk_projection, file_ledger, metadata
 from daecore.time_utils import utc_now
@@ -207,7 +207,7 @@ class _CandidateFiles:
         self._positions = {workspace.workspace_id: index for index, workspace in enumerate(request.workspaces, 1)}
         self.outcomes: dict[str, str] = {}
         self.dropped: list[str] = []
-        self._looks: dict[str, Look] = {}
+        self._looks: dict[str, settling.Look] = {}
         self._first_surveys: dict = {}
         self._partial_policies: dict = {}
 
@@ -219,21 +219,7 @@ class _CandidateFiles:
         for workspace in self._request.workspaces:
             self._checkpoint()
             key = workspace.workspace_id
-            if key in self._approved:
-                self.outcomes[key] = 'ready'
-                continue
-            finding = self._progress(workspace)
-            try:
-                outcome, first, applied = policy_pass(
-                    self._conn, workspace, now=self._now, release_held=self._allow_loss,
-                    predecessor=partial(self._previous, key), found=finding.found)
-            finally:
-                finding.close()
-            self.outcomes[key] = outcome
-            if applied and not first.complete:
-                self._partial_policies[key] = first
-            elif not applied and first is not None:
-                self._first_surveys[key] = first
+            self.outcomes[key] = 'ready' if key in self._approved else self._apply_policy(workspace)
         if self._continues is not None:
             _require_unchanged_since_it_began(self._conn, self._request.workspaces, self.outcomes, self._continues.copied)
         if not self._copied:
@@ -241,6 +227,22 @@ class _CandidateFiles:
                                   for key in served_workspaces(self._serving) if self.outcomes.get(key) != 'ready')
         if self.dropped and not self._allow_loss:
             raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(self.dropped)}')
+
+    def _apply_policy(self, workspace: CandidateWorkspace) -> str:
+        """Run one workspace's policy pass, and keep the look it took when a later step can use it."""
+        key = workspace.workspace_id
+        finding = self._progress(workspace)
+        try:
+            outcome, first, applied = settling.policy_pass(
+                self._conn, workspace, now=self._now, release_held=self._allow_loss,
+                predecessor=partial(self._previous, key), found=finding.found)
+        finally:
+            finding.close()
+        if applied and not first.complete:
+            self._partial_policies[key] = first
+        elif not applied and first is not None:
+            self._first_surveys[key] = first
+        return outcome
 
     def settle(self, embed: CountedEmbedding) -> None:
         """Bring every workspace that is ready up to its files, or to the files its approval listed."""
@@ -250,39 +252,64 @@ class _CandidateFiles:
         for workspace in ready:
             key = workspace.workspace_id
             with self._progress(workspace) as watch:
-                if key in self._approved:
-                    initial_add = self._can_publish_early(key)
-                    self._looks[key] = settle_approved(
-                        self._conn, workspace, self._request.approvals[key], self._approved[key], embed=embed,
-                        now=self._now, history=self._serving, checkpoint=self._checkpoint,
-                        predecessor=partial(self._previous, key), watch=watch, initial_add=initial_add)
-                else:
-                    self._looks[key] = settle(
-                        self._conn, workspace, embed=embed, now=self._now, history=self._serving,
-                        checkpoint=self._checkpoint, release_held=self._allow_loss,
-                        first=self._first_surveys.pop(key, None), predecessor=partial(self._previous, key), watch=watch)
+                reading = Reading(workspace.config, embed, self._now, history=self._serving, checkpoint=self._checkpoint,
+                                  watch=watch, can_prepare=embed.governor.can_prepare_next)
+                self._looks[key] = (self._settle_approved(workspace, reading) if key in self._approved else
+                                    self._settle(workspace, reading))
+
+    def _settle(self, workspace: CandidateWorkspace, reading: Reading) -> settling.Look:
+        """Settle one workspace, starting from the look its policy pass took when there is one."""
+        key = workspace.workspace_id
+        first = self._first_surveys.pop(key, None)
+
+        def survey():
+            nonlocal first
+            if first is None:
+                return workspace.survey(found=reading.watch.found)
+            current, first = first, None
+            return current
+
+        return settling.settle_candidate(self._conn, workspace.rules, reading, survey_for=survey,
+                                         ignore_rules_for=workspace.ignore_rules, release_held=self._allow_loss,
+                                         predecessor=partial(self._previous, key))
+
+    def _settle_approved(self, workspace: CandidateWorkspace, reading: Reading) -> settling.Look:
+        """Bring an approved workspace to exactly the files its approval listed, from the look that checked it."""
+        key = workspace.workspace_id
+        approval, survey = self._request.approvals[key], self._approved[key]
+        initial_add = self._can_publish_early(key)
+        result = settling.settle_approved(
+            self._conn, approval.rules_for(workspace), workspace.ignore_rules(), reading, survey, approval.files,
+            predecessor=partial(self._previous, key), initial_add=initial_add)
+        if result is None:
+            raise ApprovalStale(f'the approval of {key} cannot be applied: part of the workspace could not be '
+                                f'listed, or a loss could not be proven')
+        return settling.Look(survey.restricted_to(approval.files), result, False)
 
     def account_for_losses(self) -> None:
         """Record each settled workspace's outcome, then refuse a loss nothing proves and a ledger that disagrees
         with what the build saw."""
         self.outcomes.update({key: 'approved' if key in self._approved else 'settled' for key in self._looks})
-        for key in self._approved:
-            if file_ledger.initial_indexing(self._conn, (key,)):
-                self.outcomes[key] = 'indexing'
-        lost = unproven_losses(self._conn, self._serving, self._request.workspaces, self._looks,
-                                self._partial_policies, self._recorded, copied=self._copied)
-        if lost and not self._allow_loss:
-            kind = 'a copied' if self._copied else 'an empty'
-            more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
-            raise LossNotProven(f'{kind} candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
-        self.dropped += lost
+        self.outcomes.update({key: 'indexing' for key in self._approved
+                              if file_ledger.initial_indexing(self._conn, (key,))})
+        self.dropped += self._unproven_losses()
         verify_ledger(self._conn, state.read_ledger_build_record(self._conn).copied if self._copied else None,
-                       self._request.workspaces, self.outcomes, self._looks)
+                      self._request.workspaces, self.outcomes, self._looks)
         surveys = {**self._first_surveys, **{key: look.survey for key, look in self._looks.items()}}
         for key, survey in surveys.items():
             if survey is not None:
                 self.dropped.extend(guard_declarations(self._conn, self._serving, key, survey,
-                                                        allow_loss=self._allow_loss))
+                                                       allow_loss=self._allow_loss))
+
+    def _unproven_losses(self) -> list[str]:
+        """What the settled candidate lost without proof. Refuses it unless the operator allowed the loss."""
+        lost = unproven_losses(self._conn, self._serving, self._request.workspaces, self._looks,
+                               self._partial_policies, self._recorded, copied=self._copied)
+        if lost and not self._allow_loss:
+            kind = 'a copied' if self._copied else 'an empty'
+            more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
+            raise LossNotProven(f'{kind} candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
+        return lost
 
     def seal(self) -> None:
         """Seal the rows and the file ledger together, so a resumed build checks both before it writes."""

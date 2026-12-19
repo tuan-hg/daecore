@@ -13,9 +13,12 @@ from threading import Condition, Lock, get_ident, local
 from daecore import eligibility
 from daecore.config import Config
 from daecore.ignore_policy import WorkspaceIgnore, ignore_file_digest
-from daecore.retrieval import file_ingest, sweep, workspace_resolution
+from daecore.retrieval import due_files, file_ingest, observed_edits, sweep, workspace_resolution
 from daecore.retrieval.build.ledger_rows import ledger_time
+from daecore.retrieval.due_files import Reading
+from daecore.retrieval.ledger_comparison import SettleWatch
 from daecore.retrieval.survey_storage import runtime_survey_storage
+from daecore.retrieval.workspace_rules import WorkspaceRules
 from daecore.stage_timings import stage
 from daecore.storage.index import connections, errors, file_ledger, generations
 from daecore.time_utils import utc_now
@@ -338,7 +341,7 @@ class FileTurnDispatcher:
             policy = workspace_resolution.available_workspace_policy(config)
             if policy is None:
                 return 'deferred'
-            action = sweep.mark_observed(index.conn, config, key, policy, utc_now())
+            action = observed_edits.mark_observed(index.conn, config, key, policy, utc_now())
             return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
 
     def _turn(self, config, key, *, foreground, embed, now, observe=False, marked=None, run=None, wait_for_lease=None):
@@ -354,14 +357,13 @@ class FileTurnDispatcher:
                 if marked is not None and marked.key == key and marked.generation == generations.generation_token(config.index_path):
                     signal = marked.action
                 else:
-                    signal = sweep.mark_observed(conn, config, key, policy, now)
+                    signal = observed_edits.mark_observed(conn, config, key, policy, now)
                 if signal:
                     return signal
-            turns = sweep.workspace_turns(config, conn, config.workspace_id, config.repo_root,
-                                          sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash,
-                                          ignore_rules=WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
-                                          embed=embed, now=now or utc_now(), run=run,
-                                          checked_geometry=index.geometry, watched_edit=observe)
+            rules = WorkspaceRules.under(config.workspace_id, config.repo_root, policy)
+            turns = due_files.workspace_turns(conn, rules, WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
+                                              Reading(config, embed, now), run=run, checked_geometry=index.geometry,
+                                              watched_edit=observe)
             return turns.take(key) if turns is not None else 'policy'
 
     def foreground(self, config, key: str, *, embed, now: datetime | None = None) -> str | None:
@@ -429,7 +431,7 @@ class FileTurnDispatcher:
 
     @runtime_survey_storage()
     def check_workspace(self, config, *, trigger, survey_with=None, scheduled=True,
-                        watch: sweep.SettleWatch | None = None, wait_turn=False, when_busy='wait'):
+                        watch: SettleWatch | None = None, wait_turn=False, when_busy='wait'):
         """Apply policy and compare this workspace. Only an explicit sync releases a proven mass loss.
         ``watch`` hears the files the look finds and the comparison's progress. With ``wait_turn``, an
         index another holder has raises ``GenerationLeaseHeldError`` instead of deferring, so a caller
@@ -449,7 +451,7 @@ class FileTurnDispatcher:
                 result = WalkResult(Walked.DEFERRED)
             else:
                 result = self._walk(config, turn, trigger=trigger, survey_with=survey_with, scheduled=scheduled,
-                                    watch=watch or sweep.SettleWatch(), wait_turn=wait_turn)
+                                    watch=watch or SettleWatch(), wait_turn=wait_turn)
             return replace(result, turn_wait=turn.turn_wait, listed=turn.listed)
 
     def _walk(self, config, turn, *, trigger, survey_with, scheduled, watch, wait_turn):
@@ -551,14 +553,14 @@ class FileTurnDispatcher:
                         raise _EditWaiting
 
             try:
-                args = dict(sources=sweep.workspace_sources(policy), policy_sha256=policy.policy_hash, now=now,
-                            release_held=full, publish=publish, checkpoint=checkpoint)
+                rules = WorkspaceRules.under(scope, root, policy)
+                args = dict(now=now, release_held=full, publish=publish, checkpoint=checkpoint, watch=watch)
                 # A turn may change a row this pass would change while it lists, as when the watcher withdraws a file
                 # that a new ignore line names. Compare the same listing with a fresh snapshot rather than defer.
                 for _ in range(_COMPARISONS):
                     stopped, overlap, result = None, False, None
                     if sweep.needs_policy_pass(reader, scope, policy.policy_hash, survey=surveyed):
-                        applied = sweep.apply_policy(reader, scope, root, lambda: surveyed, watch=watch, **args)
+                        applied = sweep.apply_policy(reader, rules, lambda: surveyed, **args)
                         if not applied.applied:
                             if overlap:
                                 snapshot()
@@ -574,9 +576,9 @@ class FileTurnDispatcher:
                             return WalkResult(Walked(discarded) if discarded else Walked.ROOT_UNLISTED)
                         result = applied.sweep
                     if full or result is None:
-                        result = sweep.sweep_workspace(reader, scope, root, lambda: surveyed, fingerprint_all=full,
+                        result = sweep.sweep_workspace(reader, rules, lambda: surveyed, fingerprint_all=full,
                                                        requested_before=current.sweep_requested if current else 0,
-                                                       watch=watch, **args)
+                                                       **args)
                         if overlap:
                             snapshot()
                             continue

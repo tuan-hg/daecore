@@ -58,17 +58,17 @@ def discovered_index(corpus, monkeypatch):
 
 
 def test_currentness_checks_live_bytes_without_parsing(discovered_index, install_commands, monkeypatch):
-    from daecore.retrieval import file_ingest, sweep
+    from daecore.retrieval import file_ingest, ledger_comparison
 
     project, _config = discovered_index
     seen = []
-    capture = sweep.capture_source
+    capture = ledger_comparison.capture_source
 
     def record(path, **kwargs):
         seen.append(path.relative_to(project).as_posix())
         return capture(path, **kwargs)
 
-    monkeypatch.setattr(sweep, "capture_source", record)
+    monkeypatch.setattr(ledger_comparison, "capture_source", record)
     monkeypatch.setattr(file_ingest, "read_document", lambda *a, **kw: pytest.fail("currentness parsed a file"))
     plan = prepare(project)
     try:

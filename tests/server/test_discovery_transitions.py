@@ -347,7 +347,7 @@ def _hold_the_index(release):
 def _contend_during_sync(monkeypatch, phase, release):
     """Give another writer the real lease at a selected boundary of the catch-up."""
     from daecore.retrieval.file_turns import FileTurnDispatcher
-    from daecore.retrieval.sweep import SettleWatch
+    from daecore.retrieval.ledger_comparison import SettleWatch
 
     holders = []
     drain = FileTurnDispatcher.drain_ready

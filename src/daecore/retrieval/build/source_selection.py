@@ -48,7 +48,7 @@ class LiveSources:
         """
         from daecore.documents.record_units import document_dependency_texts
         from daecore.file_read import ReadFailed
-        from daecore.retrieval import file_ingest, sweep
+        from daecore.retrieval import file_ingest
         from daecore.retrieval.corpus_date import GitState
         from daecore.retrieval.document_projection import CorpusPass
         from daecore.retrieval.survey_storage import runtime_survey_storage
@@ -63,7 +63,7 @@ class LiveSources:
                     more = f' (and {len(unseen) - 5} more)' if len(unseen) > 5 else ''
                     raise ProofIncomplete(f'{workspace.workspace_id}: names it could not list or examine: '
                                           f'{", ".join(map(str, unseen[:5]))}{more}')
-                owners = sweep.workspace_sources(workspace.policy)
+                owners = workspace.rules.sources
                 date_cache: dict = {}
                 with file_ingest.FileRun(workspace.workspace_id, git_state=dates) as run:
                     for key in sorted(survey.files):

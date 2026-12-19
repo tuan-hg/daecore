@@ -12,7 +12,7 @@ import time
 from collections import Counter
 
 from daecore import term
-from daecore.retrieval.sweep import SettleWatch, SweepResult
+from daecore.retrieval.ledger_comparison import SettleWatch, SweepResult
 
 # How the result line counts a file read again, by why the comparison found it due.
 _REASON_KIND = {'new': 'new', 'changed': 'changed', 'local': 'changed', 'owner': 'changed',

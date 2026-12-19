@@ -114,8 +114,7 @@ def test_a_partial_policy_publishes_and_keeps_its_workspace_available(tmp_path):
 
     workspace = workspaces.workspace('ws-a')
     with closing(connections.open_db(_served(workspaces))) as conn:
-        assert sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sweep.workspace_sources(workspace.policy),
-                                     policy_sha256=workspace.policy.policy_hash, now=_NOW).complete
+        assert sweep.sweep_workspace(conn, workspace.rules, workspace.survey, now=_NOW).complete
     requested, covered, _ = _owes(_served(workspaces), 'ws-a')
     assert requested == covered
     _change_policy('ws-a')
@@ -550,12 +549,10 @@ def _served_takes(workspaces, change: str) -> None:
 
     workspace = workspaces.workspace('ws-a')
     path = workspaces.roots['ws-a'] / 'docs' / 'a.md'
-    source = sweep.workspace_sources(workspace.policy)['docs']
+    source = workspace.rules.sources['docs']
     with closing(connections.open_db(_served(workspaces))) as conn:
         if change == 'a sweep that finds nothing':
-            assert not sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
-                                             sources=sweep.workspace_sources(workspace.policy),
-                                             policy_sha256=workspace.policy.policy_hash, now=_NOW).due
+            assert not sweep.sweep_workspace(conn, workspace.rules, workspace.survey, now=_NOW).due
         elif change == 'an edit it read':
             workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited while the build waited')
             assert file_ingest.ingest_file(workspace.config, source, path, conn=conn, embed=workspaces.embed,
@@ -578,16 +575,14 @@ def _served_takes(workspaces, change: str) -> None:
 
 def _settle_served(workspaces, workspace_id='ws-a') -> None:
     """Bring the served generation's rows up to the files, as its daemon would, so its next sweep finds nothing."""
-    from daecore.retrieval import sweep
+    from daecore.retrieval import due_files, sweep
+    from daecore.retrieval.due_files import Reading
 
     workspace = workspaces.workspace(workspace_id)
-    sources = sweep.workspace_sources(workspace.policy)
     with closing(connections.open_db(_served(workspaces))) as conn:
-        while sweep.sweep_workspace(conn, workspace_id, workspace.root, workspace.survey, sources=sources,
-                                    policy_sha256=workspace.policy.policy_hash, now=_NOW).due:
-            sweep.drain(workspace.config, conn, workspace_id, workspace.root, sources=sources,
-                        policy_sha256=workspace.policy.policy_hash, ignore_rules=workspace.ignore_rules(),
-                        embed=workspaces.embed, now=_NOW)
+        while sweep.sweep_workspace(conn, workspace.rules, workspace.survey, now=_NOW).due:
+            due_files.drain(conn, workspace.rules, workspace.ignore_rules(),
+                            Reading(workspace.config, workspaces.embed, _NOW))
 
 
 _GAP_CHANGES = ['a sweep that finds nothing', 'an edit it read', 'a file waiting for a read', 'a read that failed',
@@ -602,7 +597,7 @@ def test_a_scoped_build_cannot_lose_its_neighbors_work(tmp_path, monkeypatch, en
     work = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
     before = _served(work)
     neighbor = work.workspace('ws-b')
-    source = sweep.workspace_sources(neighbor.policy)['docs']
+    source = neighbor.rules.sources['docs']
     path = neighbor.root / 'docs' / 'b.md'
 
     def failed_read(now):
@@ -624,9 +619,7 @@ def test_a_scoped_build_cannot_lose_its_neighbors_work(tmp_path, monkeypatch, en
             sweep.owe_sweep(conn, 'ws-b', 'events lost', _NOW)
     elif change == 'ordinary sweep':
         with closing(connections.open_db(before)) as conn:
-            found = sweep.sweep_workspace(conn, 'ws-b', neighbor.root, neighbor.survey,
-                                          sources=sweep.workspace_sources(neighbor.policy),
-                                          policy_sha256=neighbor.policy.policy_hash, now=_NOW + timedelta(minutes=1))
+            found = sweep.sweep_workspace(conn, neighbor.rules, neighbor.survey, now=_NOW + timedelta(minutes=1))
             assert found.complete and not found.due
     else:
         later = failed_read(_NOW + timedelta(minutes=15))

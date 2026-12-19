@@ -181,12 +181,13 @@ def test_daemon_checks_first_survey_then_only_due_unheld_sweeps(tmp_path):
 @pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')
 def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
     from daecore.ignore_policy import WorkspaceIgnore
-    from daecore.retrieval import sweep
+    from daecore.retrieval.build import settling
     from daecore.retrieval.build.source_selection import (
         LiveSources,
         ProofIncomplete,
         sealed_document_texts,
     )
+    from daecore.retrieval.due_files import Reading
     from daecore.server.lifecycle import ServingContext
     from tests.indexing.test_sweep import _embed
 
@@ -218,10 +219,9 @@ def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
             assert row.pending == 'read' and row.attempt_count is None and row.attempt_cause is None
         policy = work.policy()
         with work.connect() as conn:
-            sweep.settle_candidate(work.config, conn, 'ws-a', work.root, survey_for=work.survey, sources=work.sources(),
-                                   policy_sha256=policy.policy_hash,
-                                   ignore_rules_for=lambda: WorkspaceIgnore(work.root, policy.ignore_patterns),
-                                   embed=_embed, now=now + timedelta(minutes=1))
+            settling.settle_candidate(conn, work.rules(), Reading(work.config, _embed, now + timedelta(minutes=1)),
+                                      survey_for=work.survey,
+                                      ignore_rules_for=lambda: WorkspaceIgnore(work.root, policy.ignore_patterns))
         assert (work.row(first), work.row(second)) == (kept, new)
         with work.connect() as conn, pytest.raises(ProofIncomplete, match='no current read'):
             list(sealed_document_texts(conn))

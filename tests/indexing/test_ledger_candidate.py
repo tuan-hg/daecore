@@ -440,11 +440,12 @@ def test_an_empty_candidate_finds_the_workspaces_a_generation_without_a_file_led
 
 def test_a_write_to_the_served_generation_while_a_copy_builds_does_not_fail_a_kept_workspace(tmp_path, monkeypatch):
     from daecore.retrieval import sweep
+    from daecore.retrieval.build import settling
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
     served = workspaces.served_path()
     copied = _rows(served, 'ws-b')
-    real = sweep.settle_candidate
+    real = settling.settle_candidate
 
     def settle(*args, **kwargs):
         result = real(*args, **kwargs)
@@ -454,7 +455,7 @@ def test_a_write_to_the_served_generation_while_a_copy_builds_does_not_fail_a_ke
             conn.commit()
         return result
 
-    monkeypatch.setattr(sweep, 'settle_candidate', settle)
+    monkeypatch.setattr(settling, 'settle_candidate', settle)
     candidate, result = workspaces.candidate('ws-a')
 
     assert result['start'] == 'copy'
@@ -831,9 +832,7 @@ def test_a_declaration_with_every_file_under_an_unlisted_child_survives_a_build_
         folders = after_build['record'].listing.since
         assert set(folders) == {'docs/private'}
         with closing(connections.open_db(workspaces.served_path())) as conn:
-            result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
-                                           sources=sweep.workspace_sources(workspace.policy),
-                                           policy_sha256=workspace.policy.policy_hash, now=_NOW)
+            result = sweep.sweep_workspace(conn, workspace.rules, workspace.survey, now=_NOW)
 
     assert key in result.unexamined and not result.held and not result.due
     after_sweep = _rows(workspaces.served_path(), 'ws-a')
@@ -856,17 +855,17 @@ def test_a_new_workspace_whose_root_cannot_be_listed_takes_nothing(tmp_path):
 
 def _damaged_after_settling(monkeypatch, damage) -> None:
     """Let each workspace settle as usual, then damage the candidate before the build checks and seals it."""
-    from daecore.retrieval import sweep
+    from daecore.retrieval.build import settling
 
-    real = sweep.settle_candidate
+    real = settling.settle_candidate
 
-    def settle(config, conn, workspace_id, *args, **kwargs):
-        result = real(config, conn, workspace_id, *args, **kwargs)
+    def settle(conn, *args, **kwargs):
+        result = real(conn, *args, **kwargs)
         damage(conn)
         conn.commit()
         return result
 
-    monkeypatch.setattr(sweep, 'settle_candidate', settle)
+    monkeypatch.setattr(settling, 'settle_candidate', settle)
 
 
 def test_a_candidate_missing_the_row_of_a_file_still_waiting_is_refused(tmp_path, monkeypatch):

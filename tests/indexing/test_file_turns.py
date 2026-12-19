@@ -717,7 +717,7 @@ def test_the_live_observers_loss_wakes_a_sweep_before_its_deadline(tmp_path, mon
 
 def test_a_watched_catch_up_hears_the_look_the_comparison_and_every_read(tmp_path):
     # The daemon's in-place catch-up reports what a terminal's live row would show, so status can name it.
-    from daecore.retrieval.sweep import SettleWatch
+    from daecore.retrieval.ledger_comparison import SettleWatch
 
     workspace, keys = _backlog(tmp_path, 5)
     workspace.write('docs/later.md', _NOTE + b'later')
