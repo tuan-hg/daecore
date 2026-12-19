@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from daecore import term  # noqa: E402
+from daecore.cli.commands.update.receipt import show_installation_check  # noqa: E402
 from daecore.cli.help_screens import render_front_door  # noqa: E402
 from daecore.cli.parser.builder import build_parser  # noqa: E402
-from daecore.cli.update_receipt import show_installation_check  # noqa: E402
 
 
 def _search_response():
@@ -511,7 +511,7 @@ def _installed(title: str) -> None:
 
 
 def update():
-    from daecore.cli.update_receipt import UpdateReceipt, render_receipt
+    from daecore.cli.commands.update.receipt import UpdateReceipt, render_receipt
 
     # Show a pause that requires the operator to repair the shared index.
     paused = ('paused', {'detail': 'the index uses a different passage geometry',
@@ -529,7 +529,7 @@ def update():
 
 def recovery():
     """A prepared installation fails its recall check and the previous installation is restored."""
-    from daecore.cli.update_receipt import render_activation_problem
+    from daecore.cli.commands.update.receipt import render_activation_problem
     from daecore.daemon.update.progress import VERIFICATION_STAGE
     from daecore.daemon.update.proof import recall_failure
 
@@ -550,7 +550,7 @@ def failure():
     from unittest import mock
 
     from daecore import paths
-    from daecore.cli.update_receipt import render_activation_problem
+    from daecore.cli.commands.update.receipt import render_activation_problem
     from daecore.inference.model_preparation import RolePrepareOutcome
     from daecore.inference.model_progress import model_preparation_observer
     from daecore.private_files import ControlCustodyError, custody_refusal
@@ -573,7 +573,7 @@ def failure():
 
 def refused():
     """A refusal before any change: the cause with its remedy, then an honest verdict."""
-    from daecore.cli.update_receipt import render_not_applied
+    from daecore.cli.commands.update.receipt import render_not_applied
 
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:

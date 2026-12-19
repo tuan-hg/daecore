@@ -938,7 +938,7 @@ def test_candidate_verification_rejects_a_later_configuration_save(installation,
 
 
 def test_current_package_data_convergence_probes_before_handoff(installation, monkeypatch):
-    from daecore.cli import update_reconcile
+    from daecore.cli.commands.update import stored_data as update_reconcile
     from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
 
     item = installation

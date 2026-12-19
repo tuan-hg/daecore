@@ -3,7 +3,7 @@
 This module is the update command's adapter, and it runs inside the release being
 installed. The launcher staged that release and its handover built this runtime, so
 no old code decides anything here. It reads what the handover planned and what is
-already current through ``daecore.cli.update_currency``, invokes the one owning transition
+already current through ``daecore.cli.commands.update.currency``, invokes the one owning transition
 interface — ``daecore.daemon.activation`` — with the resolved plan, and renders
 its typed outcome. Activation stages and proves the candidate; the candidate's journaled
 update transaction then owns the maintenance fence, daemon stop, the runtime
@@ -31,14 +31,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore import package_build, runtime_use, term
-from daecore.cli import (
-    data,
-    model_repair,
-    update_currency,
-    update_profile,
-    update_receipt,
-    update_reconcile,
-)
+from daecore.cli import data
+from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import hardware as update_profile
+from daecore.cli.commands.update import model_repair
+from daecore.cli.commands.update import receipt as update_receipt
+from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon import runtime_change
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay_support.environment import child_environment

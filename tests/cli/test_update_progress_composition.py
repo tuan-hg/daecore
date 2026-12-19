@@ -9,8 +9,9 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli import update_currency, update_receipt
-from daecore.cli.commands import update
+from daecore.cli.commands.update import command as update
+from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import receipt as update_receipt
 
 
 class _InteractiveStream(io.StringIO):

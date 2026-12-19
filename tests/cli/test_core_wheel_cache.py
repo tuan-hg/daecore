@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import package_build, source_build
-from daecore.cli.commands import update as update
+from daecore.cli.commands.update import command as update
 from tests._helpers.fingerprint_tree import NATIVE_CORE_IDENTITY, write_fingerprint_tree
 
 

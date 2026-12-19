@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import package_install, source_build
-from daecore.cli.commands import update as update
+from daecore.cli.commands.update import command as update
 
 _CORE_PROJECT = '[project]\nname="daecore-core"\n[tool.daecore-core]\nbuild-inputs = ["pyproject.toml"]\n'
 

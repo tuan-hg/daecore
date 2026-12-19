@@ -122,7 +122,7 @@ ALLOWED: dict[str, set[str]] = {
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.
     # package_install: the update verb resolves runtime executables through
-    # the installer's helper at module level (cli/commands/update.py).
+    # the installer's helper at module level (cli/commands/update/command.py).
     "cli": {
         "backup",
         "config",

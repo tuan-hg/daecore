@@ -18,7 +18,7 @@ import pytest
 
 import _daecore_entry as entry
 from daecore import term
-from daecore.cli.commands import update as update_commands
+from daecore.cli.commands.update import command as update_commands
 from daecore.relay_support import runtime_selection
 from tests._helpers.processes import hidden_console
 from tests._helpers.runtime_targets import make_runtime_target
@@ -130,7 +130,7 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
         dispatch = "import _daecore_entry; sys.argv = ['daecore-mcp']; _daecore_entry.main()"
     else:
         dispatch = (
-            "from daecore.cli.commands import update as update_commands; "
+            "from daecore.cli.commands.update import command as update_commands; "
             f"sys.exit(update_commands._run([sys.executable, '-I', '-c', {_PROBE!r}]))"
         )
     parent = "import ctypes, sys; assert ctypes.windll.kernel32.GetConsoleWindow() == 0; " + dispatch

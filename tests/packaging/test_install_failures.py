@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from daecore import package_install
-from daecore.cli.commands import update as update_commands
+from daecore.cli.commands.update import command as update_commands
 
 
 def test_full_runtime_install_uses_uv_and_has_no_accelerator_deadline(monkeypatch):

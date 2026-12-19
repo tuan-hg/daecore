@@ -5,7 +5,7 @@ from __future__ import annotations
 def test_update_quiet_failure_tail_remains_plain_pipe_safe_data(monkeypatch, capsys, tmp_path):
     import sys
 
-    from daecore.cli.commands import update as update_commands
+    from daecore.cli.commands.update import command as update_commands
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     command = [sys.executable, '-u', '-c',

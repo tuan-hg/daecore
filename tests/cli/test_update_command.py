@@ -16,8 +16,9 @@ from unittest import mock
 import pytest
 
 from daecore import package_build, source_build
-from daecore.cli import update_currency, update_reconcile
-from daecore.cli.commands import update as up
+from daecore.cli.commands.update import command as up
+from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon import activation, embedding_transition, runtime, runtime_change, runtime_switch
 from daecore.daemon.update import ownership as update_ownership
 from daecore.daemon.update import state as update_state
@@ -1352,7 +1353,7 @@ class CmdUpdateFlowTests:
     ({}, 'agent connections or stored data need updating'),
 ])
 def test_an_update_names_the_change_it_makes(reason, shown):
-    from daecore.cli.update_profile import ExecutionUpdate
+    from daecore.cli.commands.update.hardware import ExecutionUpdate
 
     found = {'code_current': True, 'repair_detail': None, 'accelerator_pending': False,
              'profile_state_pending': False, 'embedding_execution_change': False, **reason}

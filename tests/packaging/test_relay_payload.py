@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import __version__, package_build, relay_payload, release_install, source_build
-from daecore.cli import update_currency
+from daecore.cli.commands.update import currency as update_currency
 
 
 def _line(name, data):

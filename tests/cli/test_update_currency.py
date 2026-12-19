@@ -2,7 +2,7 @@
 from pathlib import Path
 from unittest import mock
 
-from daecore.cli import update_currency
+from daecore.cli.commands.update import currency as update_currency
 from daecore.daemon.update import state as update_state
 
 

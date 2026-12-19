@@ -143,7 +143,7 @@ def test_repairing_only_models_does_not_settle_a_failed_runtime_update(monkeypat
     from daecore.observability.operation_status import runtime_settled_at
 
     monkeypatch.setattr(sys, 'argv', ['daecore', 'update', '--models'])
-    monkeypatch.setattr('daecore.cli.commands.update.cmd_update', lambda args: 0)
+    monkeypatch.setattr('daecore.cli.commands.update.command.cmd_update', lambda args: 0)
     assert _dispatch() == 0
     operations = read_operation_status()
     assert operations['recent'][-1]['outcome'] == 'succeeded'

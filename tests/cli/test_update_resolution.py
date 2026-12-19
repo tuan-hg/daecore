@@ -7,8 +7,9 @@ from unittest import mock
 import pytest
 
 from daecore import package_build
-from daecore.cli import update_currency, update_reconcile
-from daecore.cli.commands import update as up
+from daecore.cli.commands.update import command as up
+from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon.update import ownership as update_ownership
 from daecore.subprocesses import no_window_kwargs
 

@@ -11,8 +11,9 @@ import httpx
 import pytest
 
 from daecore import decoder_activation, package_install, paths
-from daecore.cli import update_currency, update_reconcile
-from daecore.cli.commands import update
+from daecore.cli.commands.update import command as update
+from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon import (
     candidate_checks,
     profile_setup,

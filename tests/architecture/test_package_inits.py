@@ -23,6 +23,7 @@ PURPOSE_ONLY = (
     'chunking',
     'classifier',
     'cli/commands/retrieval',
+    'cli/commands/update',
     'daemon',
     'daemon/maintenance',
     'daemon/relocation',

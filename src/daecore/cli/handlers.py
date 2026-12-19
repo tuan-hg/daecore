@@ -44,7 +44,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'enable': LazyHandler('commands.lifecycle', 'cmd_enable'),
         'disable': LazyHandler('commands.lifecycle', 'cmd_disable'),
         # Versioning, update & daemon
-        'update': LazyHandler('commands.update', 'cmd_update'),
+        'update': LazyHandler('commands.update.command', 'cmd_update'),
         'restart': LazyHandler('commands.restart', 'cmd_restart'),
         # Diagnostics
         'status': LazyHandler('commands.status', 'cmd_status'),

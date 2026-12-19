@@ -38,7 +38,7 @@ class CliLazyImportTests(unittest.TestCase):
             'owners = [\n'
             '  "daecore.cli.commands.add",\n'
             '  "daecore.cli.commands.setup",\n'
-            '  "daecore.cli.commands.update",\n'
+            '  "daecore.cli.commands.update.command",\n'
             '  "daecore.cli.commands.memory",\n'
             '  "daecore.cli.commands.retrieval.refresh",\n'
             '  "daecore.memory.store",\n'

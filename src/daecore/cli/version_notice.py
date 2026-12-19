@@ -31,7 +31,7 @@ def _print(text: str) -> None:
 
 
 def _shown(version: str) -> str:
-    from daecore.cli.update_receipt import display_version
+    from daecore.cli.commands.update.receipt import display_version
 
     return term.version(display_version(version) or version)
 

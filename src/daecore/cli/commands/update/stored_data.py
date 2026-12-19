@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import runtime_use
-from daecore.cli import update_currency
+from daecore.cli.commands.update import currency
 from daecore.subprocesses import no_window_kwargs
 
 
@@ -66,7 +66,7 @@ def _reconcile_plan(payload, returncode: int, expected_version: str) -> list[Rec
     responder = payload.get('runtime_version')
     if not isinstance(responder, str) or not responder:
         return None
-    if not update_currency.versions_equal(responder, expected_version):
+    if not currency.versions_equal(responder, expected_version):
         return None
     planned = payload.get('planned')
     if not isinstance(planned, list):
@@ -109,7 +109,7 @@ def remaining_reconcile_rules(
     try:
         proc = runtime_use.runtime_run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd,
-                              env=update_currency.isolated_runtime_env(update_currency.update_convergence_env()),
+                              env=currency.isolated_runtime_env(currency.update_convergence_env()),
                               timeout=_DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs())
         if proc.returncode not in (0, 3):
             return None
