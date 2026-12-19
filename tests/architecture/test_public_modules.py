@@ -5,6 +5,7 @@ deep module: its interface lives in ``__init__`` and every other module in it
 is private. Retrieval publishes the modules other packages use; its tests and
 the eval harness may also reach the internals ``TEST_INTERNALS`` names, a list
 that only shrinks, since an entry nothing there reaches any more must leave it.
+Its file turns are one deep module listed the same way as memory's below.
 Memory publishes the modules other packages use and grants its tests nothing
 more. Its native import is listed on its own, one deep module whose interface
 lives in its ``__init__``: a package listed inside another keeps its parts
@@ -345,6 +346,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.workspace_rules',
         'daecore.retrieval.workspace_withdrawal',
     }),
+    'daecore.retrieval.file_turns': frozenset({'daecore.retrieval.file_turns'}),
     'daecore.storage': frozenset({
         'daecore.storage',
         'daecore.storage.database',

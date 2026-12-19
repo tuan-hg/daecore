@@ -35,9 +35,10 @@ def test_refresh_build_paths_do_not_write_around_terminal_renderer() -> None:
     root = Path(__file__).resolve().parents[2]
     retrieval = root / 'src' / 'daecore' / 'retrieval'
     paths = [
-        *(retrieval / name for name in ('rebuild.py', 'file_ingest.py', 'file_passages.py', 'file_turns.py',
+        *(retrieval / name for name in ('rebuild.py', 'file_ingest.py', 'file_passages.py',
                                         'sweep.py', 'embedders.py', 'freshness.py')),
         *(retrieval / 'build').glob('*.py'),
+        *(retrieval / 'file_turns').glob('*.py'),
     ]
     offenders: list[str] = []
     for path in paths:

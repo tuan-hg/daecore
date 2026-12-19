@@ -61,7 +61,8 @@ def sweep_workspace(conn, rules: WorkspaceRules, survey_for: Callable[[], object
     another sweep, a policy pass or the workspace's removal overtook while it walked marks nothing and reports itself
     incomplete. So does one whose survey ran under rules other than those the workspace's policy was applied with,
     another policy or an ignore file that changed: changing membership under new rules is the policy pass's work, so
-    the sweep records that pass as owed and leaves its requests owed.
+    the sweep records that pass as owed and leaves its requests owed. ``publish`` gives the connection to write a
+    comparison on, or raises to record nothing, and ``checkpoint`` may raise between its batches to undo it.
     """
     start = _started(conn, rules.workspace_id, now)
     if requested_before is not None:
@@ -75,8 +76,6 @@ def sweep_workspace(conn, rules: WorkspaceRules, survey_for: Callable[[], object
     found = compared.result
     # A full comparison can leave reads due. A new file has no stored fingerprint to compare.
     with (publish(compared) if publish else nullcontext(conn)) as writer:
-        if writer is None:
-            return SweepResult({}, {}, {}, False)
         discarded = _write(writer, compared, start, checkpoint, full_check=fingerprint_all and found.complete)
         if discarded is not None:
             return SweepResult({}, {}, {}, False, discarded=discarded)
@@ -282,8 +281,6 @@ def apply_policy(conn, rules: WorkspaceRules, survey_for: Callable[[], object], 
         survey = survey_for()
     compared = compare(conn, rules, survey, now=now, release_held=release_held, predecessor=predecessor, watch=watch)
     with (publish(compared) if publish else nullcontext(conn)) as writer:
-        if writer is None:
-            return PolicyResult(False, SweepResult({}, {}, {}, False), ())
         # A root that is missing or could not be listed is recorded as '.'.
         if '.' in survey.inaccessible:
             return _owe_policy(writer, compared, start)
