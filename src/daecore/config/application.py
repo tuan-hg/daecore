@@ -154,8 +154,7 @@ def corpus_revision_is_applied(config) -> bool:
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
         for entry in load_registry().serving_workspaces():
             row = file_ledger.read_workspace(conn, entry.workspace_id)
-            if (row is None or row.policy_owed is not None
-                    or row.policy_sha256 != resolve_workspace_policy(doc, entry.workspace_id).policy_hash):
+            if row is None or not row.has_applied(resolve_workspace_policy(doc, entry.workspace_id).policy_hash):
                 return False
     return True
 

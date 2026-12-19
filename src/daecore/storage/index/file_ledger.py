@@ -237,6 +237,10 @@ class LedgerWorkspace:
     def listing(self) -> ListingHistory:
         return ListingHistory.load(self.unlisted_folders)
 
+    def has_applied(self, policy_sha256: str) -> bool:
+        """Whether the workspace holds what this policy asks for, with no policy pass still owed."""
+        return self.policy_sha256 == policy_sha256 and self.policy_owed is None
+
     @cached_property
     def anchors(self) -> dict:
         return json.loads(self.declared_anchors)

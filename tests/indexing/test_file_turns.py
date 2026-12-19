@@ -250,7 +250,7 @@ def test_a_burst_into_an_ignored_folder_asks_the_index_once(tmp_path, monkeypatc
     from watchdog.observers.api import BaseObserver, EventEmitter
 
     from daecore import file_watch
-    from daecore.retrieval import sweep
+    from daecore.retrieval import applied_rules
     from daecore.server import watch_routing
 
     class ManualEmitter(EventEmitter):
@@ -262,8 +262,8 @@ def test_a_burst_into_an_ignored_folder_asks_the_index_once(tmp_path, monkeypatc
     monkeypatch.setattr(observer, 'schedule', schedule)
     monkeypatch.setattr(file_watch, 'create_observer', lambda on_lost=None: observer)
     monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
-    asked, walked_under = [], sweep.index_walked_under
-    monkeypatch.setattr(sweep, 'index_walked_under', lambda config, files: asked.append(1) or walked_under(config, files))
+    asked, walked_under = [], applied_rules.index_walked_under
+    monkeypatch.setattr(applied_rules, 'index_walked_under', lambda config, files: asked.append(1) or walked_under(config, files))
     compared, matters = [], watch_routing.folder_event_matters
     monkeypatch.setattr(watch_routing, 'folder_event_matters',
                         lambda config, folder: (result := matters(config, folder)) and compared.append(folder) or result)

@@ -13,7 +13,14 @@ from threading import Condition, Lock, get_ident, local
 from daecore import eligibility
 from daecore.config import Config
 from daecore.ignore_policy import WorkspaceIgnore, ignore_file_digest
-from daecore.retrieval import due_files, file_ingest, observed_edits, sweep, workspace_resolution
+from daecore.retrieval import (
+    applied_rules,
+    due_files,
+    file_ingest,
+    observed_edits,
+    sweep,
+    workspace_resolution,
+)
 from daecore.retrieval.build.ledger_rows import ledger_time
 from daecore.retrieval.due_files import Reading
 from daecore.retrieval.ledger_comparison import SettleWatch
@@ -424,7 +431,7 @@ class FileTurnDispatcher:
     def _still_owed(self, conn, scope, policy, current) -> bool:
         """Whether a walk would answer anything: a policy not yet applied, a sweep owed, or a request the ledger
         could not record that no complete walk begun after it answered."""
-        if sweep.needs_policy_pass(conn, scope, policy.policy_hash) or current.sweep_requested > current.sweep_covered:
+        if applied_rules.needs_policy_pass(conn, scope, policy.policy_hash) or current.sweep_requested > current.sweep_covered:
             return True
         with self._walks:
             return self._refused[scope] > self._refused_answered[scope]
@@ -559,7 +566,7 @@ class FileTurnDispatcher:
                 # that a new ignore line names. Compare the same listing with a fresh snapshot rather than defer.
                 for _ in range(_COMPARISONS):
                     stopped, overlap, result = None, False, None
-                    if sweep.needs_policy_pass(reader, scope, policy.policy_hash, survey=surveyed):
+                    if applied_rules.needs_policy_pass(reader, scope, policy.policy_hash, survey=surveyed):
                         applied = sweep.apply_policy(reader, rules, lambda: surveyed, **args)
                         if not applied.applied:
                             if overlap:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.document_extraction.level import reading_paused
-from daecore.retrieval import due_files, file_ingest, sweep
+from daecore.retrieval import applied_rules, due_files, file_ingest, sweep
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build.workspaces import CandidateWorkspace
 from daecore.retrieval.due_files import Reading
@@ -60,7 +60,7 @@ def policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime, release_h
         return 'unavailable', None, False
     # Compare this root's current listing. Checking only the old absolute ignore paths misses a moved root.
     first = workspace.survey(found=found)
-    if '.' in first.inaccessible or sweep.needs_policy_pass(
+    if '.' in first.inaccessible or applied_rules.needs_policy_pass(
             conn, workspace.workspace_id, workspace.policy.policy_hash, survey=first):
         passed = sweep.apply_policy(conn, workspace.rules, lambda: first, now=now, release_held=release_held,
                                     predecessor=predecessor)

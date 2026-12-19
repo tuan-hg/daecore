@@ -355,7 +355,7 @@ def _refresh_install_plan_currentness(
         from contextlib import closing
 
         from daecore.config import load_authority, resolve_workspace_policy
-        from daecore.retrieval import sweep
+        from daecore.retrieval import applied_rules
         from daecore.retrieval.build.workspaces import CandidateWorkspace
         from daecore.retrieval.freshness import index_contracts_current
         from daecore.storage.index.connections import open_db_readonly
@@ -378,7 +378,7 @@ def _refresh_install_plan_currentness(
                 workspace = CandidateWorkspace.from_policy(config, entry, policy)
                 survey = workspace.survey()
                 if (entry.availability != 'available' or
-                        not sweep.matches_survey(conn, workspace.rules, survey, utc_now())):
+                        not applied_rules.matches_survey(conn, workspace.rules, survey, utc_now())):
                     return False, f'{entry.display_name}: sources changed or could not be verified', None
                 indexable = indexable or bool(survey.files)
         return True, 'registered workspace indexes already match their sources and config', indexable

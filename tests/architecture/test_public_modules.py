@@ -310,6 +310,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.build.vectors',
         'daecore.retrieval.build.workspace_progress',
         'daecore.retrieval.build.workspaces',
+        'daecore.retrieval.applied_rules',
         'daecore.retrieval.candidate_cache',
         'daecore.retrieval.capacity',
         'daecore.retrieval.channel_fusion',

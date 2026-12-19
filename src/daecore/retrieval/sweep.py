@@ -12,15 +12,14 @@ one write transaction that gives way to another sweep. ``retrieval.due_files`` t
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import batched
-from pathlib import Path
 
 from daecore.retrieval import file_ingest
+from daecore.retrieval.applied_rules import under_other_rules
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.ledger_comparison import (
     UNWATCHED,
@@ -201,15 +200,13 @@ def _write(conn, compared: Comparison, start: _Start, checkpoint, *, full_check:
     written = []
 
     def write(current: LedgerWorkspace | None) -> None:
-        if _under_other_rules(current, survey, rules.policy_sha256):
+        if under_other_rules(current, survey, rules.policy_sha256):
             if current is None or current.policy_owed is None:
                 file_ledger.write_workspace(conn, replace(
                     current or LedgerWorkspace(rules.workspace_id, None, '[]', survey.complete), policy_owed=rules.policy_sha256))
             return
         _record(conn, compared, compared.marks, start, checkpoint)
-        for batch in _batches(compared.settled, checkpoint):
-            for key, fingerprint in batch:
-                file_ledger.settle_recheck(conn, rules.workspace_id, key, fingerprint)
+        _settle_rechecks(conn, compared, checkpoint)
         file_ledger.write_workspace(conn, _swept(conn, current, compared, start, full_check=full_check))
         written.append(True)
 
@@ -218,11 +215,11 @@ def _write(conn, compared: Comparison, start: _Start, checkpoint, *, full_check:
     return None if written else RULES_CHANGED
 
 
-def _under_other_rules(current: LedgerWorkspace | None, survey, policy_sha256: str) -> bool:
-    """Whether a survey ran under rules other than those the workspace's policy was applied with: another policy,
-    one still owed, or an ignore file that is new, changed or gone."""
-    return (current is None or current.policy_owed is not None or current.policy_sha256 != policy_sha256
-            or ('.' not in survey.inaccessible and current.ignore_files != ledger_rows.ignore_files_json(survey.ignore_files)))
+def _settle_rechecks(conn, compared: Comparison, checkpoint) -> None:
+    """Clear the recheck mark of each file whose fingerprint the comparison confirmed."""
+    for batch in _batches(compared.settled, checkpoint):
+        for key, fingerprint in batch:
+            file_ledger.settle_recheck(conn, compared.rules.workspace_id, key, fingerprint)
 
 
 def _batches(items, checkpoint):
@@ -266,64 +263,6 @@ class PolicyResult:
     withdrawn: tuple[str, ...]
 
 
-def matches_survey(conn, rules: WorkspaceRules, survey, now: datetime) -> bool:
-    """Read-only setup proof: every local fingerprint agrees and no recorded or unproven work remains."""
-    if needs_policy_pass(conn, rules.workspace_id, rules.policy_sha256, survey=survey):
-        return False
-    found = compare(conn, rules, survey, now=now, fingerprint_all=True).result
-    if not found.complete or found.due or found.held or found.unexamined:
-        return False
-    return conn.execute('SELECT 1 FROM ledger_files WHERE workspace_id = ? AND pending IS NOT NULL LIMIT 1',
-                        (rules.workspace_id,)).fetchone() is None
-
-
-def needs_policy_pass(conn, workspace_id: str, policy_sha256: str, *, survey=None) -> bool:
-    """Whether the workspace's recorded policy, or an ignore file its last walk read, differs from now."""
-    from daecore.ignore_policy import ignore_file_digest
-
-    current = file_ledger.read_workspace(conn, workspace_id)
-    if survey is not None:
-        return _under_other_rules(current, survey, policy_sha256)
-    if current is None or current.policy_sha256 != policy_sha256 or current.policy_owed is not None:
-        return True
-    return any(ignore_file_digest(Path(path), in_tree=in_tree) != digest
-               for path, in_tree, digest in json.loads(current.ignore_files))
-
-
-def walked_under(conn, workspace_id: str, policy_sha256: str, ignore_files) -> bool:
-    """Whether the workspace's last walk was made under this policy and read these ignore files as given, and it
-    owes neither a policy pass nor any loss. A guard can hold the removal of files a new rule excludes while the
-    walk records that rule, so only a workspace that owes no loss holds nothing its rules exclude.
-    ``ignore_files`` holds the path, in-tree flag and digest of each file a set of rules consulted; a file the
-    walk did not record was absent to it."""
-    current = file_ledger.read_workspace(conn, workspace_id)
-    if current is None or current.policy_owed is not None or current.policy_sha256 != policy_sha256:
-        return False
-    recorded = {os.path.normcase(path): digest for path, _in_tree, digest in json.loads(current.ignore_files)}
-    if any(recorded.get(os.path.normcase(path)) != digest for path, _in_tree, digest in ignore_files):
-        return False
-    losses = sorted(file_ledger.LOSS_PENDING)
-    return conn.execute(
-        f"SELECT 1 FROM ledger_files WHERE workspace_id = ? AND pending IN ({', '.join('?' * len(losses))}) LIMIT 1",
-        (workspace_id, *losses),
-    ).fetchone() is None
-
-
-def index_walked_under(config, ignore_files) -> bool:
-    """Whether the served index's last walk of ``config``'s workspace was made under its current policy and these
-    ignore files. Reads only that workspace's record; a workspace or index that cannot answer has not."""
-    from contextlib import closing
-
-    from daecore.retrieval import workspace_resolution
-    from daecore.storage.index import connections, generations
-
-    policy = workspace_resolution.available_workspace_policy(config)
-    if policy is None or not generations.index_exists(config.index_path):
-        return False
-    with closing(connections.open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as conn:
-        return walked_under(conn, config.workspace_id, policy.policy_hash, ignore_files)
-
-
 def apply_policy(conn, rules: WorkspaceRules, survey_for: Callable[[], object], *, now: datetime,
                  release_held: bool = False, predecessor: Predecessor | None = None, publish=None, checkpoint=None,
                  watch: SettleWatch = UNWATCHED) -> PolicyResult:
@@ -357,7 +296,7 @@ def _owe_policy(conn, compared: Comparison, start: _Start) -> PolicyResult:
 
     def owe(current: LedgerWorkspace | None) -> None:
         record = current or LedgerWorkspace(rules.workspace_id, None, '[]', survey.complete)
-        owed = rules.policy_sha256 if record.policy_sha256 != rules.policy_sha256 or record.policy_owed else None
+        owed = None if record.has_applied(rules.policy_sha256) else rules.policy_sha256
         file_ledger.write_workspace(conn, replace(
             record, policy_owed=owed, walk_complete=survey.complete, walk_error=survey.error,
             unlisted_folders=_unlisted_folders(record, survey, start.at, found.membership_wait), last_sweep_at=start.at,
@@ -390,6 +329,5 @@ def _apply_compared(conn, compared: Comparison, start: _Start, checkpoint) -> Po
     return PolicyResult(True, replace(found, due=due), withdrawn)
 
 
-__all__ = ['OVERTAKEN', 'RULES_CHANGED', 'SWEEP_INTERVAL', 'PolicyResult', 'apply_policy', 'commit', 'index_walked_under',
-           'matches_survey', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'record_sweep_owed', 'sweep_workspace',
-           'walked_under']
+__all__ = ['OVERTAKEN', 'RULES_CHANGED', 'SWEEP_INTERVAL', 'PolicyResult', 'apply_policy', 'commit', 'next_sweep_after',
+           'owe_sweep', 'record_sweep_owed', 'sweep_workspace']

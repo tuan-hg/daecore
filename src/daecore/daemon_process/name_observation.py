@@ -172,7 +172,7 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                     raise OSError('workspace unavailable')
                 policy = resolve_workspace_policy(authority, entry.workspace_id)
                 applied = file_ledger.read_workspace(conn, entry.workspace_id)
-                if applied is None or applied.policy_sha256 != policy.policy_hash or applied.policy_owed is not None:
+                if applied is None or not applied.has_applied(policy.policy_hash):
                     raise ValueError('published workspace policy unavailable')
             except (OSError, ValueError) as exc:
                 results.append(unavailable_workspace(conn, workspace_id=entry.workspace_id,

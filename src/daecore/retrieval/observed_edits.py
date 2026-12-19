@@ -42,7 +42,7 @@ class _ReportedEdit:
         row = file_ledger.read_file(conn, scope, key)
         if workspace and awaits_membership(key, row, workspace):
             return self._survey('folder needs a new listing')
-        if workspace is None or workspace.policy_sha256 != self._policy.policy_hash or workspace.policy_owed is not None:
+        if workspace is None or not workspace.has_applied(self._policy.policy_hash):
             commit(conn, lambda: self._wait_for_policy(row))
             return 'policy'
         try:

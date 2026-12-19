@@ -25,7 +25,15 @@ from daecore.config import (
 )
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
-from daecore.retrieval import due_files, embedders, file_ingest, observed_edits, rebuild, sweep
+from daecore.retrieval import (
+    applied_rules,
+    due_files,
+    embedders,
+    file_ingest,
+    observed_edits,
+    rebuild,
+    sweep,
+)
 from daecore.retrieval.build import settling
 from daecore.retrieval.due_files import Reading
 from daecore.retrieval.ledger_comparison import SweepResult
@@ -980,11 +988,11 @@ def _policy_workspace(tmp_path, stanza: str = _DECLARED.format(name='docs') + _D
 def test_an_ignore_edit_withdraws_exactly_the_files_it_now_excludes(tmp_path):
     workspace = _policy_workspace(tmp_path)
     with workspace.connect() as conn:
-        assert not sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+        assert not applied_rules.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
     workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
 
     with workspace.connect() as conn:
-        assert sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+        assert applied_rules.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
     result = workspace.apply_policy(_T0)
 
     assert (result.applied, result.withdrawn, result.sweep.due) == (True, ('notes/sub/c.md',), {})
@@ -1197,13 +1205,13 @@ def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(t
     assert workspace.drain(_T0) == {}
     assert workspace.row('notes/sub/c.md').verdict == 'indexed'
     with workspace.connect() as conn:
-        assert sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+        assert applied_rules.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
     assert workspace.apply_policy(_T0).withdrawn == ('notes/sub/c.md',)
 
     # An edit to an ignore file the last walk read changes the policy the workspace ran under.
     workspace.write('.gitignore', b'notes/b.md\n')
     with workspace.connect() as conn:
-        assert sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+        assert applied_rules.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
     policy = workspace.apply_policy(_T0)
     assert (policy.applied, policy.withdrawn, policy.sweep.due) == (True, ('notes/b.md',), {})
     assert workspace.row('notes/a.md').verdict == 'indexed'
@@ -1572,7 +1580,7 @@ def test_a_sweep_overtaken_while_it_walks_writes_nothing(tmp_path):
     with workspace.connect() as conn:
         passed = sweep.apply_policy(conn, replace(workspace.rules(), policy_sha256=policy),
                                     survey_then_sweep_under_the_applied_rules, now=_T0 + timedelta(minutes=4))
-        assert not passed.applied and sweep.needs_policy_pass(conn, 'ws-a', policy)
+        assert not passed.applied and applied_rules.needs_policy_pass(conn, 'ws-a', policy)
 
 
 def test_a_sweep_that_outlives_its_workspaces_removal_brings_back_nothing(tmp_path):

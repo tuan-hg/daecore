@@ -152,7 +152,7 @@ def workspace_turns(conn, rules: WorkspaceRules, ignore_rules, reading: Reading,
 
     A caller giving several files their turns shares ``run`` across them."""
     recorded = file_ledger.read_workspace(conn, rules.workspace_id)
-    if recorded is None or recorded.policy_sha256 != rules.policy_sha256 or recorded.policy_owed is not None:
+    if recorded is None or not recorded.has_applied(rules.policy_sha256):
         return None
     if not root_available(Path(rules.root)):
         return None

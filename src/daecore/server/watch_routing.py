@@ -131,7 +131,7 @@ def _index_agrees(config: Config) -> bool:
     again, so a walk under newer rules is agreed with next time. An index that cannot answer agrees with
     nothing.
     """
-    from daecore.retrieval import sweep
+    from daecore.retrieval import applied_rules
 
     rules = _config_ignore_rules(config)
     consulted = rules.ignore_files()
@@ -143,7 +143,7 @@ def _index_agrees(config: Config) -> bool:
             not held.agrees or (held.rules is rules and held.consulted == consulted)):
         return held.agrees
     try:
-        agrees = sweep.index_walked_under(config, consulted)
+        agrees = applied_rules.index_walked_under(config, consulted)
     except Exception:  # noqa: BLE001 - an index that cannot answer agrees with nothing
         agrees = False
     if not agrees:
