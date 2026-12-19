@@ -113,41 +113,57 @@ class Survey:
     def choose(self, key, facts, selectors, previous=None) -> Ownership:
         """Decide from the supplied evidence; a streaming comparison already has it in hand."""
         owner = selectors[0] if selectors else None
-        seen = (facts[0] if facts and facts[0].source_name == owner else
-                next((fact for fact in facts if fact.source_name == owner), None))
+        seen = _fact_of(owner, facts)
         previous_path = previous.selected_path(key) if previous and not self.complete else None
-        if self.inaccessible:
-            path = seen.workspace_path(key, self.anchors) if seen else self.anchors[owner][0] if owner is not None else None
-            if (below_failed_listing(key, self.inaccessible, path)
-                    or (seen is None and previous_path and _covering(previous_path, self.inaccessible))):
-                return Ownership(undecided='a folder above it could not be listed')
+        if self.inaccessible and self._behind_failed_listing(key, owner, seen, previous_path):
+            return Ownership(undecided='a folder above it could not be listed')
         paths = [key]
         if self.unresolved_claims:
             # A later observer can establish where a link leads even if the earlier one could not resolve it.
             paths.extend(fact.workspace_path(key, self.anchors) for fact in facts)
         if previous_path is not None:
             paths.append(previous_path)
-        for name in self.declarations if self.unresolved_claims else ():
-            if name == owner and seen is not None:
-                break
-            scopes = self._claim_scopes.get(name, {})
-            if scopes:
-                for path in paths:
-                    if reason := _covering(path, scopes):
-                        return Ownership(undecided=reason)
-                if previous_path is None and previous and previous.selected_by(key, name):
-                    return Ownership(undecided=f'the earlier declaration {name!r} could not be checked')
-            if name == owner:
-                break
+        if self.unresolved_claims:
+            held = self._earlier_claim(key, paths, self._declarations_until(owner, settled=seen is not None),
+                                       previous if previous_path is None else None)
+            if held:
+                return Ownership(undecided=held)
         if seen is not None:
-            if seen.size == 0:
-                return Ownership(excluded='empty file')
-            # A discovered row has no selecting declaration or selection spelling.
-            return Ownership(file=replace(seen, spelling=None) if owner is None and seen.spelling else seen)
-        for path in paths:
-            if reason := _covering(path, self.unexamined):
-                return Ownership(undecided=reason)
+            return _taken(seen, declared=owner is not None)
+        if reason := _first_covering(paths, self.unexamined):
+            return Ownership(undecided=reason)
         return Ownership(excluded='not a regular file' if selectors else None)
+
+    def _behind_failed_listing(self, key: str, owner: str | None, seen: Observed | None,
+                               previous_path: str | None) -> bool:
+        path = None
+        if seen is not None:
+            path = seen.workspace_path(key, self.anchors)
+        elif owner is not None:
+            path = self.anchors[owner][0]
+        if below_failed_listing(key, self.inaccessible, path):
+            return True
+        return bool(seen is None and previous_path and _covering(previous_path, self.inaccessible))
+
+    def _declarations_until(self, owner: str | None, *, settled: bool) -> tuple[str, ...]:
+        """The declarations that come before the owner, and the owner itself unless its file is already settled."""
+        if owner is None or owner not in self.declarations:
+            return self.declarations
+        place = self.declarations.index(owner)
+        return self.declarations[:place if settled else place + 1]
+
+    def _earlier_claim(self, key: str, paths: list[str], names: tuple[str, ...],
+                       previous: PreviousMembership | None) -> str | None:
+        """Why a declaration that takes files first could still select this one, though it was not seen to."""
+        for name in names:
+            scopes = self._claim_scopes.get(name)
+            if not scopes:
+                continue
+            if reason := _first_covering(paths, scopes):
+                return reason
+            if previous and previous.selected_by(key, name):
+                return f'the earlier declaration {name!r} could not be checked'
+        return None
 
     @cached_property
     def files(self) -> dict[str, Observed]:
@@ -179,6 +195,25 @@ class Survey:
         """A listed parent proved its entry absent and an earlier look established it was a file."""
         current = self.anchors.get(name)
         return bool(current and current[1] == 'missing' and tuple(previous.get(name, ())) == (current[0], 'file'))
+
+
+def _fact_of(owner: str | None, facts) -> Observed | None:
+    """What the owning source observed. It is usually the first fact, so that one is tried before the others."""
+    if facts and facts[0].source_name == owner:
+        return facts[0]
+    return next((fact for fact in facts if fact.source_name == owner), None)
+
+
+def _taken(seen: Observed, *, declared: bool) -> Ownership:
+    if seen.size == 0:
+        return Ownership(excluded='empty file')
+    # A discovered row has no selecting declaration or selection spelling.
+    return Ownership(file=seen if declared or not seen.spelling else replace(seen, spelling=None))
+
+
+def _first_covering(paths: list[str], scopes: dict[str, str]) -> str | None:
+    """The reason recorded at the first of these paths that has one, at the path or an ancestor."""
+    return next((reason for path in paths if (reason := _covering(path, scopes))), None)
 
 
 def _covering[T](key: str, scopes: dict[str, T]) -> T | None:

@@ -62,7 +62,7 @@ LEAF_FOUNDATIONS = {
     'documents': {'text_decoding', 'time_utils'},
     # The eligibility survey selects corpus files with the shared walker and the workspace's ignore rules.
     'filesystem_walk': {'_walk_scratch'},
-    'eligibility': {'filesystem_walk', 'ignore_policy', '_walk_scratch', '_windows_directory'},
+    'eligibility': {'filesystem_walk', 'ignore_policy', 'source_capture', '_walk_scratch', '_windows_directory'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
     # Name observations decode the same marked Unicode as imported text.

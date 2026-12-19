@@ -159,7 +159,7 @@ class WorkspaceWalk:
         options = dict(found=self._watch.found, declarations=policy.sources, discovers=policy.discovery.enabled,
                        ignore_rules=WorkspaceIgnore(self._root, policy.ignore_patterns))
         if survey_with is not None:
-            self._survey = survey_with(survey_walk.SurveyWalk(self._root, retain_discovery_listing=False, **options))
+            self._survey = survey_with(survey_walk.SurveyWalk(self._root, **options))
         else:
             self._survey = survey_walk.survey_workspace(self._root, **options)
         self._turn.listed = True

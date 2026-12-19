@@ -23,6 +23,7 @@ from daecore.config import (
     load_config,
     resolve_workspace_policy,
 )
+from daecore.eligibility import file_evidence
 from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import (
@@ -902,9 +903,9 @@ def test_file_states_hold_across_restarts_and_a_day(tmp_path, monkeypatch):
     # A record file over its limit is refused before any read; a placeholder is never opened.
     monkeypatch.setattr(input_budget, 'JSON_MAX_INPUT_BYTES', 8)
     workspace.write('docs/big.json', b'{"key": "a value over the limit"}', mtime_ns=time.time_ns() - 10**12)
-    monkeypatch.setattr(source_capture, 'content_locality',
-                        lambda info: 'nonlocal' if info.st_size == len(_CLOUD) else 'local')
-    monkeypatch.setattr(file_ingest, 'content_locality', source_capture.content_locality)
+    for reader in (file_evidence, file_ingest):
+        monkeypatch.setattr(reader, 'content_locality',
+                            lambda info: 'nonlocal' if info.st_size == len(_CLOUD) else 'local')
     assert workspace.settle(_T0) == {'docs/big.json': 'left_out', 'docs/cloud.md': 'left_out'}
     workspace.write('docs/later.md', _NOTE + b'later')
     with _locked('later.md'):
@@ -930,8 +931,8 @@ def test_file_states_hold_across_restarts_and_a_day(tmp_path, monkeypatch):
     assert (later.attempt_count, later.queued_at) == (3, first_seen)
 
     # The placeholder's content arrives without a change of size or time: it is read, and indexed.
-    monkeypatch.setattr(source_capture, 'content_locality', lambda info: 'local')
-    monkeypatch.setattr(file_ingest, 'content_locality', source_capture.content_locality)
+    for reader in (file_evidence, file_ingest):
+        monkeypatch.setattr(reader, 'content_locality', lambda info: 'local')
     result = workspace.sweep(_T0 + timedelta(hours=26))
     assert result.due == {'docs/cloud.md': 'local', 'docs/later.md': 'retry'}
     assert workspace.drain(_T0 + timedelta(hours=26)) == {'docs/cloud.md': 'indexed',

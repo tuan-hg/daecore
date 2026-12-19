@@ -532,12 +532,13 @@ def test_discovery_cannot_claim_files_behind_an_unlisted_declared_link(tmp_path)
 def test_discovery_listing_a_file_cannot_fill_a_gap_in_its_declarations_listing(tmp_path):
     key = 'docs/private/only.md'
     _notes(tmp_path, key, 'docs/keep.md', 'other.md')
+    listed = []
     walk = SurveyWalk(tmp_path, declarations=[_declared('docs', 'docs', ['*'])], discovers=True,
-                      ignore_rules=WorkspaceIgnore(tmp_path, ()))
+                      ignore_rules=WorkspaceIgnore(tmp_path, ()), found=listed.append)
     # Give the survey two real listings: discovery saw the file, then the declared folder became unreadable.
     discovery, declaration = walk.rules
     found = filesystem_walk.walk_shared(tmp_path, [discovery])
-    assert key in {file.rel_path for file in found[0].result().files}
+    assert (tmp_path / key).as_posix() in listed
     with _listings(unlistable=tmp_path / 'docs/private'):
         partial = filesystem_walk.walk_shared(tmp_path, [declaration])
     survey = walk.finish((*found, *partial))

@@ -4,11 +4,15 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from contextlib import ExitStack
-from itertools import groupby
+from itertools import count, groupby
 from operator import itemgetter
 from weakref import finalize
 
 from daecore._walk_scratch import WINDOW, memory_database, spill_factory
+
+# One lane's view of one file: the file's key, the lane's number, the claim's place and spelling, then the file's size,
+# modification time, identity and locality. The last four are blank for what is not a readable file.
+Fact = tuple[str, int, int, str | None, int | None, int | None, str | None, str | None]
 
 
 class SurveyStore:
@@ -56,22 +60,22 @@ class SurveyStore:
                                   (folder, spelling[:-len(name)], json.dumps(names, ensure_ascii=False)))
         self.buffer.clear()
 
-    def _discovery_paths(self):
-        seq = 0
-        for folder, prefix, names in self.conn.execute('SELECT folder,prefix,names FROM paths ORDER BY rowid'):
-            for name in json.loads(names):
-                seq += 1
-                yield folder, name, 0, prefix + name, seq
-
     def folders(self):
+        """Each listed folder with its names, and the claims on each name: the lane, its spelling and its place."""
         self._flush()
         if self.names:
             paths = self.conn.execute('SELECT folder,name,lane,spelling,rowid FROM paths ORDER BY folder,name')
+            for folder, entries in groupby(paths, itemgetter(0)):
+                yield folder, ((name, [claim[2:] for claim in claims]) for name, claims in groupby(entries, itemgetter(1)))
         else:
-            paths = self._discovery_paths()
-        yield from groupby(paths, itemgetter(0))
+            # One walk reaches each name once, so only discovery claims it.
+            place = count(1)
+            windows = self.conn.execute('SELECT folder,prefix,names FROM paths ORDER BY rowid')
+            for folder, window in groupby(windows, itemgetter(0)):
+                yield folder, ((name, ((0, prefix + name, next(place)),))
+                               for _, prefix, names in window for name in json.loads(names))
 
-    def facts(self, batch):
+    def add_facts(self, batch: list[Fact]):
         self.conn.executemany('INSERT INTO facts VALUES(?,?,?,?,?,?,?,?)', batch)
 
     def reject(self, lane):
@@ -132,4 +136,4 @@ class _Facts(Mapping):
         return row[self.column]
 
 
-__all__ = ['SurveyStore']
+__all__ = ['Fact', 'SurveyStore']

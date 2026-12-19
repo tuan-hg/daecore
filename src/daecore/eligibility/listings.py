@@ -36,7 +36,6 @@ def walk_discovered(
     root: Path,
     *,
     ignore_rules: WorkspaceIgnore,
-    extra_skip_dirs: Iterable[str] = (),
     limits: TraversalLimits | None = None,
 ) -> tuple[list[DiscoveredFile], list[ExcludedPath], TraversalReport]:
     """Walk the workspace once and apply the discovery rules to every file it finds.
@@ -47,14 +46,12 @@ def walk_discovered(
     inspected, but it is never authoritative for index publication.
     """
     root = resolved_logical_path(root)
-    extra_skip_dirs = tuple(extra_skip_dirs)
-    rules = discovery_rules(ignore_rules, extra_skip_dirs, limits)
+    rules = discovery_rules(ignore_rules, limits)
     traversal = walk_shared(root, (rules,), containment_root=root)[0].result()
-    return _discovered(root, traversal, ignore_rules, extra_skip_dirs)
+    return _discovered(root, traversal, ignore_rules)
 
 
-def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceIgnore,
-                extra_skip_dirs: tuple[str, ...]
+def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceIgnore
                 ) -> tuple[list[DiscoveredFile], list[ExcludedPath], TraversalReport]:
     """Apply the discovery rules to each file a discovery walk held."""
     files: list[DiscoveredFile] = []
@@ -70,7 +67,7 @@ def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceI
         if seen.target in targets:
             continue
         targets.add(seen.target)
-        decision = _discovery_decision(root, item.path, seen, ignore_rules, extra_skip_dirs)
+        decision = _discovery_decision(item.path, seen, ignore_rules)
         if isinstance(decision, DiscoveredFile):
             files.append(decision)
         elif not decision.reason.startswith('unsupported '):
@@ -81,14 +78,11 @@ def _discovered(root: Path, traversal: TraversalResult, ignore_rules: WorkspaceI
     return files, excluded, replace(traversal.report, files_returned=len(targets))
 
 
-def _discovery_decision(root: Path, path: Path, seen: ListedFile, ignore_rules: WorkspaceIgnore,
-                        extra_skip_dirs: Iterable[str]) -> DiscoveredFile | ExcludedPath:
+def _discovery_decision(path: Path, seen: ListedFile, ignore_rules: WorkspaceIgnore) -> DiscoveredFile | ExcludedPath:
     """Decide from the current target of this spelling, under the pass's resolved root."""
-    try:
-        rel_path = seen.target.relative_to(root).as_posix()
-    except ValueError:
+    if seen.key is None:
         return outside_file(path)
-    return policy_exclusion(rel_path, ignore_rules, extra_skip_dirs) or consider_file(path, rel_path, seen.info)
+    return policy_exclusion(seen.key, ignore_rules) or consider_file(path, seen.key, seen.info)
 
 
 def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,

@@ -12,9 +12,14 @@ from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS, resolved_logical_path, 
 _INTRINSIC_KEYS = frozenset(os.path.normcase(name) for name in INTRINSIC_SKIP_DIRS)
 
 
+def intrinsic_folder(parts: Iterable[str]) -> str | None:
+    """The first of these folder names that no walk enters, such as `.git`."""
+    return next((part for part in parts if os.path.normcase(part) in _INTRINSIC_KEYS), None)
+
+
 def enters_intrinsic(parts: Iterable[str]) -> bool:
     """Whether a path through these folder names enters one no walk enters, such as `.git`."""
-    return any(os.path.normcase(part) in _INTRINSIC_KEYS for part in parts)
+    return intrinsic_folder(parts) is not None
 
 
 def ensure_within_repo(p: Path, repo_root: Path) -> Path:
@@ -30,14 +35,13 @@ def ensure_within_repo(p: Path, repo_root: Path) -> Path:
 
 
 def contained_in(p: Path, resolved: Path, rr: Path) -> Path:
-    try:
-        resolved.relative_to(rr)
-    except ValueError:
+    """``resolved``, where ``p`` leads, once it is proven to lie inside ``rr``."""
+    if not resolved.is_relative_to(rr):
         raise ValueError(
             f"source path {p!s} resolves to {resolved!s} which is outside "
             f"repo_root {rr!s}. Daecore sources must live inside the "
             f"workspace root; containment is not configurable."
-        ) from None
+        )
     return resolved
 
 
@@ -60,5 +64,6 @@ __all__ = [
     'contained_in',
     'ensure_within_repo',
     'enters_intrinsic',
+    'intrinsic_folder',
     'reject_intrinsic_anchor',
 ]
