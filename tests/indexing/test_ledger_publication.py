@@ -387,6 +387,73 @@ def test_a_publication_stopped_before_the_switch_leaves_the_predecessor_served_u
     assert _owes(workspaces.target, 'ws-a') == owed_once
 
 
+def _withdrawals(path) -> int:
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as conn:
+        return conn.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0]
+
+
+def _clean_shared_storage(workspaces: _Workspaces) -> None:
+    """Run enough of the service's cleanup passes to reach every index."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index.shared_generations import collect_shared_storage
+
+    base = workspaces.config.index_path
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        results = [result for _ in range(6) for result in collect_shared_storage(base, seconds=30)]
+    assert not [result for result in results if result.status == 'failed']
+
+
+def test_storage_cleanup_leaves_a_finished_candidate_to_its_builder_until_it_is_published(tmp_path, monkeypatch):
+    """The service cleans while a refresh runs. Opening the candidate between its build and its check
+    would leave write-log data there, and the refresh would refuse the index it had just built."""
+    from daecore.storage import database
+    from daecore.testing import crashpoints
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    _candidate, result = workspaces.candidate('ws-a')
+    waiting = _withdrawals(workspaces.target)
+    assert waiting
+    opened = []
+    real_open, real_crashpoint = database.open_encrypted_db, crashpoints.crashpoint
+
+    def clean_before_the_check(name, *args, **options):
+        if name == 'ledger-publication-handed-over':
+            with monkeypatch.context() as patch:
+                patch.setattr(database, 'open_encrypted_db',
+                              lambda path, *rest, **how: opened.append(path.name) or real_open(path, *rest, **how))
+                _clean_shared_storage(workspaces)
+            assert opened and workspaces.target.name not in opened
+            assert _withdrawals(workspaces.target) == waiting
+        return real_crashpoint(name, *args, **options)
+
+    monkeypatch.setattr(crashpoints, 'crashpoint', clean_before_the_check)
+    _publish(workspaces, built=result['build_id'])
+
+    assert _served(workspaces) == workspaces.target and opened
+    _clean_shared_storage(workspaces)
+    assert not _withdrawals(workspaces.target)
+
+
+def test_storage_cleanup_releases_what_a_deleted_candidate_held(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.candidate('ws-a')
+    with closing(connections.open_db_readonly(workspaces.target, allow_wal=True)) as conn:
+        held = conn.payloads.root.identity
+
+    def still_held() -> bool:
+        with closing(connections.open_db_readonly(_served(workspaces), allow_wal=True)) as conn:
+            return conn.payloads.catalog.root_retired(held) is not None
+
+    _clean_shared_storage(workspaces)
+    assert still_held()
+    for suffix in ('-wal', '-shm', ''):
+        workspaces.target.with_name(workspaces.target.name + suffix).unlink(missing_ok=True)
+    _clean_shared_storage(workspaces)
+    assert not still_held()
+
+
 def test_a_publication_stopped_inside_its_handoff_leaves_the_candidate_as_sealed(tmp_path, monkeypatch):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     _candidate, result = workspaces.candidate('ws-a')

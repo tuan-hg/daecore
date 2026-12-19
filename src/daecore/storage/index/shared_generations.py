@@ -267,12 +267,30 @@ class RootCollection:
     deferred: tuple[tuple[Path, str], ...] = ()
 
 
+def _unpublished(base: Path, descriptor: Path) -> bool:
+    """Whether ``descriptor`` is an index numbered above the served one, which belongs to its builder.
+
+    The builder closes a finished index before it verifies and publishes it. A
+    cleanup that opens it in between leaves write-log data there, and the
+    publication then refuses the index.
+    """
+    number = descriptor.name.removeprefix(base.name + '.gen-')
+    if not number.isdigit() or not file_probe.path_exists(descriptor):
+        return False
+    try:
+        served = pointer.read_pointer(base)
+    except pointer.GenerationActivationError:
+        return True  # Nothing is served: a recovery build may own any of them.
+    return int(number) > (0 if served is None else served.generation)
+
+
 def _frozen_root(catalog: SharedObjects, protected_files) -> bool:
     """Frozen descriptors hold their entire root; never open/checkpoint them.
 
     The diagnostic owner has an exact pending-source lookup, independent of
-    inventory paging. Other registered snapshots outside the mutable numeric
-    namespace remain immutable until their file owner removes them.
+    inventory paging. An unpublished index waits for its builder. Other
+    registered snapshots outside the mutable numeric namespace remain
+    immutable until their file owner removes them.
     """
     from daecore.storage.index.diagnostics import source_blocker
 
@@ -281,7 +299,7 @@ def _frozen_root(catalog: SharedObjects, protected_files) -> bool:
     for _locator, descriptor in protected_files:
         mutable = bool(base is not None and descriptor.parent == base.parent
                        and re.fullmatch(re.escape(base.name) + r'(?:\.gen-\d+)?', descriptor.name))
-        if mutable and source_blocker(base, descriptor):
+        if mutable and (source_blocker(base, descriptor) or _unpublished(base, descriptor)):
             return True
         if not mutable and any(file_probe.path_exists(Path(str(descriptor) + suffix), follow_symlinks=False)
                                for suffix in ('', '-wal', '-shm')):
