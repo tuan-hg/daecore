@@ -15,7 +15,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction, memory
 from daecore.storage.index import connections
 from daecore.storage.index import generations as gens
-from tests._helpers.chunks import write_source_document
+from tests._helpers.chunks import write_records_document, write_source_document
 from tests._helpers.evidence_ids import stored
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.replies import shown_packet
@@ -32,7 +32,7 @@ HOME_ROOT = 'workspace'
 def workspace():
     """Publish an index holding ``documents`` beside the workspace's files, and the paths, under each
     workspace's root, that its scan saw, as the code-name watch matches them. ``other`` files go to a second
-    workspace."""
+    workspace. ``data`` files are indexed as records."""
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.retrieval import name_scan
@@ -44,7 +44,7 @@ def workspace():
     home = Path(os.environ['DAECORE_HOME'])
     roots = {'ws-test': home / HOME_ROOT}
 
-    def publish(*paths, scanned=True, documents=('docs/guide.md',), other=()):
+    def publish(*paths, scanned=True, documents=('docs/guide.md',), data=(), other=()):
         if other and 'ws-other' not in roots:
             roots['ws-other'] = home / 'other'
             roots['ws-other'].mkdir()
@@ -60,6 +60,8 @@ def workspace():
         with closing(connections.open_db(generation)) as conn:
             for document in documents:
                 write_source_document(conn, workspace_id='ws-test', source_path=document, text='# Guide\n\nRun it.\n')
+            for path in data:
+                write_records_document(conn, workspace_id='ws-test', source_path=path)
             conn.commit()
             for workspace_id, root in roots.items() if scanned else ():
                 name_scan.scan_workspace(conn, root=root, workspace_id=workspace_id, policy_hash='policy',
@@ -93,6 +95,15 @@ def test_a_path_no_index_holds_is_watched_through_the_text_that_names_it(workspa
     # The identical retry replays the report, which keeps entry positions only.
     replayed = _remember(content, citations)
     assert replayed['retry']['replayed'] and replayed['watched_files'] == saved['watched_files'], replayed
+
+
+def test_a_data_file_no_index_holds_is_watched_though_an_indexed_one_shares_its_name(workspace):
+    store, _inventory = workspace('run-b/results.json', data=('run-a/results.json',))
+
+    saved = _remember('The scores are in run-b/results.json.', [{'target_path': 'run-b/results.json'}])
+
+    assert saved['ok'] is True and saved.get('watched_files') == [{'entry': 'citations[0]', 'state': 'present'}], saved
+    assert store.get(stored(store, saved['id'])).citations == []
 
 
 @pytest.mark.parametrize(('content', 'path', 'state'), [

@@ -340,6 +340,10 @@ resolvable without the source's stored link changing.
 
 An absolute citation path must match the indexed path within the workspace.
 If a directory is wrong, Daecore won't substitute a file with the same name.
+A relative path can be just the end of the indexed path or the filename. If it
+names the wrong folder, Daecore can still find a text file by its name, because
+the citation has to quote that file. It won't do that for a records file such as
+JSON or CSV, which is cited without a quote.
 Use `explore_link` to find a document by filename before citing it.
 From an unregistered Git worktree, cite the indexed document by ID or give
 its absolute path in a registered checkout. Two branches can share a heading

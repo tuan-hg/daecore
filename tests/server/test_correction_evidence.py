@@ -9,7 +9,12 @@ from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction, memory
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
-from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
+from tests._helpers.chunks import (
+    make_chunk,
+    project_chunks,
+    write_records_document,
+    write_source_document,
+)
 from tests._helpers.evidence_ids import corp_ref, shown, stored
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.replies import shown_packet
@@ -260,6 +265,63 @@ def test_a_citation_names_an_indexed_file_by_its_path_as_explore_link_reads_one(
     # Stored and judged as citations given by id: the heading's id and each file's.
     assert [entry['target_id'] for entry in store.get(target.id).citations] == [
         install, document_id('ws-test', 'docs/notes.md'), document_id('ws-test', 'docs/guide.md')]
+
+
+def _publish_data_files(serving, *paths):
+    """Publish an index generation holding one data file at each path."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    base = serving.config().index_path
+    generation = gens.begin_generation(base)
+    create_index(generation)
+    with closing(connections.open_db(generation)) as conn:
+        for path in paths:
+            write_records_document(conn, workspace_id='ws-test', source_path=path)
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, generation)
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_data_file_is_cited_by_its_path_the_end_of_its_path_or_its_filename(correction_store):
+    from daecore.documents.identity import document_id
+    from daecore.server.tools.explore import explore_link
+
+    serving, store, target = correction_store
+    _publish_data_files(serving, 'reports/run-a/results.json')
+
+    cited = _cite(store, target, [{'target_path': path} for path in (
+        'reports/run-a/results.json', 'Reports/Run-A/Results.json', 'run-a/results.json', 'results.json',
+        './results.json',
+    )])
+
+    assert cited['ok'] is True, cited
+    assert [entry['target_id'] for entry in store.get(target.id).citations] == [
+        document_id('ws-test', 'reports/run-a/results.json')]
+    # Browsing still finds it through a wrong folder, so the caller can learn its path.
+    assert shown_packet(explore_link('run-b/results.json', workspaces=['test']))['ok']
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize(('indexed', 'written', 'code'), [
+    pytest.param(['run-a/results.json'], 'run-c/results.json', 'invalid_request', id='one-namesake'),
+    pytest.param(['run-a/results.json', 'run-b/results.json'], 'run-c/results.json', 'invalid_request',
+                 id='two-namesakes'),
+    pytest.param(['run-a/results.json'], 'run-c/results.json#id', 'not_indexed', id='with-a-heading'),
+    pytest.param(['run-a/results.json'], '../results.json', 'not_indexed', id='outside-the-workspace'),
+])
+def test_a_wrong_folder_never_cites_a_data_file_of_the_same_name(correction_store, indexed, written, code):
+    """A data file is cited without a quote, so nothing else would show that it is the wrong one."""
+    serving, store, target = correction_store
+    _publish_data_files(serving, *indexed)
+    before = store.get(target.id).to_dict()
+
+    refused = _cite(store, target, [{'target_path': written}])
+
+    assert (refused['ok'], refused.get('code')) == (False, code), refused
+    assert written.partition('#')[0] in refused['error'], refused
+    assert store.get(target.id).to_dict() == before
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

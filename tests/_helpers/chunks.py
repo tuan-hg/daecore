@@ -116,6 +116,20 @@ def source_map(text: str, words: str, *, at: int = 0) -> list[list[int]] | None:
     return [[at, at + len(words), start, start + len(words)]]
 
 
+def write_records_document(conn, *, workspace_id: str, source_path: str, records=('{"id": 1}',)) -> None:
+    """Record a data file such as JSON, which is stored as records and keeps no text to quote."""
+
+    import hashlib
+
+    from daecore.storage.index.document_writers import IndexedDocument, write_document
+
+    write_document(conn, IndexedDocument(
+        workspace_id=workspace_id, source_path=source_path, corpus_state="live",
+        input_sha256=hashlib.sha256("\n".join(records).encode("utf-8")).hexdigest(),
+        outline=None, record_units=tuple(records),
+    ))
+
+
 def write_source_document(conn, *, workspace_id: str, source_path: str, text: str) -> None:
     """Record the document a real build writes beside a source's passages.
 

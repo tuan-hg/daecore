@@ -1,0 +1,1 @@
+Fixed a citation of a data file, such as JSON or CSV, silently using another file with the same name when its relative `target_path` named the wrong folder. Daecore now treats that path as a file it has not indexed.

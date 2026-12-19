@@ -181,8 +181,8 @@ def _document_handle_target(conn, canonical: str, read_file, *, membership: str,
 
 
 def _paths_named(conn, paths, workspaces, home: str | None, names) -> dict[tuple, str | WatchedFile | CitationError]:
-    """The indexed document or heading id each ``('path', spec)`` names, read as a link root is, or the
-    workspace file it names when no index holds one.
+    """The indexed document or heading id each ``('path', spec)`` names, read as ``document_at_path`` reads a
+    citation's path, or the workspace file it names when no index holds one.
 
     An absolute path may name a file in any of ``workspaces``. A relative one
     is read in ``home``, the request's own workspace, so a name every
@@ -202,7 +202,7 @@ def _paths_named(conn, paths, workspaces, home: str | None, names) -> dict[tuple
     named: dict[tuple, str | WatchedFile | CitationError] = {}
     for key in paths:
         try:
-            named[key] = document_at_path(view, key[1], relative_to, exact_absolute=True)
+            named[key] = document_at_path(view, key[1], relative_to, citing=True)
         except DocumentPathError as exc:
             named[key] = (_watched_file(view, scanned, key[1], relative_to, roots, names)
                           if exc.code == 'not_indexed' else CitationError(exc.code, str(exc)))
