@@ -120,8 +120,10 @@ def test_setup_rechecks_changing_observations(switched, monkeypatch, changed, se
     elif second == 'changed_twice':
         scans.extend([voided, voided, doctor_result()])
     elif second is not None:
-        scans.append({'healthy': doctor_result(), 'unhealthy': doctor_result(DoctorVerdict.FAILED),
-                      }[second])
+        scans.append({
+            'healthy': doctor_result(),
+            'unhealthy': doctor_result(DoctorVerdict.FAILED),
+        }[second])
     monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **_: scans.pop(0))
 
     assert doctor.verify(config).status == expected
