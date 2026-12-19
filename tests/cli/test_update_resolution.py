@@ -30,15 +30,15 @@ class HandoverPlanTests:
             'core_identity': 'f' * 64, 'events': [{'kind': 'update.core_reuse', 'disposition': 'cached'}],
         }), encoding='utf-8')
         plan = update_currency.build_plan(Namespace(handover=str(path)))
-        assert (plan.version, plan.runtime_name, plan.install_spec) == ('2.0.0', '2.0.0+src1', 'C:/tree')
+        assert (plan.version, plan.runtime_name, plan.source) == ('2.0.0', '2.0.0+src1', 'C:/tree')
         assert plan.wheels == ('a.whl',) and plan.core_identity == 'f' * 64
         assert plan.events == ({'kind': 'update.core_reuse', 'disposition': 'cached'},)
 
-    def test_a_published_plan_names_the_package(self, tmp_path):
+    def test_a_published_plan_names_no_source(self, tmp_path):
         path = tmp_path / 'plan.json'
         path.write_text(json.dumps({'schema': 1, 'version': '2.0.0', 'runtime_name': '2.0.0', 'source': None}),
                         encoding='utf-8')
-        assert update_currency.build_plan(Namespace(handover=str(path))).install_spec == 'daecore'
+        assert update_currency.build_plan(Namespace(handover=str(path))).source is None
 
     def test_a_later_field_is_ignored(self, tmp_path):
         path = tmp_path / 'plan.json'

@@ -42,10 +42,10 @@ _OUTCOME_DETAIL = {
 }
 
 
-def _plan(version='9.9.9', *, current='9.9.8', source='daecore', **fields):
+def _plan(version='9.9.9', *, current='9.9.8', source=None, **fields):
     """What a handover leaves for the runtime it built."""
     return update_currency.UpdatePlan(
-        venv_root=Path('C:/u/pipx/venvs/daecore'), install_spec=source, current_version=current,
+        venv_root=Path('C:/u/pipx/venvs/daecore'), source=source, current_version=current,
         version=version, runtime_name=version, **fields,
     )
 
@@ -626,6 +626,29 @@ class CmdUpdateFlowTests:
                 rc = up.cmd_update(self._args())
             assert rc == 0
             assert requests[0].pip_install is None
+
+    def test_a_published_update_ignores_a_source_folder_named_after_the_package(self, tmp_path, monkeypatch):
+        # A clone's parent folder holds a `daecore` folder. The plan names no source, so the release is installed.
+        package = tmp_path / 'daecore' / 'src' / 'daecore'
+        package.mkdir(parents=True)
+        (package / '__init__.py').write_text('', encoding='utf-8')
+        monkeypatch.chdir(tmp_path)
+        with mock.patch('daecore.source_build.build_wheels', side_effect=AssertionError('built the folder')):
+            rc, _calls = self._run_full()
+        assert rc == 0
+        assert self._requests[0].pip_install is None
+        assert self._requests[0].new_update_state['source_kind'] == 'published'
+
+    def test_a_source_that_disappeared_is_refused_instead_of_replaced_by_the_release(self, tmp_path, capsys):
+        from daecore import exit_codes
+
+        gone = str(tmp_path / 'gone')
+        with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=gone)), \
+             mock.patch('daecore.daemon.activation.run_update_transition') as transition:
+            rc = up.cmd_update(self._args(source=gone))
+        assert rc == exit_codes.FAILED
+        transition.assert_not_called()
+        assert f'{gone} is no longer a source tree' in capsys.readouterr().err
 
     # --- Rendering one typed outcome per status. ---
 

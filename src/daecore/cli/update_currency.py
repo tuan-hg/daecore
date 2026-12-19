@@ -24,10 +24,13 @@ def venv_root_of(executable: str | Path | None = None) -> Path:
 
 @dataclass(frozen=True)
 class UpdatePlan:
-    """What the handover decided before this runtime took over."""
+    """What the handover decided before this runtime took over.
+
+    ``source`` is the local source tree this update installs. Without one it installs the published release.
+    """
 
     venv_root: Path
-    install_spec: str
+    source: str | None
     current_version: str
     version: str
     runtime_name: str
@@ -49,7 +52,7 @@ def build_plan(args) -> UpdatePlan:
         payload = json.loads(Path(path).read_text(encoding='utf-8'))
         return UpdatePlan(
             venv_root=venv_root_of(),
-            install_spec=payload['source'] or 'daecore',
+            source=payload['source'],
             current_version=__version__,
             version=payload['version'],
             runtime_name=payload['runtime_name'],

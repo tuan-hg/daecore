@@ -55,7 +55,7 @@ def laptop(tmp_path, monkeypatch):
     def plan(_args):
         target = old if not lab.newer else old.parent / 'daecore-1.1.0'
         version = target.name.removeprefix('daecore-')
-        return update_currency.UpdatePlan(target, 'daecore', version, version, version)
+        return update_currency.UpdatePlan(target, None, version, version, version)
 
     real_stage = runtime_install.install_side_by_side
 

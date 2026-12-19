@@ -30,7 +30,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import file_probe, package_build, runtime_use, term
+from daecore import package_build, runtime_use, term
 from daecore.cli import (
     data,
     model_repair,
@@ -308,6 +308,7 @@ class _PreparedUpdate:
 
 def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateResolution | int:
     """Read source, runtime, model and installation currency under the update lock."""
+    from daecore import exit_codes
     from daecore.config import load_authority, resolve_setting
     from daecore.daemon import candidate_checks, release_notices, runtime
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
@@ -324,8 +325,15 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     # --- Live currency and runtime checks (before any install). ---
     # The launcher staged the newest stable release and this is it. Local trees
     # use their exact packaged bytes for install currency and committed Git
-    # revision only for passive awareness.
-    source_hash = package_build.source_tree_hash(plan.install_spec)
+    # revision only for passive awareness. Only the plan says which this is: a
+    # folder here that happens to be named after the package is never the source.
+    source_hash = None
+    if plan.source is not None:
+        source_hash = package_build.source_tree_hash(plan.source)
+        if source_hash is None:
+            term.step('fail', 'Update source could not be resolved', detail=f'{plan.source} is no longer a source tree',
+                      stream=sys.stderr)
+            return exit_codes.FAILED
     pre_python = str(_exe(pre_venv, 'python'))
     published_target_version: str | None = None
     code_current = not plan.repair_relay and update_currency.code_current(source_hash, current_rt)
@@ -417,9 +425,8 @@ def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
     """Start visible progress only after the complete no-op check."""
     flow = None
     if activate_flow is not None:
-        local = file_probe.path_is_dir(resolved.plan.install_spec)
-        mode = 'source tree' if local else 'published package'
-        title = f'Updating from {resolved.plan.install_spec}' if local else 'Updating from the published package'
+        source = resolved.plan.source
+        title = f'Updating from {source}' if source else 'Updating from the published package'
         if resolved.runtime_repair_pending:
             title = f'Repairing {term.version(resolved.installed.version)}' if resolved.installed.version else 'Repairing Daecore'
         flow = activate_flow(title)
@@ -432,7 +439,7 @@ def _begin_update_flow(resolved: _UpdateResolution, activate_flow):
         flow.stage(
             'resolved',
             'Verifying the update source',
-            detail=f'{mode} · {resolved.plan.install_spec}',
+            detail=f'source tree · {source}' if source else 'published package · daecore',
         )
         flow.stage(
             'preflight',
@@ -546,14 +553,14 @@ def _build_tree_wheels(args, plan, source_hash: str, current: Path | None):
     try:
         wheel_dir.mkdir()
         built = source_build.build_wheels(
-            Path(plan.install_spec), wheel_dir, uv=package_install.require_uv(sys.executable), python=sys.executable,
+            Path(plan.source), wheel_dir, uv=package_install.require_uv(sys.executable), python=sys.executable,
             current=current,
             say=lambda line: term.step('info', line, stream=sys.stdout),
         )
     except (OSError, RuntimeError) as exc:
         term.step('fail', 'Could not build the source tree', detail=str(exc), stream=sys.stderr)
         return exit_codes.FAILED
-    if package_build.source_tree_hash(plan.install_spec) != source_hash:
+    if package_build.source_tree_hash(plan.source) != source_hash:
         term.step('fail', 'Source files changed during the build', detail='retry from a stable checkout',
                   stream=sys.stderr)
         return exit_codes.FAILED
@@ -652,10 +659,10 @@ def _prepare_update(resolved: _UpdateResolution, flow, resources: ExitStack) -> 
         source_kind='local' if resolved.source_hash is not None else 'published',
         installed_version=candidate_version,
         runtime_target=str(candidate_target),
-        source_path=resolved.plan.install_spec if resolved.source_hash is not None else None,
+        source_path=resolved.plan.source,
         source_hash=resolved.source_hash,
         source_revision=(
-            release_notices.committed_revision(resolved.plan.install_spec)
+            release_notices.committed_revision(resolved.plan.source)
             if resolved.source_hash is not None else None
         ),
         checked_at=time.time(),

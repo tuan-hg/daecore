@@ -1,0 +1,1 @@
+Fixed `daecore update` building a local source folder instead of installing the published release when it ran in a folder that contains a Daecore checkout named `daecore`. Only `--source` now updates from a folder.

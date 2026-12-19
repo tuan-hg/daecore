@@ -41,7 +41,7 @@ class RenderedTransitionOutcomeTests:
         """
         plan = update_currency.UpdatePlan(
             venv_root=Path('C:/u/pipx/venvs/daecore'),
-            install_spec='daecore',
+            source=None,
             current_version='9.9.8',
             version='9.9.9',
             runtime_name='9.9.9',
