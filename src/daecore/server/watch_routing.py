@@ -1,4 +1,4 @@
-"""Workspace policy, source routing and bounded recovery descriptions for live updates."""
+"""Workspace policy and source routing for live updates."""
 from __future__ import annotations
 
 import os
@@ -68,25 +68,6 @@ def _automatic_sync_enabled() -> bool:
     """Fail closed at mutation gates; health uses ``_automatic_sync_state``."""
     enabled, _error = _automatic_sync_state()
     return enabled is True
-
-
-@dataclass(frozen=True)
-class _CorpusRecoveryRequest:
-    """A narrowed retry after one authoritative workspace inventory.
-
-    ``retried`` is the subset of ``paths`` that already failed in the
-    previous authoritative pass. The give-up rule keys on it: a path is
-    dropped only after failing TWO consecutive passes, so a concurrent
-    event merged into ``paths`` mid-recovery (which has failed at most
-    once) is never discarded on its first transient failure — and a busy
-    workspace's merged-path progress cannot postpone giving up on a
-    genuinely bad file until the scope's bounded attempts exhaust.
-    """
-
-    config: Config
-    paths: tuple[Path, ...]
-    inventory_count: int
-    retried: tuple[Path, ...] = ()
 
 
 def _config_ignore_rules(config: Config) -> WorkspaceIgnore:
@@ -350,35 +331,6 @@ def automatic_corpus_config(config: Config, registry) -> Config | None:
     from daecore.config import project_corpus_plane
 
     return project_corpus_plane(config, requested)
-
-
-def _merge_corpus_scope_retry(retry_payload, concurrent, dirty_payload):
-    """Fold concurrent edits into a narrowed corpus recovery retry.
-
-    A concurrent full-scope dirty payload supersedes narrowing — the whole
-    workspace must rescan anyway. Otherwise the retried set is the narrowed
-    failed paths plus every path that changed while the recovery ran outside
-    the queue lock: keeping only the narrowed set would lose those edits
-    (they were consumed from the pending map), and keeping only the newest
-    event's plain Config would repeat a full inventory rescan on every retry.
-    """
-    if dirty_payload is not None:
-        return dirty_payload
-    if not isinstance(retry_payload, _CorpusRecoveryRequest):
-        # A plain Config retry already means a full rescan, which covers the
-        # concurrent paths; the default newest-payload behavior is correct.
-        return None
-    merged = dict.fromkeys(retry_payload.paths)
-    for key, _payload in concurrent:
-        merged.setdefault(Path(key))
-    return _CorpusRecoveryRequest(
-        config=retry_payload.config,
-        paths=tuple(merged),
-        inventory_count=retry_payload.inventory_count,
-        # Merged concurrent paths have not failed an authoritative pass yet;
-        # only the narrowed set keeps its two-consecutive-failures standing.
-        retried=retry_payload.retried,
-    )
 
 
 def refused_queue_outcome():

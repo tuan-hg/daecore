@@ -9,7 +9,6 @@ import pytest
 from daecore.server.change_queue import (
     CoalescingChangeQueue,
     QueueOutcome,
-    QueueRetry,
 )
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 
@@ -690,84 +689,6 @@ def test_a_shutdown_drain_finishes_and_keeps_a_held_change_blocked():
     assert queue.snapshot().blocked_scopes == ('ws-a',)
 
 
-def test_scope_retry_merger_reconciles_narrowed_payload_with_concurrent_paths():
-    clock = _Clock()
-    calls = []
-    merges = []
-    queue = None
-
-    def _recover(scope, payload):
-        calls.append((scope, payload))
-        if len(calls) == 1:
-            queue.enqueue('late.md', scope=scope, payload='concurrent')
-            return QueueRetry(payload='narrowed')
-        return QueueOutcome.APPLIED
-
-    def _merge(retry_payload, concurrent, dirty_payload):
-        merges.append((retry_payload, concurrent, dirty_payload))
-        return (retry_payload, tuple(key for key, _payload in concurrent))
-
-    queue = CoalescingChangeQueue(
-        name='merge-recovery',
-        quiet_seconds=1.0,
-        max_wait_seconds=10.0,
-        limit=1,
-        apply=lambda *_args: QueueOutcome.APPLIED,
-        recover=_recover,
-        retry_base_seconds=1.0,
-        merge_scope_retry=_merge,
-        clock=clock,
-        autostart=False,
-    )
-    queue.enqueue('a.md', scope='ws-a', payload='full-inventory')
-    queue.enqueue('b.md', scope='ws-a', payload='overflow')
-
-    clock.now = 1.0
-    queue.drain_ready(now=clock.now)
-    clock.now = 2.0
-    queue.drain_ready(now=clock.now)
-
-    assert merges == [('narrowed', [('late.md', 'concurrent')], None)]
-    # Without the merger the newest concurrent payload would win and the
-    # narrowing would be lost; the merged payload must reach the next retry.
-    assert calls[1] == ('ws-a', ('narrowed', ('late.md',)))
-
-
-def test_scope_retry_can_narrow_its_next_recovery_payload():
-    clock = _Clock()
-    calls = []
-
-    def _recover(scope, payload):
-        calls.append((scope, payload))
-        if len(calls) == 1:
-            return QueueRetry(payload='only-the-failed-paths')
-        return QueueOutcome.APPLIED
-
-    queue = CoalescingChangeQueue(
-        name='narrow-recovery',
-        quiet_seconds=1.0,
-        max_wait_seconds=10.0,
-        limit=1,
-        apply=lambda *_args: QueueOutcome.APPLIED,
-        recover=_recover,
-        retry_base_seconds=1.0,
-        clock=clock,
-        autostart=False,
-    )
-    queue.enqueue('a.md', scope='ws-a', payload='full-inventory')
-    queue.enqueue('b.md', scope='ws-a', payload='overflow')
-
-    clock.now = 1.0
-    queue.drain_ready(now=clock.now)
-    clock.now = 2.0
-    queue.drain_ready(now=clock.now)
-
-    assert calls == [
-        ('ws-a', 'overflow'),
-        ('ws-a', 'only-the-failed-paths'),
-    ]
-
-
 def test_defer_reschedules_without_consuming_bounded_attempts():
     # A maintenance fence can outlast every retry delay; refusals must
     # therefore never march a path/scope toward the terminal blocked state.
@@ -842,43 +763,15 @@ def test_deferred_scope_recovery_keeps_the_dirty_scope_unblocked():
     assert exhausted == []
 
 
-def test_enqueue_on_dirty_scope_routes_through_the_scope_merger():
-    """A new event landing on a dirty scope must not blindly clobber a
-    narrowed retry payload — the owner-supplied merger reconciles them, the
-    same as the out-of-lock absorption path."""
-    clock = _Clock()
-    merges = []
-
-    def _merge(retry_payload, concurrent, dirty_payload):
-        merges.append((retry_payload, concurrent, dirty_payload))
-        return f"{retry_payload}+{concurrent[0][0]}"
-
-    queue = CoalescingChangeQueue(
-        name="test",
-        quiet_seconds=2.0,
-        max_wait_seconds=10.0,
-        limit=4,
-        apply=lambda key, scope, payload: QueueOutcome.APPLIED,
-        recover=lambda scope, payload: QueueOutcome.APPLIED,
-        merge_scope_retry=_merge,
-        clock=clock,
-        autostart=False,
-    )
-    _overflow_scope(queue, "ws-a", "NARROWED")
-
-    queue.enqueue("late.md", scope="ws-a", payload="EVENT")
-
-    assert merges == [("NARROWED", [("late.md", "EVENT")], None)]
-    assert queue._dirty["ws-a"].payload == "NARROWED+late.md"
-
-
-def test_enqueue_on_dirty_scope_without_merger_keeps_newest_payload():
-    queue, _clock, _applied, _recovered, _overflows = _queue()
+def test_a_change_to_a_recovering_scope_brings_its_payload():
+    queue, clock, applied, recovered, _overflows = _queue()
     _overflow_scope(queue, "ws-a", "OLD")
 
     queue.enqueue("late.md", scope="ws-a", payload="NEW")
 
-    assert queue._dirty["ws-a"].payload == "NEW"
+    clock.now = 2
+    assert queue.drain_ready() == 1
+    assert (applied, recovered) == ([], [("ws-a", "NEW")])
 
 
 def test_a_delayed_change_waits_and_leaves_a_buffered_change_alone():
@@ -924,25 +817,34 @@ def test_a_change_replaces_a_delayed_request_and_a_stop_drops_one_not_due():
 
 
 def test_a_delayed_request_leaves_a_recovering_or_blocked_scope_alone():
-    clock = _Clock()
-    queue = CoalescingChangeQueue(
-        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4,
-        apply=lambda *_a: QueueOutcome.APPLIED, recover=lambda *_a: QueueOutcome.APPLIED,
-        clock=clock, autostart=False,
-    )
-    _overflow_scope(queue, 'recovering', 'inventory')
-    _overflow_scope(queue, 'blocked', 'inventory')
-    queue._blocked['blocked'] = queue._dirty.pop('blocked')
-    queue._blocked['blocked'].not_before = 60.0
+    clock, recovered = _Clock(), []
 
+    def recover(scope, payload):
+        recovered.append((scope, payload))
+        return QueueOutcome.RETRY if scope == 'blocked' else QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='delayed', quiet_seconds=1, max_wait_seconds=5, limit=4, max_attempts=1,
+        apply=lambda *_a: QueueOutcome.APPLIED, recover=recover, clock=clock, autostart=False,
+    )
+    _overflow_scope(queue, 'blocked', 'inventory')
     clock.now = 1
+    assert queue.drain_ready() == 1
+    _overflow_scope(queue, 'recovering', 'inventory')
+
+    clock.now = 1.5
     queue.enqueue('recovering', scope='recovering', payload='look', delay_seconds=180)
     queue.enqueue('blocked', scope='blocked', payload='look', delay_seconds=180)
-
-    recovering = queue._dirty['recovering']
-    assert (recovering.payload, recovering.last_seen) == ('inventory', 0.0)
-    assert not queue._blocked['blocked'].held_change
     assert queue.snapshot().pending_paths == 0
+
+    # The recovery keeps its own payload and time.
+    clock.now = 2
+    assert queue.drain_ready() == 1
+    assert recovered == [('blocked', 'inventory'), ('recovering', 'inventory')]
+    # A look is no change: it never brings the blocked scope back.
+    clock.now = 1000
+    assert queue.drain_ready() == 0
+    assert queue.snapshot().blocked_scopes == ('blocked',)
 
 
 @pytest.mark.parametrize('change', [False, True])

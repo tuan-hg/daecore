@@ -221,7 +221,6 @@ class WatchQueues:
                     on_error=watch_events._queue_error,
                     on_exhausted=self._corpus_queue_exhausted,
                     on_rearmed=self._corpus_scope_rearmed,
-                    merge_scope_retry=watch_routing._merge_corpus_scope_retry,
                     blocked_cooldown_seconds=BLOCKED_SCOPE_COOLDOWN_SECONDS,
                 )
                 self._corpus_queue = queue
