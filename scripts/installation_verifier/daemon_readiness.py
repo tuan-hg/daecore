@@ -307,6 +307,9 @@ def record_unauthenticated_route_sweep(
         for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
         if observed.get(f"{method} {path}") != expected
     )
+    # The status or error each mismatched route gave, so a failed run says whether
+    # the gate let a request through or the answer was lost.
+    answered = {route: observed.get(route) for route in mismatched}
     observed_keys = (payload or {}).get("public_health_keys")
     declared = set(expected_keys) if isinstance(expected_keys, list) else None
     published = set(observed_keys) if isinstance(observed_keys, list) else None
@@ -326,13 +329,14 @@ def record_unauthenticated_route_sweep(
         passed="every route without a credential answered as the installed contract "
             "requires and the public health tier published exactly its declared fields",
         failed="a route without a credential did not answer as the installed "
-                 f"contract requires; mismatched={mismatched or 'none'}, "
+                 f"contract requires; mismatched={answered or 'none'}, "
                  f"public_health_leaked={leaked or 'none'}, "
                  f"public_health_absent={absent or 'none'}, "
                  f"mcp_refusal_kind_matches={kind_matches}",
         data={
             "route_count": len(runner.UNAUTHENTICATED_ROUTE_SWEEP),
             "mismatched": mismatched,
+            "answered": answered,
             "public_health_keys_match": keys_match,
             "public_health_leaked": leaked,
             "public_health_absent": absent,

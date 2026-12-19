@@ -205,11 +205,13 @@ class TestRouteEnumeration:
             if (path, method) in gated
         } == dict.fromkeys(gated, 401)
 
-    def test_the_gate_is_the_outermost_wrapper(self, monkeypatch):
+    def test_only_the_request_reader_is_outside_the_gate(self, monkeypatch):
+        """The reader counts nothing, so a refused request still holds no demand."""
         _registry()
         app = _build_app(monkeypatch, {})
 
-        assert type(app).__name__ == 'AuthenticationGateASGI'
+        layers = [type(app).__name__, type(app._app).__name__, type(app._app._app).__name__]
+        assert layers == ['ReadBeforeAnswerASGI', 'AuthenticationGateASGI', 'RequestSpanASGI']
 
 
 class TestChallenge:

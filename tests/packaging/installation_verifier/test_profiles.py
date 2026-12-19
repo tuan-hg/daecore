@@ -2255,13 +2255,15 @@ def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only(tmp_pa
         mcp_probe._parse_route("PUT:/mcp")
 
 
+@pytest.mark.parametrize("answer", [200, "error:ConnectionResetError"])
 def test_quick_profile_fails_when_a_route_answers_without_a_credential(
     tmp_path,
     monkeypatch,
+    answer,
 ) -> None:
     payload = _passing_probe()
     payload["unauthenticated_routes"] = {
-        **payload["unauthenticated_routes"], "POST /admin/replace": 200,
+        **payload["unauthenticated_routes"], "POST /admin/replace": answer,
     }
     drive = _QuickDrive(tmp_path, payload)
     monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
@@ -2270,6 +2272,8 @@ def test_quick_profile_fails_when_a_route_answers_without_a_credential(
     sweep = dict(drive.records)["unauthenticated_routes_refused"]
     assert sweep["status"] == STATUS_FAILED
     assert sweep["data"]["mismatched"] == ["POST /admin/replace"]
+    assert sweep["data"]["answered"] == {"POST /admin/replace": answer}
+    assert repr(answer) in sweep["detail"]
     assert sweep["data"]["public_health_keys_match"] is True
 
 

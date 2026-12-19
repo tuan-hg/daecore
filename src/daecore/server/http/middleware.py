@@ -1,7 +1,8 @@
-"""The drain gate and the request span that closes only when a response completes."""
+"""The layers around every daemon request: body first, drain gate, and a span that ends with the response."""
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
@@ -21,6 +22,60 @@ from daecore.relay_support.protocol import (
     UPDATE_WINDOW_VERSION,
 )
 from daecore.server import attachments as server_attachments
+
+# How much of an unread request is read before its answer, and how long that may take.
+_UNREAD_BODY_BYTES = 1 << 20
+_UNREAD_BODY_SECONDS = 2.0
+
+
+class ReadBeforeAnswerASGI:
+    """Read the rest of a request before its answer begins.
+
+    A refusal is decided from the headers, so its answer can be ready before the
+    body arrives. When the client also asked to close the connection, a body that
+    lands during that close makes asyncio's TLS layer abort it and drop whatever it
+    has not sent, and the client sees a lost connection instead of the refusal. The
+    relay sends every request that way. Both limits keep a client that withholds
+    its body, or sends a huge one, from holding the answer back.
+    """
+
+    def __init__(self, app):
+        self._app = app
+
+    def __getattr__(self, name):
+        # Tests and tooling reach Starlette attributes through the wrapper.
+        return getattr(self._app, name)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get('type') != 'http' or not _declares_body(scope):
+            await self._app(scope, receive, send)
+            return
+        unread = True
+
+        async def watched_receive():
+            nonlocal unread
+            message = await receive()
+            unread = message.get('type') == 'http.request' and message.get('more_body', False)
+            return message
+
+        async def read_rest():
+            left = _UNREAD_BODY_BYTES
+            while unread and left > 0:
+                left -= len((await watched_receive()).get('body', b''))
+
+        async def answer(message):
+            if unread and message.get('type') == 'http.response.start':
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(read_rest(), _UNREAD_BODY_SECONDS)
+            await send(message)
+
+        await self._app(scope, watched_receive, answer)
+
+
+def _declares_body(scope) -> bool:
+    """Whether the headers announce a body; HTTP/1.1 allows none otherwise."""
+    headers = dict(scope.get('headers') or ())
+    return b'transfer-encoding' in headers or headers.get(b'content-length', b'0') != b'0'
 
 
 class ClientLeftASGI:

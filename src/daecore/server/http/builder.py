@@ -27,7 +27,12 @@ def wrap_http_app(app):
 
     from daecore.retrieval.file_ingest import DOCUMENT_WORKERS
     from daecore.server.http import admin, retrieval, routes
-    from daecore.server.http.middleware import ClientLeftASGI, DrainGateMiddleware, RequestSpanASGI
+    from daecore.server.http.middleware import (
+        ClientLeftASGI,
+        DrainGateMiddleware,
+        ReadBeforeAnswerASGI,
+        RequestSpanASGI,
+    )
 
     DOCUMENT_WORKERS.quiet_seconds = _request_quiet
     maintenance_cache = server_http_admission.MaintenanceAdmissionCache(
@@ -52,15 +57,16 @@ def wrap_http_app(app):
     for path, endpoint, method in table:
         app.routes.append(Route(path, endpoint, methods=[method]))
 
-    # The authentication gate is outermost: a refused request never opens
-    # a request span, never enters the drain counter, and never becomes
-    # demand. Bearer tickets are verified by the registry against this
+    # The authentication gate comes before everything that counts a request:
+    # a refused one never opens a request span, never enters the drain
+    # counter, and never becomes demand. Only the layer that finishes reading
+    # a request is outside it, so every refusal reaches its client whole. Bearer tickets are verified by the registry against this
     # run's secret and its accepted-ticket set. Outside a serve context
     # there is no registry and every credential fails closed.
-    return AuthenticationGateASGI(
+    return ReadBeforeAnswerASGI(AuthenticationGateASGI(
         RequestSpanASGI(app),
         verify_ticket=_verify_ticket,
-    )
+    ))
 
 
 def _request_quiet(timeout: float) -> float:
