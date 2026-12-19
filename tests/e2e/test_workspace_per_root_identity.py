@@ -18,7 +18,7 @@ import pytest
 
 from daecore.storage.index import connections
 from daecore.storage.index.pointer import resolve_index_path
-from daecore.workspace.identity import normalize_root, qualified_name
+from daecore.workspace.identity import normalize_root
 from daecore.workspace.registry import load_registry
 from daecore.workspace.scope import resolve_request_scope
 
@@ -63,9 +63,7 @@ def _make_repo(root: Path, *, remote: str, body: str) -> Path:
 def _absorb(root: Path, **kwargs):
     from daecore.cli.commands.add import cmd_add
 
-    return cmd_add(Namespace(
-        path=str(root), yes=True, reattach=kwargs.pop("reattach", None), **kwargs,
-    ))
+    return cmd_add(Namespace(path=str(root), **{'yes': True, **kwargs}))
 
 
 def _chunk_workspaces(index_path) -> dict[str, int]:
@@ -186,30 +184,7 @@ def test_a_request_from_each_root_resolves_to_that_workspace(tmp_path):
     assert unresolved.reason == "outside_registered_roots"
 
 
-def test_colliding_names_refuse_reattachment_with_copyable_names(tmp_path, capsys):
-    # Two checkouts in different parents but with the SAME folder name.
-    a = _make_repo(
-        tmp_path / "one" / "widget", remote="git@github.com:acme/widget.git",
-        body=ALPHA,
-    )
-    b = _make_repo(
-        tmp_path / "two" / "widget", remote="git@github.com:acme/widget.git",
-        body=ALPHA,
-    )
-    assert _absorb(a) == 0
-    assert _absorb(b) == 0
-    destination = tmp_path / "moved"
-    destination.mkdir()
-    capsys.readouterr()
-
-    assert _absorb(destination, reattach="widget") != 0
-    out = capsys.readouterr().out
-    assert "matches 2 workspaces" in out
-    for entry in load_registry().workspaces:
-        assert qualified_name(entry.display_name, entry.workspace_id) in out
-
-
-def test_reattachment_moves_the_root_and_keeps_the_identity(tmp_path, capsys):
+def test_adding_the_moved_root_keeps_the_identity(tmp_path, monkeypatch, capsys):
     a, _b = _two_clones(tmp_path)
     assert _absorb(a) == 0
     before = load_registry().workspaces[0]
@@ -218,17 +193,18 @@ def test_reattachment_moves_the_root_and_keeps_the_identity(tmp_path, capsys):
     a.rename(destination)
     capsys.readouterr()
 
-    assert _absorb(destination, reattach=before.display_name) == 0
+    with monkeypatch.context() as terminal:
+        terminal.setattr('sys.stdin', Namespace(isatty=lambda: True))
+        terminal.setattr('builtins.input', lambda *_prompt: 'y')
+        assert _absorb(destination, yes=False) == 0
     after = load_registry()
     assert len(after.workspaces) == 1
     moved = after.workspaces[0]
     assert moved.workspace_id == before.workspace_id
     assert normalize_root(moved.root_path) == normalize_root(destination)
 
-    # Repeating the exact reattachment is an honest no-op success — the same
-    # contract as repeating absorb against a registered root, and what a retry
-    # after crash recovery lands on.
-    assert _absorb(destination, reattach=moved.display_name) == 0
+    # Repeating it changes nothing, which is what a retry after crash recovery lands on.
+    assert _absorb(destination) == 0
     again = load_registry()
     assert len(again.workspaces) == 1
     assert again.workspaces[0].workspace_id == before.workspace_id

@@ -81,6 +81,9 @@ class _Indexed:
             shutil.copytree(self.folders['photos'], self.moved)
             shutil.rmtree(self.folders['photos'])
             self.moved.rename(self.folders['photos'])
+        elif how == 'copied':  # As to another drive, which leaves nothing to prove that the folder is the same.
+            shutil.copytree(self.folders['photos'], self.moved)
+            shutil.rmtree(self.folders['photos'])
         else:
             self.folders['photos'].rename(self.moved)
 
@@ -130,7 +133,7 @@ def indexed(installation, monkeypatch, tmp_path):
     return indexed
 
 
-_FOLDER_FIX = ('reconnect the folder, or run `daecore add <new folder> --reattach photos` if it moved '
+_FOLDER_FIX = ('reconnect the folder, or run `daecore add <new folder>` if it moved '
                'or `daecore remove photos` if it is gone, then run `daecore update`')
 _DISABLED_FIX = ('run `daecore enable photos`, or `daecore remove photos` if you no longer need it, '
                  'then run `daecore update`')
@@ -139,6 +142,7 @@ _DISABLED_FIX = ('run `daecore enable photos`, or `daecore remove photos` if you
 @pytest.mark.parametrize('lost, problem, advice, fix', [
     ('deleted', 'the folder of photos is missing ({folder})', _FOLDER_FIX, 'remove'),
     ('moved', 'the folder of photos {moved} ({folder})', _FOLDER_FIX, 'add'),
+    ('copied', 'the folder of photos is missing ({folder})', _FOLDER_FIX, 'add'),
     ('moved', 'the folder of photos {moved} ({folder})', _FOLDER_FIX, 'reconnect'),
     ('replaced', 'the folder of photos was replaced by another one ({folder})',
      'run `daecore add {folder}` to use the folder that is there now, then run `daecore update`', 'add'),
@@ -146,7 +150,7 @@ _DISABLED_FIX = ('run `daecore enable photos`, or `daecore remove photos` if you
     ('disabled', 'photos is disabled', _DISABLED_FIX, 'remove'),
 ])
 def test_an_update_that_cannot_read_every_file_changes_nothing_until_its_advice_is_followed(
-        indexed, lost, problem, advice, fix):
+        indexed, monkeypatch, lost, problem, advice, fix):
     indexed.lose(lost)
     indexed.owe(FROM_FILES)
     before = pointer.read_pointer(indexed.config.index_path), indexed.holds()
@@ -171,7 +175,10 @@ def test_an_update_that_cannot_read_every_file_changes_nothing_until_its_advice_
     else:
         command = next(text for text in re.findall('`daecore ([^`]+)`', result['repair']) if text.startswith(fix))
         command = command.replace('<new folder>', shlex.quote(indexed.moved.as_posix()))
-        assert indexed.run(command if fix == 'enable' else f'{command} --yes') == 0
+        # Adding a folder that may have moved asks a question which only a person can answer.
+        monkeypatch.setattr('sys.stdin', SimpleNamespace(isatty=lambda: True))
+        monkeypatch.setattr('builtins.input', lambda *_prompt: 'y')
+        assert indexed.run(command if fix == 'enable' or lost in {'moved', 'copied'} else f'{command} --yes') == 0
     indexed.owe(FROM_FILES)
 
     assert indexed.update()['status'] == 'committed' and indexed.pauses == [1]
@@ -282,7 +289,7 @@ def test_the_message_names_every_workspace_and_gives_each_kind_of_problem_its_ow
     assert problem == ('a full rebuild reads every file again, but the folder of notes is missing (D:/notes); '
                        'the folder of photos cannot be read (D:/photos); old site is disabled; drafts is still being '
                        'removed; the folder of tools was replaced by another one (D:/my tools); ws-6 is not registered')
-    assert fix == ('reconnect each folder, or run `daecore add <new folder> --reattach <workspace>` if it moved '
+    assert fix == ('reconnect each folder, or run `daecore add <new folder>` if it moved '
                    'or `daecore remove <workspace>` if it is gone; '
                    "run `daecore add 'D:/my tools'` to use the folder that is there now; "
                    "run `daecore enable 'old site'`, or `daecore remove 'old site'` if you no longer need it; "

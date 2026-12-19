@@ -298,7 +298,7 @@ folder cannot be read, the new index would lose it. The update then stops before
 it pauses Daecore, changes nothing and names the workspace.
 
 - If its folder is on a drive that is not connected, reconnect it.
-- If the folder moved, run `daecore add NEW_PATH --reattach WORKSPACE`.
+- If the folder moved, run `daecore add NEW_PATH`.
 - If the folder was replaced at the same path, such as by a fresh clone, run
   `daecore add PATH`.
 - If the workspace is disabled, run `daecore enable WORKSPACE`. No rebuild can run

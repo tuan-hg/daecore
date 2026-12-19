@@ -1,0 +1,15 @@
+Adding E:\work\atlas
+
+  Looks like  your atlas workspace: 121 of its 124 files are here
+  Old folder  C:\Users\person\atlas (not found)
+  New folder  E:\work\atlas
+
+Did atlas move to this folder?
+  y  Yes, use this folder for atlas. Its settings and memories stay
+  s  No, this is another folder. Add it as a new workspace
+  n  Cancel
+Choose [y/s/N]: y
+  · Confirm the move — you said atlas moved here
+
+✓ Workspace ready · <t>
+  It now lives at E:\work\atlas (986 passages)

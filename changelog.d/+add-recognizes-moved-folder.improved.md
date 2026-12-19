@@ -1,0 +1,1 @@
+Improved `daecore add` for a workspace whose folder moved. It recognizes the folder at its new path and keeps the same workspace instead of adding a second one. When only the files match, it asks first, and with `--yes` it stops without changing anything.

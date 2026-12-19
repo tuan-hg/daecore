@@ -1264,9 +1264,13 @@ def test_a_failed_rebuild_after_a_root_move_is_told_once_and_both_screens_point_
 
     with monkeypatch.context() as scoped:
         scoped.setattr('daecore.workspace.intake.rebuild_registered_workspace', unavailable)
+        # One answer to both questions: whether to approve a proven move, and whether an unproven one is a move.
+        scoped.setattr('sys.stdin', SimpleNamespace(isatty=lambda: True))
+        scoped.setattr('builtins.input', lambda *_prompt: 'y')
         capsys.readouterr()
-        assert cmd_add(SimpleNamespace(path=str(new_root), reattach=entry.workspace_id, yes=True)) == exit_codes.PARTIAL
+        assert cmd_add(SimpleNamespace(path=str(new_root), yes=False)) == exit_codes.PARTIAL
     moved = capsys.readouterr().out
+    assert load_registry().get(entry.workspace_id).availability == 'catchup'
     assert moved.count('corpus build unavailable') == 1 and moved.count('fix: daecore sync') == 1
     assert closing_verdicts(moved) == [f'Moved in part — It now lives at {new_root}; its files are not searchable yet']
     assert cmd_add(SimpleNamespace(path=str(new_root), yes=True)) == exit_codes.PARTIAL
@@ -1290,32 +1294,35 @@ def test_adding_an_added_folder_again_says_so_in_plain_words(tmp_path, capsys, c
         '; there is still nothing to index' if content == 'nothing' else '')]
 
 
-def test_a_failed_rebuild_after_a_root_move_reports_the_move_and_a_retry_stays_incomplete(
+def test_a_failed_rebuild_of_a_replaced_folder_reports_it_and_a_retry_stays_incomplete(
     tmp_path, monkeypatch, capsys,
 ) -> None:
-    """A moved root whose rebuild failed is partial, and repeating `add` does not call it complete."""
+    """A workspace given the folder that replaced its own is partial when the rebuild failed, and repeating `add`
+    does not call it complete."""
     import json
+    import shutil
 
-    old_root = tmp_path / 'original'
-    _make_workspace(old_root, doc_name='guide.md', body='# Guide\n\nUse this guide to configure the workspace.\n')
-    assert _add(old_root) == exit_codes.OK
+    root, clone = tmp_path / 'original', tmp_path / 'clone'
+    _make_workspace(root, doc_name='guide.md', body='# Guide\n\nUse this guide to configure the workspace.\n')
+    assert _add(root) == exit_codes.OK
     capsys.readouterr()
-    entry = workspace_at_root(load_registry(), str(old_root))
-    new_root = tmp_path / 'moved'
-    old_root.rename(new_root)
+    entry = workspace_at_root(load_registry(), str(root))
+    shutil.copytree(root, clone)  # Beside the original, so it is another folder.
+    shutil.rmtree(root)
+    clone.rename(root)
 
     def unavailable(_workspace_id):
         raise OSError('corpus build unavailable')
 
     with monkeypatch.context() as scoped:
         scoped.setattr('daecore.workspace.intake.rebuild_registered_workspace', unavailable)
-        moved = cmd_add(SimpleNamespace(path=str(new_root), reattach=entry.workspace_id, yes=True, json=True))
+        replaced = cmd_add(SimpleNamespace(path=str(root), yes=True, json=True))
     result = json.loads(capsys.readouterr().out)
-    # The registry stores forward slashes; the move landed whatever the spelling.
-    assert moved == exit_codes.PARTIAL and result['root_moved'] is True
+    # The registry stores forward slashes; the change landed whatever the spelling.
+    assert replaced == exit_codes.PARTIAL and result['root_moved'] is True
     assert load_registry().get(entry.workspace_id).availability == 'catchup'
 
-    retry = cmd_add(SimpleNamespace(path=str(new_root), yes=True, json=True))
+    retry = cmd_add(SimpleNamespace(path=str(root), yes=True, json=True))
     result = json.loads(capsys.readouterr().out)
     assert retry == exit_codes.PARTIAL
     assert result['complete'] is False and result['detail'] == 'corpus catch-up is pending'

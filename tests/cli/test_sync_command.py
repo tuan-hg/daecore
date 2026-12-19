@@ -465,7 +465,7 @@ def test_a_refresh_that_failed_inside_sync_keeps_its_own_fix(tmp_path, monkeypat
 
 @pytest.mark.parametrize(('availability', 'words', 'fix'), [
     ('missing', 'its folder is missing',
-     'restore its folder, or run `daecore add <new folder> --reattach demo` if it moved'),
+     'restore its folder, or run `daecore add <new folder>` if it moved'),
     ('inaccessible', 'its folder cannot be read', 'give your account access to its folder, then run `daecore sync`'),
     ('removing', 'its removal did not finish', 'daecore remove demo'),
 ])

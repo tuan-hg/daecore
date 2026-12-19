@@ -162,6 +162,11 @@ be waiting for its turn. Leave `add` running until it reports **Workspace
 ready**. If it stops early, completed files remain searchable. Run
 `daecore add` again for the same folder to approve and finish indexing.
 
+If you move or rename a workspace's folder, run `daecore add` with its new path.
+Daecore recognizes the folder and keeps the same workspace. When only the files
+look the same, `add` asks whether the workspace moved there. A copy looks the
+same too, so `--yes` cannot answer that, and `add` then changes nothing.
+
 > [!NOTE]
 > Adding a workspace also connects that project's Claude Code memory at the next
 > sync, unless you disconnected it or left it unticked in setup; see

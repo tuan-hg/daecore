@@ -116,6 +116,14 @@ class PromptSuiteTests(unittest.TestCase):
         got = term.choose('host?', opts, stream=Plain(), input_fn=lambda: 'claude')
         self.assertEqual(got, 'claude')
 
+    def test_choose_lists_single_letters_without_numbers(self):
+        s = Plain()
+        got = term.choose('Move it?', [('y', 'Yes'), ('s', 'No, keep both'), ('n', 'Cancel')], default='n',
+                          stream=s, input_fn=lambda: 's')
+        self.assertEqual(got, 's')
+        self.assertEqual(s.getvalue().splitlines(), [
+            'Move it?', '  y  Yes', '  s  No, keep both', '  n  Cancel', 'Choose [y/s/N]: '])
+
     def test_choose_reprompts_on_invalid_then_accepts(self):
         answers = iter(['nope', '99', '1'])
         s = Plain()

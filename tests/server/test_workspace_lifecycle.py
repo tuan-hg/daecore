@@ -25,7 +25,7 @@ pytestmark = pytest.mark.usefixtures('absorb_authority')
 
 # A move is proven by the folder's creation time among other things. Daecore reads that time
 # only where Python gives it in nanoseconds, which today is Windows: elsewhere a moved
-# workspace reads as missing until `daecore add NEW_PATH --reattach WORKSPACE`.
+# workspace reads as missing until `daecore add NEW_PATH`.
 follows_a_moved_folder = pytest.mark.skipif(
     not hasattr(os.stat(os.curdir), 'st_birthtime_ns'),
     reason='this system gives Daecore no creation time, so it does not follow a moved workspace',

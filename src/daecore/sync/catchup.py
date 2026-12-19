@@ -32,8 +32,7 @@ def _repair(detail: str, entry, registry) -> str | None:
     if detail in {'index-fault', 'contract'}:
         return 'daecore refresh --all'
     if detail == 'missing':
-        return ('restore its folder, or run '
-                f'`daecore add <new folder> --reattach {display_label(entry, registry)}` if it moved')
+        return 'restore its folder, or run `daecore add <new folder>` if it moved'
     if detail == 'inaccessible':
         return 'give your account access to its folder, then run `daecore sync`'
     if detail == 'removing':

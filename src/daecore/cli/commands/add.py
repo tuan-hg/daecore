@@ -23,6 +23,8 @@ def _plan_payload(plan) -> dict:
     if isinstance(plan, ReattachPlan):
         return {'change': 'reattach', 'workspace_id': plan.workspace_id, 'workspace': plan.display_name,
                 'old_root': plan.old_root, 'root': plan.new_root, 'identity_preserved': True,
+                'looks_like': None if plan.likeness is None else {
+                    'files_found': plan.likeness.found, 'files_held': plan.likeness.held},
                 'unpreserved': list(plan.unpreserved), 'index_build_required': True}
     entry = plan.entry
     common = {'workspace_id': entry.workspace_id, 'workspace': entry.display_name, 'root': entry.root_path}
@@ -53,14 +55,14 @@ def _agent_memory_note() -> str:
     )
 
 
+_MOVE_VERDICTS = {'partial': 'Moved in part', 'failed': 'Move did not finish'}
+
+
 def _flow(args, root, preview, out):
     """add's screen: its title and its verdicts in plain words."""
     if preview:
         return term.lifecycle(f'Previewing {root}', stream=out, verdicts={
             'complete': 'Preview only', 'partial': 'Added in part', 'failed': 'Preview did not finish'})
-    if getattr(args, 'reattach', None):
-        return term.lifecycle(f'Moving a workspace to {root}', stream=out, verdicts={
-            'ready': 'Workspace ready', 'partial': 'Moved in part', 'failed': 'Move did not finish'})
     return term.lifecycle(f'Adding {root}', stream=out, verdicts={
         'ready': 'Workspace ready', 'partial': 'Added in part', 'failed': 'Add did not finish'})
 
@@ -78,17 +80,28 @@ def _review_rows(report) -> list[tuple[str, str]]:
     return rows
 
 
+def _move_rows(plan) -> list[tuple[str, str]]:
+    """Which workspace a move concerns, its two folders and what changes. One that only its files suggest says so."""
+    old, new = str(Path(plan.old_root)), str(Path(plan.new_root))
+    if plan.likeness is not None:
+        found, held = plan.likeness.found, plan.likeness.held
+        rows = [('Looks like', f"your {plan.display_name} workspace: {found:,} of its {term.count(held, 'file')} "
+                               f"{'is' if held == 1 else 'are'} here"),
+                ('Old folder', f'{old} (not found)'), ('New folder', new)]
+    elif old == new:
+        rows = [('Workspace', plan.display_name), ('Folder', new), ('Found', 'a different folder than before, such as a fresh clone')]
+    else:
+        rows = [('Workspace', plan.display_name), ('Old folder', old), ('New folder', new)]
+    return rows + [('Changes', note) for note in plan.unpreserved]
+
+
 def _render_plan(plan, payload, out, report=None) -> None:
-    """What add does, in short, before its question and as a preview's answer. A move names both folders, what
-    it keeps, the indexing it runs and anything that changes."""
+    """What add does, in short, before its question and as a preview's answer. A move names both
+    folders and anything that changes."""
     from daecore.workspace.reattach import ReattachPlan
 
     if isinstance(plan, ReattachPlan):
-        rows = [('Workspace', plan.display_name), ('From', str(Path(plan.old_root))), ('To', str(Path(plan.new_root))),
-                ('Keeps', 'the same workspace, and the same paths for its files inside it'),
-                ('Indexes', 'its files again in the new folder')]
-        rows.extend(('Changes', note) for note in plan.unpreserved)
-        term.panel('', rows, stream=out)
+        term.panel('', _move_rows(plan), stream=out)
         return
     entry = plan.entry
     name = entry.display_name
@@ -117,7 +130,9 @@ def _question(plan) -> tuple[str, str]:
     from daecore.workspace.reattach import ReattachPlan
 
     if isinstance(plan, ReattachPlan):
-        return 'Approve the move', f'Move {plan.display_name} to {plan.new_root} and index its files there?'
+        if plan.likeness is not None:
+            return 'Confirm the move', f'Did {plan.display_name} move to this folder?'
+        return 'Approve the folder', f'Use this folder for {plan.display_name} from now on?'
     name, files = plan.entry.display_name, term.count(plan.document_count, 'file')
     if plan.is_update:
         return 'Approve indexing', f'Index the {files} in {name}?'
@@ -215,7 +230,7 @@ def _apply_reattach(plan, flow, out) -> tuple[int, str, dict, str | None]:
     from daecore.workspace.reattach import ReattachRefused, run_reattach
     from daecore.workspace.registry import load_registry
 
-    moved_to = f'it now lives at {plan.new_root}'
+    moved_to = 'it now uses this folder' if Path(plan.old_root) == Path(plan.new_root) else f'it now lives at {plan.new_root}'
     flow.stage('apply', 'Moving the workspace', detail=plan.new_root)
     try:
         pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
@@ -245,9 +260,12 @@ def _apply_reattach(plan, flow, out) -> tuple[int, str, dict, str | None]:
         return (exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending',
                 {'root_moved': True, 'publication_complete': False},
                 f'{moved_to}; some of its files may not be searchable yet')
-    passages = term.count(stats.get('chunk_count', 0), 'passage')
+    # The shared total also holds other workspaces and saved or imported memory.
+    workspace_chunks = stats['workspace_chunks'].get(plan.workspace_id, 0)
+    passages = term.count(workspace_chunks, 'passage')
     return exit_codes.OK, f'{plan.display_name} now lives at {plan.new_root} ({passages})', {
-        'root_moved': True, 'publication_complete': True, 'chunk_count': stats.get('chunk_count', 0),
+        'root_moved': True, 'publication_complete': True, 'chunk_count': stats['chunk_count'],
+        'workspace_chunk_count': workspace_chunks,
     }, f'{moved_to} ({passages})'
 
 
@@ -296,7 +314,8 @@ def _reviews(plan, *, preview: bool, assume_yes: bool) -> bool:
 
 def _ask(plan, report, flow, out, *, assume_yes, input_fn=None):
     """Ask add's one question beneath the review. Returns the plan to apply, smaller when the person chose to
-    leave flagged files out, and the decision. ``input_fn`` stands in for the person's answer, for previews."""
+    leave flagged files out and None when a folder that looks moved is another one, and the decision. ``input_fn``
+    stands in for the person's answer, for previews."""
     from daecore.approval import ask
 
     step, prompt = _question(plan)
@@ -313,9 +332,27 @@ def _ask(plan, report, flow, out, *, assume_yes, input_fn=None):
 
 def _approve_intake(plan, report, prompt, assume_yes, out, input_fn=None):
     """The question itself. Flagged files that ignore lines can leave out add a choice: index everything,
-    save the lines and index the rest, or cancel."""
+    save the lines and index the rest, or cancel. So does a folder that only looks like a moved workspace."""
     from daecore.approval import ANSWERED_YES, ApprovalDecision, ApprovalStatus, approve_binary
+    from daecore.workspace.reattach import ReattachPlan
 
+    if isinstance(plan, ReattachPlan) and plan.likeness is not None:
+        if input_fn is None and not _interactive(assume_yes):
+            # A copy or a fresh clone looks the same, so --yes cannot answer this.
+            from daecore.workspace.scope import command_argument
+
+            return plan, ApprovalDecision(ApprovalStatus.REFUSED, (
+                f'only you can tell whether {plan.display_name} moved here; run this again in a terminal without --yes, '
+                f'or run `daecore remove {command_argument(plan.display_name)}` first to add a new workspace'))
+        choice = term.choose(prompt, [
+            ('y', f'Yes, use this folder for {plan.display_name}. Its settings and memories stay'),
+            ('s', 'No, this is another folder. Add it as a new workspace'),
+            ('n', 'Cancel')], default='n', stream=out, input_fn=input_fn)
+        if choice == 'n':
+            return plan, ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
+        if choice == 's':
+            return None, ApprovalDecision(ApprovalStatus.APPROVED, 'you said this is another folder')
+        return plan, ApprovalDecision(ApprovalStatus.APPROVED, f'you said {plan.display_name} moved here')
     patterns = tuple(g['ignore_line'] for g in report['groups'] if g['ignore_line']) if report else ()
     if patterns:
         flagged = {file['path'] for group in report['groups'] if group['ignore_line'] for file in group['files']}
@@ -345,7 +382,6 @@ def _approve_intake(plan, report, prompt, assume_yes, out, input_fn=None):
 def _run(args, flow, out) -> tuple[int, str, dict, str | None]:
     """Resolve, review, approve and apply one add. Returns the exit code, the JSON detail, the JSON payload and
     the screen's verdict detail, or closes the screen itself when nothing follows."""
-    from daecore.workspace.reattach import ReattachPlan
     from daecore.workspace.recovery import recover_workspace_configuration
 
     preview, as_json = bool(getattr(args, 'dry_run', False)), bool(getattr(args, 'json', False))
@@ -355,22 +391,29 @@ def _run(args, flow, out) -> tuple[int, str, dict, str | None]:
     if as_json and not assume_yes and not preview:
         return (exit_codes.USAGE, 'intake with --json requires --yes to approve the resolved plan', {},
                 '--json needs --yes, because it cannot ask a question')
-    if getattr(args, 'reattach', None) and not getattr(args, 'path', None):
-        return exit_codes.USAGE, 'reattachment needs the new workspace path', {}, 'name the folder the workspace moved to'
     if not preview:
         recovery = recover_workspace_configuration()
         if recovery.status == 'pending':
             term.step('warn', 'An earlier workspace move did not finish', detail=recovery.detail,
                       stream=sys.stderr if as_json else out)
     flow.stage('preflight', 'Reading the folder', detail=str(getattr(args, 'path', '') or 'current directory'))
-    with intake.resolve_intake(getattr(args, 'path', None), reattach=getattr(args, 'reattach', None), preview=preview) as plan:
+    return _review_and_apply(args, flow, out) or _review_and_apply(args, flow, out, separate=True)
+
+
+def _review_and_apply(args, flow, out, *, separate=False) -> tuple[int, str, dict, str | None] | None:
+    """One pass over a resolved plan, or None when the person says this folder is not the workspace it looks like.
+    The pass after that answer adds it as any ``separate`` folder."""
+    from daecore.workspace.reattach import ReattachPlan
+
+    preview, as_json = bool(getattr(args, 'dry_run', False)), bool(getattr(args, 'json', False))
+    assume_yes = bool(getattr(args, 'yes', False))
+    with intake.resolve_intake(getattr(args, 'path', None), preview=preview, separate=separate) as plan:
         payload = _plan_payload(plan)
         if isinstance(plan, intake.UnchangedIntake):
             payload['project_links'] = _project_offers(plan.entry, preview=preview, assume_yes=assume_yes,
                                                       as_json=as_json, flow=flow, out=out)
             if plan.complete:
-                shown = ('the workspace is already in this folder' if getattr(args, 'reattach', None)
-                         else 'this folder is already added; there is still nothing to index' if plan.nothing_to_index
+                shown = ('this folder is already added; there is still nothing to index' if plan.nothing_to_index
                          else 'this folder is already added')
                 return exit_codes.OK, plan.detail, payload, shown
             term.step('warn', 'Not searchable yet', detail='its files are waiting to be indexed again', stream=out)
@@ -392,8 +435,11 @@ def _run(args, flow, out) -> tuple[int, str, dict, str | None]:
                                                           as_json=as_json, flow=flow, out=out)
             return (exit_codes.OK, 'Preview only; nothing registered or indexed.', payload,
                     'nothing was moved' if isinstance(plan, ReattachPlan) else 'nothing was added')
-        unchanged = 'nothing was moved' if isinstance(plan, ReattachPlan) else 'nothing was added'
+        unchanged = ('nothing was added' if not isinstance(plan, ReattachPlan)
+                     else 'nothing was moved or added' if plan.likeness else 'nothing was moved')
         reviewed, decision = _ask(plan, report, flow, out, assume_yes=assume_yes)
+        if reviewed is None:
+            return None
         if isinstance(reviewed, intake.WorkspaceIntakePlan) and reviewed.review:
             payload = _plan_payload(reviewed)
         if not decision.approved:
@@ -431,8 +477,9 @@ def _execute(args, out, root, as_json, preview):
             code, detail, payload, shown = exit_codes.FAILED, str(exc), {'fix': 'daecore add --help'}, None
             term.step('fail', detail, stream=out)
             term.fix_hint(payload['fix'], stream=out)
-        flow.finish('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK
-                    else 'partial' if code == exit_codes.PARTIAL else 'failed', detail=shown)
+        status = ('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK
+                  else 'partial' if code == exit_codes.PARTIAL else 'failed')
+        flow.finish(status, detail=shown, title=_MOVE_VERDICTS.get(status) if payload.get('change') == 'reattach' else None)
     if as_json:
         payload = {'action': 'preview' if preview else 'apply', **payload}
         if code == exit_codes.OK:

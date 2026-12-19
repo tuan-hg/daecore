@@ -77,7 +77,6 @@ When a removed project or a project from another device matches this folder, you
 |---|---|
 | `-h, --help` | Show help |
 | `PATH` | Workspace root to register (default: the current directory) |
-| `--reattach WORKSPACE` | Move an existing workspace to this path, preserving its identity and source references |
 | `--dry-run` | Preview registration and file decisions without making changes |
 | `--yes` | Approve the resolved changes without prompting |
 | `--json` | Emit a JSON result; applying changes requires --yes |

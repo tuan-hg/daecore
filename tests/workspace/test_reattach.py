@@ -16,10 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.workspace.identity import mint_workspace_id, qualified_name
+from daecore.workspace.identity import mint_workspace_id
 from daecore.workspace.project_links import ProjectDescriptor
 from daecore.workspace.reattach import (
-    ReattachAlreadyAtRoot,
     ReattachRefused,
     plan_reattach,
     reattach_journal_path,
@@ -55,6 +54,12 @@ def _register(root: Path, name: str, *, wsid: str | None = None) -> WorkspaceEnt
     return entry
 
 
+def _plan_move(name: str, new_root):
+    registry = load_registry()
+    entry, = (entry for entry in registry.workspaces if entry.display_name == name)
+    return plan_reattach(registry, entry.workspace_id, new_root)
+
+
 class _RecordingBuilder:
     """Stands in for the corpus rebuild, recording what it was asked to build."""
 
@@ -74,7 +79,7 @@ class TestPlanning:
         entry = _register(tmp_path / "old", "widget")
         new = tmp_path / "new"
         new.mkdir()
-        plan = plan_reattach(load_registry(), "widget", new)
+        plan = _plan_move("widget", new)
         assert plan.workspace_id == entry.workspace_id
         assert Path(plan.old_root) == (tmp_path / "old").resolve()
         assert Path(plan.new_root) == new.resolve()
@@ -87,36 +92,15 @@ class TestPlanning:
         import shutil
 
         shutil.rmtree(old)
-        plan = plan_reattach(load_registry(), "widget", new)
+        plan = _plan_move("widget", new)
         assert plan.old_root_exists is False
 
-    def test_a_colliding_name_refuses_with_copyable_names(self, tmp_path):
-        a = _register(tmp_path / "one" / "widget", "widget")
-        b = _register(tmp_path / "two" / "widget", "widget")
-        new = tmp_path / "new"
-        new.mkdir()
-        with pytest.raises(ReattachRefused) as excinfo:
-            plan_reattach(load_registry(), "widget", new)
-        message = str(excinfo.value)
-        assert qualified_name("widget", a.workspace_id) in message
-        assert qualified_name("widget", b.workspace_id) in message
-
-    def test_a_qualified_name_disambiguates_the_move(self, tmp_path):
-        a = _register(tmp_path / "one" / "widget", "widget")
-        _register(tmp_path / "two" / "widget", "widget")
-        new = tmp_path / "new"
-        new.mkdir()
-        plan = plan_reattach(
-            load_registry(), qualified_name("widget", a.workspace_id), new,
-        )
-        assert plan.workspace_id == a.workspace_id
-
-    def test_an_unknown_selector_refuses(self, tmp_path):
+    def test_a_workspace_that_is_no_longer_registered_refuses(self, tmp_path):
         _register(tmp_path / "old", "widget")
         new = tmp_path / "new"
         new.mkdir()
-        with pytest.raises(ReattachRefused, match="not registered"):
-            plan_reattach(load_registry(), "gadget", new)
+        with pytest.raises(ReattachRefused, match="no longer registered"):
+            plan_reattach(load_registry(), mint_workspace_id(), new)
 
     def test_a_disabled_workspace_refuses_before_a_root_can_move(self, tmp_path):
         entry = _register(tmp_path / "old", "widget")
@@ -126,13 +110,13 @@ class TestPlanning:
         new = tmp_path / "new"
         new.mkdir()
         with pytest.raises(ReattachRefused, match="daecore enable widget"):
-            plan_reattach(load_registry(), "widget", new)
+            _plan_move("widget", new)
 
     def test_a_destination_owned_by_another_workspace_refuses(self, tmp_path):
         _register(tmp_path / "old", "widget")
         other = _register(tmp_path / "other", "gadget")
         with pytest.raises(ReattachRefused, match="already registered to"):
-            plan_reattach(load_registry(), "widget", other.root_path)
+            _plan_move("widget", other.root_path)
 
     def test_a_destination_inside_another_workspace_refuses(self, tmp_path):
         _register(tmp_path / "old", "widget")
@@ -140,7 +124,7 @@ class TestPlanning:
         inside = Path(outer.root_path) / "nested"
         inside.mkdir()
         with pytest.raises(ReattachRefused, match="is inside"):
-            plan_reattach(load_registry(), "widget", inside)
+            _plan_move("widget", inside)
 
     def test_a_destination_inside_the_workspaces_own_root_refuses(self, tmp_path):
         # Intake refuses to register a path inside a registered root; a move
@@ -149,47 +133,37 @@ class TestPlanning:
         inside = Path(entry.root_path) / "nested"
         inside.mkdir()
         with pytest.raises(ReattachRefused, match="is inside"):
-            plan_reattach(load_registry(), "widget", inside)
+            _plan_move("widget", inside)
 
-    def test_the_current_root_raises_the_distinguished_already_there_class(
-        self, tmp_path,
-    ):
-        # The CLI turns this specific refusal into an honest no-op success —
-        # it is what a retry of a recovered reattachment lands on.
+    def test_the_current_root_is_not_a_move(self, tmp_path):
         entry = _register(tmp_path / "old", "widget")
-        with pytest.raises(ReattachAlreadyAtRoot, match="already registered at"):
-            plan_reattach(load_registry(), "widget", entry.root_path)
+        with pytest.raises(ReattachRefused, match="already registered at"):
+            _plan_move("widget", entry.root_path)
 
     def test_a_destination_containing_another_workspace_refuses(self, tmp_path):
         _register(tmp_path / "parent" / "child", "child")
         entry = _register(tmp_path / "repo", "repo")
         with pytest.raises(ReattachRefused, match="contains registered workspaces"):
-            plan_reattach(load_registry(), entry.display_name, tmp_path / "parent")
+            _plan_move(entry.display_name, tmp_path / "parent")
 
     def test_moving_up_to_a_parent_of_its_own_root_is_allowed(self, tmp_path):
         # The only workspace inside the destination is the one being moved;
         # its old registration is replaced by the move, so nothing overlaps.
         _register(tmp_path / "parent" / "repo", "repo")
-        plan = plan_reattach(load_registry(), "repo", tmp_path / "parent")
+        plan = _plan_move("repo", tmp_path / "parent")
         assert Path(plan.new_root) == (tmp_path / "parent").resolve()
 
     def test_a_missing_destination_refuses(self, tmp_path):
         _register(tmp_path / "old", "widget")
         with pytest.raises(ReattachRefused, match="not an existing directory"):
-            plan_reattach(load_registry(), "widget", tmp_path / "nowhere")
+            _plan_move("widget", tmp_path / "nowhere")
 
     def test_a_file_destination_refuses(self, tmp_path):
         _register(tmp_path / "old", "widget")
         target = tmp_path / "afile"
         target.write_text("x", encoding="utf-8")
         with pytest.raises(ReattachRefused, match="not an existing directory"):
-            plan_reattach(load_registry(), "widget", target)
-
-    def test_an_empty_registry_refuses(self, tmp_path):
-        new = tmp_path / "new"
-        new.mkdir()
-        with pytest.raises(ReattachRefused, match="no workspaces are registered"):
-            plan_reattach(load_registry(), "widget", new)
+            _plan_move("widget", target)
 
     def test_a_matching_remote_is_never_by_itself_a_reattachment(self, tmp_path):
         # The destination's Git facts are shown as provenance and carried into
@@ -197,15 +171,15 @@ class TestPlanning:
         _register(tmp_path / "old", "widget")
         new = tmp_path / "new"
         new.mkdir()
-        plan = plan_reattach(load_registry(), "widget", new)
+        plan = _plan_move("widget", new)
         assert plan.provenance_note == "no git provenance"
 
     def test_a_changed_display_name_is_declared_as_unpreserved(self, tmp_path):
         _register(tmp_path / "old", "widget")
         new = tmp_path / "renamed"
         new.mkdir()
-        plan = plan_reattach(load_registry(), "widget", new)
-        assert any("display name becomes" in note for note in plan.unpreserved)
+        plan = _plan_move("widget", new)
+        assert any("its name becomes" in note for note in plan.unpreserved)
         assert plan.entry_postimage["display_name"] == "renamed"
 
     def test_losing_git_provenance_is_declared_before_approval(self, tmp_path):
@@ -218,9 +192,9 @@ class TestPlanning:
         ),)))
         new = tmp_path / "plain"
         new.mkdir()
-        plan = plan_reattach(load_registry(), "widget", new)
+        plan = _plan_move("widget", new)
         assert plan.entry_postimage["git_remote"] is None
-        assert any("git remote becomes none" in note for note in plan.unpreserved)
+        assert any("its Git remote becomes none" in note for note in plan.unpreserved)
 
 
 class TestExecution:
@@ -228,7 +202,7 @@ class TestExecution:
         entry = _register(tmp_path / "old", "widget")
         new = tmp_path / "new"
         new.mkdir()
-        return entry, plan_reattach(load_registry(), "widget", new)
+        return entry, _plan_move("widget", new)
 
     def test_the_root_moves_and_the_identity_does_not(self, tmp_path):
         entry, plan = self._planned(tmp_path)
@@ -302,7 +276,7 @@ class TestExecution:
         other = _register(tmp_path / "other", "gadget")
         destination = tmp_path / "elsewhere"
         destination.mkdir()
-        second = plan_reattach(load_registry(), "gadget", destination)
+        second = _plan_move("gadget", destination)
         run_reattach(second, build_corpus=_RecordingBuilder())
         assert load_registry().get(other.workspace_id).availability == 'available'
         assert load_registry().get(entry.workspace_id).availability == 'catchup'
@@ -312,7 +286,7 @@ class TestRecovery:
         entry = _register(tmp_path / "old", "widget")
         new = tmp_path / "new"
         new.mkdir()
-        return entry, plan_reattach(load_registry(), "widget", new)
+        return entry, _plan_move("widget", new)
 
     def _interrupted(self, tmp_path):
         from daecore.workspace import registry as registry_module
@@ -341,7 +315,7 @@ class TestRecovery:
         other = _register(tmp_path / 'other', 'gadget')
         destination = tmp_path / 'elsewhere'
         destination.mkdir()
-        second = plan_reattach(load_registry(), 'gadget', destination)
+        second = _plan_move('gadget', destination)
         with pytest.raises(ReattachRefused, match='another reattachment'):
             run_reattach(second)
         assert reattach_journal_path().read_bytes() == journal

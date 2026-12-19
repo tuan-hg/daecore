@@ -95,11 +95,12 @@ def choose(
     stream=None,
     input_fn=None,
 ) -> str:
-    """Numbered single-select. Returns the chosen option's value.
+    """Single-select. Returns the chosen option's value.
 
     ``options`` is a sequence of values or ``(value, description)`` pairs.
-    Selection is by number or by typing the value itself; empty input takes
-    ``default``. Invalid input renders one ``✗`` line and re-prompts, so a
+    Options whose values are all single letters are listed by letter, with the
+    default in capitals as in ``[y/N]``; others are numbered. Selection is by
+    number or by typing the value itself; empty input takes ``default``. Invalid input renders one ``✗`` line and re-prompts, so a
     typo never aborts a multi-step flow. Non-interactive with a default
     returns the default; without one it raises.
     """
@@ -126,7 +127,11 @@ def choose(
 
     with suspend_live_output(stream=out):
         out.write(f'{safe_text(prompt)}\n')
+        lettered = len(norm) > 1 and all(len(value) == 1 and value.isalpha() and desc for value, desc in norm)
         for i, (value, desc) in enumerate(norm, start=1):
+            if lettered:
+                out.write(f'  {style(value, "bold", stream=out)}  {safe_text(desc)}\n')
+                continue
             marker = (
                 ' ' + style('(default)', 'dim', stream=out)
                 if value == default
@@ -136,9 +141,10 @@ def choose(
             if desc:
                 line += '  ' + style(safe_text(desc), 'dim', stream=out)
             out.write(line + '\n')
-        hint = f'[1-{len(norm)}]' if len(norm) > 1 else '[1]'
+        hint = (f"Choose [{'/'.join(value.upper() if value == default else value for value in values)}]" if lettered
+                else f'select [1-{len(norm)}]' if len(norm) > 1 else 'select [1]')
         while True:
-            out.write(style(f'select {hint}: ', 'dim', stream=out))
+            out.write(style(f'{hint}: ', 'dim', stream=out))
             out.flush()
             raw = (input_fn() or '').strip()
             if not raw and default is not None:

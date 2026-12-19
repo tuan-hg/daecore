@@ -496,6 +496,23 @@ def add():
         flow.finish('ready', detail="986 passages in workspace 'atlas'")
 
 
+def add_moved():
+    """`daecore add` on a folder that holds the files of a workspace whose own folder is gone: what it recognized,
+    its question and the move's verdict."""
+    from daecore.cli.commands import add as command
+    from daecore.workspace.reattach import Likeness, ReattachPlan
+
+    old, new = r'C:\Users\person\atlas', r'E:\work\atlas'
+    plan = ReattachPlan('ws-0a1b2c3d', 'atlas', old, new, False, {}, {}, 'no git provenance', (),
+                        Likeness(121, 124))
+    with command._flow(SimpleNamespace(), new, False, sys.stdout) as flow:
+        flow.stage('resolved', 'Checking its files', detail=new)
+        command._render_plan(plan, {}, sys.stdout)
+        command._ask(plan, None, flow, sys.stdout, assume_yes=False, input_fn=_answer_yes)
+        flow.stage('apply', 'Moving the workspace', detail=new)
+        flow.finish('ready', detail=f'it now lives at {new} (986 passages)')
+
+
 def _installed(title: str) -> None:
     """The install code's screen once its work settled: the title the new version's screen continues."""
     import json
@@ -1142,7 +1159,7 @@ SCREENS = {'front': render_front_door,
            'import-file-deleted': lambda: memory_import(finish='deleted'),
            'import-file-changed': lambda: memory_import(finish='changed'),
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
-           'add': add, 'update': update, 'recovery': recovery, 'failure': failure,
+           'add': add, 'add-moved': add_moved, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
            'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up,
            'version-notice': version_notice,

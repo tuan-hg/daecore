@@ -88,14 +88,6 @@ def _wire_workspace_verbs(sub):
         nargs='?',
         help='Workspace root to register (default: the current directory)',
     )
-    add_p.add_argument(
-        '--reattach',
-        metavar='WORKSPACE',
-        help=(
-            'Move an existing workspace to this path, preserving its identity '
-            'and source references'
-        ),
-    )
     add_p.add_argument('--dry-run', action='store_true', help='Preview registration and file decisions without making changes')
     add_p.add_argument(
         '--yes',

@@ -185,8 +185,8 @@ def describe_unread(registry, unread: Mapping[str, str]) -> tuple[str, str]:
 
     fixes = []
     if folders:
-        fixes.append(f'reconnect {"the" if len(folders) == 1 else "each"} folder, or run `daecore add <new folder> '
-                     f'--reattach {command(folders)}` if it moved or `daecore remove {command(folders)}` if it is gone')
+        fixes.append(f'reconnect {"the" if len(folders) == 1 else "each"} folder, or run `daecore add <new folder>` '
+                     f'if it moved or `daecore remove {command(folders)}` if it is gone')
     if replaced:
         fixes.append(f'run `daecore add {command(replaced, "<folder>")}` to use the folder that is there now')
     if disabled:

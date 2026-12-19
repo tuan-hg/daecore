@@ -5,7 +5,8 @@ disk. The workspace is the same workspace: same identity, same memory
 attribution, same source references, same history. Only its location changed.
 
 Filesystem identity can prove a move; matching contents or Git history cannot.
-Otherwise a person must name both sides of a reattachment. The metadata journal
+Otherwise a person must confirm it: ``add`` asks when a folder holds the files of
+a workspace whose own folder is gone. The metadata journal
 hands corpus work to the durable catchup state, so manual sync and disabled
 workspaces never block another relocation.
 
@@ -48,6 +49,15 @@ def reattach_journal_path() -> Path:
 
 
 @dataclass(frozen=True)
+class Likeness:
+    """How many of the files recorded for a workspace whose folder is gone a new folder holds, at the same paths and
+    with the same sizes."""
+
+    found: int
+    held: int
+
+
+@dataclass(frozen=True)
 class ReattachPlan:
     """The exact reattachment a person approved."""
 
@@ -60,6 +70,8 @@ class ReattachPlan:
     entry_postimage: dict
     provenance_note: str
     unpreserved: tuple[str, ...]
+    # Set when only its files suggest the move, which a person then confirms.
+    likeness: Likeness | None = None
 
 
 @dataclass(frozen=True)
@@ -70,16 +82,6 @@ class ReattachRecovery:
 
 class ReattachRefused(ValueError):
     """The proposed reattachment cannot be planned safely."""
-
-
-class ReattachAlreadyAtRoot(ReattachRefused):
-    """The workspace already lives at the proposed root.
-
-    Distinguished so the CLI can treat a retry of a finished (or recovered)
-    reattachment as the honest no-op it is — the same contract as repeating
-    `daecore add` against an already-registered root — instead of reporting
-    failure for a state the user asked for and has.
-    """
 
 
 def _write_record(record: dict) -> None:
@@ -117,7 +119,7 @@ def _validate_destination(registry, entry, destination: Path, *, replacement: bo
             if other.workspace_id == entry.workspace_id:
                 if replacement:
                     continue
-                raise ReattachAlreadyAtRoot(f'{display_label(entry, registry)} is already registered at {destination}')
+                raise ReattachRefused(f'{display_label(entry, registry)} is already registered at {destination}')
             raise ReattachRefused(f'{destination} is already registered to {display_label(other, registry)}')
         if target.startswith(key + '/'):
             raise ReattachRefused(f'{destination} is inside {display_label(other, registry)} ({other.root_path})')
@@ -125,30 +127,19 @@ def _validate_destination(registry, entry, destination: Path, *, replacement: bo
             raise ReattachRefused(f'{destination} contains registered workspaces: {display_label(other, registry)}')
 
 
-def plan_reattach(registry, selector: str, new_root, *, verified_identity: str | None = None) -> ReattachPlan:
-    """Resolve exactly one workspace and one destination, or refuse.
+def plan_reattach(registry, workspace_id: str, new_root, *, verified_identity: str | None = None) -> ReattachPlan:
+    """Plan the move of one workspace to one destination, or refuse.
 
-    Refuses before anything is touched when the selector names no workspace or
-    several, when the destination is unusable, when it is already registered to
-    another workspace, or when it sits inside one. The refusal names what to do
-    instead; it never picks a candidate.
+    Refuses before anything is touched when the workspace is not registered,
+    when the destination is unusable, when it is already registered to another
+    workspace, or when it sits inside one.
     """
     from daecore.workspace.identity import describe_root, normalize_root
-    from daecore.workspace.scope import (
-        WorkspaceSelectorError,
-        display_label,
-        resolve_selector,
-        selector_argument,
-    )
+    from daecore.workspace.scope import display_label, selector_argument
 
-    if registry is None or not registry.workspaces:
-        raise ReattachRefused(
-            'no workspaces are registered, so none can be reattached'
-        )
-    try:
-        entry = resolve_selector(registry, selector)
-    except WorkspaceSelectorError as exc:
-        raise ReattachRefused(str(exc)) from exc
+    entry = registry.get(workspace_id)
+    if entry is None:
+        raise ReattachRefused('the workspace is no longer registered')
     if entry.availability == 'removing' and not entry.missing_since:
         token = selector_argument(entry, registry)
         raise ReattachRefused(
@@ -196,12 +187,11 @@ def plan_reattach(registry, selector: str, new_root, *, verified_identity: str |
     unpreserved: list[str] = []
     if entry.display_name != destination.name:
         unpreserved.append(
-            f'display name becomes {destination.name!r} '
-            f'(was {entry.display_name!r})'
+            f'its name becomes {destination.name} (was {entry.display_name})'
         )
     if remote != (entry.git_remote or None):
         unpreserved.append(
-            f'recorded git remote becomes {remote or "none"} '
+            f'its Git remote becomes {remote or "none"} '
             f'(was {entry.git_remote or "none"})'
         )
 
@@ -434,7 +424,7 @@ def recover_reattach() -> ReattachRecovery:
     )
 
 __all__ = [
-    'ReattachAlreadyAtRoot',
+    'Likeness',
     'ReattachPlan',
     'ReattachRecovery',
     'ReattachRefused',

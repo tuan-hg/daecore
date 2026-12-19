@@ -14,6 +14,7 @@ from typing import Any, Literal
 from daecore import file_probe
 from daecore.exception_text import SINCE_REVIEW
 from daecore.time_utils import utc_now
+from daecore.workspace.reattach import Likeness
 
 
 @dataclass(frozen=True)
@@ -507,9 +508,77 @@ class WorkspaceIntakeDisabled(ValueError):
     """A registered root cannot be indexed until it is enabled."""
 
 
+def _require_enabled(entry, registry) -> None:
+    from daecore.workspace.scope import selector_argument
+
+    if entry.disabled:
+        raise WorkspaceIntakeDisabled(f'Workspace is disabled: {entry.display_name}; run daecore enable {selector_argument(entry, registry)}')
+
+
+def moved_workspace(registry, root: Path) -> tuple[str, Likeness | None] | None:
+    """The workspace whose folder is now at ``root``, an unregistered folder, by ID.
+
+    It comes alone when the filesystem proves that this is the same folder. It comes with a ``Likeness`` when its folder
+    is gone and this one holds at least half of its recorded files, which a person has to confirm: a copy or a fresh
+    clone looks the same. None when no workspace fits. Only names and sizes in ``root`` are compared, and the other folders are
+    looked at behind the probes' deadline, so an unplugged drive cannot hold up ``add``.
+    """
+    from daecore.workspace.filesystem import root_identity
+    from daecore.workspace.identity import root_key
+    from daecore.workspace.probes import probe_workspaces
+
+    # A removal the person asked for stands. One that only a missing folder started does not.
+    entries = [entry for entry in registry.workspaces if entry.availability != 'removing' or entry.missing_since]
+    alike = _alike([entry for entry in entries if not entry.disabled], root)
+    identity = root_identity(root)
+    samples = probe_workspaces([entry for entry in entries
+                                if entry.workspace_id in alike or entry.root_identity == identity])
+    for key, sample in samples.items():
+        if sample.state == 'present':
+            if root_key(sample.path) == root_key(root):
+                return key, None
+            alike.pop(key, None)  # Its own folder is still there, so this one is a copy.
+    return max(alike.items(), key=lambda item: item[1].found, default=None)
+
+
+def _alike(entries, root: Path) -> dict[str, Likeness]:
+    """The workspaces at least half of whose recorded files are in ``root``, by ID."""
+    from daecore.config import load_config
+    from daecore.storage.index import connections, file_ledger
+
+    def held(path, size) -> bool:
+        try:
+            return (root / path).stat().st_size == size
+        except OSError:
+            return False
+
+    def here(files) -> int:
+        return sum(held(*file) for file in files)
+
+    alike = {}
+    try:
+        with closing(connections.open_db_readonly(load_config().index_path, require_current_schema=True,
+                                                  allow_wal=True, metadata_only=True)) as conn:
+            for entry in entries:
+                # An empty file looks like any other.
+                files = [(row.source_path, row.observed_size) for row in file_ledger.iter_files(conn, entry.workspace_id)
+                         if row.observed_size]
+                # A few files are enough to rule out an unrelated folder.
+                few = files[::max(1, len(files) // 100)]
+                if files and 4 * here(few) >= len(few) and 2 * (found := here(files)) >= len(files):
+                    alike[entry.workspace_id] = Likeness(found, len(files))
+    except Exception:  # noqa: BLE001 - without an index to compare with, this is a folder like any other
+        return {}
+    return alike
+
+
 @contextmanager
-def resolve_intake(path=None, *, reattach=None, preview=False):
-    """Resolve the registration, file list and policy covered by one intake approval."""
+def resolve_intake(path=None, *, preview=False, separate=False):
+    """Resolve the registration, file list and policy covered by one intake approval.
+
+    A folder that is or looks like a registered workspace's own, moved, resolves to that move. A plan with a
+    ``likeness`` needs a person's answer, and ``separate`` is the answer that it is another folder.
+    """
     from daecore.config import authority_config_path, load_authority, load_config
     from daecore.retrieval.build.workspaces import CandidateWorkspace
     from daecore.workspace.filesystem import root_identity
@@ -519,12 +588,11 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         mint_workspace_id,
         normalize_root,
     )
-    from daecore.workspace.reattach import ReattachAlreadyAtRoot, plan_reattach
+    from daecore.workspace.reattach import plan_reattach
     from daecore.workspace.recovery import require_settled_configuration
     from daecore.workspace.registry import WorkspaceEntry, load_registry
     from daecore.workspace.scope import (
         display_label,
-        resolve_selector,
         workspace_at_root,
         workspace_owning_path,
         workspaces_under_root,
@@ -532,27 +600,16 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
 
     require_settled_configuration()
     registry = load_registry()
-    if reattach and not path:
-        raise ValueError('reattachment needs the new workspace path: daecore add NEW_PATH --reattach WORKSPACE')
     root = normalize_root(path or Path.cwd())
     registered = workspace_at_root(registry, root)
-    if reattach or (registered and registered.root_identity and file_probe.path_is_dir(root)
-                    and root_identity(root) != registered.root_identity):
-        selector = reattach or registered.workspace_id
-        try:
-            resolved = plan_reattach(registry, selector, str(root))
-        except ReattachAlreadyAtRoot:
-            entry = resolve_selector(registry, selector)
-            complete = entry.availability == 'available'
-            resolved = UnchangedIntake(entry, 'workspace already at that root' if complete else 'corpus catch-up is pending', complete)
-        yield resolved
+    if (registered and registered.root_identity and file_probe.path_is_dir(root)
+            and root_identity(root) != registered.root_identity):
+        yield plan_reattach(registry, registered.workspace_id, str(root))
         return
     if not file_probe.path_is_dir(root):
         raise ValueError(f'{root} is not a directory; choose an existing workspace directory')
-    if registered and registered.disabled:
-        from daecore.workspace.scope import selector_argument
-
-        raise WorkspaceIntakeDisabled(f'Workspace is disabled: {registered.display_name}; run daecore enable {selector_argument(registered, registry)}')
+    if registered:
+        _require_enabled(registered, registry)
     publication = workspace_publication(registered)
     if publication == 'complete':
         # An older publication does not make a workspace that is still catching up complete.
@@ -568,6 +625,12 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         if container is not None:
             raise ValueError(f'this path is inside a registered workspace: {display_label(container, registry)} ({normalize_root(container.root_path)}); '
                              'use its registered root or move this directory outside it')
+        moved = None if separate else moved_workspace(registry, root)
+        if moved is not None:
+            workspace_id, likeness = moved
+            _require_enabled(registry.get(workspace_id), registry)
+            yield replace(plan_reattach(registry, workspace_id, str(root)), likeness=likeness)
+            return
         swallowed = workspaces_under_root(registry, root)
         if swallowed:
             raise ValueError('this path contains registered workspaces: ' + ', '.join(display_label(w, registry) for w in swallowed))
