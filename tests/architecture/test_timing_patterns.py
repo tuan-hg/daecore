@@ -1,39 +1,7 @@
-"""Timing-pattern ratchet: three ways a test passes on a fast machine and fails on a slow one.
+"""Refuse new test patterns that fail on a slow machine. docs/development/tests.md names each and its replacement.
 
-``_baselines/timing_patterns.json`` records, per test file, how often each
-pattern occurs. The record may only shrink.
-
-``wall-clock bound``
-    An assertion that elapsed time stays below a bound. A loaded machine takes
-    longer for reasons the test does not measure. Count the work, or run the
-    code on a clock the test controls. The ``perf`` mark is no exemption: a
-    hosted runner is slow enough to break a bound that holds on a developer
-    machine with nothing else running. A timeout on a wait for an event, a
-    reading compared with a deadline taken from the same clock, is not this
-    pattern: a wait must end somewhere.
-
-``process list``
-    ``psutil.pid_exists``, or an assertion that a process is not
-    ``is_running()``, to tell whether a process ended. Windows can still
-    list a process for a moment after its exit was observed. Read the exit from
-    the process's own handle: ``Popen.returncode``, ``psutil.wait_procs``.
-
-``launcher kill``
-    ``kill()`` on a child started with ``sys.executable``. In a Windows virtual
-    environment that is a launcher, and the interpreter it started outlives it
-    for a moment, still holding its locks. Use
-    ``tests._helpers.processes.kill_process_tree``.
-
-The scan reads one file at a time. A time is a clock reading, arithmetic on
-times, a collection of them, or a function of the same file that returns one; a
-reading passed into another call does not make its result a time. So a time
-kept inside another object, such as a request budget's remaining allowance, is
-out of its view. The ratchet:
-the current count must equal the baseline. Regenerate with
-
-    python -m tests.architecture.test_timing_patterns --write
-
-which refuses to raise a count or add a file.
+The scan reads one file at a time, so it cannot follow a time kept inside another object.
+After removing a pattern, shrink the baseline: ``python -m tests.architecture.test_timing_patterns --write``.
 """
 from __future__ import annotations
 
@@ -214,8 +182,8 @@ def _growth(current: dict, baseline: dict) -> list[str]:
 def test_timing_patterns_match_the_baseline():
     current, baseline = _current(), _baseline()
     grown = _growth(current, baseline)
-    assert not grown, ('a test gained a pattern that fails on a slow machine (this module names each and its '
-                       f'replacement): {grown}')
+    assert not grown, ('a test gained a pattern that fails on a slow machine (docs/development/tests.md names '
+                       f'each and its replacement): {grown}')
     assert current == baseline, ('a recorded pattern is gone; shrink the baseline with '
                                  '`python -m tests.architecture.test_timing_patterns --write`')
 
