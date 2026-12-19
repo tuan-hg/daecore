@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -247,6 +248,35 @@ def test_a_truncated_pinned_log_cannot_pass_as_a_shorter_snapshot(tmp_path):
         log.write_bytes(b'one\n')
         with pytest.raises(OSError, match='truncated'):
             list(snapshot.lines())
+
+
+def test_a_new_lock_file_that_another_writer_already_holds_is_waited_for(tmp_path, monkeypatch):
+    """Two writers can create the lock file together, so one finds it empty and already held."""
+    from daecore import path_lock
+
+    log = tmp_path / 'events.jsonl'
+    other = os.open(path_lock.lock_path_for(log), os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
+    waits = []
+
+    def hold(fd, *, held):
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK if held else msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if held else fcntl.LOCK_UN)
+
+    def release(_seconds):
+        waits.append(log.exists())
+        hold(other, held=False)
+
+    try:
+        hold(other, held=True)
+        monkeypatch.setattr(path_lock.time, 'sleep', release)
+        append_with_rotation(log, 'line\n')
+    finally:
+        os.close(other)
+    assert waits == [False] and log.read_bytes() == b'line\n'
 
 
 def test_cross_process_rotation_preserves_whole_json_lines(tmp_path):

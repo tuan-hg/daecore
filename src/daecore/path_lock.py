@@ -19,9 +19,8 @@ from daecore import file_probe
 from daecore.private_files import control_descriptor, control_directory
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
-# A diagnostic write on a reply's path gives up sooner and counts the lost
-# row instead. Readers hold a log's lock about 0.1 s for its largest rotated
-# set (four 10 MiB files, measured 2026-10-22), so only a stall reaches this.
+# A diagnostic write on a reply's path gives up sooner and counts the lost row.
+# Reading the largest rotated set holds the lock about 0.1 s (2026-10-22).
 SERVING_LOCK_TIMEOUT_SECONDS = 1.0
 
 _THREAD_LOCKS: dict[str, threading.RLock] = {}
@@ -41,12 +40,7 @@ def serialized_path(
     *,
     timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
 ) -> Iterator[None]:
-    """Serialize access to one path across threads and processes.
-
-    A persistent hidden sibling lock file is used; the data file itself is
-    never locked, so atomic replacement remains available on Windows.
-    Re-entry by the same thread is supported.
-    """
+    """Hold the lock for one path. The same thread may take it again while holding it."""
     path = Path(path)
     key = os.path.normcase(os.path.abspath(os.fspath(path)))
     deadline = time.monotonic() + max(0.0, float(timeout_seconds))
@@ -100,10 +94,6 @@ def _cross_process_lock(path: Path, *, deadline: float) -> Iterator[None]:
         raise
     locked = False
     try:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b'\0')
-            handle.flush()
         while True:
             handle.seek(0)
             try:
@@ -119,6 +109,10 @@ def _cross_process_lock(path: Path, *, deadline: float) -> Iterator[None]:
                         f'timed out waiting for telemetry lock {path}',
                     ) from exc
                 time.sleep(0.01)
+        # Only the holder may write: Windows refuses a write to a byte another process has locked.
+        if handle.seek(0, os.SEEK_END) == 0:
+            handle.write(b'\0')
+            handle.flush()
         yield
     finally:
         try:
