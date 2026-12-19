@@ -369,8 +369,8 @@ class FileTurnDispatcher:
                     return signal
             rules = WorkspaceRules.under(config.workspace_id, config.repo_root, policy)
             turns = due_files.workspace_turns(conn, rules, WorkspaceIgnore(config.repo_root, policy.ignore_patterns),
-                                              Reading(config, embed, now), run=run, checked_geometry=index.geometry,
-                                              watched_edit=observe)
+                                              Reading(config, embed, now, checked_geometry=index.geometry,
+                                                      watched_edit=observe), run=run)
             return turns.take(key) if turns is not None else 'policy'
 
     def foreground(self, config, key: str, *, embed, now: datetime | None = None) -> str | None:

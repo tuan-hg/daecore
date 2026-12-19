@@ -8,7 +8,7 @@ from daecore import eligibility, file_probe
 from daecore.filesystem_walk import logical_relative_path, renamed_by_case
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval.build import ledger_rows
-from daecore.retrieval.due_files import awaits_membership, root_available
+from daecore.retrieval.file_owners import awaits_membership, root_available
 from daecore.retrieval.sweep import commit, owe_sweep, record_sweep_owed
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile
