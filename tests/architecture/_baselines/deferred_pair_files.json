@@ -96,6 +96,8 @@
   "reconcile.py"
  ],
  "retrieval->workspace": [
+  "retrieval/build/after_publication.py",
+  "retrieval/build/build_plan.py",
   "retrieval/build/precommit.py",
   "retrieval/build/source_selection.py",
   "retrieval/name_history.py",

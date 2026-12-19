@@ -6,21 +6,15 @@ publication callbacks through without acquiring another maintenance fence.
 """
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from daecore import envconf, file_probe
 from daecore.retrieval.index_state import (
     derived_index_artifacts_exist as derived_index_artifacts_exist,
 )
 from daecore.retrieval.index_state import memory_only_index_exists as memory_only_index_exists
-from daecore.time_utils import utc_now
-
-if TYPE_CHECKING:
-    from daecore.retrieval.build.candidate_start import CandidateRequest, LedgerStart
 
 
 @dataclass(frozen=True)
@@ -29,31 +23,6 @@ class RefreshRequest:
 
     root: Path | None
     cold: bool
-
-
-def _pin_corpus_config(config, registry):
-    """Pin the corpus plane represented by the build's registry snapshot.
-
-    Intake may commit a registry+authority transaction after a caller loaded
-    its process config but before it enters the build core.  Re-resolving the
-    corpus plane here makes that already-committed snapshot the build preimage
-    while preserving the caller's process-stable and hard-geometry settings.
-    Synthetic configs carry no configuration geometry identity and stay untouched.
-    """
-    if getattr(config, 'authority_geometry_hash', None) is None:
-        return config
-
-    from daecore.config import (
-        config_from_authority,
-        load_authority,
-        project_corpus_plane,
-        validate_authority_document,
-    )
-
-    doc = load_authority('exact')
-    validate_authority_document(doc, registry)
-    requested = config_from_authority(doc, registry=registry)
-    return project_corpus_plane(config, requested)
 
 
 class ManualBuildWait:
@@ -138,397 +107,45 @@ def build_workspace_index(config, registry, workspace_id, *, workspace_config_ov
                                     workspace_config_overrides=workspace_config_overrides, **options)
 
 
-def _clear_corpus_watcher_pause(*, scope: str | None = None) -> None:
-    """Clear only pause state repaired by a completed publication."""
-    import sys
-
-    from daecore import term
-
-    try:
-        from daecore.corpus_pause import clear_corpus_pause
-
-        clear_corpus_pause(scope=scope)
-    except OSError as exc:
-        term.step('warn', 'Watcher remains paused',
-                  detail=f'index published, but the durable pause could not be cleared: {exc}', stream=sys.stderr)
-
-
-def _finish_publication(basis: dict, outcomes: dict, unavailable: dict) -> None:
-    from daecore.retrieval.build import precommit
-    from daecore.workspace.availability import finish_catchup
-    from daecore.workspace.registry import load_registry
-
-    _clear_corpus_watcher_pause(scope=basis['scope'])
-    if basis['restore'] is not None:
-        return
-    registry = load_registry()
-    revision = precommit.ConfigRevision(**basis['config_revision'])
-    for key, outcome in outcomes.items():
-        if outcome not in ('settled', 'approved'):
-            continue
-        entry = registry.get(key)
-        if revision.includes_entry(entry):
-            finish_catchup(entry, {'unavailable_workspaces': unavailable})
-        else:
-            unavailable[key] = 'availability changed after publication; catch-up remains pending'
-
-
-def _complete_served(config, *, encryption_key=None):
-    """Finish a served handoff before starting another build. The caller holds the generation lease."""
-    from contextlib import closing
-
-    from daecore.retrieval.build import global_build, ledger_publication
-    from daecore.retrieval.build.results import PublicationCompletion
-    from daecore.schema_versions import INDEX_SCHEMA_VERSION
-    from daecore.storage.index import connections, metadata
-
-    path, broken = global_build.resolve_rebuild_source(config.index_path)
-    if broken or not file_probe.path_exists(path):
-        return None
-    try:
-        with closing(connections.open_db_readonly(path, encryption_key=encryption_key, allow_wal=True,
-                                                  metadata_only=True)) as conn:
-            if metadata.get_meta(conn, 'schema_version') != str(INDEX_SCHEMA_VERSION):
-                return None
-        if ledger_publication.complete_ledger_publication(
-                config, target_encryption_key=encryption_key, after_switch=lambda basis, outcomes: _finish_publication(basis, outcomes, {})):
-            return PublicationCompletion()
-    except Exception as exc:  # noqa: BLE001 - report the served handoff that cannot finish; never replace it
-        return PublicationCompletion(reason=f'could not complete the served publication: {exc}')
-    return None
-
-
-def _select_refresh(config, registry, refresh: RefreshRequest, *, workspace_id, approved: bool):
-    """Return the workspace a refresh takes, whether it builds cold, and whether the settings need a whole new index."""
-    from daecore.config import hard_refresh_required
-    from daecore.storage.index import generations
-    from daecore.workspace.scope import workspace_owning_path
-
-    base = Path(config.index_path)
-    hard_refresh = not approved and hard_refresh_required(config)
-    waiting = generations.next_generation_candidate(base) if hard_refresh else None
-    if refresh.root is not None:
-        selected = workspace_owning_path(registry, refresh.root)
-        if selected is None and waiting:
-            generations.refuse_next_generation_candidate(base)
-        selected_id = None if selected is None else selected.workspace_id
-        if (workspace_id is not None and workspace_id != selected_id) or (selected is None and not hard_refresh):
-            raise ValueError('the requested workspace is no longer registered at this path')
-        workspace_id = selected_id
-    # A missing or incompatible predecessor can still have a compatible unfinished first build.
-    # Only an explicit cold request discards that work without first assessing it.
-    return workspace_id, refresh.cold or (hard_refresh and waiting is None), hard_refresh
-
-
-def _enabled_workspaces(config, registry, *, workspace_id, restore_memory_only: bool):
-    """Return the enabled workspaces, or refuse a request they cannot answer."""
-    from daecore.retrieval.build.loss_checks import EmptyRebuildError
-
-    enabled = registry.enabled_workspaces()
-    if workspace_id is not None:
-        entry = registry.get(workspace_id)
-        if entry is None:
-            raise ValueError(f'workspace {workspace_id!r} is no longer registered')
-        if entry.disabled:
-            raise ValueError(f'workspace {entry.display_name!r} is disabled; run daecore enable {entry.display_name}')
-    if not enabled:
-        if registry.workspaces and not restore_memory_only:
-            raise EmptyRebuildError('every registered workspace is disabled; run daecore enable <workspace>')
-        if derived_index_artifacts_exist(config) and not memory_only_index_exists(config):
-            raise EmptyRebuildError('no workspace is enabled and the existing index may contain documents')
-    elif restore_memory_only:
-        raise ValueError('a memory-only restore requires no enabled workspaces')
-    return enabled
-
-
-@dataclass(frozen=True)
-class _Plan:
-    """The candidate one build makes. ``start`` is how it would begin now, or None when the one workspace it would
-    take is unavailable. ``unavailable`` gives the reason for each workspace it has to leave as it is."""
-
-    request: CandidateRequest
-    start: LedgerStart | None
-    unavailable: dict
-
-
-def _plan_candidate(config, registry, enabled, request: CandidateRequest, overrides, *, persist: bool) -> _Plan:
-    """Fill in the request's workspaces and approvals, and widen a scoped build that cannot copy the others."""
-    import sys
-    from dataclasses import replace
-
-    from daecore import term
-    from daecore.config import load_authority_document
-    from daecore.retrieval.build import candidate_start
-    from daecore.workspace.availability import prepare_refresh
-
-    if (overrides or {}).keys() - {entry.workspace_id for entry in enabled}:
-        raise ValueError('approved workspace identity does not match its registry entry')
-    document = load_authority_document()
-    while True:
-        entries = enabled if request.scope is None else [registry.get(request.scope)]
-        registry, unavailable = prepare_refresh(registry, {e.workspace_id for e in entries}, persist=persist)
-        workspaces, approvals = _resolve_workspaces(
-            config, registry, [entry.workspace_id for entry in entries], document, overrides, unavailable)
-        request = replace(request, workspaces=workspaces, approvals=approvals)
-        if request.scope is not None and request.scope in unavailable:
-            return _Plan(request, None, unavailable)
-        start = candidate_start.ledger_start(config, request)
-        if request.scope is None or start.start == 'copy':
-            break
-        # A new layout cannot copy the other workspaces. Recompute the whole population; retain the request
-        # in the basis so another workspace's refresh cannot adopt this build.
-        request = replace(request, scope=None)
-    if unavailable:
-        term.step('skip', 'Unavailable workspace roots excluded',
-                  detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}'
-                                   for key, reason in unavailable.items()), stream=sys.stderr)
-    return _Plan(request, start, unavailable)
-
-
-def _resolve_workspaces(config, registry, workspace_ids, document, overrides, unavailable: dict):
-    """Return each workspace under its current policy and the approvals given for them. When a build is approved, a
-    workspace without an approval joins ``unavailable``; one listed there is taken without a config."""
-    from dataclasses import replace
-
-    from daecore.config import resolve_workspace_policy
-    from daecore.retrieval.build.workspaces import CandidateWorkspace
-    from daecore.workspace.intake import WorkspaceApproval
-
-    workspaces, approvals = [], {}
-    for key in workspace_ids:
-        entry = registry.get(key)
-        workspace = CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(document, key))
-        approved = (overrides or {}).get(key)
-        if approved is not None:
-            if not isinstance(approved, WorkspaceApproval):
-                raise ValueError('approved workspace identity does not match its registry entry')
-            approved.validate(entry)
-            approvals[key] = approved.selection
-            workspace = replace(workspace, approved_identity=approved.root_identity)
-        elif overrides is not None:
-            unavailable[key] = 'unavailable when sources were approved'
-        if key in unavailable:
-            workspace = replace(workspace, config=None)
-        workspaces.append(workspace)
-    return tuple(workspaces), approvals
-
-
-class _AdoptionProbe:
-    """Decide whether the plan's build may continue the stopped candidate at a path. ``assessment`` keeps what the
-    candidate was found to be."""
-
-    def __init__(self, base: Path, plan: _Plan):
-        self._base, self._request, self._start = base, plan.request, plan.start
-        self.assessment = None
-
-    def __call__(self, path) -> bool:
-        from contextlib import closing, nullcontext
-
-        from daecore.retrieval.build import candidate, ledger_publication
-        from daecore.storage.index import connections
-
-        request = self._request
-        if not request.reuse_inference_artifacts:
-            return False
-        self.assessment = candidate.assess_ledger_candidate(
-            path, expected_contract=self._start.contract, expected_basis_sha256=self._start.basis_sha256,
-            encryption_key=request.target_encryption_key)
-        if not self.assessment.resumable:
-            if request.requested_workspace is not None:
-                self._refuse_to_retire_another_request(path)
-            return False
-        with (closing(connections.open_db_readonly(path, encryption_key=request.target_encryption_key,
-                                                   metadata_only=True, allow_wal=True)) as stopped,
-              closing(connections.open_db_readonly(request.serving_path, metadata_only=True, allow_wal=True))
-              if request.serving_path else nullcontext() as previous):
-            return ledger_publication.can_adopt(stopped, previous, finalized=self.assessment.finalized)
-
-    def _refuse_to_retire_another_request(self, path) -> None:
-        """A scoped refresh cannot retire a whole-index candidate or another workspace's work. It only retires its
-        own candidate, when this request now requires another basis."""
-        from contextlib import closing
-
-        from daecore.retrieval.build import state
-        from daecore.schema_versions import INDEX_SCHEMA_VERSION
-        from daecore.storage.index import connections, generations, metadata
-
-        with closing(connections.open_db_readonly(path, encryption_key=self._request.target_encryption_key,
-                                                  metadata_only=True, allow_wal=True)) as stopped:
-            if metadata.get_meta(stopped, 'schema_version') != str(INDEX_SCHEMA_VERSION):
-                generations.refuse_next_generation_candidate(self._base)
-            handoff = state.read_ledger_handoff(stopped)
-            if handoff is None:
-                generations.refuse_next_generation_candidate(self._base)
-            basis = handoff.basis_json or state.read_ledger_build_record(stopped).basis_json
-            if json.loads(basis)['requested_workspace'] != self._request.requested_workspace:
-                generations.refuse_next_generation_candidate(self._base)
-
-
-def _sealed_result(target, plan: _Plan) -> dict:
-    """The result of a candidate an earlier build sealed and did not publish."""
-    from contextlib import closing
-
-    from daecore.retrieval.build import results, state
-    from daecore.storage.index import connections, metadata
-
-    with closing(connections.open_db_readonly(target, encryption_key=plan.request.target_encryption_key, allow_wal=True,
-                                              metadata_only=True)) as conn:
-        built = results.build_result(conn, embedded=0, cached=conn.execute(
-            'SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0], start=plan.start.start,
-            start_reason=plan.start.reason, build_id=state.read_finalized_build_receipt(conn).build_id,
-            outcomes=state.read_ledger_handoff(conn).outcomes)
-        if plan.request.scope is None:
-            projection = json.loads(metadata.get_meta(conn, 'memory_projection_status') or '{}')
-            built.update(memory_projection_degraded=projection.get('status') == 'degraded',
-                         memory_rows=projection.get('projected', 0), memory_projection_error_type=projection.get('error_type'))
-    return built
-
-
-def _publish(config, plan: _Plan, target, built: dict, overrides, *, adopted: bool, now, precommit_validator) -> dict:
-    """Switch to the built candidate once every approval still describes its workspace, and report the result."""
-    from daecore.retrieval.build import ledger_publication, results
-
-    request = plan.request
-
-    def before_switch(path):
-        if precommit_validator is not None:
-            precommit_validator(path)
-        for ws in request.workspaces:
-            if ws.workspace_id in request.approvals:
-                overrides[ws.workspace_id].validate(ws.entry)
-
-    switch = ledger_publication.publish_ledger_candidate(
-        config, candidate_path=target, target_encryption_key=request.target_encryption_key, now=now,
-        built=None if adopted else built['build_id'],
-        approved=[(ws, request.approvals[ws.workspace_id]) for ws in request.workspaces
-                  if ws.workspace_id in request.approvals],
-        precommit_validator=before_switch,
-        after_switch=lambda basis, outcomes: _finish_publication(basis, outcomes, plan.unavailable))
-    mode = 'workspace' if request.scope else 'full' if request.reuse_inference_artifacts else 'cold'
-    result = results.publication_result({**built, **switch}, mode=mode, unavailable_workspaces=plan.unavailable)
-    if request.scope is not None:
-        result.update(scoped=True, workspace=request.scope)
-    return result
-
-
-def _finish_first_indexing(config, plan: _Plan, target, result: dict, approval, lease, *, now) -> None:
-    """Read the rest of an added workspace that was published as soon as its first files could be searched.
-
-    There is now one writer and one visible index. A second candidate would either miss the intervening file commits
-    or overwrite them at its switch."""
-    from contextlib import closing
-
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import first_indexing, precommit
-    from daecore.retrieval.build.workspaces import ApprovalStale
-    from daecore.storage.index import connections
-
-    request, start = plan.request, plan.start
-    workspace, = request.workspaces
-    revision = precommit.ConfigRevision(**start.basis['config_revision'])
-
-    def validate():
-        approval.validate(workspace.entry)
-        if reason := precommit.check(target, revision):
-            raise ApprovalStale(reason)
-
-    with closing(connections.open_db(target, encryption_key=request.target_encryption_key)) as conn:
-        first_indexing.finish_initial_indexing(
-            conn, workspace, request.approvals[workspace.workspace_id], now=now, validate=validate, result=result,
-            start=start, embed=lambda passages: embedders.embed_passages(passages, lease))
-    if not result.get('publication_incomplete'):
-        _finish_publication(start.basis, result['outcomes'], plan.unavailable)
-
-
 def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, workspace_config_overrides=None,
                          precommit_validator=None, target_encryption_key=None, yield_to_manual_priority=False,
                          persist_workspace_availability=True, restore=None, documents_sealed=None, restore_memory_only=False,
                          refresh_request: RefreshRequest | None = None, on_first_search=None, embedder_factory=None):
     """Resolve, build and publish this request under the generation lease its caller already holds."""
-    import sys
-    from contextlib import ExitStack
-    from dataclasses import replace
-
-    from daecore import term
     from daecore.memory.store import ensure_master_key_provisioned
-    from daecore.retrieval import embedders
-    from daecore.retrieval.build import global_build, ledger_candidate, results
+    from daecore.retrieval.build import after_publication, build_plan, global_build, results
     from daecore.retrieval.build.candidate_start import CandidateRequest
-    from daecore.storage.index import generations
-    from daecore.workspace.registry import load_registry
+    from daecore.retrieval.build.leased_build import CallerHooks, LeasedBuild
 
     ensure_master_key_provisioned(config)
-    recovered = _complete_served(config, encryption_key=target_encryption_key)
+    recovered = after_publication.complete_served(config, encryption_key=target_encryption_key)
     if recovered is not None and not recovered.complete:
         return results.publication_result(publication_incomplete=recovered.reason, serving_incomplete=True)
-    if config.authority_geometry_hash is not None:
-        live = load_registry()
-        if workspace_config_overrides is not None and not live.same_registrations(registry):
-            raise ValueError('workspace registration changed after approval')
-        registry = live
-    config = _pin_corpus_config(config, registry)
-    base = Path(config.index_path)
+    approvals = workspace_config_overrides
+    config, registry = build_plan.current_settings(config, registry, approved=approvals is not None)
     hard_refresh = False
     if refresh_request is not None:
-        workspace_id, cold, hard_refresh = _select_refresh(
-            config, registry, refresh_request, workspace_id=workspace_id, approved=workspace_config_overrides is not None)
-    enabled = _enabled_workspaces(config, registry, workspace_id=workspace_id, restore_memory_only=restore_memory_only)
+        workspace_id, cold, hard_refresh = build_plan.select_refresh(
+            config, registry, refresh_request, workspace_id=workspace_id, approved=approvals is not None)
+    enabled = build_plan.enabled_workspaces(config, registry, workspace_id=workspace_id,
+                                            restore_memory_only=restore_memory_only)
 
-    serving, broken = global_build.resolve_rebuild_source(base)
+    serving, broken = global_build.resolve_rebuild_source(Path(config.index_path))
     predecessor = serving if file_probe.path_exists(serving) else None
     scope = workspace_id if predecessor is not None and not (broken or cold or hard_refresh) else None
-    plan = _plan_candidate(
+    plan = build_plan.plan_candidate(
         config, registry, enabled,
         CandidateRequest(
             workspaces=(), serving_path=predecessor, target_encryption_key=target_encryption_key,
             reuse_inference_artifacts=not cold, restore=restore, scope=scope, requested_workspace=workspace_id),
-        workspace_config_overrides, persist=persist_workspace_availability)
+        approvals, persist=persist_workspace_availability)
     if plan.start is None:
         return results.publication_result(mode='workspace', skipped=[scope], unavailable_workspaces=plan.unavailable,
                                           publication_incomplete='workspace-unavailable')
-
-    may_adopt = _AdoptionProbe(base, plan)
-    acquired = generations.adopt_or_begin_generation(base, adopt_probe=may_adopt)
-    if acquired.quarantined:
-        term.step('warn', 'Previous candidate kept aside', detail=', '.join(map(str, acquired.quarantined)),
-                  stream=sys.stderr)
-    if hard_refresh and not acquired.adopted:
-        plan = replace(plan, request=replace(plan.request, reuse_inference_artifacts=False))
-    request = plan.request
-    now = utc_now()
-    target = acquired.target
-    with ExitStack() as resources:
-        lease = None
-        if acquired.adopted and may_adopt.assessment.finalized:
-            built = _sealed_result(target, plan)
-        else:
-            decision = None
-            if request.scope is None:
-                decision, lease = global_build._plan_build_residency(
-                    config, serving, cold=not request.reuse_inference_artifacts, embedder_factory=embedder_factory)
-            else:
-                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model, embedder_factory=embedder_factory)
-            resources.callback(lease.release)
-            built = ledger_candidate.build_ledger_candidate(
-                config, request, candidate_path=target, now=now, adopted=acquired.adopted,
-                embed=lambda passages: embedders.embed_passages(passages, lease), embedder=lease,
-                documents_sealed=documents_sealed, yield_to_manual_priority=yield_to_manual_priority,
-                residency_decision=decision, quarantined_files=len(acquired.quarantined))
-        initial = workspace_id in request.approvals and built['outcomes'].get(workspace_id) == 'indexing'
-        if not initial:
-            resources.close()  # Ordinary builds release the model before publication.
-        if restore is not None and built.get('memory_projection_degraded'):
-            raise ValueError('restored memory projection is degraded')
-        result = _publish(config, plan, target, built, workspace_config_overrides, adopted=acquired.adopted, now=now,
-                          precommit_validator=precommit_validator)
-        if initial and not result.get('publication_incomplete'):
-            if on_first_search is not None:
-                on_first_search(result['workspace_chunks'][workspace_id])
-            if lease is None:  # Adopted a sealed first publication after an interruption.
-                lease = embedders.BuildEmbedderLease(model_id=config.embedder_model, embedder_factory=embedder_factory)
-                resources.callback(lease.release)
-            _finish_first_indexing(config, plan, target, result, workspace_config_overrides[workspace_id], lease, now=now)
-        return result
+    hooks = CallerHooks(precommit_validator=precommit_validator, documents_sealed=documents_sealed,
+                        on_first_search=on_first_search, embedder_factory=embedder_factory,
+                        yield_to_manual_priority=yield_to_manual_priority)
+    return LeasedBuild(config, plan, approvals, hooks).run(serving, renew=hard_refresh)
 
 
 def rebuild_restored_memories(config, registry, **options):
@@ -552,10 +169,11 @@ def rebuild_while_leased(config, registry, *, embedder_factory=None):
 
 def complete_interrupted_publication(config, registry):
     """Finish the already-selected generation; never replace it on failure."""
+    from daecore.retrieval.build import after_publication
     from daecore.storage.index import generations
 
     with generations.generation_lease(config.index_path):
-        return _complete_served(config)
+        return after_publication.complete_served(config)
 
 
 def rebuild_in_maintenance(
