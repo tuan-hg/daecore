@@ -11,7 +11,7 @@ line the failing command printed, or with Doctor. To install, see the
 | Area | What you see |
 |---|---|
 | **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup waits for memory or stops at the model check](#setup-waits-for-memory-at-the-model-check) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
-| **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
+| **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [An update stops because it cannot read a workspace](#an-update-stops-because-it-cannot-read-a-workspace) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
 | **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) · [PDF, Word, PowerPoint and HTML files are not read](#pdf-word-powerpoint-and-html-files-are-not-read) |
 | **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or reranks only part of its results](#a-search-reports-unconfirmed_no_reranker-or-reranks-only-part-of-its-results) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
 | **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
@@ -289,6 +289,26 @@ If status cannot verify the latest update result, run `daecore doctor`.
 - If the profile record itself is unreadable or inconsistent, keep it and follow
   Doctor's evidence. Deleting it to force a new profile can discard the state
   recovery needs.
+
+### An update stops because it cannot read a workspace
+
+Some updates change how Daecore splits or stores files, so it must read every
+file again to rebuild the index. If an indexed workspace is disabled or its
+folder cannot be read, the new index would lose it. The update then stops before
+it pauses Daecore, changes nothing and names the workspace.
+
+- If its folder is on a drive that is not connected, reconnect it.
+- If the folder moved, run `daecore add NEW_PATH --reattach WORKSPACE`.
+- If the folder was replaced at the same path, such as by a fresh clone, run
+  `daecore add PATH`.
+- If the workspace is disabled, run `daecore enable WORKSPACE`. No rebuild can run
+  while every workspace is disabled.
+- If you no longer need the workspace, run `daecore remove WORKSPACE`. Saved
+  memories and the original files stay.
+
+Then run `daecore update` again. Other updates keep what the index already holds
+for such a workspace. `daecore refresh --all --cold` always needs every indexed
+workspace.
 
 ### Update progress and duration
 

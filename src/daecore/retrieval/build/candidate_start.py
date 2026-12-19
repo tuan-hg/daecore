@@ -129,27 +129,37 @@ def _copy_refusal(serving, serving_path: Path, contract: BuildSemanticContract, 
     return None
 
 
-def can_copy_served_index(config: Config) -> bool:
-    """Read-only scope estimate before refresh. The build repeats the copy decision under its lease."""
+class ModelNotPrepared(RuntimeError):
+    """The embedding model is not on this device yet, so whether its vectors fit the index cannot be read."""
+
+
+def served_copy_refusal(config: Config) -> str | None:
+    """Why a whole build could not start as a copy of the served index now, or None when it could. It only reads, and
+    the build repeats the decision under its lease."""
     from contextlib import closing
 
     from daecore.retrieval.build import global_build
     from daecore.storage.index import connections
 
+    path, broken = global_build.resolve_rebuild_source(config.index_path)
+    if broken or not file_probe.path_exists(path):
+        return 'there is no served generation to copy'
+    bundle = passage_geometry.resolve_staged_embedder_bundle(config.embedder_model)
+    if bundle is None:
+        raise ModelNotPrepared(f'{config.embedder_model} is not prepared on this device')
+    # Workspace membership does not affect copy eligibility. Only the build needs that part of the contract.
+    geometry, contract = _geometry_and_contract(config, (), bundle)
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as serving:
+        return _copy_refusal(serving, path, contract, geometry, None)
+
+
+def can_copy_served_index(config: Config) -> bool:
+    """Whether it could, as an estimate before a refresh: an uncertain answer allows for the full build."""
     try:
-        path, broken = global_build.resolve_rebuild_source(config.index_path)
-        if broken or not file_probe.path_exists(path):
-            return False
-        bundle = passage_geometry.resolve_staged_embedder_bundle(config.embedder_model)
-        if bundle is None:
-            return False
-        # Workspace membership does not affect copy eligibility. Only the build needs that part of the contract.
-        geometry, contract = _geometry_and_contract(config, (), bundle)
-        with closing(connections.open_db_readonly(path, allow_wal=True)) as serving:
-            return _copy_refusal(serving, path, contract, geometry, None) is None
-    except Exception:  # noqa: BLE001 - an uncertain estimate must allow for the full build
+        return served_copy_refusal(config) is None
+    except Exception:  # noqa: BLE001 - only a certain answer promises a copy
         return False
 
 
-__all__ = ['CandidateRequest', 'CannotContinue', 'LedgerStart', 'can_copy_served_index', 'ledger_basis',
-           'ledger_start', 'start_against']
+__all__ = ['CandidateRequest', 'CannotContinue', 'LedgerStart', 'ModelNotPrepared', 'can_copy_served_index',
+           'ledger_basis', 'ledger_start', 'served_copy_refusal', 'start_against']

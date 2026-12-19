@@ -404,7 +404,7 @@ def test_the_operator_can_let_an_empty_candidate_drop_a_workspace_it_cannot_read
 def test_an_empty_candidate_does_not_drop_a_served_workspace_the_build_leaves_out(tmp_path, monkeypatch, allowed):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
     if not allowed:
-        with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
+        with pytest.raises(LossNotProven, match='ws-b is not part of this build'):
             workspaces.candidate('ws-a', cold=True)
         return
     monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
@@ -421,7 +421,7 @@ def test_an_empty_candidate_does_not_drop_a_served_workspace_that_holds_no_passa
     served = _rows(workspaces.served_path(), 'ws-b')
     assert not served['chunks'] and served['ledger']['docs/empty.md'].verdict == 'left_out'
 
-    with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
+    with pytest.raises(LossNotProven, match='ws-b is not part of this build'):
         workspaces.candidate('ws-a', cold=True)
 
 
@@ -434,7 +434,7 @@ def test_an_empty_candidate_finds_the_workspaces_a_generation_without_a_file_led
         conn.execute('DROP TABLE ledger_workspaces')
         conn.commit()
 
-    with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
+    with pytest.raises(LossNotProven, match='ws-b is not part of this build'):
         workspaces.candidate('ws-a', cold=True)
 
 

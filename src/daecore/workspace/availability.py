@@ -111,6 +111,32 @@ def finish_catchup(entry: WorkspaceEntry, result: dict) -> None:
         )
 
 
+def left_out(entry: WorkspaceEntry, observation: RootObservation) -> str | None:
+    """Why a build leaves this workspace as it is, or None when it can read the folder where it is registered.
+
+    ``entry`` is the registration as ``observed_entry`` gives it for the observation.
+    """
+    from daecore.workspace.identity import root_key
+
+    if observation.state != 'present':
+        return observation.state
+    if entry.availability == 'removing':
+        return 'removing'
+    return 'moved' if root_key(observation.path) != root_key(entry.root_path) else None
+
+
+def left_out_now(entries) -> dict[str, str]:
+    """The workspaces a build would leave as they are now, each with ``left_out``'s reason. Nothing is recorded."""
+    import time
+
+    from daecore.workspace.probes import probe_workspaces
+
+    samples, now = probe_workspaces(entries), time.time()
+    reasons = {entry.workspace_id: left_out(observed_entry(entry, samples[entry.workspace_id], now=now),
+                                            samples[entry.workspace_id]) for entry in entries}
+    return {key: reason for key, reason in reasons.items() if reason}
+
+
 def prepare_refresh(registry, workspace_ids=None, *, persist: bool = True):
     """Probe only requested roots; publish exclusions before any source walk.
 
@@ -122,7 +148,6 @@ def prepare_refresh(registry, workspace_ids=None, *, persist: bool = True):
     """
     import time
 
-    from daecore.workspace.identity import root_key
     from daecore.workspace.probes import probe_workspaces
     from daecore.workspace.registry import load_registry
 
@@ -145,8 +170,7 @@ def prepare_refresh(registry, workspace_ids=None, *, persist: bool = True):
             excluded[entry.workspace_id] = 'workspace observation changed; retry this workspace'
             continue
         updated_entries[entry.workspace_id] = updated if persist else entry
-        if (sample.state != 'present' or updated.availability == 'removing'
-                or root_key(sample.path) != root_key(updated.root_path)):
+        if left_out(updated, sample):
             excluded[entry.workspace_id] = sample.detail or updated.availability
     live = load_registry()
     if not live.same_registrations(registry):

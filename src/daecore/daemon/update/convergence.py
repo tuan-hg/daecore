@@ -46,6 +46,31 @@ def select_profile(journal: update_journal.Journal):
     return selected
 
 
+def rebuild_blocker(config) -> tuple[str, str] | None:
+    """What would stop the index rebuild this update owes, and how to fix it, found before the update pauses Daecore.
+
+    None when nothing would stop it, and when that cannot be told yet, as for a rebuild only a new acceleration
+    profile needs: the build then refuses by itself.
+    """
+    from daecore.reconcile import plan_current
+    from daecore.retrieval.build.candidate_start import ModelNotPrepared, served_copy_refusal
+    from daecore.retrieval.build.source_selection import build_blocker
+
+    try:
+        owed = {rule.name for rule in plan_current(config)}
+        if not owed:
+            return None  # Nearly every update ends here.
+        update_progress.progress_stage("Checking that the search index can be rebuilt")
+        try:
+            copies = served_copy_refusal(config) is None
+        except ModelNotPrepared:
+            # The update prepares its models after the pause. A new one gives every text new vectors.
+            copies = 'embedder' not in owed
+        return build_blocker(config, copies=copies)
+    except Exception:  # noqa: BLE001 - only a certain finding may stop an update, and the build checks again
+        return None
+
+
 def _run_planned_migrations(config, fence, update_id: str) -> None:
     """Apply what the data plan asks for, and stop if an attempt changes nothing."""
     from daecore.reconcile import plan_current, stored_fingerprints_for

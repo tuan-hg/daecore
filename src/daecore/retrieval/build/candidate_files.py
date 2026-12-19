@@ -18,6 +18,7 @@ from daecore.retrieval.build.loss_checks import (
     unproven_losses,
 )
 from daecore.retrieval.build.served_evidence import recorded_membership, served_workspaces
+from daecore.retrieval.build.source_selection import LEFT_OUT, unread_refusal
 from daecore.retrieval.build.workspace_progress import WorkspaceProgress
 from daecore.retrieval.build.workspaces import ApprovalStale, CandidateWorkspace
 from daecore.retrieval.due_files import Reading
@@ -62,10 +63,11 @@ class CandidateFiles:
         if self._continues is not None:
             _require_unchanged_since_it_began(self._conn, self._request.workspaces, self.outcomes, self._continues.copied)
         if not self._copied:
-            self.dropped = sorted(f'{key} ({self.outcomes.get(key, "not in this build")})'
-                                  for key in served_workspaces(self._serving) if self.outcomes.get(key) != 'ready')
-        if self.dropped and not self._allow_loss:
-            raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(self.dropped)}')
+            unread = {key: self.outcomes.get(key, LEFT_OUT)
+                      for key in served_workspaces(self._serving) if self.outcomes.get(key) != 'ready'}
+            if unread and not self._allow_loss:
+                raise LossNotProven(unread_refusal(unread))
+            self.dropped = sorted(f'{key} ({why})' for key, why in unread.items())
 
     def _apply_policy(self, workspace: CandidateWorkspace) -> str:
         """Run one workspace's policy pass, and keep the look it took when a later step can use it."""

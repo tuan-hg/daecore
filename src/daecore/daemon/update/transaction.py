@@ -65,6 +65,11 @@ def _prepare_execution(journal: update_journal.Journal, status):
         pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not journal.state.get("decided"):
+            if (blocker := update_convergence.rebuild_blocker(config)) is not None:
+                problem, fix = blocker
+                _refuse_unstarted(journal, "the search index cannot be rebuilt for this version",
+                                  RuntimeError(problem), repair=f"{fix}, then run `daecore update`")
+                return
             update_progress.progress_stage("Preparing acceleration support")
             selected, _, _, _ = update_convergence.select_profile(journal)
             ensure_runtime_provider(

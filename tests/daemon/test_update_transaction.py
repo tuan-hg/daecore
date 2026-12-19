@@ -900,14 +900,16 @@ def test_a_normal_update_plans_its_data_once_and_reads_the_plan_back_once(instal
     from daecore import reconcile
 
     item = installation
-    plans = []
+    paused = []
     real = reconcile.plan_current
-    monkeypatch.setattr(reconcile, 'plan_current', lambda config: plans.append(config) or real(config))
+    monkeypatch.setattr(reconcile, 'plan_current',
+                        lambda config: paused.append(read_maintenance_status().active) or real(config))
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
-    # One plan before convergence and one read-back after it. Activation
-    # changes no stored data, so candidate verification reuses the read-back.
-    assert len(plans) == 2
+    # While Daecore still serves, one plan shows whether a rebuild it owes could run. During the pause there is
+    # one plan before convergence and one read-back after it. Activation changes no stored data, so candidate
+    # verification reuses the read-back.
+    assert paused == [False, True, True]
 
 
 def test_candidate_verification_rejects_a_later_configuration_save(installation, monkeypatch):

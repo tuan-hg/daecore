@@ -1,12 +1,16 @@
 """Resolve the source population shared by builds and recovery proofs: frozen for a build, or read live for a proof
-that builds nothing."""
+that builds nothing. Also say which workspaces would stop a build."""
 from __future__ import annotations
 
 import dataclasses
 import time
+from collections.abc import Mapping
 from contextlib import closing
 
 from daecore.storage.index.document_reads import retained_document_texts
+
+# The reason for a workspace the served generation holds and the build was not asked to include.
+LEFT_OUT = 'not in this build'
 
 
 class ProofIncomplete(ValueError):
@@ -104,3 +108,90 @@ def live_sources(config, registry) -> LiveSources:
     return LiveSources(tuple(
         CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(document, entry.workspace_id))
         for entry in registry.enabled_workspaces() if entry.workspace_id not in unavailable))
+
+
+def build_blocker(config, *, copies: bool) -> tuple[str, str] | None:
+    """What would make a build of every workspace refuse now, and how to fix it.
+
+    Any build needs an enabled workspace. One that cannot start as a copy of the served index must also read every
+    workspace that index holds, unless ``DAECORE_ALLOW_EMPTY_REBUILD`` lets it drop them. Availability is observed
+    without being recorded, and no file is read.
+    """
+    from daecore import envconf, file_probe
+    from daecore.retrieval.build.global_build import resolve_rebuild_source
+    from daecore.retrieval.build.served_evidence import served_workspaces
+    from daecore.storage.index import connections
+    from daecore.workspace.availability import left_out_now
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import selector_argument
+
+    registry = load_registry()
+    enabled = registry.enabled_workspaces()
+    path, broken = resolve_rebuild_source(config.index_path)
+    if not (copies or envconf.get('DAECORE_ALLOW_EMPTY_REBUILD') or broken) and file_probe.path_exists(path):
+        with closing(connections.open_db_readonly(path, allow_wal=True, metadata_only=True)) as serving:
+            held = served_workspaces(serving)
+        unread = {entry.workspace_id: 'disabled' for entry in registry.workspaces
+                  if entry.disabled and entry.workspace_id in held}
+        unread |= left_out_now([entry for entry in enabled if entry.workspace_id in held])
+        if unread:
+            return describe_unread(registry, unread)
+    if registry.workspaces and not enabled:
+        one = selector_argument(registry.workspaces[0], registry) if len(registry.workspaces) == 1 else None
+        return 'every workspace is disabled', (f'run `daecore enable {one}`' if one else
+                                               'run `daecore enable <workspace>` for at least one of them')
+    return None
+
+
+def unread_refusal(unread: Mapping[str, str]) -> str:
+    """Why a build that starts empty cannot go on without the workspaces in ``unread``, and what helps."""
+    from daecore.workspace.registry import load_registry
+
+    problem, fix = describe_unread(load_registry(), unread)
+    return f'{problem}; {fix}, then try again' if fix else problem
+
+
+def describe_unread(registry, unread: Mapping[str, str]) -> tuple[str, str]:
+    """Why a build that starts empty cannot read each workspace in ``unread``, and what the person can do about it.
+
+    ``unread`` gives each workspace's ID with the reason found: one of ``left_out``'s, or the build's own.
+    """
+    from daecore.workspace.scope import command_argument, display_label
+
+    problems, folders, replaced, disabled, removing = [], [], [], [], []
+    for key, why in sorted(unread.items()):
+        entry = registry.get(key)
+        name = key if entry is None else display_label(entry, registry)
+        if entry is None:
+            problems.append(f'{name} is not registered')
+        elif entry.disabled:
+            problems.append(f'{name} is disabled')
+            disabled.append(name)
+        elif entry.availability == 'removing':
+            problems.append(f'{name} is still being removed')
+            removing.append(name)
+        elif why == LEFT_OUT:
+            problems.append(f'{name} is not part of this build')
+        elif why == 'replaced':
+            problems.append(f'the folder of {name} was replaced by another one ({entry.root_path})')
+            replaced.append(entry.root_path)
+        else:
+            state = {'missing': 'is missing', 'moved': 'has moved'}.get(why, 'cannot be read')
+            problems.append(f'the folder of {name} {state} ({entry.root_path})')
+            folders.append(name)
+
+    def command(names: list[str], several: str = '<workspace>') -> str:
+        return command_argument(names[0]) if len(names) == 1 else several
+
+    fixes = []
+    if folders:
+        fixes.append(f'reconnect {"the" if len(folders) == 1 else "each"} folder, or run `daecore add <new folder> '
+                     f'--reattach {command(folders)}` if it moved or `daecore remove {command(folders)}` if it is gone')
+    if replaced:
+        fixes.append(f'run `daecore add {command(replaced, "<folder>")}` to use the folder that is there now')
+    if disabled:
+        fixes.append(f'run `daecore enable {command(disabled)}`, or `daecore remove {command(disabled)}` '
+                     'if you no longer need it')
+    if removing:
+        fixes.append(f'run `daecore remove {command(removing)}` to finish removing it')
+    return f'a full rebuild reads every file again, but {"; ".join(problems)}', '; '.join(fixes)
