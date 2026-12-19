@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from daecore import eligibility, file_probe
+from daecore import file_probe
+from daecore.eligibility.discovery import DiscoveredFile, consider_discovered
 from daecore.filesystem_walk import logical_relative_path, renamed_by_case
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval.build import ledger_rows
@@ -70,9 +71,9 @@ class _ReportedEdit:
             return self._survey('new path under workspace declarations')
         if not self._policy.discovery.enabled:
             return 'ignored'
-        decision = eligibility.consider_discovered(
+        decision = consider_discovered(
             self._root, self._root / self._key, ignore_rules=WorkspaceIgnore(self._root, self._policy.ignore_patterns))
-        if not isinstance(decision, eligibility.DiscoveredFile):
+        if not isinstance(decision, DiscoveredFile):
             return 'ignored' if decision.examined else self._survey('file could not be examined')
         row = LedgerFile(self._scope, self._key, 'discovered', queued_at=ledger_rows.ledger_time(self._now),
                          pending='read')

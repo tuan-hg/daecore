@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import exception_text, file_probe
-from daecore._survey_store import WINDOW, scratch_database
+from daecore._walk_scratch import WINDOW, scratch_database
 
 # Safety limits, not eligibility rules: crossing one makes the traversal
 # incomplete and callers must refuse publication. Cost grows with the folders

@@ -4,7 +4,7 @@ import subprocess
 from unittest import mock
 
 from daecore.config import packaged_default_ignore_patterns
-from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered
+from daecore.eligibility.discovery import DiscoveredFile, ExcludedPath, consider_discovered
 from daecore.ignore_policy import WorkspaceIgnore
 
 

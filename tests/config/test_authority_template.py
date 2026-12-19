@@ -12,7 +12,7 @@ from daecore.config import (
     parse_authority_document,
     validate_authority_document,
 )
-from daecore.eligibility import expand_paths
+from daecore.eligibility.listings import expand_paths
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 TEMPLATE = (

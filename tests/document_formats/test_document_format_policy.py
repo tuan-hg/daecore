@@ -3,7 +3,8 @@ from __future__ import annotations
 import pytest
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
-from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered, walk_discovered
+from daecore.eligibility.discovery import DiscoveredFile, ExcludedPath, consider_discovered
+from daecore.eligibility.listings import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
 
 

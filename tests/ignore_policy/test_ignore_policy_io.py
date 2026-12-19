@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.config import AuthorityConfigError, load_config
-from daecore.eligibility import walk_discovered
+from daecore.eligibility.listings import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority

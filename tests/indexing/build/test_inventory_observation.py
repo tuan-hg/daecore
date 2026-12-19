@@ -3,7 +3,7 @@
 import pytest
 
 from daecore import filesystem_walk
-from daecore.eligibility import survey_workspace
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 
 

@@ -18,7 +18,9 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
-from daecore import eligibility, file_probe
+from daecore import file_probe
+from daecore.eligibility.discovery import discovery_suffix
+from daecore.eligibility.survey import Survey
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.workspace_rules import WorkspaceRules
@@ -26,7 +28,7 @@ from daecore.source_capture import SourceTooLarge, capture_source
 from daecore.storage.index import file_ledger
 from daecore.storage.index.file_ledger import LedgerFile, RecordedMembership
 
-Predecessor = Callable[[eligibility.Survey], RecordedMembership | None]
+Predecessor = Callable[[Survey], RecordedMembership | None]
 
 # A root or declaration that held more than this many files and lost all of them at once is held for sync.
 MASS_LOSS_FILES = 10
@@ -206,7 +208,7 @@ class _Comparing:
         """Why a selected file must be read again, or None when its row holds."""
         ignore_rules = self._survey.ignore_rules
         included = seen.source_name is None and ignore_rules is not None and ignore_rules.operator_includes(key)
-        built = self._built_under(seen.source_name, eligibility.discovery_suffix(key), included)
+        built = self._built_under(seen.source_name, discovery_suffix(key), included)
         reason = _changed(row, seen, built, self._now)
         if reason is not None or not (row.recheck or self._fingerprint_all):
             return reason

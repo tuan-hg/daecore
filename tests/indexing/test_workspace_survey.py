@@ -13,14 +13,10 @@ import pytest
 
 from daecore import filesystem_walk
 from daecore.config import load_authority_document, resolve_workspace_policy
-from daecore.eligibility import (
-    SurveyWalk,
-    decide_path,
-    expand_paths,
-    selected_by,
-    survey_workspace,
-    walk_discovered,
-)
+from daecore.eligibility.declared import selected_by
+from daecore.eligibility.listings import expand_paths, walk_discovered
+from daecore.eligibility.path_verdict import decide_path
+from daecore.eligibility.survey_walk import SurveyWalk, survey_workspace
 from daecore.filesystem_walk import (
     TraversalLimits,
     logical_path,
@@ -469,7 +465,7 @@ def test_ownership_of_a_path_each_lane_observed(tmp_path, earlier, later):
 
 @pytest.mark.parametrize('lane', ['declared', 'discovered'])
 def test_a_later_spelling_can_identify_the_target_of_an_earlier_unexamined_link(lane):
-    from daecore.eligibility import Observed, Survey, UnresolvedClaim
+    from daecore.eligibility.survey import Observed, Survey, UnresolvedClaim
 
     key = 'real/notes.md'
     # The earlier examination failed before it could resolve the link. The later observation did resolve it.

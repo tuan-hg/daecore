@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import eligibility
+from daecore.eligibility import survey_walk
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.retrieval import file_turns
@@ -38,7 +38,7 @@ class _Walks:
         self.listings = 0
         self.entered, self.resume, self.arrived = Event(), Event(), Event()
         self.order = []
-        survey = eligibility.survey_workspace
+        survey = survey_walk.survey_workspace
 
         def listing(*args, **kwargs):
             if not self.armed:
@@ -63,7 +63,7 @@ class _Walks:
                     self.arrived.set()
                 return super().wait(timeout)
 
-        monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+        monkeypatch.setattr(survey_walk, 'survey_workspace', listing)
         monkeypatch.setattr(file_turns, 'Condition', Gate)
 
     def arm(self):
@@ -240,7 +240,7 @@ def test_the_service_skips_a_workspace_another_walk_holds_and_a_new_watch_owes_i
 def test_each_walk_record_names_what_started_the_walk_and_how_it_ended(tmp_path, monkeypatch, ending):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'notes/b.md': _NOTE})
     monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def listing(*args, **kwargs):
         if ending == 'root-unlisted':
@@ -255,7 +255,7 @@ def test_each_walk_record_names_what_started_the_walk_and_how_it_ended(tmp_path,
                               + '[workspace."ws-a".ignore]\npatterns = ["notes/b.md"]\n')
         return looked
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', listing)
     with _unlistable(workspace, 'notes') if ending == 'folders-unlisted' else nullcontext():
         with ServingContext(workspace.config) as serving:
             answered = serving.watchers.reconcile_documents('startup')
@@ -319,13 +319,13 @@ def test_a_settings_walk_that_waited_times_its_next_sweep_from_its_own_turn(tmp_
 
 def _counted_listings(monkeypatch):
     listings = []
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def listing(*args, **kwargs):
         listings.append(True)
         return survey(*args, **kwargs)
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', listing)
     return listings
 
 
@@ -365,7 +365,7 @@ def test_a_settings_walk_another_process_overtook_is_tried_again(tmp_path, monke
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
     _quiet_watches(monkeypatch)
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
     overtakes = []
 
     def listing(*args, **kwargs):
@@ -376,7 +376,7 @@ def test_a_settings_walk_another_process_overtook_is_tried_again(tmp_path, monke
             workspace.sweep(_T0)
         return looked
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', listing)
     with ServingContext(workspace.config) as serving:
         serving.watchers.start_corpus()
         overtakes.append(True)
@@ -392,7 +392,7 @@ def test_sync_reports_a_comparison_another_process_overtook_as_busy(tmp_path, mo
 
     monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: [])
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def overtaken(*args, **kwargs):
         looked = survey(*args, **kwargs)
@@ -400,7 +400,7 @@ def test_sync_reports_a_comparison_another_process_overtook_as_busy(tmp_path, mo
         workspace.sweep(_T0)
         return looked
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', overtaken)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', overtaken)
     lanes = catch_up_all(refresh=lambda _entry: pytest.fail('a current workspace needs no refresh'))
     # Syncing again finishes the comparison, so the lane says the index stayed busy, not that files went unchecked.
     assert [(lane.lane_id, lane.detail, lane.repair) for lane in lanes if lane.family == 'corpus'] == [

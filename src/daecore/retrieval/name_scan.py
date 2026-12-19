@@ -11,7 +11,9 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from daecore import exception_text
-from daecore.eligibility import DeclaredWalk, Survey, SurveyWalk
+from daecore.eligibility.declared import DeclaredWalk
+from daecore.eligibility.survey import Survey
+from daecore.eligibility.survey_walk import SurveyWalk
 from daecore.file_read import (
     FileChangedError,
     lexical_path,

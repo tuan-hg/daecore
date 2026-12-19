@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from daecore.config import SourceConfig
-from daecore.eligibility import survey_workspace
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 
 

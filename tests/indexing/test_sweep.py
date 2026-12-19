@@ -23,7 +23,7 @@ from daecore.config import (
     load_config,
     resolve_workspace_policy,
 )
-from daecore.eligibility import survey_workspace
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import (
     applied_rules,
@@ -878,18 +878,16 @@ def test_exhausting_the_copy_volume_reserve_stops_the_drain(tmp_path, monkeypatc
 
 
 def test_a_file_the_survey_cannot_examine_keeps_its_row(tmp_path, monkeypatch):
-    from daecore import eligibility
-
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
     before = workspace.row('docs/a.md')
-    real_stat = eligibility.os.stat
+    real_stat = os.stat
 
     def stat(path, *args, **kwargs):
         if Path(path).name == 'a.md':
             raise PermissionError(13, 'denied', str(path))
         return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(eligibility.os, 'stat', stat)
+    monkeypatch.setattr(os, 'stat', stat)
     result = workspace.sweep(_T0)
 
     assert (result.due, set(result.unexamined), result.complete) == ({}, {'docs/a.md'}, False)

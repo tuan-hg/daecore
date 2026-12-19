@@ -15,7 +15,7 @@ from threading import Event, get_ident
 
 import pytest
 
-from daecore import eligibility
+from daecore.eligibility import survey_walk
 from daecore.retrieval import sweep
 from daecore.retrieval.file_turns import MarkedEdit, Walked
 from daecore.server.lifecycle import ServingContext
@@ -38,7 +38,7 @@ def _tick(turns, config) -> Walked:
 
 def _listing_then(monkeypatch, act):
     """Run ``act`` after each listing, before its comparison is recorded. Returns the listings made."""
-    listings, survey = [], eligibility.survey_workspace
+    listings, survey = [], survey_walk.survey_workspace
 
     def listing(*args, **kwargs):
         looked = survey(*args, **kwargs)
@@ -46,7 +46,7 @@ def _listing_then(monkeypatch, act):
         act()
         return looked
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', listing)
     return listings
 
 

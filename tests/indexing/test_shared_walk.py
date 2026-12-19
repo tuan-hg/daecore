@@ -242,7 +242,7 @@ def test_a_callback_that_raises_ends_only_its_callers_walk(tree):
 def test_large_survey_releases_observations_and_preserves_full_path_order(tmp_path, monkeypatch):
     from weakref import WeakValueDictionary
 
-    from daecore import eligibility
+    from daecore.eligibility import survey_walk
     from daecore.ignore_policy import WorkspaceIgnore
     from daecore.source_capture import file_identity
 
@@ -253,7 +253,7 @@ def test_large_survey_releases_observations_and_preserves_full_path_order(tmp_pa
     keys = ['a-c.md', *(f'a/{i}.md' for i in range(1100)), *(f'z/{i}.md' for i in range(25))]
     for key in keys:
         (tmp_path / key).write_bytes(b'x')
-    observation = eligibility.Observed
+    observation = survey_walk.Observed
     live = WeakValueDictionary()
     peak = 0
 
@@ -264,8 +264,8 @@ def test_large_survey_releases_observations_and_preserves_full_path_order(tmp_pa
         peak = max(peak, len(live))
         return fact
 
-    monkeypatch.setattr(eligibility, 'Observed', count)
-    survey = eligibility.survey_workspace(tmp_path, discovers=True, ignore_rules=WorkspaceIgnore(tmp_path))
+    monkeypatch.setattr(survey_walk, 'Observed', count)
+    survey = survey_walk.survey_workspace(tmp_path, discovers=True, ignore_rules=WorkspaceIgnore(tmp_path))
     assert survey.complete
     for key in keys:
         seen = survey.ownership(key).file

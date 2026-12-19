@@ -4,7 +4,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.eligibility import decide_path
+from daecore.eligibility.path_verdict import decide_path
 from daecore.retrieval.build.loss_checks import EmptyRebuildError
 from daecore.retrieval.build.workspaces import Approval
 from daecore.storage.index import connections, file_ledger, metadata, search_atoms

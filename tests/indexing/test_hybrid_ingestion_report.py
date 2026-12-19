@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.config import load_authority_document, resolve_workspace_policy
-from daecore.eligibility import survey_workspace
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.filesystem_walk import physical_path
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.workspace.registry import WorkspaceEntry

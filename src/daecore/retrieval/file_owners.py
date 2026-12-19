@@ -11,8 +11,12 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from daecore import eligibility, file_probe
+from daecore import file_probe
 from daecore.config import SourceConfig
+from daecore.eligibility.declared import DeclaredWalk, selected_by
+from daecore.eligibility.discovery import DiscoveredFile, consider_discovered
+from daecore.eligibility.file_evidence import file_exclusion
+from daecore.eligibility.survey import below_failed_listing
 from daecore.filesystem_walk import renamed_by_case
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.ledger_comparison import MASS_LOSS_FILES, held_passages
@@ -75,10 +79,10 @@ class FileOwners:
         return (row, None) if leaves else 'confirm'
 
     def _declared(self, row: LedgerFile, path: Path, info) -> Choice | str:
-        if eligibility.file_exclusion(info):
+        if file_exclusion(info):
             return row, None
         declaration = self._sources.get(row.source_name)
-        if row.selected_as is not None and declaration is not None and eligibility.selected_by(
+        if row.selected_as is not None and declaration is not None and selected_by(
                 declaration.path, declaration.files, self._root, row.selected_as, path):
             return row, declaration
         # Its owner no longer reaches it by the path recorded for it: only a complete look proves it lost.
@@ -87,11 +91,11 @@ class FileOwners:
     def _discovered(self, row: LedgerFile, path: Path, info) -> Choice | str:
         if None not in self._sources or not stat.S_ISREG(info.st_mode):
             return row, None
-        decision = eligibility.consider_discovered(self._root, path, ignore_rules=self._ignore_rules)
+        decision = consider_discovered(self._root, path, ignore_rules=self._ignore_rules)
         if any(self._recorded_ignore.get(read, _UNRECORDED) != digest
                for read, _in_tree, digest in self._ignore_rules.ignore_files()):
             return 'policy'
-        if isinstance(decision, eligibility.DiscoveredFile):
+        if isinstance(decision, DiscoveredFile):
             return row, self._sources[None]
         return (row, None) if decision.examined else 'unexamined'
 
@@ -101,7 +105,7 @@ class FileOwners:
         if row.lane == 'discovered':
             return True
         declaration = self._sources.get(row.source_name)
-        return declaration is not None and eligibility.DeclaredWalk(
+        return declaration is not None and DeclaredWalk(
             declaration.path, declaration.files, self._root).kind == 'folder'
 
     def _isolated(self, row: LedgerFile) -> bool:
@@ -162,7 +166,7 @@ def awaits_membership(key: str, row: LedgerFile | None, workspace: LedgerWorkspa
     path = workspace.selection_path(row) if row else None
     if path is None and row and row.source_name in workspace.anchors:
         path = workspace.anchors[row.source_name][0]
-    return eligibility.below_failed_listing(key, listing.inaccessible, path)
+    return below_failed_listing(key, listing.inaccessible, path)
 
 
 def root_available(root: Path) -> bool:

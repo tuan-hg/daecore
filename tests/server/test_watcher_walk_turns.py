@@ -8,7 +8,7 @@ from threading import Event
 
 from watchdog.events import FileCreatedEvent
 
-from daecore import eligibility
+from daecore.eligibility import survey_walk
 from tests._helpers.watching import wait_for
 
 
@@ -16,7 +16,7 @@ def test_an_edit_that_needs_a_walk_while_one_runs_is_handled_and_the_next_walk_r
     harness = watched_corpus
     watchers = harness.serving.watchers
     entered, resume = Event(), Event()
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def held(*args, **kwargs):
         looked = survey(*args, **kwargs)
@@ -24,7 +24,7 @@ def test_an_edit_that_needs_a_walk_while_one_runs_is_handled_and_the_next_walk_r
         assert resume.wait(20)
         return looked
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', held)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', held)
     with ThreadPoolExecutor(1) as workers:
         running = workers.submit(copy_context().run, watchers.reconcile_documents, 'startup')
         assert entered.wait(20)
@@ -47,7 +47,7 @@ def test_an_edit_that_needs_a_walk_while_one_runs_is_handled_and_the_next_walk_r
         finally:
             resume.set()
         assert running.result(timeout=20) == {'ws-test': 'complete'}
-    monkeypatch.setattr(eligibility, 'survey_workspace', survey)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', survey)
     # The running walk began before the edit, so it did not answer it. The timer's next walk does.
     assert harness.file('docs/new.md') is None
     assert watchers.reconcile_documents('timer') == {'ws-test': 'complete'}

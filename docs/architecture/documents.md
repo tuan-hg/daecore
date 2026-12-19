@@ -80,7 +80,7 @@ output out of ordinary search merely because Daecore can read them.
 Every pattern list in `daecore.toml` is matched like `.gitignore` lines by one
 [matcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/ignore_policy.py):
 ignore patterns from the workspace root, and a source's `files` from its folder.
-A source's [walk](https://github.com/tuan-hg/daecore/blob/main/src/daecore/eligibility.py)
+A source's [walk](https://github.com/tuan-hg/daecore/blob/main/src/daecore/eligibility/declared.py)
 enters only the folders a `files` line can reach. When two declarations select
 the same file, the first one owns it, so keep overlapping sources deliberate.
 The [configuration guide](../configuring.md) describes the pattern rules.

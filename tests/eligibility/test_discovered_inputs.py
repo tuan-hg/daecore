@@ -1,7 +1,8 @@
 """The names selected by discovery before a reader opens any candidate."""
 from pathlib import Path
 
-from daecore.eligibility import ExcludedPath, walk_discovered
+from daecore.eligibility.discovery import ExcludedPath
+from daecore.eligibility.listings import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
 
 

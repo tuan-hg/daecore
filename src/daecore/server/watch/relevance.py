@@ -145,7 +145,7 @@ def declared_source_may_hold(config: Config, abs_path: Path) -> bool:
     A declaration takes files of any suffix, so a path the suffix filter drops
     still goes on to routing when it lies where a declaration can select it.
     """
-    from daecore.eligibility import within_declaration
+    from daecore.eligibility.declared import within_declaration
 
     root = Path(config.repo_root)
     return any(
@@ -160,7 +160,7 @@ def discovery_enters(config: Config, folder: str) -> bool:
     The walk enters every folder from the root down except an intrinsic one such as `.git`
     and one the ignore layers exclude, and none while discovery is switched off.
     """
-    from daecore.eligibility import enters_intrinsic
+    from daecore.eligibility.boundaries import enters_intrinsic
 
     if not config.discovery.enabled:
         return False
@@ -189,7 +189,7 @@ def file_event_matters(config: Config, file: str | Path) -> bool:
     counts unless the index agrees it last walked the workspace under these rules, because until
     then it may still hold passages. A file that cannot be judged counts.
     """
-    from daecore.eligibility import enters_intrinsic
+    from daecore.eligibility.boundaries import enters_intrinsic
 
     path = Path(file)
     try:
@@ -217,7 +217,8 @@ def folder_event_matters(config: Config, folder: str | Path) -> bool:
     declaration ignores the ignore layers, so both directions count. A folder that cannot
     be judged counts, so the workspace is compared rather than a change missed.
     """
-    from daecore.eligibility import enters_intrinsic, within_declaration
+    from daecore.eligibility.boundaries import enters_intrinsic
+    from daecore.eligibility.declared import within_declaration
 
     root, path = Path(config.repo_root), Path(folder)
     if not lexically_within_or_equal(path, root) or lexically_within_or_equal(root, path):

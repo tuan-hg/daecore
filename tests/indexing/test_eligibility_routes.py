@@ -85,7 +85,7 @@ def _directory_link(path, target) -> None:
 
 def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.eligibility import decide_path
+    from daecore.eligibility.path_verdict import decide_path
     from daecore.ignore_policy import WorkspaceIgnore
 
     root = tmp_path / 'repo'
@@ -105,7 +105,7 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
 
     from contextlib import closing
 
-    from daecore.eligibility import survey_workspace
+    from daecore.eligibility.survey_walk import survey_workspace
     from daecore.storage.index import file_ledger
 
     policy = resolve_workspace_policy(load_authority_document(), entry.workspace_id)

@@ -895,13 +895,13 @@ def test_a_settings_save_updates_membership_in_the_served_generation(tmp_path, m
 
 @pytest.mark.parametrize('change', ['settings', 'ignore'])
 def test_a_live_survey_overtaken_by_policy_cannot_mark_a_loss(tmp_path, monkeypatch, change):
-    from daecore import eligibility
+    from daecore.eligibility import survey_walk
 
     workspace = _Workspace(tmp_path, {'keep.md': _NOTE, 'gone.md': _NOTE}, stanza='', git=True)
     old = _stored_files(workspace)
     previous = workspace.workspace()
     (workspace.root / 'gone.md').unlink()
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def overtaken(*args, **kwargs):
         result = survey(*args, **kwargs)
@@ -911,7 +911,7 @@ def test_a_live_survey_overtaken_by_policy_cannot_mark_a_loss(tmp_path, monkeypa
             (workspace.root / '.gitignore').write_text('keep.md\n', encoding='utf-8')
         return result
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', overtaken)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', overtaken)
     with ServingContext(workspace.config) as serving:
         assert serving.file_turns.check_workspace(workspace.config, trigger='timer').end == 'policy'
     assert _stored_files(workspace) == old
@@ -1113,7 +1113,7 @@ def _written_before(seconds: int = 60) -> int:
 
 def test_a_file_below_folders_named_in_other_scripts_is_indexed_by_discovery_on_every_route(tmp_path):
     from daecore.config import load_config
-    from daecore.eligibility import decide_path
+    from daecore.eligibility.path_verdict import decide_path
     from daecore.ignore_policy import WorkspaceIgnore
     from daecore.retrieval import embedders, rebuild
 
@@ -1199,11 +1199,11 @@ def test_a_delete_hint_for_a_file_recreated_before_its_turn_reads_the_new_file(t
     assert (row.stored_fingerprint, row.pending) == (hashlib.sha256(_NOTE + b'b written again').hexdigest(), None)
 
 def test_foreground_file_finishes_while_survey_is_listing(tmp_path, monkeypatch):
-    from daecore import eligibility
+    from daecore.eligibility import survey_walk
 
     workspace, (key,) = _backlog(tmp_path, count=1)
     entered, resume = Event(), Event()
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def listing(*args, **kwargs):
         looked = survey(*args, **kwargs)
@@ -1211,7 +1211,7 @@ def test_foreground_file_finishes_while_survey_is_listing(tmp_path, monkeypatch)
         assert resume.wait(20)
         return looked
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', listing)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', listing)
     with ServingContext(workspace.config) as serving, ThreadPoolExecutor(2) as workers:
         turns = serving.file_turns
         pending = workers.submit(copy_context().run, turns.check_workspace, workspace.config, trigger='timer')
@@ -1271,7 +1271,7 @@ def test_publication_rechecks_only_the_rows_it_will_change(tmp_path, monkeypatch
 def test_a_lost_edit_after_its_listing_is_found_by_the_next_hourly_start(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from daecore import eligibility
+    from daecore.eligibility import survey_walk
     from daecore.server.watch import corpus_mutation
 
     key = 'docs/first.md'
@@ -1279,7 +1279,7 @@ def test_a_lost_edit_after_its_listing_is_found_by_the_next_hourly_start(tmp_pat
     original = workspace.row(key).stored_fingerprint
     clock = [100.]
     starts = []
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def timed(*args, **kwargs):
         starts.append(clock[0])
@@ -1290,7 +1290,7 @@ def test_a_lost_edit_after_its_listing_is_found_by_the_next_hourly_start(tmp_pat
         return result
 
     monkeypatch.setattr(corpus_mutation, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(eligibility, 'survey_workspace', timed)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', timed)
     with ServingContext(workspace.config) as serving:
         mutation = corpus_mutation.CorpusMutation(None, serving, stopping=Event())
         monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
@@ -1351,11 +1351,11 @@ def test_waiting_edit_interrupts_a_large_mark_transaction_without_partial_rows(t
 
 
 def test_timer_services_an_already_due_edit_before_its_cold_listing(tmp_path, monkeypatch):
-    from daecore import eligibility
+    from daecore.eligibility import survey_walk
     from daecore.server.watch.corpus_mutation import CorpusMutation
 
     workspace, (key,) = _backlog(tmp_path, count=1)
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
     observations = []
 
     def looked(*args, **kwargs):
@@ -1363,7 +1363,7 @@ def test_timer_services_an_already_due_edit_before_its_cold_listing(tmp_path, mo
         observations.append((row.verdict, row.pending))
         return survey(*args, **kwargs)
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', looked)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', looked)
     with ServingContext(workspace.config) as serving:
         mutation = CorpusMutation(None, serving, stopping=Event())
         monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
@@ -1372,12 +1372,12 @@ def test_timer_services_an_already_due_edit_before_its_cold_listing(tmp_path, mo
 
 
 def test_sync_reusing_a_policy_listing_leaves_a_concurrent_loss_owed(tmp_path, monkeypatch):
-    from daecore import eligibility
+    from daecore.eligibility import survey_walk
 
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     workspace.declare(_DISCOVERY)
     listed, resume = Event(), Event()
-    survey = eligibility.survey_workspace
+    survey = survey_walk.survey_workspace
 
     def paused(*args, **kwargs):
         result = survey(*args, **kwargs)
@@ -1385,7 +1385,7 @@ def test_sync_reusing_a_policy_listing_leaves_a_concurrent_loss_owed(tmp_path, m
         assert resume.wait(15)
         return result
 
-    monkeypatch.setattr(eligibility, 'survey_workspace', paused)
+    monkeypatch.setattr(survey_walk, 'survey_workspace', paused)
     with ServingContext(workspace.config) as serving, ThreadPoolExecutor(2) as workers:
         turns = serving.file_turns
         scan = workers.submit(copy_context().run, turns.check_workspace, workspace.config, trigger='sync')

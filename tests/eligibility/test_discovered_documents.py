@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered
+from daecore.eligibility.discovery import DiscoveredFile, ExcludedPath, consider_discovered
 from daecore.ignore_policy import WorkspaceIgnore
 from tests._helpers import extracted_documents as fixtures
 

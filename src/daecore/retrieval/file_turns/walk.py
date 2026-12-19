@@ -10,7 +10,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import eligibility
+from daecore.eligibility import survey_walk
 from daecore.ignore_policy import WorkspaceIgnore, ignore_file_digest
 from daecore.retrieval import applied_rules, sweep, workspace_resolution
 from daecore.retrieval.file_turns.comparisons import Compared, LastComparisons
@@ -159,9 +159,9 @@ class WorkspaceWalk:
         options = dict(found=self._watch.found, declarations=policy.sources, discovers=policy.discovery.enabled,
                        ignore_rules=WorkspaceIgnore(self._root, policy.ignore_patterns))
         if survey_with is not None:
-            self._survey = survey_with(eligibility.SurveyWalk(self._root, retain_discovery_listing=False, **options))
+            self._survey = survey_with(survey_walk.SurveyWalk(self._root, retain_discovery_listing=False, **options))
         else:
-            self._survey = eligibility.survey_workspace(self._root, **options)
+            self._survey = survey_walk.survey_workspace(self._root, **options)
         self._turn.listed = True
         self._listed_at = self._clock()
 

@@ -1,38 +1,14 @@
-"""Ordered survey evidence. A runtime can supply encrypted scratch for a large walk."""
+"""Ordered survey evidence, which moves to scratch storage when a walk outgrows memory."""
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
+from contextlib import ExitStack
 from itertools import groupby
 from operator import itemgetter
 from weakref import finalize
 
-# The runtime supplies encrypted scratch for large walks. Install-time approval has only the standard library.
-WINDOW = 1024
-_spill = ContextVar('survey_spill', default=None)
-
-
-@contextmanager
-def spill_surveys_with(factory):
-    token = _spill.set(factory)
-    try:
-        yield
-    finally:
-        _spill.reset(token)
-
-
-def _memory_database(scope):
-    conn = sqlite3.connect(':memory:', check_same_thread=False)
-    scope.callback(conn.close)
-    conn.execute('PRAGMA temp_store=MEMORY')
-    return conn
-
-
-def scratch_database(scope):
-    return (_spill.get() or _memory_database)(scope)
+from daecore._walk_scratch import WINDOW, memory_database, spill_factory
 
 
 class SurveyStore:
@@ -40,7 +16,7 @@ class SurveyStore:
         self.observation = observation
         self.names = tuple(declarations)
         self.scope = ExitStack()
-        self.conn = _memory_database(self.scope)
+        self.conn = memory_database(self.scope)
         self.cleanup = finalize(self, self.scope.close)
         self._schema(self.conn)
         self.buffer = []
@@ -62,7 +38,7 @@ class SurveyStore:
         self.buffer.append((folder, name, lane, spelling))
         if len(self.buffer) == WINDOW:
             if not self.large:
-                if factory := _spill.get():
+                if factory := spill_factory():
                     self.conn = factory(self.scope)
                     self._schema(self.conn)
                 self.large = True
@@ -154,3 +130,6 @@ class _Facts(Mapping):
         if row is None or not row[self.column]:
             raise KeyError(key)
         return row[self.column]
+
+
+__all__ = ['SurveyStore']

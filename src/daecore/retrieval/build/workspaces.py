@@ -8,7 +8,7 @@ from pathlib import Path
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.digests import is_sha256
-from daecore.eligibility import survey_workspace
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval.workspace_rules import WorkspaceRules
 

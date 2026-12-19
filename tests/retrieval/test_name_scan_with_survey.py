@@ -7,7 +7,7 @@ from contextlib import closing, contextmanager
 import pytest
 
 from daecore import filesystem_walk
-from daecore.eligibility import SurveyWalk, survey_workspace
+from daecore.eligibility.survey_walk import SurveyWalk, survey_workspace
 from daecore.filesystem_walk import TraversalLimits
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import name_scan

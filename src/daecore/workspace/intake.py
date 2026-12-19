@@ -48,7 +48,7 @@ class WorkspaceApproval:
 
 def review_intake(approval, entry, config):
     """Measure local files from the listed selection before an interactive approval."""
-    from daecore.eligibility import survey_workspace
+    from daecore.eligibility.survey_walk import survey_workspace
     from daecore.file_read import ReadFailed
     from daecore.ignore_policy import WorkspaceIgnore
     from daecore.input_budget import DocumentLimitExceeded

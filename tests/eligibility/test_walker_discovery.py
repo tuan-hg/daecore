@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from daecore.config import packaged_default_ignore_patterns
-from daecore.eligibility import walk_discovered
+from daecore.eligibility.listings import walk_discovered
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 

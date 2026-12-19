@@ -4,7 +4,7 @@ from secrets import token_bytes
 from shutil import rmtree
 from tempfile import mkdtemp
 
-from daecore._survey_store import spill_surveys_with
+from daecore._walk_scratch import spill_surveys_with
 
 
 def _encrypted_scratch(scope):

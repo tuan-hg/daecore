@@ -188,7 +188,7 @@ def _decisions(rows, *, source_path, include_all, review, daemon_alive):
 def _eligibility(entry, relative: str, selection) -> dict:
     """Which lane takes one path now, read from the workspace's policy and the file's name and metadata."""
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.eligibility import decide_path
+    from daecore.eligibility.path_verdict import decide_path
     from daecore.ignore_policy import WorkspaceIgnore
 
     root = Path(entry.root_path)

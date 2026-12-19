@@ -6,12 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.eligibility import (
-    ExcludedPath,
-    consider_discovered,
-    walk_discovered,
-    within_declaration,
-)
+from daecore.eligibility.declared import within_declaration
+from daecore.eligibility.discovery import ExcludedPath, consider_discovered
+from daecore.eligibility.listings import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
 
 _NOTE = '# Note\n\nThis note records a decision and the reason for it.\n'
@@ -48,7 +45,7 @@ def test_the_walk_and_one_path_leave_out_a_file_an_ignore_line_names(tmp_path, g
 
 @_LAYERS
 def test_discovery_never_reads_a_file_an_ignore_line_names(tmp_path, gitignore, patterns):
-    from daecore.eligibility import survey_workspace
+    from daecore.eligibility.survey_walk import survey_workspace
     from tests._helpers.opens import counted_opens
 
     root = _workspace(tmp_path / 'ws', gitignore=gitignore)
@@ -121,7 +118,8 @@ def test_a_declaration_can_select_only_its_file_or_inside_its_folder(tmp_path, d
 def test_one_path_answers_what_the_declarations_and_the_walk_take(tmp_path):
     from types import SimpleNamespace
 
-    from daecore.eligibility import decide_path, expand_paths
+    from daecore.eligibility.listings import expand_paths
+    from daecore.eligibility.path_verdict import decide_path
     from daecore.filesystem_walk import logical_relative_path
 
     root = _workspace(tmp_path / 'ws', gitignore='secret.md\n')
@@ -170,7 +168,8 @@ def test_a_file_reached_through_a_link_belongs_to_the_declaration_whose_link_sel
     Expansion resolves the link, so both select the one file and the first owns it, however it is spelled."""
     from types import SimpleNamespace
 
-    from daecore.eligibility import decide_path, expand_paths
+    from daecore.eligibility.listings import expand_paths
+    from daecore.eligibility.path_verdict import decide_path
 
     root = _workspace(tmp_path / 'ws')
     (root / 'real').mkdir()
@@ -190,7 +189,7 @@ def test_a_declaration_that_cannot_be_expanded_leaves_every_path_undecided(tmp_p
     """A build refuses such a declaration, so no path gets an answer that build would not give."""
     from types import SimpleNamespace
 
-    from daecore.eligibility import decide_path
+    from daecore.eligibility.path_verdict import decide_path
 
     root = _workspace(tmp_path / 'ws')
     declarations = (
@@ -205,7 +204,8 @@ def test_a_declaration_that_cannot_be_expanded_leaves_every_path_undecided(tmp_p
 def test_daecore_s_own_folder_in_another_case_is_never_selected(tmp_path):
     from types import SimpleNamespace
 
-    from daecore.eligibility import decide_path, expand_paths
+    from daecore.eligibility.listings import expand_paths
+    from daecore.eligibility.path_verdict import decide_path
 
     root = _workspace(tmp_path / 'ws')
     (root / '.Daecore').mkdir()

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.eligibility import ExcludedPath, consider_discovered, survey_workspace, walk_discovered
+from daecore.eligibility.discovery import ExcludedPath, consider_discovered
+from daecore.eligibility.listings import walk_discovered
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 
 

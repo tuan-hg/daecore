@@ -169,7 +169,7 @@ def test_config_discovery_field_has_safe_default_for_bare_construction():
 
 def _look(root):
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.eligibility import survey_workspace
+    from daecore.eligibility.survey_walk import survey_workspace
     from daecore.ignore_policy import WorkspaceIgnore
 
     policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
@@ -199,11 +199,11 @@ def test_settings_select_the_two_lanes_without_reading_the_files(tmp_path, monke
 
 
 def test_registry_signature_needs_no_survey(tmp_path, monkeypatch):
-    from daecore import eligibility
     from daecore.config import load_config
+    from daecore.eligibility import survey_walk
 
     repo = _stanza_workspace(monkeypatch, tmp_path, sources=_docs_source("ws-a"))
-    with mock.patch.object(eligibility, "survey_workspace", side_effect=AssertionError("signature walked files")):
+    with mock.patch.object(survey_walk, "survey_workspace", side_effect=AssertionError("signature walked files")):
         assert load_config(repo_root=repo).registry_signature
 
 

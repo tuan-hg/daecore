@@ -73,7 +73,7 @@ def test_an_ignore_file_that_cannot_be_judged_asks_for_a_comparison(service, mon
     def unreadable(_parts):
         raise OSError('the folder cannot be read now')
 
-    monkeypatch.setattr('daecore.eligibility.enters_intrinsic', unreadable)
+    monkeypatch.setattr('daecore.eligibility.boundaries.enters_intrinsic', unreadable)
     service.emit(FileModifiedEvent(str(service.folders['ws-a'] / 'docs/.gitignore')))
     assert service.requested == [('ws-a', _IGNORED)]
 

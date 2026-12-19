@@ -30,6 +30,7 @@ PURPOSE_ONLY = (
     'daemon_process',
     'documents',
     'doctor',
+    'eligibility',
     'inference',
     'inference/model',
     'inference/roles',

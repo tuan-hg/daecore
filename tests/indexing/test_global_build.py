@@ -356,8 +356,10 @@ def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_e
 def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     tmp_path, monkeypatch, declared, keep_guide, suffix,
 ):
-    from daecore import document_formats, eligibility
+    from daecore import document_formats
     from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.eligibility import discovery
+    from daecore.eligibility.path_verdict import decide_path
     from daecore.retrieval.build.workspaces import CandidateWorkspace
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -400,7 +402,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     with monkeypatch.context() as previous_policy:
         old_suffixes = document_formats.CONVENTION_DOCUMENT_SUFFIXES | {suffix}
         previous_policy.setattr(document_formats, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
-        previous_policy.setattr(eligibility, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
+        previous_policy.setattr(discovery, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
         old_config = load_config(repo_root=repo)
         _build_global(old_config, load_registry())
         before = indexed_rows(old_config)
@@ -414,7 +416,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     workspace = CandidateWorkspace.from_policy(config, entry, policy)
 
     def lane(path):
-        return eligibility.decide_path(repo, path, declarations=policy.sources, discovers=True,
+        return decide_path(repo, path, declarations=policy.sources, discovers=True,
                                        ignore_rules=workspace.ignore_rules()).lane
 
     assert lane(discovered) is None

@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.eligibility import expand_paths, survey_workspace, walk_discovered
+from daecore.eligibility.listings import expand_paths, walk_discovered
+from daecore.eligibility.survey_walk import survey_workspace
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
@@ -119,7 +120,7 @@ def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
     tmp_path, monkeypatch,
 ):
     from daecore import filesystem_walk
-    from daecore.eligibility import visit_source_files
+    from daecore.eligibility.listings import visit_source_files
 
     _write_documents(tmp_path, 2)
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
