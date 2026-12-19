@@ -147,12 +147,16 @@ def _require_nothing_lost(target, serving, handoff, basis: dict, *, allow_loss: 
         raise CannotPublish('the served index changed since the candidate was built')
     if handoff.dropped and not allow_loss:
         raise LossNotProven(f'publishing the candidate drops what its build could not see: {", ".join(handoff.dropped)}')
-    # A checkpoint with no documents is authoritative for memory. It can legitimately restore zero
-    # memories over a memory-only generation, never over a generation that contains documents.
-    memory_restore = basis['restore'] is not None and not basis['workspaces'] and (
-        serving is None or not serving.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone())
-    if not (allow_loss or memory_restore):
+    if not (allow_loss or _restores_memory_alone(basis, serving)):
         _refuse_empty_publication(target, serving, scope=basis['scope'], emptied=handoff.emptied)
+
+
+def _restores_memory_alone(basis: dict, serving) -> bool:
+    """Whether the candidate restores a checkpoint with no documents over an index without any. Such a checkpoint is
+    authoritative for memory: it may restore zero memories, but never over a generation that contains documents."""
+    if basis['restore'] is None or basis['workspaces']:
+        return False
+    return serving is None or not serving.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone()
 
 
 def _current_contract(root_config: Config, basis: dict, approved: tuple):
@@ -181,19 +185,9 @@ def complete_ledger_publication(root_config: Config, *, target_encryption_key: b
         return False
     with closing(connections.open_db_readonly(current.path, encryption_key=target_encryption_key,
                                                allow_wal=True, metadata_only=True)) as conn:
-        handoff = state.read_ledger_handoff(conn)
+        handoff, receipt = _unfinished_handoff(conn)
         if handoff is None:
-            receipt = state.read_finalized_build_receipt(conn)
-            if receipt is not None:
-                raise state.BuildStateIntegrityError('the served generation has lost the handoff its receipt binds')
             return False
-        if handoff.phase == state.HANDOFF_COMPLETE:
-            return False
-        if handoff.phase != state.HANDOFF_HANDED_OVER:
-            raise state.BuildStateIntegrityError('only a handed-over generation completes its publication')
-        receipt = state.read_finalized_build_receipt(conn)
-        if receipt is None:
-            raise state.BuildStateIntegrityError('the served handoff has no publication receipt')
         basis = json.loads(handoff.basis_json)
         if basis['restore'] is not None:
             raise state.BuildStateIntegrityError('the interrupted checkpoint restore must be recovered by its restore journal')
@@ -202,6 +196,23 @@ def complete_ledger_publication(root_config: Config, *, target_encryption_key: b
         state.verify_finalized_build_receipt(conn, receipt)
     _finish(Path(root_config.index_path), current.path, target_encryption_key, after_switch, basis, handoff.outcomes)
     return True
+
+
+def _unfinished_handoff(conn):
+    """The handoff a stopped publication still has to complete and the receipt that binds it, or ``(None, None)``."""
+    handoff = state.read_ledger_handoff(conn)
+    if handoff is None:
+        if state.read_finalized_build_receipt(conn) is not None:
+            raise state.BuildStateIntegrityError('the served generation has lost the handoff its receipt binds')
+        return None, None
+    if handoff.phase == state.HANDOFF_COMPLETE:
+        return None, None
+    if handoff.phase != state.HANDOFF_HANDED_OVER:
+        raise state.BuildStateIntegrityError('only a handed-over generation completes its publication')
+    receipt = state.read_finalized_build_receipt(conn)
+    if receipt is None:
+        raise state.BuildStateIntegrityError('the served handoff has no publication receipt')
+    return handoff, receipt
 
 
 def _hand_over(target, serving, *, scope, quiet: frozenset[str], now: datetime) -> list[str]:
@@ -237,9 +248,7 @@ def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tu
     if serving is None:
         return
     if scope is not None:
-        corpus = 'SELECT 1 FROM chunks WHERE workspace_id = ? AND memory_id IS NULL LIMIT 1'
-        if scope not in emptied and serving.execute(corpus, (scope,)).fetchone() and not target.execute(
-                corpus, (scope,)).fetchone():
+        if scope not in emptied and _holds_documents(serving, scope) and not _holds_documents(target, scope):
             raise loss_checks.EmptyRebuildError(f'scoped re-index of workspace {scope!r} produced 0 chunks; refusing to wipe it; '
                                              'set DAECORE_ALLOW_EMPTY_REBUILD=1 to publish it')
         return
@@ -252,6 +261,11 @@ def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tu
         'the candidate holds nothing while the index it replaces is not empty, refusing to wipe it. Check the '
         'registered workspace folders for moved or emptied repositories. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to '
         'publish it.')
+
+
+def _holds_documents(conn, workspace_id: str) -> bool:
+    return conn.execute('SELECT 1 FROM chunks WHERE workspace_id = ? AND memory_id IS NULL LIMIT 1',
+                        (workspace_id,)).fetchone() is not None
 
 
 def _finish(base, path, encryption_key, after_switch, basis, outcomes):
