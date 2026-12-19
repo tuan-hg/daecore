@@ -623,17 +623,16 @@ def test_status_names_the_agent_memory_failures_the_service_observed(capsys):
     assert '3 more not shown' in out
 
 
-def test_a_rebuild_in_progress_shows_its_stage_and_paused_live_sync(capsys):
+def test_a_rebuild_in_progress_shows_its_stage_and_how_far_it_is(capsys):
     import time
 
     snapshot = replace(status_snapshot(), live_updates={'corpus': {
-        'state': 'waiting', 'waiting_for': 'index_rebuild',
+        'state': 'active',
         'index_rebuild': {'started_at': time.time() - 600, 'stage': 'Embedding texts',
                           'done': 1200, 'total': 4000, 'note': None},
     }})
     render_status(snapshot)
     out = ' '.join(capsys.readouterr().out.split())
-    assert 'paused until the index rebuild finishes' in out
     assert 'workspace files embedding texts 1,200 of 4,000' in out
     assert 'started 10 min ago' in out
 

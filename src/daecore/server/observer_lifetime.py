@@ -351,7 +351,7 @@ class WatcherAutomation:
             return 'disabled'
         return None
 
-    def corpus(self, status, pause, waiting):
+    def corpus(self, status, pause):
         disabled = self._disabled()
         if disabled is not None:
             return disabled
@@ -359,9 +359,7 @@ class WatcherAutomation:
             return 'paused'
         if self.stopping:
             return 'stopping'
-        if status.running:
-            return 'active'
-        return 'waiting' if waiting is not None else 'not_running'
+        return 'active' if status.running else 'not_running'
 
     def native(self, status):
         disabled = self._disabled()

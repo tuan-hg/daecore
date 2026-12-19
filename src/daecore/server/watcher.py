@@ -54,11 +54,6 @@ class WatcherService:
         self._serving = serving
         self._lifecycle_stopping = threading.Event()
         self._corpus = ObserverLifetime('corpus', self._lifecycle_stopping, self._corpus_observer_failure)
-        # Why corpus routing is empty on purpose: 'index_rebuild' while the
-        # served index lags the current policy, 'configuration' while a refresh
-        # or restart must apply it first. Each wait is recorded once.
-        self._corpus_wait: str | None = None
-        self._corpus_wait_recorded: str | None = None
         # The installation-wide rebuild in progress, for health.
         self._index_rebuild: dict[str, object] | None = None
         self._native = ObserverLifetime('native', self._lifecycle_stopping, self._native_observer_failure)
@@ -108,7 +103,6 @@ class WatcherService:
             resolved[entry.workspace_id] = CandidateWorkspace.from_policy(self._serving.config(), entry, policy).config
         with self._config_lock:
             self._watcher_workspace_configs = resolved
-            self._corpus_wait = None
         return resolved
 
 
@@ -391,15 +385,11 @@ class WatcherService:
 
         corpus, native = self._corpus.status(), self._native.status()
         automation = WatcherAutomation(enabled, policy_error, self._lifecycle_stopping.is_set())
-        corpus_state = automation.corpus(corpus, wildcard_pause, self._corpus_wait)
-        native_state = automation.native(native)
         return {
             'corpus': {
                 'enabled': enabled,
-                'state': corpus_state,
-                # What a 'waiting' watcher waits for, and any installation-wide
-                # rebuild in progress: start time and latest measured stage.
-                'waiting_for': self._corpus_wait if corpus_state == 'waiting' else None,
+                'state': automation.corpus(corpus, wildcard_pause),
+                # Any installation-wide rebuild in progress: start time and latest measured stage.
                 'index_rebuild': self._index_rebuild,
                 'policy_error': policy_error,
                 'watch_count': corpus.count,
@@ -410,7 +400,7 @@ class WatcherService:
                 **_queue_fields(queues['corpus']),
             },
             'native_memory': {
-                'state': native_state,
+                'state': automation.native(native),
                 'watch_count': native.count,
                 'requested_watch_count': native.requested,
                 **_queue_fields(queues['native']),
@@ -857,31 +847,18 @@ class WatcherService:
             )
             return
         return ObserverPlan(config, specs, self._make_watcher_handler,
-                            lambda: self._empty_corpus_start(entries), on_lost=self._events_lost)
+                            self._empty_corpus_start, on_lost=self._events_lost)
 
-    def _empty_corpus_start(self, entries):
-        wait = self._corpus_wait
-        if wait is not None:
-            # Routing stays empty on purpose until the served index
-            # carries the current policy; coverage retries quietly.
-            if wait != self._corpus_wait_recorded:
-                self._corpus_wait_recorded = wait
-                watch_events.append_reindex_event({
-                    'kind': 'watcher_deferred', 'reason': wait,
-                    'workspace_count': len(entries), 'pid': os.getpid(),
-                })
-            return
+    def _empty_corpus_start(self):
         stderr_note(
             "daecore: automatic sync is on but no source dirs resolved; "
             "skipping watcher."
         )
         watch_events._append_watcher_failed('no source directories resolved to watch')
-        return
 
 
     def _corpus_published(self, started):
         config, scheduled_specs = started.config, started.specs
-        self._corpus_wait_recorded = None
         # The lifecycle availability monitor owns the boot-time baseline.
         # Do not reseed it here: this watcher may start after a config rebuild
         # discovered a returned root, and folding that transition into a new

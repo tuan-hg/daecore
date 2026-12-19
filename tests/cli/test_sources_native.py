@@ -499,18 +499,6 @@ def test_sources_names_native_items_the_daemon_could_not_mirror(tmp_path, monkey
     assert '2 more not shown' in out
 
 
-def test_a_workspace_waiting_for_the_index_rebuild_is_pending_without_a_repair():
-    from daecore.memory.consent import LIFECYCLE_PENDING
-
-    entry = SimpleNamespace(workspace_id='ws-atlas', source_ref='atlas', display_name='Atlas',
-                            root_path='C:/atlas', disabled=False, availability='available')
-    snapshot = _snapshot(workspaces=(entry,),
-                         watcher={'corpus': {'state': 'waiting', 'waiting_for': 'index_rebuild'}})
-    (record,) = [source for source in snapshot.sources if source.kind == 'corpus']
-
-    assert record.lifecycle == LIFECYCLE_PENDING and record.repair is None
-
-
 def test_only_the_verbose_view_names_what_a_memory_folder_holds_unrecognized(capsys):
     snapshot = _consent_snapshot('active', unrecognized=('a.txt', 'b/', 'c', 'd', 'e', 'f', 'g'))
     with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):

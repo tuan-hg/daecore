@@ -568,20 +568,16 @@ def _inventory_notes(section, totals: str, *, settings, stream) -> None:
     term.step('warn', headline, detail=detail, stream=stream)
 
 
-def _sync_label(snapshot, corpus, dot):
+def _sync_label(snapshot, dot):
     """The saved automatic-sync setting, and whether it is in effect: the running service applies it within a
-    tick, and a stopped one when it starts. Also why live sync is waiting when it is."""
+    tick, and a stopped one when it starts."""
     if snapshot.sync.error:
         return 'unavailable'
     if not snapshot.sync.automatic:
         return 'off'
     if snapshot.daemon.state != 'running':
         return f'on {dot} starts with Daecore'
-    if corpus.get('state') != 'waiting':
-        return 'on'
-    if corpus.get('waiting_for') == 'index_rebuild':
-        return f'on {dot} paused until the index rebuild finishes'
-    return f'on {dot} paused until the new settings apply'
+    return 'on'
 
 
 def _rebuild_label(rebuild, dot):
@@ -627,7 +623,7 @@ def _render_installation(snapshot, dot, *, verbose, stream):
         ('automatic backup', _automatic_backup(snapshot)),
         ('manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
                                         never=f'none yet {dot} daecore memory backup <path>')),
-        ('automatic sync', _sync_label(snapshot, corpus, dot)),
+        ('automatic sync', _sync_label(snapshot, dot)),
         *((('workspace files', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
         ('compute', _compute_label(snapshot, dot)),
         *_acceleration_rows(snapshot.acceleration_check),
