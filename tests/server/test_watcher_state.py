@@ -1,7 +1,7 @@
 """Corpus pause publication and watcher admission."""
 import pytest
 
-from daecore.server import watch_routing
+from daecore.server.watch import routing as watch_routing
 
 
 def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corpus, monkeypatch):
@@ -63,7 +63,7 @@ def test_only_a_completed_full_refresh_clears_a_corpus_contract_pause(tmp_path, 
 def test_refused_admission_defers_unless_positively_disabled(monkeypatch):
     """Fences and unreadable sentinels defer; only a real disable drops."""
     import daecore.enablement as lifecycle
-    from daecore.server.change_queue import QueueOutcome
+    from daecore.server.watch.change_queue import QueueOutcome
 
     monkeypatch.setattr(lifecycle, 'sentinel_state', lambda scope: 'disabled')
     assert watch_routing.refused_queue_outcome() is QueueOutcome.DROP

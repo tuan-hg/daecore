@@ -316,7 +316,7 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
 
 
 def test_health_reports_the_services_agent_memory_failure_count_without_private_details(measured, monkeypatch):
-    from daecore.server.native_sync import NativeSync
+    from daecore.server.watch.native_sync import NativeSync
 
     before, readiness = surfaces()
     assert 'native_memory_sync_failed' not in {notice['code'] for notice in before.get('notices', ())}

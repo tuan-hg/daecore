@@ -20,7 +20,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.server.change_buffer import Batch, Change, ChangeBuffer, QueueTiming, Work
+from daecore.server.watch.change_buffer import Batch, Change, ChangeBuffer, QueueTiming, Work
 
 
 class QueueOutcome(str, Enum):

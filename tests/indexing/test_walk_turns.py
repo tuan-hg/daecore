@@ -22,8 +22,8 @@ from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.retrieval import file_turns
 from daecore.retrieval.file_turns import Walked
-from daecore.server import corpus_mutation
 from daecore.server.lifecycle import ServingContext
+from daecore.server.watch import corpus_mutation
 from tests.indexing.test_sweep import _DECLARED, _NOTE, _T0, _Embedder, _unlistable, _Workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')

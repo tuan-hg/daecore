@@ -390,14 +390,14 @@ identity matters beyond ranking search results.
 
 Suppose you edit the publishing guide of a registered static-site project:
 
-1. The [watcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watcher.py)
+1. The [watcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/service.py)
    routes the notification to its workspace, filters out irrelevant events and
    queues the path. Before doing the work, it checks again that the workspace is
    still registered, enabled and available.
 2. The file is judged by the rules the served index applied. After a rules
    change, its update waits until those rules are applied, rather than running
    under rules the index does not hold yet.
-3. The [mutation owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/corpus_mutation.py)
+3. The [mutation owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/corpus_mutation.py)
    runs the update in turn with index publication. Unchanged content needs no
    parsing or writing. Changed bytes are read into a document, and new passages
    are embedded before the database write begins. Removing a file or keeping
@@ -453,7 +453,7 @@ a large listing to encrypted temporary storage; an approval before the runtime
 exists keeps its listing in memory. If an edit needs the writer during a long
 batch of marks, the sweep rolls its marks back and tries again.
 
-The [queue owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch_queues.py)
+The [queue owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/queues.py)
 keeps blocked work visible instead of growing an unlimited backlog in memory. A
 change of model or passage contract needs an explicit full refresh; retrying one
 file cannot repair it. Use the reported action and the

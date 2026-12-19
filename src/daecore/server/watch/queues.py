@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore.config import Config
-from daecore.server import watch_events, watch_routing
+from daecore.server.watch import events as watch_events
+from daecore.server.watch import routing as watch_routing
 
 if TYPE_CHECKING:
-    from daecore.server.corpus_mutation import CorpusMutation
-    from daecore.server.native_sync import NativeSync
-    from daecore.server.watcher import WatcherService
+    from daecore.server.watch.corpus_mutation import CorpusMutation
+    from daecore.server.watch.native_sync import NativeSync
+    from daecore.server.watch.service import WatcherService
 
 CORPUS_CHANGE_QUEUE_LIMIT = 2048
 
@@ -197,7 +198,7 @@ class WatchQueues:
 
 
     def corpus_queue(self, config: Config):
-        from daecore.server.change_queue import CoalescingChangeQueue
+        from daecore.server.watch.change_queue import CoalescingChangeQueue
 
         with self._change_queues_lock:
             queue = self._corpus_queue
@@ -233,7 +234,7 @@ class WatchQueues:
             self._watcher._files_lost(config.repo_root, 'queue-overflow')
 
     def native_queue(self, config: Config):
-        from daecore.server.change_queue import CoalescingChangeQueue
+        from daecore.server.watch.change_queue import CoalescingChangeQueue
 
         with self._change_queues_lock:
             queue = self._native_queue
@@ -316,7 +317,7 @@ class WatchQueues:
     def _apply_corpus_queued_event(self, abs_path: str, scope: str, config: Config):
         """Apply one corpus path under the workspace config resolved at enqueue."""
         from daecore.corpus_pause import read_corpus_pause
-        from daecore.server.change_queue import QueueOutcome
+        from daecore.server.watch.change_queue import QueueOutcome
 
         if self._scope_workspace_disabled(scope) or self._serving.document_write_withheld(scope):
             self.consume_replay_claim(abs_path)
@@ -355,7 +356,7 @@ class WatchQueues:
     def _recover_corpus_scope(self, scope: str, payload):
         from daecore.daemon.quiescence import background_mutation_unit
         from daecore.retrieval.file_turns import NextStep
-        from daecore.server.change_queue import QueueOutcome
+        from daecore.server.watch.change_queue import QueueOutcome
 
         del payload  # Re-resolve the scope in the current registry.
         if self._scope_workspace_disabled(scope):
@@ -378,7 +379,7 @@ class WatchQueues:
             return QueueOutcome.APPLIED
 
     def _recover_native_scope(self, scope: str, sources):
-        from daecore.server.change_queue import QueueOutcome
+        from daecore.server.watch.change_queue import QueueOutcome
 
         # Overflow lost individual observations. Reconcile the physical root without
         # claiming a deletion or judging sibling roots in the same consent unit.

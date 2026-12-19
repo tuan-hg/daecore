@@ -18,9 +18,9 @@ from daecore.documents import import_markdown
 from daecore.input_budget import DocumentLimitExceeded, TimeLimitExceeded
 from daecore.memory.consent import consent_state
 from daecore.memory.native_import import refresh_consented_native_memory_sources
-from daecore.server import native_sync
-from daecore.server.change_queue import QueueOutcome
-from daecore.server.native_sync import NativeSync
+from daecore.server.watch import native_sync
+from daecore.server.watch.change_queue import QueueOutcome
+from daecore.server.watch.native_sync import NativeSync
 from daecore.sync import catchup, discovery, full_scan, reattach
 from tests._helpers.native_import import _config, _wire_home
 from tests.cli.test_sync_reattach import _connect, _memory_folder

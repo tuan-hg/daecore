@@ -113,7 +113,7 @@
   "server/health.py"
  ],
  "server->sync": [
-  "server/native_sync.py"
+  "server/watch/native_sync.py"
  ],
  "setup->assurance_runtime": [
   "setup/_application.py",

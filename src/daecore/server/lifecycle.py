@@ -155,7 +155,7 @@ class ServingContext:
         )
         from daecore.server.rate_limit import MCPRateLimiter
         from daecore.server.readiness import ReadinessCoordinator
-        from daecore.server.watcher import WatcherService
+        from daecore.server.watch.service import WatcherService
 
         self.tool_limits = MCPRateLimiter()
         from daecore.server.reads.continuations import ContinuationCache
@@ -234,7 +234,8 @@ class ServingContext:
                             rerank_pace=None if reranker is None else reranker.measured_pace())
 
     def _document_contract_fault(self, exc):
-        from daecore.server import watch_events, watch_routing
+        from daecore.server.watch import events as watch_events
+        from daecore.server.watch import routing as watch_routing
         from daecore.storage.index.errors import EmbeddingCompatibilityMismatchError
 
         reason = ('embedding_compatibility_drift' if isinstance(exc, EmbeddingCompatibilityMismatchError)
@@ -252,7 +253,7 @@ class ServingContext:
         if self.index_fault() is None:
             return False
         from daecore.relay_support.diagnostics import stderr_note
-        from daecore.server.watch_events import append_reindex_event
+        from daecore.server.watch.events import append_reindex_event
 
         append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': '*', 'reason': 'index-fault'})
         stderr_note(f'daecore live-reindex: updates to {scope} withheld; the index needs `daecore refresh --all`')

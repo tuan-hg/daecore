@@ -251,7 +251,7 @@ def test_a_burst_into_an_ignored_folder_asks_the_index_once(tmp_path, monkeypatc
 
     from daecore import file_watch
     from daecore.retrieval import applied_rules
-    from daecore.server import watch_routing
+    from daecore.server.watch import routing as watch_routing
 
     class ManualEmitter(EventEmitter):
         def queue_events(self, timeout):
@@ -451,7 +451,7 @@ def test_a_case_only_rename_moves_the_searchable_file_and_reuses_its_text(
 
 
 def test_an_index_fault_precedes_each_served_document_write(tmp_path, monkeypatch):
-    from daecore.server import watch_events
+    from daecore.server.watch import events as watch_events
 
     events = []
     monkeypatch.setattr(watch_events, "append_reindex_event", events.append)
@@ -757,7 +757,7 @@ def test_a_policy_catch_up_reports_its_workspace_without_writing_a_result_line(t
     import sys
 
     from daecore import term
-    from daecore.server.corpus_mutation import CorpusMutation
+    from daecore.server.watch.corpus_mutation import CorpusMutation
     from tests.indexing.test_sweep import _Embedder
 
     workspace, _keys = _backlog(tmp_path, 3)
@@ -1272,7 +1272,7 @@ def test_a_lost_edit_after_its_listing_is_found_by_the_next_hourly_start(tmp_pat
     from types import SimpleNamespace
 
     from daecore import eligibility
-    from daecore.server import corpus_mutation
+    from daecore.server.watch import corpus_mutation
 
     key = 'docs/first.md'
     workspace = _Workspace(tmp_path, {key: _NOTE})
@@ -1352,7 +1352,7 @@ def test_waiting_edit_interrupts_a_large_mark_transaction_without_partial_rows(t
 
 def test_timer_services_an_already_due_edit_before_its_cold_listing(tmp_path, monkeypatch):
     from daecore import eligibility
-    from daecore.server.corpus_mutation import CorpusMutation
+    from daecore.server.watch.corpus_mutation import CorpusMutation
 
     workspace, (key,) = _backlog(tmp_path, count=1)
     survey = eligibility.survey_workspace

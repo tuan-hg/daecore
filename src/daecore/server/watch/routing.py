@@ -12,7 +12,7 @@ from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.server import watch_events
+from daecore.server.watch import events as watch_events
 
 # The pending refresh or restart last recorded as staged. Coverage retries ask
 # again every few seconds while it waits, so each pending state is recorded once.
@@ -345,7 +345,7 @@ def refused_queue_outcome():
     evidence of a fault and must never exhaust a scope into the terminal
     blocked state. Deferred backlog stays visible in the queue snapshot.
     """
-    from daecore.server.change_queue import QueueOutcome
+    from daecore.server.watch.change_queue import QueueOutcome
 
     try:
         from daecore.enablement import sentinel_state

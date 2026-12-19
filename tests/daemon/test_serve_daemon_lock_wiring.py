@@ -504,7 +504,7 @@ def test_configuration_remains_pinned_until_the_daemon_lock_is_released(tmp_path
 def test_lifecycle_observation_retries_failure_but_retains_a_disabled_result(tmp_path, monkeypatch):
     """Failed construction retries; a successful no-observer result stays settled."""
     from daecore.server import config_observer, transport
-    from daecore.server.watcher import WatcherService
+    from daecore.server.watch.service import WatcherService
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     _neutralise_cmd_serve_side_effects(monkeypatch, transport)

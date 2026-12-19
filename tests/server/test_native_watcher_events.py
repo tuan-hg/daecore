@@ -14,8 +14,9 @@ from daecore.memory import native_import
 from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
-from daecore.server import native_sync, watch_queues
-from daecore.server.change_queue import QueueOutcome
+from daecore.server.watch import native_sync
+from daecore.server.watch import queues as watch_queues
+from daecore.server.watch.change_queue import QueueOutcome
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 from tests._helpers.watching import OVERFLOW_QUIET_MS, wait_for
 

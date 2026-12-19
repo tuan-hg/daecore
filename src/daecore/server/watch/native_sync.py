@@ -10,8 +10,9 @@ from pathlib import Path
 from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.server import watch_events, watch_routing
-from daecore.server.change_queue import QueueOutcome
+from daecore.server.watch import events as watch_events
+from daecore.server.watch import routing as watch_routing
+from daecore.server.watch.change_queue import QueueOutcome
 from daecore.time_utils import utc_now
 
 NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60

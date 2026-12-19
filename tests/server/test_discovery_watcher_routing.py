@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.server import watch_routing
+from daecore.server.watch import routing as watch_routing
 
 
 @pytest.mark.parametrize("name", ["data.csv", "records.ndjson", "records.jsonl", "records.JSONL"])
@@ -19,7 +19,7 @@ def test_repo_policy_file_is_not_a_corpus_event_candidate():
 
 
 def test_a_pending_refresh_or_restart_is_recorded_once_while_coverage_retries(monkeypatch):
-    from daecore.server import watch_events
+    from daecore.server.watch import events as watch_events
 
     events, pending = [], {'hard': True}
     monkeypatch.setattr(watch_events, 'append_reindex_event', events.append)

@@ -13,7 +13,8 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from daecore.server import watch_events, watch_queues
+from daecore.server.watch import events as watch_events
+from daecore.server.watch import queues as watch_queues
 from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import load_registry
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
@@ -208,7 +209,7 @@ def test_an_import_leaving_a_record_pending_removal_asks_for_its_second_look(mon
     from types import SimpleNamespace
 
     from daecore.memory import native_import
-    from daecore.server.native_sync import NativeSync
+    from daecore.server.watch.native_sync import NativeSync
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     source = native_import.NativeMemorySource('codex', tmp_path / 'codex', (), 'imported:codex')
@@ -247,7 +248,7 @@ def test_the_second_look_waits_on_the_native_queue_and_runs_under_admission(monk
 
     from daecore.daemon import quiescence
     from daecore.memory import native_import
-    from daecore.server.change_queue import QueueOutcome
+    from daecore.server.watch.change_queue import QueueOutcome
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     units = []
@@ -305,7 +306,7 @@ class NativeSyncEventShapeTests:
         from daecore.memory import native_import
         from daecore.observability.query_log import reindex_log_path
         from daecore.observability.semconv import validate_event_record
-        from daecore.server.native_sync import NativeSync
+        from daecore.server.watch.native_sync import NativeSync
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr('daecore.sync.reattach.import_native_sources',

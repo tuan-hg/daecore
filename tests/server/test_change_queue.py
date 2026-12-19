@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from daecore.server.change_queue import (
+from daecore.server.watch.change_queue import (
     CoalescingChangeQueue,
     QueueOutcome,
 )

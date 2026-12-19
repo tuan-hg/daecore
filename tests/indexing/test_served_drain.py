@@ -11,10 +11,10 @@ import pytest
 from daecore.config import LiveReindexConfig, load_config
 from daecore.inference import profile
 from daecore.retrieval.rebuild import rebuild_index
-from daecore.server import watch_events
-from daecore.server.corpus_mutation import CorpusMutation
 from daecore.server.lifecycle import ServingContext
-from daecore.server.watch_queues import WatchQueues
+from daecore.server.watch import events as watch_events
+from daecore.server.watch.corpus_mutation import CorpusMutation
+from daecore.server.watch.queues import WatchQueues
 from daecore.storage.index import connections, file_ledger, metadata
 from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import load_registry

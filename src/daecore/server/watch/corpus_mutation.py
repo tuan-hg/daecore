@@ -14,11 +14,12 @@ from daecore.config import Config
 from daecore.filesystem_walk import logical_path, logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.file_turns import MarkedEdit, NextStep, Walked
-from daecore.server import watch_events, watch_routing
+from daecore.server.watch import events as watch_events
+from daecore.server.watch import routing as watch_routing
 from daecore.stage_timings import FILE_OPEN_DETAILS, FILE_UPDATE_STAGES, CallTimings, bind_timings
 
 if TYPE_CHECKING:
-    from daecore.server.watcher import WatcherService
+    from daecore.server.watch.service import WatcherService
 
 
 def _event_key(path, root):

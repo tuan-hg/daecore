@@ -130,7 +130,7 @@ def test_observer_stops_while_the_startup_sweep_is_still_owned(watched_corpus, m
 def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline(watched_corpus, monkeypatch, native):
     from watchdog.events import FileModifiedEvent
 
-    from daecore.server.corpus_mutation import CorpusMutation
+    from daecore.server.watch.corpus_mutation import CorpusMutation
 
     harness = watched_corpus
     closed_handles = []

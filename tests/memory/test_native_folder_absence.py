@@ -21,8 +21,8 @@ from daecore.memory.native_import import (
     refresh_native_memory_source,
 )
 from daecore.memory.store import MemoryStore
-from daecore.server.change_queue import QueueOutcome
-from daecore.server.native_sync import NativeSync
+from daecore.server.watch.change_queue import QueueOutcome
+from daecore.server.watch.native_sync import NativeSync
 from daecore.sync import catchup
 from daecore.sync.consent import iter_disconnection_errors
 from daecore.sync.snapshot import load_source_snapshot

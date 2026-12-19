@@ -43,6 +43,7 @@ PURPOSE_ONLY = (
     'server/http',
     'server/reads',
     'server/tools',
+    'server/watch',
     'setup/merge',
     'storage',
     'storage/index',

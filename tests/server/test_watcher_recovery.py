@@ -35,7 +35,7 @@ def test_a_failed_read_keeps_its_passages_and_does_not_block_its_neighbor_across
 
 def test_an_older_delivery_does_not_consume_a_second_hint_queued_during_a_routing_refusal(watched_corpus, monkeypatch):
     from daecore.paths import home
-    from daecore.server.watch_queues import WatchQueues
+    from daecore.server.watch.queues import WatchQueues
 
     harness = watched_corpus
     key = 'docs/anchor.md'
@@ -96,8 +96,8 @@ def test_a_tick_retries_only_the_hints_whose_delivery_failed(watched_corpus, mon
     from threading import Event
 
     from daecore.paths import home
-    from daecore.server.change_queue import CoalescingChangeQueue
-    from daecore.server.watch_queues import WatchQueues
+    from daecore.server.watch.change_queue import CoalescingChangeQueue
+    from daecore.server.watch.queues import WatchQueues
 
     harness = watched_corpus
     paths = [harness.root / 'docs' / f'{name}.md' for name in ('first', 'second')]

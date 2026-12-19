@@ -25,11 +25,12 @@ from pathlib import Path
 from daecore import exception_text
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.server import watch_events, watch_routing
-from daecore.server.corpus_mutation import CorpusMutation
-from daecore.server.native_sync import NativeSync
-from daecore.server.observer_lifetime import ObserverLifetime, ObserverPlan, WatcherAutomation
-from daecore.server.watch_queues import WatchQueues
+from daecore.server.watch import events as watch_events
+from daecore.server.watch import routing as watch_routing
+from daecore.server.watch.corpus_mutation import CorpusMutation
+from daecore.server.watch.native_sync import NativeSync
+from daecore.server.watch.observer_lifetime import ObserverLifetime, ObserverPlan, WatcherAutomation
+from daecore.server.watch.queues import WatchQueues
 
 # Maximum number of skipped native items named in the health snapshot.
 _SKIPPED_SHOWN = 20

@@ -501,7 +501,7 @@ def test_final_detach_publishes_draining_before_wait_and_exit(
         lambda: events.append('publish-draining'),
     )
     monkeypatch.setattr(
-        'daecore.server.watcher.WatcherService.close',
+        'daecore.server.watch.service.WatcherService.close',
         lambda *_a, **_k: events.append('stop-watchers'),
     )
     with monkeypatch.context() as streams:
@@ -588,7 +588,7 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(
-        'daecore.server.watcher.WatcherService.close',
+        'daecore.server.watch.service.WatcherService.close',
         lambda *_a, **_k: events.append('watchers-stopped'),
     )
     def note(_message, *, bounded):
@@ -638,7 +638,7 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(
-        'daecore.server.watcher.WatcherService.close',
+        'daecore.server.watch.service.WatcherService.close',
         lambda *_a, **_k: events.append('watchers-stopped'),
     )
     completed = daemon_stop.drain_and_exit(
@@ -683,7 +683,7 @@ def _held_drain(monkeypatch, events, *, final):
     monkeypatch.setattr(
         'daecore.server.maintenance.publish_pidfile_state_running', lambda: events.append('publish-running'),
     )
-    monkeypatch.setattr('daecore.server.watcher.WatcherService.close', lambda *_a, **_k: events.append('stop-watchers'))
+    monkeypatch.setattr('daecore.server.watch.service.WatcherService.close', lambda *_a, **_k: events.append('stop-watchers'))
 
 
 def test_a_stop_request_completes_the_drain_its_caller_holds(monkeypatch, tmp_path, serving):
