@@ -322,7 +322,8 @@ def test_settlement_stops_the_venv_redirectors_actual_child(isolated_home):
         assert descendants, 'fixture did not exercise a venv redirector'
         assert attempt.finish()
         assert attempt.process.poll() is not None
-        assert all(not child.is_running() for child in descendants)
+        _, alive = psutil.wait_procs(descendants, timeout=5)
+        assert not alive
     finally:
         for child in descendants:
             if child.is_running():

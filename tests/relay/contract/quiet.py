@@ -96,7 +96,7 @@ def test_quiet_search_and_automatic_sync(tmp_path, monkeypatch, relay_commands, 
                 first = _wait(lambda: _search(candidate, 'Cerulean Point'), 'initial ranked search')
                 assert all(_search(h, 'Cerulean Point') == first for h in others)
             _wait(lambda: attached(1), 'only the candidate should remain')
-            assert all(not p.is_running() for p in owners[1:])
+            assert all(h.process.returncode == 0 for h in others)
             events = relay.home / 'reindex_events.jsonl'
             offset = events.stat().st_size
             # No client traffic, including health polls, until the watcher

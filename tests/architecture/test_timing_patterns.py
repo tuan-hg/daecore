@@ -13,7 +13,8 @@ pattern occurs. The record may only shrink.
     pattern: a wait must end somewhere.
 
 ``process list``
-    ``psutil.pid_exists`` to tell whether a process ended. Windows can still
+    ``psutil.pid_exists``, or an assertion that a process is not
+    ``is_running()``, to tell whether a process ended. Windows can still
     list a process for a moment after its exit was observed. Read the exit from
     the process's own handle: ``Popen.returncode``, ``psutil.wait_procs``.
 
@@ -149,18 +150,23 @@ def _launcher_kills(function: ast.AST) -> int:
 
 
 def _process_list_checks(tree: ast.AST) -> int:
-    """Calls of ``psutil.pid_exists``, however the file imports it."""
-    modules, functions = set(), set()
+    """Calls of ``psutil.pid_exists``, and assertions that a ``psutil`` process is ``not`` running."""
+    modules, names = set(), {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules |= {alias.asname or alias.name for alias in node.names if alias.name == 'psutil'}
         elif isinstance(node, ast.ImportFrom) and node.module == 'psutil':
-            functions |= {alias.asname or alias.name for alias in node.names if alias.name == 'pid_exists'}
-    return sum(isinstance(node, ast.Call) and (
-        isinstance(node.func, ast.Name) and node.func.id in functions
+            names |= {alias.asname or alias.name: alias.name for alias in node.names}
+    lookups = sum(isinstance(node, ast.Call) and (
+        isinstance(node.func, ast.Name) and names.get(node.func.id) == 'pid_exists'
         or isinstance(node.func, ast.Attribute) and node.func.attr == 'pid_exists'
         and isinstance(node.func.value, ast.Name) and node.func.value.id in modules)
         for node in ast.walk(tree))
+    claims = (node.test for node in ast.walk(tree) if (modules or names) and isinstance(node, ast.Assert))
+    return lookups + sum(
+        isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Call)
+        and isinstance(node.operand.func, ast.Attribute) and node.operand.func.attr == 'is_running'
+        for claim in claims for node in ast.walk(claim))
 
 
 def _outer_functions(body: list[ast.stmt]):
@@ -242,6 +248,13 @@ def test_timing_patterns_match_the_baseline():
     ('import psutil\ndef test_a(pid):\n    assert not psutil.pid_exists(pid)\n', {'process list': 1}),
     ('from psutil import pid_exists\ndef test_a(pid):\n    assert not pid_exists(pid)\n', {'process list': 1}),
     ('def test_a(platform):\n    assert not platform.pid_exists(1)\n', {}),
+    ('import psutil\ndef test_a(child, others):\n    child.wait()\n    assert done and not child.is_running()\n'
+     '    assert all(not other.is_running() for other in others)\n', {'process list': 2}),
+    ('def test_a(pid):\n    from psutil import Process\n    assert not Process(pid).is_running()\n', {'process list': 1}),
+    # Still running, cleanup after a test and another object's method of that name are sound.
+    ('import psutil\ndef test_a(child):\n    assert child.is_running()\n    if child.is_running():\n'
+     '        child.kill()\n    while not child.is_running():\n        pass\n', {}),
+    ('def test_a(service):\n    assert not service.is_running()\n', {}),
     ('import subprocess, sys\ndef test_a():\n'
      '    with subprocess.Popen([sys.executable, "-c", "pass"]) as child:\n        child.kill()\n'
      '    other = subprocess.Popen([sys.executable])\n    other.kill()\n', {'launcher kill': 2}),

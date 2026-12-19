@@ -567,7 +567,8 @@ def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_h
     try:
         settled, account = traced_settlement(relay, attempt, attempt.finish)
         assert settled, account
-        assert observed and all(not child.is_running() for child in observed)
+        _, alive = psutil.wait_procs(observed, timeout=5)
+        assert observed and not alive
         if publishes:
             assert not pidfile.exists(), 'settlement killed a descendant after it published'
     finally:

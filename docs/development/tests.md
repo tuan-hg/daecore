@@ -124,8 +124,9 @@ shrink but never grow.
   - an assertion that elapsed time stays below a bound, also in a `perf` test.
     Count the work, or run the code on a clock the test controls. A timeout on
     a wait for an event is not this pattern;
-  - `psutil.pid_exists` to tell whether a process ended. Read the exit from the
-    process's own handle, such as `Popen.returncode`;
+  - `psutil.pid_exists`, or an assertion that a process is not `is_running()`,
+    to tell whether a process ended. Windows can list a finished process for a
+    moment. Use `Popen.returncode` or `psutil.wait_procs`;
   - `kill()` on a child started with `sys.executable`. In a Windows virtual
     environment that is a launcher, and the interpreter it started outlives it
     for a moment. Use `tests._helpers.processes.kill_process_tree`.
