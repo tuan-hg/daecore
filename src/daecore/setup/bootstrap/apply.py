@@ -157,7 +157,8 @@ class _InstallApplication:
             elif name == 'doctor':
                 from daecore.setup.bootstrap.doctor import verify
                 # Doctor's rows, or the final check's own refusal row, tell its problems.
-                return verify(self.plan.runtime_config), True
+                with readiness_steps.keep_daemon_running():
+                    return verify(self.plan.runtime_config), True
             else:
                 raise ValueError(f'unknown install step {name!r}')
         except SystemExit as exc:

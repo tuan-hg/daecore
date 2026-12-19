@@ -225,6 +225,17 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
         return McpReadinessProbe(error=term.reason(exc))
 
 
+def keep_daemon_running():
+    """Hold the daemon readiness proved while Doctor checks it.
+
+    The MCP probe is its last client, so on a slow device it would stop itself
+    during the check. That changes its record twice, and each change voids a scan.
+    """
+    from daecore.daemon.retrieval_client import hold_running_daemon
+
+    return hold_running_daemon()
+
+
 def _install_retry_command(opts: InstallOptions, *, complete: bool = False) -> str:
     """Render a retry that preserves every explicit install choice."""
     argv = ['daecore', 'setup']

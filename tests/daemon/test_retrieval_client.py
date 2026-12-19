@@ -409,3 +409,83 @@ def test_completed_recovery_cannot_restart_an_expired_preparation_budget(monkeyp
         retrieval_client.execute_daemon_retrieval(RetrievalRequest.search('query'))
     assert raised.value.code == 'deadline_exceeded'
     assert recovered == ['finished']
+
+
+@pytest.fixture
+def lease_wire(wire_response, monkeypatch):
+    """Answer each lease request from a script, then keep renewing; ``reached`` fires when the script runs out."""
+    import threading
+
+    from daecore.daemon import trust
+
+    monkeypatch.setattr(trust, 'resolve_endpoint',
+                        lambda: ('https://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False))
+    reached = threading.Event()
+    calls = []
+
+    def supply(*script):
+        answers = iter(script)
+
+        def open_response(request, **_kwargs):
+            route = request.full_url.removeprefix('https://127.0.0.1:12346')
+            calls.append((route, json.loads(request.data)))
+            if route == '/attach/release':
+                status, body = 200, {'released': True}
+            else:
+                status, body = next(answers, (200, {'attachment_id': 'later', 'expires_in_sec': 0.03}))
+                if len(calls) >= len(script):
+                    reached.set()
+            if isinstance(body, Exception):
+                raise body
+            response = io.BytesIO(json.dumps(body).encode())
+            response.status = status
+            return response
+
+        monkeypatch.setattr(retrieval_client, 'urlopen', open_response)
+        return calls, reached
+
+    monkeypatch.setattr(retrieval_client, '_HOLD_RETRY_SECONDS', 0.01)
+    return supply
+
+
+def _lease(name):
+    return 200, {'attachment_id': name, 'expires_in_sec': 0.03}
+
+
+@pytest.mark.parametrize('loss', [(404, {'error': 'unknown or expired attachment'}), (0, OSError('connection reset'))])
+def test_a_hold_renews_its_lease_and_takes_a_new_one_when_it_is_lost(lease_wire, loss):
+    calls, reached = lease_wire(_lease('first'), _lease('first'), loss, _lease('second'), _lease('second'))
+    with pytest.raises(KeyboardInterrupt), retrieval_client.hold_running_daemon():
+        assert reached.wait(10)
+        raise KeyboardInterrupt
+    assert calls[:5] == [
+        ('/attach', {'kind': 'operation'}), ('/attach/renew', {'attachment_id': 'first'}),
+        ('/attach/renew', {'attachment_id': 'first'}), ('/attach', {'kind': 'operation'}),
+        ('/attach/renew', {'attachment_id': 'second'}),
+    ]
+    assert calls[-1] == ('/attach/release', {'attachment_id': 'second'})
+    assert [route for route, _payload in calls].count('/attach/release') == 1
+
+
+def test_a_refused_hold_never_stops_its_caller_and_is_tried_again(lease_wire):
+    refusal = (503, {'error': 'daemon shutting down', 'retryable': True})
+    calls, reached = lease_wire(refusal, _lease('granted'))
+    with retrieval_client.hold_running_daemon():
+        assert reached.wait(10)
+    assert [route for route, _payload in calls[:2]] == ['/attach', '/attach']
+    assert calls[-1] == ('/attach/release', {'attachment_id': 'granted'})
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_a_hold_never_starts_a_daemon_or_attaches_to_one_the_user_named(monkeypatch, tmp_path, explicit):
+    from daecore.daemon import pidfile, spawning, trust
+
+    monkeypatch.setattr(trust, 'resolve_endpoint',
+                        lambda: ('https://example.test/mcp', 'example.test', 443, explicit))
+    monkeypatch.setattr(trust, 'pidfile_path', lambda: tmp_path / 'daemon.pid')
+    monkeypatch.setattr(spawning, 'spawn_and_wait', lambda *a, **kw: pytest.fail('a hold started a daemon'))
+    monkeypatch.setattr(retrieval_client, 'urlopen', lambda *a, **kw: pytest.fail('a hold sent a request'))
+    if explicit:
+        monkeypatch.setattr(pidfile, 'read_pidfile', lambda *_a: pytest.fail('credentials must not be read'))
+    with retrieval_client.hold_running_daemon():
+        pass

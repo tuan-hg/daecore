@@ -1,9 +1,11 @@
-"""Bounded authenticated client for the daemon's one-shot retrieval route."""
+"""Bounded authenticated client for the daemon's one-shot retrieval route, and its operation leases."""
 from __future__ import annotations
 
 import json
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -14,6 +16,7 @@ from daecore.relay_support.identity import credential_header, health_identifies_
 from daecore.relay_support.protocol import (
     ATTACH_ROUTE_ACQUIRE,
     ATTACH_ROUTE_RELEASE,
+    ATTACH_ROUTE_RENEW,
     UNAUTHENTICATED_KIND,
     http_url,
     parse_host_port,
@@ -35,6 +38,9 @@ _CONTROL_RESPONSE_BYTES = 65_536
 _SEARCH_RESPONSE_BYTES = 16 * 1024 * 1024
 # Inspection retains its separate transport allowance.
 _INSPECTION_RESPONSE_BYTES = 8 * 1024 * 1024
+# Each request a hold makes, and its wait before trying again while it has no lease.
+_HOLD_REQUEST_SECONDS = 5.0
+_HOLD_RETRY_SECONDS = 10.0
 
 
 @dataclass(slots=True)
@@ -226,6 +232,104 @@ def ensure_daemon_for_demand(
     return url, host, port, explicit_url
 
 
+def _attach(host: str, port: int, token: str, *, timeout: float) -> dict:
+    """Take one operation lease and return the daemon's answer, or raise why it refused."""
+    status, attached = _post_json(
+        http_url(host, port, ATTACH_ROUTE_ACQUIRE),
+        token,
+        {'kind': 'operation'},
+        timeout=timeout,
+        byte_limit=_CONTROL_RESPONSE_BYTES,
+    )
+    attachment_id = attached.get('attachment_id')
+    if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
+        raise DaemonRetrievalError(
+            str(attached.get('error') or 'Daecore refused the search attachment'),
+            code='attachment_refused',
+        )
+    return attached
+
+
+def _detach(host: str, port: int, token: str, attachment_id: str) -> None:
+    """Release a lease. Its expiry remains the fallback, so a failure here never replaces the caller's outcome."""
+    try:
+        _post_json(
+            http_url(host, port, ATTACH_ROUTE_RELEASE),
+            token,
+            {'attachment_id': attachment_id},
+            timeout=2.0,
+            byte_limit=_CONTROL_RESPONSE_BYTES,
+        )
+    except Exception:  # noqa: BLE001 - cleanup cannot replace the primary outcome
+        pass
+
+
+class _ServiceHold:
+    """One operation lease on the running daemon, taken again if it is lost."""
+
+    def __init__(self) -> None:
+        self.wait = _HOLD_RETRY_SECONDS
+        self._lease: tuple[str, int, str, str] | None = None
+
+    def refresh(self) -> None:
+        """Renew the lease, or take one. After a failure the next call takes a new one."""
+        from daecore.daemon import trust
+
+        lease, self._lease, self.wait = self._lease, None, _HOLD_RETRY_SECONDS
+        try:
+            if lease is None:
+                _url, host, port, explicit_url = trust.resolve_endpoint()
+                if explicit_url:
+                    return
+                host, port, token = _credentials(host, port, timeout=_HOLD_REQUEST_SECONDS)
+                answer = _attach(host, port, token, timeout=_HOLD_REQUEST_SECONDS)
+                lease = (host, port, token, answer['attachment_id'])
+            else:
+                host, port, token, attachment_id = lease
+                status, answer = _post_json(
+                    http_url(host, port, ATTACH_ROUTE_RENEW), token, {'attachment_id': attachment_id},
+                    timeout=_HOLD_REQUEST_SECONDS, byte_limit=_CONTROL_RESPONSE_BYTES,
+                )
+                if status != 200:
+                    return
+            self._lease = lease
+            # As the relay does: a third of the lifetime leaves room for two failed renewals.
+            self.wait = float(answer['expires_in_sec']) / 3
+        except Exception:  # noqa: BLE001 - an unheld daemon is the caller's to judge, never a failure here
+            pass
+
+    def release(self) -> None:
+        if self._lease is not None:
+            _detach(*self._lease)
+
+
+@contextmanager
+def hold_running_daemon() -> Iterator[None]:
+    """Keep a running daemon from stopping itself while the block inspects it.
+
+    Health reads are not demand, so a daemon whose last client has left exits
+    after its grace even in the middle of an inspection. This never starts a
+    daemon: with none running, or one that refuses, the block runs unheld.
+    """
+    hold = _ServiceHold()
+    hold.refresh()
+    finished = threading.Event()
+
+    def keep() -> None:
+        while not finished.wait(hold.wait):
+            hold.refresh()
+        # Released here, so no renewal can still be on its way and take the lease again.
+        hold.release()
+
+    keeper = threading.Thread(target=keep, name='daecore-daemon-hold', daemon=True)
+    keeper.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        keeper.join()
+
+
 def execute_daemon_retrieval(
     request: RetrievalRequest,
     *,
@@ -263,19 +367,7 @@ def execute_daemon_retrieval(
         port,
         timeout=preparation.require(),
     )
-    status, attached = _post_json(
-        http_url(host, port, ATTACH_ROUTE_ACQUIRE),
-        token,
-        {'kind': 'operation'},
-        timeout=preparation.require(),
-        byte_limit=_CONTROL_RESPONSE_BYTES,
-    )
-    attachment_id = attached.get('attachment_id')
-    if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
-        raise DaemonRetrievalError(
-            str(attached.get('error') or 'Daecore refused the search attachment'),
-            code='attachment_refused',
-        )
+    attachment_id = _attach(host, port, token, timeout=preparation.require())['attachment_id']
     try:
         preparation.require()
         _status, payload = _post_json(
@@ -315,21 +407,12 @@ def execute_daemon_retrieval(
             )
         return response
     finally:
-        try:
-            _post_json(
-                http_url(host, port, ATTACH_ROUTE_RELEASE),
-                token,
-                {'attachment_id': attachment_id},
-                timeout=2.0,
-                byte_limit=_CONTROL_RESPONSE_BYTES,
-            )
-        except Exception:  # noqa: BLE001 - cleanup cannot replace the search outcome
-            # Lease expiry remains the fallback; cleanup cannot replace the primary outcome.
-            pass
+        _detach(host, port, token, attachment_id)
 
 
 __all__ = [
     'DaemonRetrievalError',
     'ensure_daemon_for_demand',
     'execute_daemon_retrieval',
+    'hold_running_daemon',
 ]

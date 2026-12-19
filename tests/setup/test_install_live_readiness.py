@@ -18,6 +18,7 @@ def test_install_readiness_uses_a_real_http_mcp_session(
 
     from daecore import paths
     from daecore.daemon import replacement, trust
+    from daecore.doctor import session as doctor_session
     from daecore.relay_support import identity
     from daecore.setup.bootstrap import doctor
 
@@ -36,6 +37,19 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
+    campaign = doctor_session.run_doctor
+    held = []
+
+    def leases():
+        secret = trust.pidfile_record().fields['attach_token']
+        health = trust.daemon_health('127.0.0.1', port, secret=secret, timeout=10)
+        return health['attachments']['attachments']['operation']
+
+    def inspect(**kwargs):
+        held.append(leases())
+        return campaign(**kwargs)
+
+    monkeypatch.setattr(doctor_session, 'run_doctor', inspect)
     monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
     monkeypatch.setenv('DAECORE_DAEMON_PORT', str(port))
     monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', '20')
@@ -48,6 +62,8 @@ def test_install_readiness_uses_a_real_http_mcp_session(
             assert result.readiness.verified, result.readiness
             assert result.readiness.status == 'memory-ready', result.readiness
             assert trust.daemon_trusted('127.0.0.1', port, explicit_url=False)
+            # Nothing else is connected, so without a lease the daemon could stop itself under Doctor.
+            assert held == [1] and leases() == 0
             # No controlled SDK response supplied this evidence.
             assert not {'connect', 'initialize', 'tools', 'health'}.intersection(
                 call[0] for call in commands['calls']
