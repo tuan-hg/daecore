@@ -222,24 +222,25 @@ class Turns:
         if awaits_membership(key, row, self.workspace):
             return 'unexamined'
         path = self.root / row.source_path
-        proven_loss = row.pending == 'withdraw'
         try:
             info = file_probe.path_stat(path)
             if info is None and preparing_after is not None:
                 return None  # Nothing to read ahead. Its own turn decides what the absence proves.
             if info is None and not root_available(self.root):
                 return 'unexamined'
-            renamed = (info is not None or not proven_loss) and renamed_by_case(
+            renamed = (info is not None or row.pending != 'withdraw') and renamed_by_case(
                 path, self.root, deletion_hint=info is None)
         except OSError:
             return 'unexamined'
-        if renamed:
-            # A rename after the read was marked still needs a look to enroll the new spelling.
-            return (row, None) if proven_loss else 'confirm'
-        if info is None:
-            # A loss a look proved, with its guards, leaves; one only this turn saw leaves when it is isolated.
-            return (row, None) if proven_loss or self._isolated(row) else 'confirm'
+        if renamed or info is None:
+            return self._missing(row, renamed=renamed)
         return self._discovered(row, path, info) if row.lane == 'discovered' else self._declared(row, path, info)
+
+    def _missing(self, row: LedgerFile, *, renamed: bool) -> tuple[LedgerFile, None] | str:
+        """A loss a look proved, with its guards, leaves. One only this turn saw leaves when it is isolated, and a file
+        renamed after its read was marked needs a look to enroll the new spelling."""
+        leaves = row.pending == 'withdraw' or (not renamed and self._isolated(row))
+        return (row, None) if leaves else 'confirm'
 
     def _declared(self, row: LedgerFile, path: Path, info) -> tuple[LedgerFile, SourceConfig | None] | str:
         if eligibility.file_exclusion(info):
@@ -391,4 +392,5 @@ def has_passages(conn, workspace_id: str) -> bool:
                         (workspace_id,)).fetchone() is not None
 
 
-__all__ = ['PendingTurn', 'Reading', 'Turns', 'awaits_membership', 'drain', 'has_passages', 'root_available', 'workspace_turns']
+__all__ = ['PendingTurn', 'Reading', 'Turns', 'awaits_membership', 'drain', 'has_passages', 'root_available',
+           'workspace_turns']

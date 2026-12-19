@@ -14,6 +14,7 @@ import json
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from daecore import envconf, file_probe
@@ -93,6 +94,7 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     served = global_build.resolve_rebuild_source(base)[0]
     served = served if file_probe.path_exists(served) else None
     allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    approved = tuple(approved)
     with ExitStack() as stack:
         target = stack.enter_context(closing(connections.open_db(candidate_path, encryption_key=target_encryption_key)))
         receipt = state.read_finalized_build_receipt(target)
@@ -101,49 +103,19 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         state.verify_finalized_build_receipt(target, receipt)
         handoff = state.read_ledger_handoff(target)
         basis = json.loads(handoff.basis_json)
-        if basis['predecessor'] != (None if served is None else served.name):
-            raise CannotPublish('the candidate was built from a generation that is no longer served')
-        approved = tuple(approved)
-        if ({workspace.workspace_id: approval.sha256 for workspace, approval in approved} != basis['approved']
-                or {ws.workspace_id: ws.approval_root for ws, _ in approved} != basis['approved_roots']):
-            raise CannotPublish('the candidate was built from other approvals than the ones it is published by')
+        _require_same_inputs(basis, served, approved)
         serving = None if served is None else stack.enter_context(closing(connections.open_db_readonly(
             served, allow_wal=True, metadata_only=True)))
-        # What the served generation took in since the build began, even a file edit whose size and time did not
-        # change or a memory saved meanwhile, is not something a sweep after the switch can find again.
-        if not _same_predecessor(handoff, served_evidence.served_state(serving)):
-            raise CannotPublish('the served index changed since the candidate was built')
-        if handoff.dropped and not allow_loss:
-            raise LossNotProven(f'publishing the candidate drops what its build could not see: '
-                                f'{", ".join(handoff.dropped)}')
-        # A checkpoint with no documents is authoritative for memory. It can legitimately restore zero
-        # memories over a memory-only generation, never over a generation that contains documents.
-        memory_restore = basis['restore'] is not None and not basis['workspaces'] and (
-            serving is None or not serving.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone())
-        if not (allow_loss or memory_restore):
-            _refuse_empty_publication(target, serving, scope=basis['scope'], emptied=handoff.emptied)
+        _require_nothing_lost(target, serving, handoff, basis, allow_loss=allow_loss)
         stopped = built != receipt.build_id or handoff.resumed
         owed = _hand_over(target, serving, scope=basis['scope'], quiet=frozenset() if stopped else frozenset(watched_quiet), now=now)
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('ledger-publication-handed-over')
 
-    def current_contract():
-        for workspace, approval in approved:
-            check_approval(workspace, approval)
-        bundle = passage_geometry.resolve_staged_embedder_bundle(root_config.embedder_model)
-        if bundle is None:
-            raise identity.BuildIdentityError('the staged embedder bundle is unavailable at publication')
-        geometry = passage_geometry.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
-        return identity.semantic_contract_for_build(
-            root_config, encrypted_index=True, resolved_config_sha256=basis['resolved_config_sha256'],
-            embedder_bundle_path=bundle, passage_counter_sha256=geometry.counter.identity,
-            passage_total_tokens=geometry.max_total_tokens,
-        )
-
     withheld = precommit.check(
         candidate_path, precommit.ConfigRevision(**basis['config_revision']), precommit_validator=precommit_validator,
-        semantic_contract=(receipt.semantic_contract_sha256, current_contract),
+        semantic_contract=(receipt.semantic_contract_sha256, partial(_current_contract, root_config, basis, approved)),
     )
     if withheld is not None:
         return results.publication_result(publication_incomplete=withheld)
@@ -155,6 +127,47 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         return results.publication_result(publication_incomplete=f'could not complete the served publication: {exc}',
                                           serving_incomplete=True)
     return results.publication_result(generation=pointer.generation, owed=owed, dropped=handoff.dropped)
+
+
+def _require_same_inputs(basis: dict, served: Path | None, approved: tuple) -> None:
+    """Refuse a candidate built from another served generation, or from other approvals, than it is published with."""
+    if basis['predecessor'] != (None if served is None else served.name):
+        raise CannotPublish('the candidate was built from a generation that is no longer served')
+    if ({workspace.workspace_id: approval.sha256 for workspace, approval in approved} != basis['approved']
+            or {ws.workspace_id: ws.approval_root for ws, _ in approved} != basis['approved_roots']):
+        raise CannotPublish('the candidate was built from other approvals than the ones it is published by')
+
+
+def _require_nothing_lost(target, serving, handoff, basis: dict, *, allow_loss: bool) -> None:
+    """Refuse a switch that would lose what the served generation took in since the build began. Unless the operator
+    allows the loss, refuse one that drops what the build could not see or everything the served generation holds."""
+    # Even a file edit whose size and time did not change, or a memory saved meanwhile, is not something a sweep after
+    # the switch can find again.
+    if not _same_predecessor(handoff, served_evidence.served_state(serving)):
+        raise CannotPublish('the served index changed since the candidate was built')
+    if handoff.dropped and not allow_loss:
+        raise LossNotProven(f'publishing the candidate drops what its build could not see: {", ".join(handoff.dropped)}')
+    # A checkpoint with no documents is authoritative for memory. It can legitimately restore zero
+    # memories over a memory-only generation, never over a generation that contains documents.
+    memory_restore = basis['restore'] is not None and not basis['workspaces'] and (
+        serving is None or not serving.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone())
+    if not (allow_loss or memory_restore):
+        _refuse_empty_publication(target, serving, scope=basis['scope'], emptied=handoff.emptied)
+
+
+def _current_contract(root_config: Config, basis: dict, approved: tuple):
+    """The contract a build of this candidate would have now, once every approval still describes its workspace."""
+    for workspace, approval in approved:
+        check_approval(workspace, approval)
+    bundle = passage_geometry.resolve_staged_embedder_bundle(root_config.embedder_model)
+    if bundle is None:
+        raise identity.BuildIdentityError('the staged embedder bundle is unavailable at publication')
+    geometry = passage_geometry.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
+    return identity.semantic_contract_for_build(
+        root_config, encrypted_index=True, resolved_config_sha256=basis['resolved_config_sha256'],
+        embedder_bundle_path=bundle, passage_counter_sha256=geometry.counter.identity,
+        passage_total_tokens=geometry.max_total_tokens,
+    )
 
 
 def complete_ledger_publication(root_config: Config, *, target_encryption_key: bytes | None = None,

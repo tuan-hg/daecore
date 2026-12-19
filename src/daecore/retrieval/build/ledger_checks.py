@@ -72,18 +72,21 @@ def _selected_faults(survey, waiting: dict, rows: dict) -> list[str]:
     faults = [f'{key} changed while its membership was unresolved'
               for key, expected in waiting.items() if rows.get(key) != expected]
     for key, seen in survey.files.items():
-        if key in waiting:
-            continue  # The comparison withheld this observation; it authorized no row or owner change.
-        row = rows.get(key)
-        if row is None:
-            faults.append(f'{key} is selected but has no row')
-            continue
-        held = (row.lane, row.source_name, row.selected_as)
-        chosen = (seen.lane, seen.source_name, seen.spelling)
-        if held != chosen:
-            faults.append(f'{key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
-        if tuple(json.loads(row.selectors)) != survey.selectors.get(key, ()):
-            faults.append(f'{key} has different selecting declarations from its survey')
+        if key not in waiting:  # The comparison withheld that observation; it authorized no row or owner change.
+            faults += _row_faults(key, rows.get(key), seen, survey.selectors.get(key, ()))
+    return faults
+
+
+def _row_faults(key: str, row: file_ledger.LedgerFile | None, seen, selecting: tuple[str, ...]) -> list[str]:
+    if row is None:
+        return [f'{key} is selected but has no row']
+    faults = []
+    held = (row.lane, row.source_name, row.selected_as)
+    chosen = (seen.lane, seen.source_name, seen.spelling)
+    if held != chosen:
+        faults.append(f'{key} is owned by {held[1] or held[0]}, not {chosen[1] or chosen[0]}')
+    if tuple(json.loads(row.selectors)) != selecting:
+        faults.append(f'{key} has different selecting declarations from its survey')
     return faults
 
 
@@ -99,6 +102,8 @@ NO_ROWS = hashlib.sha256().hexdigest()
 
 
 def kept_faults(conn, copied: tuple[str, str | None], workspace_id: str, owed: str | None) -> list[str]:
+    """Where a workspace the build kept differs from what the copy held. ``owed`` is the policy a build that could not
+    list the root leaves owed, the one change such a workspace may show."""
     faults = []
     rows_sha256, before = copied
     if file_ledger.file_rows_sha256(conn, workspace_id) != rows_sha256:
@@ -107,13 +112,18 @@ def kept_faults(conn, copied: tuple[str, str | None], workspace_id: str, owed: s
         if record_json(conn, workspace_id) != before:
             faults.append(f'{workspace_id} was kept as the copy held it, but its record changed')
         return faults
+    return faults + _unlisted_root_faults(conn, workspace_id, before, owed)
+
+
+def _unlisted_root_faults(conn, workspace_id: str, before: str | None, owed: str) -> list[str]:
+    """Where the record of a workspace whose root could not be listed shows more than that."""
     after = file_ledger.read_workspace(conn, workspace_id)
     previous = (file_ledger.LedgerWorkspace(**json.loads(before)) if before is not None else
                 file_ledger.LedgerWorkspace(workspace_id, None, '[]', False))
     if after is None or '.' not in after.listing.inaccessible:
-        faults.append(f'{workspace_id} does not record its unlisted root')
-    elif after != replace(previous, walk_complete=False, walk_error=after.walk_error, last_sweep_at=after.last_sweep_at,
-                          unlisted_folders=after.unlisted_folders, membership_epoch=after.membership_epoch,
-                          policy_owed=owed if previous.policy_sha256 != owed or previous.policy_owed else None):
-        faults.append(f'{workspace_id} changed work beyond the failed root listing')
-    return faults
+        return [f'{workspace_id} does not record its unlisted root']
+    if after != replace(previous, walk_complete=False, walk_error=after.walk_error, last_sweep_at=after.last_sweep_at,
+                        unlisted_folders=after.unlisted_folders, membership_epoch=after.membership_epoch,
+                        policy_owed=owed if previous.policy_sha256 != owed or previous.policy_owed else None):
+        return [f'{workspace_id} changed work beyond the failed root listing']
+    return []

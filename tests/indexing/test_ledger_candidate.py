@@ -17,8 +17,8 @@ from daecore.config import load_authority_document, load_config, resolve_workspa
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
 from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build import global_build, state
-from daecore.retrieval.build.candidate_start import CandidateRequest
-from daecore.retrieval.build.ledger_candidate import CannotContinue, build_ledger_candidate
+from daecore.retrieval.build.candidate_start import CandidateRequest, CannotContinue
+from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
 from daecore.retrieval.build.loss_checks import LossNotProven
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.retrieval.build.workspaces import CandidateWorkspace

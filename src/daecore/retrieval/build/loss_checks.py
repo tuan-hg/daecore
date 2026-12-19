@@ -69,8 +69,9 @@ def _omitted_files(conn, serving, workspace: CandidateWorkspace, look: Look, pre
         return {key: undecided.get(key, 'not seen under the rules the build applied')
                 for key in sorted(previous.rows.keys() - held | undecided.keys())}
     # A private turn before the last look may already have written an undecided file. That is no proof of a carry.
-    found = ledger_comparison.unproven_losses(serving, workspace_id, workspace.root, look.survey, previous, held.difference(undecided),
-                                  anchors=json.loads(file_ledger.read_workspace(conn, workspace_id).declared_anchors))
+    found = ledger_comparison.unproven_losses(
+        serving, workspace.rules, look.survey, previous, held.difference(undecided),
+        anchors=json.loads(file_ledger.read_workspace(conn, workspace_id).declared_anchors))
     return dict(sorted(found.items()))
 
 
@@ -93,11 +94,7 @@ def _same_passages(conn, serving, workspace_id: str, key: str) -> bool:
 
 def guard_declarations(conn, serving, workspace_id, survey, *, allow_loss) -> list[str]:
     """Report every declaration that now matches no file, and refuse one whose served passages would be lost."""
-    record = file_ledger.read_workspace(conn, workspace_id)
-    anchors = json.loads(record.declared_anchors) if record else {}
-    unmatched = {name for name, count in survey.declared_matches.items()
-                 if not count and name not in survey.unlisted_declarations
-                 and not survey.missing_file_anchor(name, anchors)}
+    unmatched = _unmatched_declarations(conn, workspace_id, survey)
     if not unmatched:
         return []
     counts = {} if serving is None else _uncarried_passages(conn, serving, workspace_id, unmatched)
@@ -107,6 +104,15 @@ def guard_declarations(conn, serving, workspace_id, survey, *, allow_loss) -> li
     collapsed = _guard_unmatched_sources(unmatched, counts, workspace_id=workspace_id,
                                          allow_empty=allow_loss, other_chunk_count=total)
     return [f'No files matched declaration {name!r} in {workspace_id}' for name in collapsed]
+
+
+def _unmatched_declarations(conn, workspace_id: str, survey) -> set[str]:
+    """The declarations the look listed and found no file for. One that names a file proven gone is not among them."""
+    record = file_ledger.read_workspace(conn, workspace_id)
+    anchors = json.loads(record.declared_anchors) if record else {}
+    return {name for name, count in survey.declared_matches.items()
+            if not count and name not in survey.unlisted_declarations
+            and not survey.missing_file_anchor(name, anchors)}
 
 
 def _uncarried_passages(conn, serving, workspace_id: str, unmatched: set[str]) -> dict[str, int]:
@@ -130,8 +136,6 @@ def _uncarried_passages(conn, serving, workspace_id: str, unmatched: set[str]) -
 
 def _guard_unmatched_sources(zero_names, prev_counts_by_source, *, workspace_id, allow_empty, other_chunk_count):
     """Warn on every unmatched declaration and refuse the loss of its published passages without authorization."""
-    if not zero_names:
-        return ()
     collapsed = sorted(
         (name, prev_counts_by_source.get(name, 0))
         for name in zero_names

@@ -15,6 +15,11 @@ from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.workspaces import Approval, CandidateWorkspace
 
 
+class CannotContinue(ValueError):
+    """A stopped candidate this build may not continue, though it is sound: the caller sets it aside and starts a
+    new candidate."""
+
+
 @dataclass(frozen=True)
 class CandidateRequest:
     """What a ledger build brings up to date, and from what. ``ledger_start`` and ``build_ledger_candidate`` take the
@@ -146,4 +151,5 @@ def can_copy_served_index(config: Config) -> bool:
         return False
 
 
-__all__ = ['CandidateRequest', 'LedgerStart', 'can_copy_served_index', 'ledger_basis', 'ledger_start', 'start_against']
+__all__ = ['CandidateRequest', 'CannotContinue', 'LedgerStart', 'can_copy_served_index', 'ledger_basis',
+           'ledger_start', 'start_against']

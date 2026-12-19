@@ -75,12 +75,14 @@ UNWATCHED = SettleWatch()
 
 @dataclass(frozen=True)
 class Comparison:
-    """What a survey shows against the ledger, and the writes that record it.
+    """What ``survey``, taken under ``rules``, shows against the ledger, and the writes that record it.
 
     ``marks`` is what each file is owed now, None for nothing; ``woken`` the failed reads whose files changed, due
     at once; ``owned`` the rows whose owner, or the path their owner's walk reached them by, changed.
     """
 
+    rules: WorkspaceRules
+    survey: object
     result: SweepResult
     new: list[LedgerFile]
     marks: dict[str, str | None]
@@ -146,12 +148,8 @@ class _Comparing:
     def take(self, key: str, facts, names, row) -> None:
         """Decide what one file is owed, from what the survey saw of it and its row."""
         if row is not None:
-            self._held_files[''] += 1
-            if row.lane == 'declared':
-                self._held_files[row.source_name] += 1
-        previous = self._prior if self._prior and key in self._prior.rows else None
-        if previous is None and not self._survey.complete and row is not None:
-            previous = RecordedMembership({key: row}, self._record)
+            _count_held(self._held_files, row)
+        previous = self._previous(key, row)
         decision = self._survey.choose(key, facts, names, previous)
         if decision.undecided:
             if previous is not None and facts and self._survey.choose(key, facts, names).file is not None:
@@ -165,6 +163,14 @@ class _Comparing:
                 self._leaving[key], self._gone[key] = row, loss
             else:
                 self._wait(key, row, loss)
+
+    def _previous(self, key: str, row) -> RecordedMembership | None:
+        """What an earlier index, or after an incomplete look this one, recorded of the file's membership."""
+        if self._prior and key in self._prior.rows:
+            return self._prior
+        if row is None or self._survey.complete:
+            return None
+        return RecordedMembership({key: row}, self._record)
 
     def _wait(self, key: str, row, why: str) -> None:
         self._unexamined[key] = why
@@ -183,15 +189,18 @@ class _Comparing:
             self._owned[key] = selection
         reason = self._read_again(key, row, seen)
         if reason is not None:
-            self._due[key] = reason
-            if row.pending != 'read' or not file_ingest.decoder_wait(self._rules.sources[seen.source_name], key):
-                self._marks[key] = 'read'
-            if reason != 'retry' and row.next_attempt_at is not None and _time(row.next_attempt_at) > self._now:
-                self._woken.append(key)  # It changed since its failed read, so it need not wait for the retry.
+            self._owe_read(key, row, seen, reason)
         elif row.pending in file_ledger.LOSS_PENDING:
             # Seen eligible: no loss is owed, though a failed read still waits for its retry.
             self._marks[key] = 'read' if row.attempt_cause is not None else None
         self._confirm_unexamined(key, row)
+
+    def _owe_read(self, key: str, row, seen, reason: str) -> None:
+        self._due[key] = reason
+        if row.pending != 'read' or not file_ingest.decoder_wait(self._rules.sources[seen.source_name], key):
+            self._marks[key] = 'read'
+        if reason != 'retry' and row.next_attempt_at is not None and _time(row.next_attempt_at) > self._now:
+            self._woken.append(key)  # It changed since its failed read, so it need not wait for the retry.
 
     def _read_again(self, key: str, row, seen) -> str | None:
         """Why a selected file must be read again, or None when its row holds."""
@@ -228,7 +237,7 @@ class _Comparing:
             self._confirm_unexamined(key, self._leaving[key])
         result = SweepResult(self._due, held, self._unexamined, survey.complete and not self._unexamined, self._waiting,
                              self._examined)
-        return Comparison(result, self._new, self._marks, self._woken, self._settled, self._owned)
+        return Comparison(self._rules, survey, result, self._new, self._marks, self._woken, self._settled, self._owned)
 
 
 def _paired(entries, rows):
@@ -314,52 +323,66 @@ def _loss(root: Path, key: str, decision) -> tuple[bool, str]:
     return True, 'gone' if info is None else 'ineligible'
 
 
-def unproven_losses(conn, workspace_id: str, root: Path, survey, previous: RecordedMembership,
-                    kept: Collection[str], *, anchors: dict) -> dict[str, str]:
-    """What a build that keeps only ``kept`` of ``rows``, the files an earlier index ``conn`` serves, would lose
-    without proof, each with why: a file the look selected but the build could not read, one the look could not
+def unproven_losses(conn, rules: WorkspaceRules, survey, previous: RecordedMembership, kept: Collection[str], *,
+                    anchors: dict) -> dict[str, str]:
+    """What a build that keeps only ``kept`` of the files an earlier index ``conn`` serves would lose without proof, each with why: a file the look selected but the build could not read, one the look could not
     examine, and a loss a data-loss guard holds, as a sweep would hold it."""
     lost = {}
     leaving = {}
     held_files = Counter()
     for key, row in previous.rows.items():
-        held_files[''] += 1
-        if row.lane == 'declared':
-            held_files[row.source_name] += 1
+        _count_held(held_files, row)
         if key not in kept:
-            proven, loss = _loss(root, key, survey.ownership(key, previous))
+            proven, loss = _loss(rules.root, key, survey.ownership(key, previous))
             if proven:
                 leaving[key] = row
             else:
                 lost[key] = loss
-    lost.update(_guarded(conn, workspace_id, held_files, leaving, survey, anchors=anchors))
+    lost.update(_guarded(conn, rules.workspace_id, held_files, leaving, survey, anchors=anchors))
     return lost
+
+
+def _count_held(held_files: Counter, row: LedgerFile) -> None:
+    """Count a file the workspace holds, and again under the declaration that takes it."""
+    held_files[''] += 1
+    if row.lane == 'declared':
+        held_files[row.source_name] += 1
 
 
 def _guarded(conn, workspace_id: str, held_files: Counter, leaving: Mapping[str, LedgerFile], survey, *,
              anchors: dict) -> dict[str, str]:
     """The withdrawals a data-loss guard holds, each with why. Only proven losses reach the guards."""
-    lost = Counter(row.source_name for row in leaving.values() if row.lane == 'declared')
-    lost[''] = len(leaving)
+    guards = _LossGuards(conn, workspace_id, held_files, leaving, survey, anchors)
+    return {key: why for key, row in leaving.items() if (why := guards.hold(row)) is not None}
 
-    def lost_all(name: str) -> bool:
-        return held_files[name] > MASS_LOSS_FILES and lost[name] == held_files[name]
 
-    def emptied(name: str) -> bool:
-        return (not survey.declared_matches.get(name) and held_passages(conn, workspace_id, name)
-                and not survey.missing_file_anchor(name, anchors))
+class _LossGuards:
+    """The guards over one workspace's proven losses: each holds a loss that looks more like a fault than an edit."""
 
-    def guard(row: LedgerFile) -> str | None:
-        if lost_all(''):
-            return f'the workspace lost all of its {held_files[""]} files at once'
+    def __init__(self, conn, workspace_id: str, held_files: Counter, leaving: Mapping[str, LedgerFile], survey,
+                 anchors: dict):
+        self._conn, self._workspace_id, self._survey, self._anchors = conn, workspace_id, survey, anchors
+        self._held = held_files
+        self._lost = Counter(row.source_name for row in leaving.values() if row.lane == 'declared')
+        self._lost[''] = len(leaving)
+
+    def hold(self, row: LedgerFile) -> str | None:
+        """Why this file's withdrawal is held, or None when it may leave."""
+        if self._lost_all(''):
+            return f'the workspace lost all of its {self._held[""]} files at once'
         if row.lane == 'declared' and row.source_name is not None:
-            if lost_all(row.source_name):
-                return f'declaration {row.source_name!r} lost all of its {held_files[row.source_name]} files at once'
-            if emptied(row.source_name):
+            if self._lost_all(row.source_name):
+                return f'declaration {row.source_name!r} lost all of its {self._held[row.source_name]} files at once'
+            if self._emptied(row.source_name):
                 return f'declaration {row.source_name!r} held passages and now matches nothing'
         return 'removal is on hold until the next explicit sync' if row.pending == 'held' else None
 
-    return {key: why for key, row in leaving.items() if (why := guard(row)) is not None}
+    def _lost_all(self, name: str) -> bool:
+        return self._held[name] > MASS_LOSS_FILES and self._lost[name] == self._held[name]
+
+    def _emptied(self, name: str) -> bool:
+        return (not self._survey.declared_matches.get(name) and held_passages(self._conn, self._workspace_id, name)
+                and not self._survey.missing_file_anchor(name, self._anchors))
 
 
 def held_passages(conn, workspace_id: str, source_name: str) -> bool:

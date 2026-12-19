@@ -290,6 +290,24 @@ def test_a_failed_read_waits_for_its_retry_unless_the_file_changes(tmp_path):
     assert datetime.fromisoformat(workspace.row('docs/a.md').next_attempt_at) == _T0 + timedelta(minutes=10)
 
 
+def test_a_reported_edit_wakes_a_failed_read_only_if_the_file_changed(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.write('docs/a.md', _NOTE + b'edited')
+    with _locked('a.md'):
+        assert workspace.settle(_T0) == {'docs/a.md': 'attempt'}
+
+    def report(now):
+        with workspace.connect() as conn:
+            assert observed_edits.mark_observed(conn, workspace.config, 'docs/a.md', workspace.policy(), now) is None
+        return datetime.fromisoformat(workspace.row('docs/a.md').next_attempt_at)
+
+    later = _T0 + timedelta(minutes=5)
+    assert report(later) == _T0 + timedelta(minutes=15)
+    workspace.write('docs/a.md', _NOTE + b'edited again')
+    assert report(later) == later
+    assert workspace.drain(later) == {'docs/a.md': 'indexed'}
+
+
 def test_a_failed_read_waits_for_its_retry_unless_its_reader_changes(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     assert workspace.apply_policy(_T0).applied
@@ -1473,6 +1491,22 @@ def test_a_turn_that_meets_an_edited_ignore_file_stops_until_the_policy_pass(tmp
     assert workspace.drain(_T0) == {}
     assert workspace.workspace().policy_owed == workspace.policy().policy_hash
     assert workspace.apply_policy(_T0).withdrawn == ('notes/a.md',)
+
+
+def test_a_drain_that_meets_an_edited_ignore_file_gives_no_later_file_its_turn(tmp_path):
+    workspace = _Workspace(tmp_path, {'archive/a.md': _NOTE + b'a', 'docs/b.md': _NOTE + b'b'},
+                           stanza=_DECLARED.format(name='docs') + _DISCOVERY, git=True)
+    workspace.write('archive/a.md', _NOTE + b'a edited')
+    workspace.write('docs/b.md', _NOTE + b'b edited')
+    assert set(workspace.sweep(_T0).due) == {'archive/a.md', 'docs/b.md'}
+    workspace.write('.gitignore', b'other/\n')
+
+    # No ignore file decides the declared file, but the workspace's rules wait for their pass, so it waits too.
+    assert workspace.drain(_T0) == {}
+    assert workspace.row('docs/b.md').pending == 'read'
+    assert workspace.workspace().policy_owed == workspace.policy().policy_hash
+    assert workspace.apply_policy(_T0).applied
+    assert workspace.drain(_T0) == {'archive/a.md': 'indexed', 'docs/b.md': 'indexed'}
 
 
 def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):

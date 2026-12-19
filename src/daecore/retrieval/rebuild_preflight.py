@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,85 +31,79 @@ class RebuildPreflightState:
 
 def inspect_rebuild(config) -> RebuildPreflightState:
     """Inspect served/candidate generations without opening a writer."""
-    from daecore.storage.index import connections, metadata, pointer
-    from daecore.storage.index import generations as gens
-
     values: dict[str, object] = {}
     errors: list[str] = []
-    base = Path(config.index_path)
-    try:
-        served = pointer.resolve_index_path(base)
-        if file_probe.path_exists(served):
-            conn = connections.open_db_readonly(served, allow_wal=True)
-            try:
-                values.update(
-                    served_chunks=int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-                    ).fetchone()[0]),
-                    served_embedder_model=metadata.get_meta(conn, "embedder_model"),
-                    served_embedder_dim=metadata.get_meta(conn, "embedder_dim"),
-                    served_embedder_max_seq=metadata.get_meta(
-                        conn, "embedder_max_seq"
-                    ),
-                    served_embedding_semantic_sha256=metadata.get_meta(
-                        conn, "embedding_semantic_sha256"
-                    ),
-                    served_geometry_version=metadata.get_meta(
-                        conn, "geometry_version"
-                    ),
-                    served_chunking_contract_version=metadata.get_meta(
-                        conn, "chunking_contract_version"
-                    ),
-                )
-                try:
-                    perf = json.loads(
-                        metadata.get_meta(conn, "ingest_perf") or "{}"
-                    )
-                    last = perf.get("last") if isinstance(perf, dict) else None
-                    if isinstance(last, dict) and last.get("embed_ms") is not None:
-                        values["historical_embed_ms"] = float(last["embed_ms"])
-                        values["historical_perf_sig"] = str(perf.get("sig") or "")
-                except (TypeError, ValueError):
-                    pass
-            finally:
-                conn.close()
-    except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory
-        errors.append(f"served index: {exception_text.error_kind(exc)}")
-
-    try:
-        candidate = gens.next_generation_candidate(base)
-        if candidate is not None:
-            values["candidate_name"] = candidate.name
-            conn = connections.open_db_readonly(candidate, allow_wal=True)
-            try:
-                try:
-                    values["candidate_chunks"] = int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-                    ).fetchone()[0])
-                    values["candidate_vectors"] = int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks "
-                        "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
-                        "WHERE chunks.memory_id IS NULL"
-                    ).fetchone()[0])
-                    values["candidate_top_sources"] = tuple(
-                        (str(row[0] or "<unknown>"), int(row[1]))
-                        for row in conn.execute(
-                            "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), "
-                            "COUNT(*) AS chunk_count FROM chunks "
-                            "WHERE memory_id IS NULL GROUP BY 1 "
-                            "ORDER BY chunk_count DESC, 1 LIMIT 3"
-                        ).fetchall()
-                    )
-                except Exception:  # noqa: BLE001 - a pre-schema candidate is valid
-                    pass
-            finally:
-                conn.close()
-    except Exception as exc:  # noqa: BLE001 - build performs authoritative validation
-        errors.append(f"candidate: {exception_text.error_kind(exc)}")
-
+    for name, read in (('served index', _read_served), ('candidate', _read_candidate)):
+        try:
+            read(Path(config.index_path), values)
+        except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory; the build validates with authority
+            errors.append(f'{name}: {exception_text.error_kind(exc)}')
     if errors:
         values["inspection_error"] = "; ".join(errors)
     return RebuildPreflightState(**values)
+
+
+def _read_served(base: Path, values: dict[str, object]) -> None:
+    """Add what the served index holds and the contracts it was built under."""
+    from daecore.storage.index import connections, metadata, pointer
+
+    served = pointer.resolve_index_path(base)
+    if not file_probe.path_exists(served):
+        return
+    with closing(connections.open_db_readonly(served, allow_wal=True)) as conn:
+        values.update(
+            served_chunks=int(conn.execute("SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL").fetchone()[0]),
+            served_embedder_model=metadata.get_meta(conn, "embedder_model"),
+            served_embedder_dim=metadata.get_meta(conn, "embedder_dim"),
+            served_embedder_max_seq=metadata.get_meta(conn, "embedder_max_seq"),
+            served_embedding_semantic_sha256=metadata.get_meta(conn, "embedding_semantic_sha256"),
+            served_geometry_version=metadata.get_meta(conn, "geometry_version"),
+            served_chunking_contract_version=metadata.get_meta(conn, "chunking_contract_version"),
+        )
+        _read_throughput(metadata.get_meta(conn, "ingest_perf"), values)
+
+
+def _read_throughput(recorded: str | None, values: dict[str, object]) -> None:
+    """Add how fast the last build embedded, when its record can be read."""
+    try:
+        perf = json.loads(recorded or "{}")
+        last = perf.get("last") if isinstance(perf, dict) else None
+        if isinstance(last, dict) and last.get("embed_ms") is not None:
+            values["historical_embed_ms"] = float(last["embed_ms"])
+            values["historical_perf_sig"] = str(perf.get("sig") or "")
+    except (TypeError, ValueError):
+        pass
+
+
+def _read_candidate(base: Path, values: dict[str, object]) -> None:
+    """Add what an unfinished candidate holds already."""
+    from daecore.storage.index import connections, generations
+
+    candidate = generations.next_generation_candidate(base)
+    if candidate is None:
+        return
+    values["candidate_name"] = candidate.name
+    with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:
+        try:
+            values["candidate_chunks"] = int(conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
+            ).fetchone()[0])
+            values["candidate_vectors"] = int(conn.execute(
+                "SELECT COUNT(*) FROM chunks "
+                "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
+                "WHERE chunks.memory_id IS NULL"
+            ).fetchone()[0])
+            values["candidate_top_sources"] = tuple(
+                (str(row[0] or "<unknown>"), int(row[1]))
+                for row in conn.execute(
+                    "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), "
+                    "COUNT(*) AS chunk_count FROM chunks "
+                    "WHERE memory_id IS NULL GROUP BY 1 "
+                    "ORDER BY chunk_count DESC, 1 LIMIT 3"
+                ).fetchall()
+            )
+        except Exception:  # noqa: BLE001 - a pre-schema candidate is valid
+            pass
 
 
 __all__ = ['RebuildPreflightState', 'inspect_rebuild']

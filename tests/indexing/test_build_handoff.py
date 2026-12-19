@@ -160,6 +160,26 @@ def test_only_the_switch_moves_the_pointer_and_recovery_keeps_the_built_generati
         assert load_registry().get(scope).availability == 'available'
 
 
+@pytest.mark.parametrize('scope', ['ws-a', None], ids=['scoped', 'full'])
+def test_a_published_build_clears_only_the_watcher_pauses_it_repaired(tmp_path, scope):
+    from daecore import corpus_pause
+
+    config = _project(tmp_path)
+    rebuild.rebuild_index(config, load_registry())
+    for paused in ('ws-a', 'ws-b'):
+        assert corpus_pause.latch_corpus_pause(scope=paused, reason='stopped', detail='a write failed',
+                                               required_action='daecore refresh')
+
+    def veto(_target):
+        raise RuntimeError('interrupted before publication')
+
+    with pytest.raises(RuntimeError, match='interrupted before publication'):
+        rebuild.rebuild_index(config, load_registry(), workspace_id=scope, precommit_validator=veto)
+    assert [pause.scope for pause in corpus_pause.read_corpus_pauses()] == ['ws-a', 'ws-b']
+    rebuild.rebuild_index(config, load_registry(), workspace_id=scope)
+    assert [pause.scope for pause in corpus_pause.read_corpus_pauses()] == (['ws-b'] if scope else [])
+
+
 @pytest.mark.parametrize('mode', ['full', 'scoped', 'cold', 'approved'])
 def test_empty_publication_requires_the_override_in_each_build_mode(tmp_path, monkeypatch, mode):
     from daecore.config import load_authority_document, resolve_workspace_policy
@@ -348,6 +368,34 @@ def test_an_approval_from_another_root_cannot_authorize_a_build(tmp_path):
     assert read_pointer(config.index_path) == pointer
 
 
+def test_an_approved_build_leaves_a_workspace_without_an_approval_as_it_is(tmp_path):
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
+    from daecore.workspace.intake import WorkspaceApproval
+    from tests.indexing.test_ledger_candidate import _passage_ids
+
+    config = _project(tmp_path)
+    other = tmp_path / 'other'
+    other.mkdir()
+    (other / 'private.md').write_text('A document in the workspace nobody approved.')
+    register_workspace(WorkspaceEntry('ws-b', 'other', str(other)))
+    sync_authority_with_registry()
+    registry = load_registry()
+    rebuild.rebuild_index(config, registry)
+    before = _passage_ids(read_pointer(config.index_path).path, 'ws-b', 'private.md')
+    (config.repo_root / 'guide.md').write_text('# Guide\n\nThe approved workspace has a new passage.')
+    (other / 'private.md').write_text('An edit in the workspace nobody approved.')
+    workspace = CandidateWorkspace.from_policy(config, registry.get('ws-a'),
+                                               resolve_workspace_policy(load_authority_document(), 'ws-a'))
+
+    result = rebuild.rebuild_index(config, registry,
+                                   workspace_config_overrides={'ws-a': WorkspaceApproval.listed(workspace)})
+
+    assert result['unavailable_workspaces'] == {'ws-b': 'unavailable when sources were approved'}
+    assert result['embedded'] == 1
+    assert before and _passage_ids(read_pointer(config.index_path).path, 'ws-b', 'private.md') == before
+
+
 @pytest.mark.parametrize('all_workspaces', [False, True], ids=['scoped', 'full'])
 def test_refresh_reports_the_empty_guard_and_publishes_only_with_the_override(tmp_path, monkeypatch, capsys, all_workspaces):
     import sys
@@ -411,6 +459,28 @@ def test_a_first_build_stopped_after_one_file_survives_bare_refresh_and_resumes_
     with closing(connections.open_db_readonly(read_pointer(config.index_path).path, allow_wal=True)) as conn:
         assert state.read_ledger_handoff(conn).resumed
         assert conn.execute('SELECT count(DISTINCT source_path) FROM chunks').fetchone()[0] == 2
+
+
+def test_a_refresh_preview_counts_what_a_stopped_build_already_holds(tmp_path, monkeypatch):
+    from daecore.retrieval.rebuild_preflight import inspect_rebuild
+
+    config = _project(tmp_path)
+    (config.repo_root / 'other.md').write_text('# Other\n\nAnother document follows the first one.')
+
+    def stop(point):
+        if point == 'ledger-file-committed':
+            raise InterruptedError('stopped after the first file')
+
+    assert inspect_rebuild(config).candidate_name is None
+    with monkeypatch.context() as patch:
+        patch.setattr(crashpoints, 'crashpoint', stop)
+        with pytest.raises(InterruptedError, match='after the first file'):
+            rebuild.rebuild_index(config, load_registry())
+    preview = inspect_rebuild(config)
+    assert preview.candidate_name == generations.next_generation_candidate(config.index_path).name
+    assert (preview.candidate_chunks, preview.candidate_vectors) == (1, 1)
+    assert preview.candidate_top_sources == (('guide.md', 1),)
+    assert (preview.served_chunks, preview.inspection_error) == (None, None)
 
 
 @pytest.mark.parametrize('registrations', ['none', 'disabled'])

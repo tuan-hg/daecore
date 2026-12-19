@@ -11,7 +11,7 @@ from daecore.memory.projection_outbox import (
     enqueue_query_result_withdrawals,
 )
 from daecore.retrieval.build import global_build, state
-from daecore.retrieval.build.ledger_candidate import CannotContinue
+from daecore.retrieval.build.candidate_start import CannotContinue
 from daecore.retrieval.build.ledger_publication import (
     CannotPublish,
     can_adopt,
