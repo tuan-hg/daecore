@@ -12,6 +12,7 @@ import pytest
 
 from daecore import decoder_activation, package_install, paths
 from daecore.cli.commands.update import command as update
+from daecore.cli.commands.update import hardware as update_hardware
 from daecore.cli.commands.update import installed_runtime
 from daecore.cli.commands.update import plan as update_plan
 from daecore.cli.commands.update import stored_data as update_reconcile
@@ -170,8 +171,10 @@ def test_a_losing_or_unavailable_gpu_leaves_a_verified_cpu_without_an_update(lap
     assert len(laptop.installed) == 1 and not laptop.installed[0].exists()
     assert laptop.choices == [] and runtime.current_target() == laptop.old
     assert not journal.active_path().exists()
+    shown = capsys.readouterr().out
+    assert 'Daecore is already up to date' in shown and 'Installation verified' not in shown
     if outcome != 'cpu':
-        assert 'daecore setup --accelerator auto' in capsys.readouterr().out
+        assert 'daecore setup --accelerator auto' in shown
     assert profile.load_speed_check().outcome == ('unstable' if outcome == 'offline' else outcome)
     assert laptop.run() == 0
     assert len(laptop.installed) == 1
@@ -197,7 +200,7 @@ def test_same_release_times_a_working_gpu_without_installing_it_again(laptop, ou
     assert laptop.timed == [laptop.old] and laptop.installed == []
     if outcome == 'cpu':
         assert len(laptop.choices) == 1 and laptop.choices[0][:3] == ('cpu', 'auto', 'auto')
-        assert runtime.current_target() != laptop.old
+        assert runtime.current_target() != laptop.old and laptop.captured == [laptop.old]
     else:
         assert laptop.choices == [] and profile.load_speed_check().kept == 'gpu'
 
@@ -209,6 +212,8 @@ def test_timing_never_displaces_required_update_work(laptop, purpose):
     assert len(laptop.timed) == len(laptop.refreshed) == 1
     assert not laptop.timed[0].exists()
     assert [choice[:3] for choice in laptop.choices] == ([] if purpose == 'templates' else [('cpu', 'auto', 'auto')])
+    # Only a finished release copies its own packages. A damaged or older one takes the release's.
+    assert laptop.captured == ([laptop.old] if purpose == 'templates' else [])
 
 
 @pytest.mark.parametrize('outcome', ['incomplete', 'timeout'])
@@ -258,8 +263,9 @@ def test_a_new_release_times_its_own_runtime_even_if_the_predecessor_already_ser
     laptop.newer = True
     laptop.serve('vulkan')
     assert laptop.run() == 0
-    assert laptop.timed == laptop.installed and laptop.timed[0] != laptop.old
-    assert laptop.choices == [('cpu', 'auto', 'auto', laptop.old.parent / 'daecore-1.1.0')]
+    release = laptop.old.parent / 'daecore-1.1.0'
+    assert laptop.timed == laptop.installed and laptop.timed[0] not in (laptop.old, release)
+    assert laptop.choices == [('cpu', 'auto', 'auto', release)]
 
 
 def test_an_automatic_change_keeps_the_exact_local_release_and_its_receipt(laptop):
@@ -273,11 +279,31 @@ def test_an_automatic_change_keeps_the_exact_local_release_and_its_receipt(lapto
     assert after == replace(prior, runtime_target=str(laptop.timed[0]), checked_at=after.checked_at)
 
 
-def test_a_driver_change_during_the_check_never_approves_a_switch(laptop):
+@pytest.mark.parametrize('serving', ['cpu', 'vulkan'])
+def test_a_driver_change_during_the_check_never_approves_a_switch(laptop, serving, capsys):
+    laptop.serve(serving)
     laptop.outcome = 'changed'
-    assert laptop.run() != 0
+    assert laptop.run() == 1
     assert laptop.choices == [] and runtime.current_target() == laptop.old
     assert not journal.active_path().exists()
+    assert 'could not be read back for this device' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('change', [{'measured_auto': False}, {'accelerator_mode': 'cpu'}, {'timing': 'another'}],
+                         ids=['pinned', 'device', 'timing'])
+def test_a_choice_that_changed_while_the_gpu_was_timed_is_not_acted_on(laptop, monkeypatch, capsys, change):
+    inspect, looks = update_hardware.inspect_execution, []
+
+    def look(*args, **options):
+        looks.append(args)
+        return replace(inspect(*args, **options), **(change if len(looks) > 1 else {}))
+
+    monkeypatch.setattr(update_hardware, 'inspect_execution', look)
+    laptop.serve('vulkan')
+    laptop.outcome = 'gpu'
+    assert laptop.run() == 1
+    assert laptop.timed == [laptop.old] and laptop.choices == []
+    assert 'GPU timing changed during the update' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('mode', ['cpu', 'vulkan'])
@@ -285,6 +311,24 @@ def test_a_pinned_route_ignores_the_automatic_comparison(laptop, mode):
     laptop.serve(mode, requested=mode, source='explicit')
     assert laptop.run() == 0
     assert laptop.timed == laptop.installed == laptop.choices == []
+
+
+def test_a_pinned_gpu_moves_to_a_new_release_without_an_earlier_comparison(laptop):
+    laptop.serve('vulkan', requested='vulkan', source='explicit')
+    laptop.newer = True
+    profile.write_speed_check(gpu_timing('gpu', 'gpu', adapter=laptop.device.gpu_detail, driver=laptop.device.gpu_driver))
+    assert laptop.run() == 0
+    assert laptop.timed == [] and laptop.choices == [('vulkan', 'vulkan', 'explicit', laptop.old.parent / 'daecore-1.1.0')]
+
+
+def test_a_pinned_route_the_runtime_cannot_serve_installs_the_release_beside_it(laptop, monkeypatch):
+    laptop.serve('cpu', requested='cpu', source='explicit')
+    monkeypatch.setattr(accelerator, 'verify_runtime_provider', lambda _plan, *, python_executable: (
+        Path(python_executable).parent.parent != laptop.old, 'the provider is damaged'))
+    assert laptop.run() == 0
+    [choice] = laptop.choices
+    assert choice[:3] == ('cpu', 'cpu', 'explicit') and choice[3] != laptop.old
+    assert laptop.timed == laptop.captured == []
 
 
 @pytest.mark.parametrize('work', ['none', 'upgrade', 'repair'])
@@ -343,10 +387,12 @@ def test_a_cached_gpu_win_that_is_now_refused_preserves_the_serving_cpu(laptop):
     assert len(laptop.installed) == 1 and laptop.timed == [] and laptop.choices == []
 
 
-@pytest.mark.parametrize('replacement', ['upgrade', 'repair'])
-def test_a_new_runtime_can_refuse_a_cached_gpu_win_without_timing_again(laptop, replacement):
+@pytest.mark.parametrize('replacement', ['upgrade', 'repair', 'unproven'])
+def test_a_new_runtime_can_refuse_a_cached_gpu_win_without_timing_again(laptop, monkeypatch, replacement):
     laptop.serve('vulkan')
     laptop.newer, laptop.repair = replacement == 'upgrade', replacement == 'repair'
+    if replacement == 'unproven':
+        monkeypatch.setattr(profile, 'activation_proven', lambda: False)
     profile.write_speed_check(gpu_timing('gpu', 'gpu', adapter=laptop.device.gpu_detail, driver=laptop.device.gpu_driver))
     laptop.outcome = 'refused'
     assert laptop.run() == 0
@@ -364,13 +410,17 @@ def test_inconclusive_timing_keeps_a_different_verified_gpu_route(laptop):
     assert len(laptop.timed) == 1 and laptop.choices == [] and runtime.current_target() == laptop.old
 
 
-def test_an_in_place_profile_repair_keeps_the_local_source_receipt(laptop):
+@pytest.mark.parametrize('recorded', [True, False])
+def test_an_in_place_profile_repair_keeps_the_local_source_receipt(laptop, recorded):
     laptop.serve('vulkan')
     profile.restore_record(replace(profile.load_state_strict(), active_runtime={
         **profile.load_state_strict().active_runtime, 'runtime_target': 'previous-location',
     }))
     prior = state.UpdateState('local', '1.0.0', str(laptop.old), source_path='original', source_hash='a' * 64)
-    state.write_update_state(prior)
+    if recorded:
+        state.write_update_state(prior)
+    else:
+        prior = state.UpdateState('published', '1.0.0', str(laptop.old))
     laptop.outcome = 'gpu'
     assert laptop.run() == 0
     assert laptop.choices == [('vulkan', 'auto', 'auto', laptop.old)]

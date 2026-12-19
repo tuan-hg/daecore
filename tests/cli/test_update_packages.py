@@ -42,6 +42,19 @@ class PublishedReleaseTests:
             assert not packages.installed_in(None)
         asked.assert_not_called()
 
+    @pytest.mark.parametrize('recorded, kept', [
+        ({}, True), ({'installed_version': '1.2.2'}, False), ({'runtime_target': 'C:/rt/another'}, False), (None, False),
+    ], ids=['this-install', 'another-version', 'another-runtime', 'no-record'])
+    def test_a_repair_in_place_keeps_the_record_of_what_it_repairs(self, recorded, kept):
+        prior = None if recorded is None else update_state.UpdateState(**{
+            'source_kind': 'local', 'installed_version': '1.2.3', 'runtime_target': str(_RUNTIME),
+            'source_path': 'C:/source', 'source_hash': 'HASH', **recorded})
+        packages = planned_packages(_plan(), '1.2.2')
+        with mock.patch.object(update_state, 'read_update_state', return_value=prior):
+            assert (packages.receipt(_RUNTIME, replaces=_RUNTIME).source_hash == 'HASH') is kept
+            # Another folder holds a new installation, so it starts a record of its own.
+            assert packages.receipt(_RUNTIME.with_name('daecore-2'), replaces=_RUNTIME).source_kind == 'published'
+
 
 class LocalTreeTests:
     @pytest.fixture
