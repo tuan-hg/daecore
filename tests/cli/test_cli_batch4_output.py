@@ -5,13 +5,13 @@ from __future__ import annotations
 def test_update_quiet_failure_tail_remains_plain_pipe_safe_data(monkeypatch, capsys, tmp_path):
     import sys
 
-    from daecore.cli.commands.update import command as update_commands
+    from daecore.cli.commands.update import installed_runtime
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     command = [sys.executable, '-u', '-c',
                "import sys; print('tool stdout'); print('tool stderr', file=sys.stderr); sys.exit(1)"]
 
-    rc = update_commands._run(command, check=False, quiet=True)
+    rc = installed_runtime.run_quietly(command)
 
     captured = capsys.readouterr()
     assert rc == 1

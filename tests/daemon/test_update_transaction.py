@@ -963,7 +963,7 @@ def test_current_package_data_convergence_probes_before_handoff(installation, mo
         [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))],
         expected_version='0.2.0', update_lock=object(),
     )
-    assert result == (True, None)
+    assert result is None
     assert order == ['protocol', 'request', 'dispatch']
     assert requests[0].restart_daemon is True
 

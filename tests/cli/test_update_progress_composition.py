@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import contextlib
 import io
-import subprocess
 import sys
 from unittest import mock
 
 import pytest
 
-from daecore.cli.commands.update import command as update
-from daecore.cli.commands.update import currency as update_currency
+from daecore import term
+from daecore.cli.commands.update import installed_runtime
 from daecore.cli.commands.update import receipt as update_receipt
 
 
@@ -25,7 +24,7 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     output = _InteractiveStream()
     source_build = '0.2.0+src' + ('a' * 64)
 
-    with mock.patch.object(update.sys, 'stdout', output):
+    with mock.patch.object(sys, 'stdout', output):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.2.0',
             source_build,
@@ -50,7 +49,6 @@ def test_model_preparation_names_the_work_after_download(monkeypatch):
     import threading
     from types import SimpleNamespace
 
-    from daecore import term
     from daecore.inference.model import assets
     from daecore.inference.model_preparation import RolePrepareOutcome
     from daecore.inference.model_progress import model_preparation_observer
@@ -80,8 +78,8 @@ def test_model_preparation_names_the_work_after_download(monkeypatch):
 
 
 def test_disabled_update_receipt_names_the_enable_boundary() -> None:
-    with mock.patch.object(update.term, 'brand_panel') as panel, mock.patch.object(
-        update.term, 'summary',
+    with mock.patch.object(term, 'brand_panel') as panel, mock.patch.object(
+        term, 'summary',
     ):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.1.0',
@@ -116,73 +114,56 @@ def test_only_the_installation_fence_keeps_the_daemon_down() -> None:
     with mock.patch(
         'daecore.enablement.sentinel_state', return_value='disabled',
     ) as state:
-        assert update_currency.installation_fenced_for_update() is True
+        assert installed_runtime.kept_stopped() is True
     state.assert_called_once_with(scope='user')
 
     with mock.patch(
         'daecore.enablement.sentinel_state', return_value='enabled',
     ):
-        assert update_currency.installation_fenced_for_update() is False
+        assert installed_runtime.kept_stopped() is False
 
 
 def test_unreadable_installation_fence_keeps_the_daemon_down() -> None:
     with mock.patch(
         'daecore.enablement.sentinel_state', return_value='indeterminate',
     ):
-        assert update_currency.installation_fenced_for_update() is True
-
-
-def test_streaming_child_suspends_the_outer_update_row() -> None:
-    # Interactive migration prompts cannot be captured. They may stream, but
-    # only after the outer lifecycle row has released the console.
-    entered = []
-
-    @contextlib.contextmanager
-    def _suspended(*, stream=None):
-        entered.append(stream)
-        yield
-
-    completed = subprocess.CompletedProcess(['child'], 0)
-    with mock.patch.object(
-        update.term, 'suspend_live_output', side_effect=_suspended,
-    ), mock.patch.object(update.subprocess, 'run', return_value=completed):
-        rc = update._run(['child'], check=False, quiet=False)
-
-    assert rc == 0
-    assert entered == [sys.stdout]
+        assert installed_runtime.kept_stopped() is True
 
 
 def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
-    from types import SimpleNamespace
-
-    from daecore.daemon.update import dispatch as update_dispatch
-    from daecore.daemon.update import ownership as update_ownership
+    from daecore.cli.commands.update.screen import UpdateScreen
     from daecore.term import live_region
     from daecore.term.live_region import _active_lifecycle_flow
 
     output = _InteractiveStream()
-    lock = mock.Mock()
     monkeypatch.setattr(sys, 'stdout', output)
     monkeypatch.setenv('NO_COLOR', '')
-    monkeypatch.setattr(update_ownership, 'acquire_update_lock', lambda *_args: lock)
-    monkeypatch.setattr(update_dispatch, 'recover_pending', lambda **_kw: None)
-
-    def check(_args, *, activate_flow, **_kwargs):
+    with UpdateScreen() as screen:
         checking = _active_lifecycle_flow(output)
         assert checking._rich is not None
         assert 'Checking the installed version' in checking._display_state()[0]
-        flow = activate_flow('Updating from the published package')
+        flow = screen.begin('Updating from the published package')
         assert checking._finished and checking._rich is None
         flow.stage('apply', 'Installing the updated runtime')
         assert flow._rich is not None
         flow.finish('complete')
-        return 0
-
-    monkeypatch.setattr(update, '_cmd_update', check)
-    assert update.cmd_update(SimpleNamespace()) == 0
     assert _active_lifecycle_flow(output) is None
     assert not live_region._LIVE_STREAMS
-    lock.release.assert_called_once()
+
+
+@pytest.mark.parametrize('code, closing', [
+    (0, 'Update finished without a final check'), (1, 'Update stopped before it finished; see the error above'),
+])
+def test_a_step_that_left_the_screen_open_is_closed_with_what_its_exit_code_says(monkeypatch, code, closing):
+    from daecore.cli.commands.update.screen import UpdateScreen
+    from tests.term.streams import Utf8Pipe
+
+    out = Utf8Pipe()
+    monkeypatch.setattr(sys, 'stdout', out)
+    with UpdateScreen() as screen:
+        screen.begin('Updating from the published package')
+        screen.settle(code)
+    assert closing in ' '.join(out.getvalue().split())
 
 
 def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, monkeypatch, capsys):
@@ -191,7 +172,7 @@ def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, 
     # would otherwise hold the whole stdout burst until exit and place the
     # stderr line first in the merged transcript.
     command = [sys.executable, '-u', '-c', "import sys; print('warning\\n' * 10000); print('compiler failed', file=sys.stderr); sys.exit(1)"]
-    assert update._run(command, check=False, quiet=True) == 1
+    assert installed_runtime.run_quietly(command) == 1
     rendered = capsys.readouterr().err
     assert 'compiler failed' in rendered and 'update-errors' in rendered
     assert len(rendered) < 4500
@@ -199,13 +180,13 @@ def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, 
     complete = log.read_text(encoding='utf-8')
     assert complete.count('warning') == 10000 and 'compiler failed' in complete
 
-    assert update._run([sys.executable, '-c', "print('next step passed')"], quiet=True) == 0
+    assert installed_runtime.run_quietly([sys.executable, '-c', "print('next step passed')"]) == 0
     assert log.read_text(encoding='utf-8') == complete
     assert capsys.readouterr().err == ''
 
 
 def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
-    with mock.patch.object(update.term, 'brand_panel') as panel, mock.patch.object(update.term, 'summary'):
+    with mock.patch.object(term, 'brand_panel') as panel, mock.patch.object(term, 'summary'):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.1.0',
             '0.2.0',
@@ -226,8 +207,8 @@ def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
 
 def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
     pause = {'detail': 'did not publish after 3 attempts', 'required_action': 'run `daecore sync` to retry'}
-    with (mock.patch.object(update.term, 'brand_panel') as panel, mock.patch.object(update.term, 'summary'),
-          mock.patch.object(update.term, 'step') as step):
+    with (mock.patch.object(term, 'brand_panel') as panel, mock.patch.object(term, 'summary'),
+          mock.patch.object(term, 'step') as step):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.1.0',
             '0.2.0',
@@ -273,7 +254,6 @@ def test_a_restored_update_says_how_daecore_was_left_without_a_second_fix(restar
     # The failing step already closed with the one fix; resuming Daecore is not part of it.
     from types import SimpleNamespace
 
-    from daecore import term
     from tests.term.streams import Utf8Pipe
 
     out = Utf8Pipe()

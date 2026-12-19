@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryFile
 from types import SimpleNamespace
@@ -17,9 +16,10 @@ from unittest.mock import Mock
 import pytest
 
 import _daecore_entry as entry
-from daecore import term
-from daecore.cli.commands.update import command as update_commands
+from daecore import runtime_use
+from daecore.cli.commands.update import installed_runtime
 from daecore.relay_support import runtime_selection
+from daecore.subprocesses import console_handoff_kwargs
 from tests._helpers.processes import hidden_console
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -41,8 +41,11 @@ def _invoke(route: str):
         with pytest.raises(SystemExit) as done:
             entry.main()
         assert done.value.code == 0
+    elif route == 'quiet-update':
+        assert installed_runtime.run_quietly([sys.executable, '-c', 'pass']) == 0
     else:
-        assert update_commands._run([sys.executable, '-c', 'pass'], quiet=route == 'quiet-update') == 0
+        # As the update hands its terminal to the new runtime.
+        assert runtime_use.runtime_run([sys.executable, '-c', 'pass'], **console_handoff_kwargs()).returncode == 0
 
 
 @pytest.mark.parametrize('route', ['stub', 'update'])
@@ -65,7 +68,6 @@ def test_mocked_handoff_chooses_flags_and_handles(target, monkeypatch, route, ha
         with monkeypatch.context() as child:
             child.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=42 if has_console else 0))
             child.setattr(subprocess, 'run', run)
-            child.setattr(term, 'suspend_live_output', lambda **_kw: nullcontext())
             for name, stream in streams.items():
                 child.setattr(sys, name, stream)
             _invoke(route)
@@ -111,7 +113,6 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
     with TemporaryFile() as stream, monkeypatch.context() as child:
         child.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=0))
         child.setattr(subprocess, 'run', run)
-        child.setattr(term, 'suspend_live_output', lambda **_kw: nullcontext())
         for name in ('stdin', 'stdout', 'stderr'):
             child.setattr(sys, name, stream)
         _invoke(route)
@@ -130,8 +131,8 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
         dispatch = "import _daecore_entry; sys.argv = ['daecore-mcp']; _daecore_entry.main()"
     else:
         dispatch = (
-            "from daecore.cli.commands.update import command as update_commands; "
-            f"sys.exit(update_commands._run([sys.executable, '-I', '-c', {_PROBE!r}]))"
+            "from daecore import runtime_use; from daecore.subprocesses import console_handoff_kwargs; "
+            f"sys.exit(runtime_use.runtime_run([sys.executable, '-I', '-c', {_PROBE!r}], **console_handoff_kwargs()).returncode)"
         )
     parent = "import ctypes, sys; assert ctypes.windll.kernel32.GetConsoleWindow() == 0; " + dispatch
     env = dict(os.environ, PYTHONPATH=str(SRC), PYTHONDONTWRITEBYTECODE='1')

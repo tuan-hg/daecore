@@ -1,12 +1,11 @@
-"""Resolve execution-profile changes before update builds or activates a candidate."""
+"""Which device the updated runtime will use, and whether the installed one still has to change for it."""
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import term
+from daecore.cli.commands.update.screen import refuse, stop
 
 if TYPE_CHECKING:
     from daecore.daemon.profile_setup import GpuTiming
@@ -26,112 +25,120 @@ class ExecutionUpdate:
     measured_auto: bool
     timing: GpuTiming | None
 
+    @property
+    def settled(self) -> bool:
+        """Whether the installed runtime, its record and the index all match the selected device."""
+        return not (self.accelerator_pending or self.profile_state_pending or self.embedding_execution_change)
 
-def inspect_execution(pre_python: str, current_rt: Path | None, *, replacing: bool = False) -> ExecutionUpdate | int:
-    """Resolve and prove the requested execution profile before choosing a candidate."""
-    from daecore import exit_codes
+
+def inspect_execution(python: str, current: Path | None, *, replacing: bool = False) -> ExecutionUpdate:
+    """Resolve and prove the requested execution profile before choosing a candidate.
+
+    ``replacing`` says the runtime changes anyway, so a device chosen by an earlier timing is proved again in it.
+    """
     from daecore.daemon import embedding_transition
-    from daecore.inference import profile as execution_profile
-    from daecore.inference.accelerator import (
-        runtime_install_plan,
-        verify_runtime_provider,
-    )
+    from daecore.inference import profile
+    from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
 
-    profile_view = execution_profile.load_state()
-    profile_record = profile_view.record
-    profile_suspect = execution_profile.effective_suspect(execution_profile.active_profile()) is not None
-    profile_activation_unproven = not execution_profile.activation_proven()
-    try:
-        (
-            target_profile, requested_mode, requested_source, _,
-        ) = execution_profile.select_update_target(None, profile_record, pre_python)
-    except execution_profile.ProfileNotSupported as exc:
-        term.step(
-            'fail',
-            'Accelerator override is not supported on this machine',
-            detail=f'{exc}; the active runtime is unchanged',
-            stream=sys.stderr,
-        )
-        term.fix_hint(
-            f"daecore setup --accelerator <{'|'.join(exc.supported_modes)}>",
-            stream=sys.stderr,
-        )
-        term.summary('Update request refused', ok=False, stream=sys.stderr)
-        return exit_codes.USAGE
-    except RuntimeError as exc:
-        term.step(
-            'fail',
-            'Current accelerator could not be verified',
-            detail=f'{exc}; the active runtime is unchanged',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore setup --accelerator <auto|cpu>', stream=sys.stderr)
-        return exit_codes.FAILED
-    timing = None
-    measured_auto = False
+    record = profile.load_state().record
+    suspect = profile.effective_suspect(profile.active_profile()) is not None
+    unproven = not profile.activation_proven()
+    target, requested_mode, requested_source = _recorded_choice(record, python)
+    timing, hardware = None, None
     # A missing record still adopts the active runtime once. An explicit request for
     # auto follows the same timing as the default, without forcing setup's re-check.
-    if profile_record is not None and requested_mode == 'auto':
-        from daecore.daemon.profile_setup import GpuTiming
-
-        hardware = execution_profile.probe_hardware()
-        if execution_profile.resolve_auto(hardware).profile.mode != 'cpu':
-            resolution = execution_profile.resolve_requested('auto', hardware)
-            measured_auto = True
-            target_profile = resolution.profile
-            if resolution.needs_timing:
-                timing = GpuTiming(target_profile, hardware, optional=True)
-    target_accelerator_mode = target_profile.mode
-    target_runtime_plan = runtime_install_plan(target_accelerator_mode)
-    accelerator_satisfied, _accelerator_detail = verify_runtime_provider(
-        target_runtime_plan,
-        python_executable=pre_python,
-    )
-    accelerator_pending = not accelerator_satisfied
-    if (measured_auto and timing is None and target_profile.mode != 'cpu'
-            and (accelerator_pending or replacing or profile_activation_unproven)):
-        # A matching timing also survives a rollback, repair or change of software release.
-        # Verify the new provider before committing to it. A refusal can still keep the CPU.
-        check = execution_profile.load_speed_check()
-        if check is not None and check.outcome == 'gpu' and check.describes(target_profile, hardware):
-            timing = GpuTiming(target_profile, hardware, optional=True, cached=check)
+    if record is not None and requested_mode == 'auto':
+        hardware = _gpu_to_measure()
+    if hardware is not None:
+        target, timing = _measured_choice(hardware)
+    runtime_plan = runtime_install_plan(target.mode)
+    supported, _detail = verify_runtime_provider(runtime_plan, python_executable=python)
+    if hardware is not None and timing is None and (not supported or replacing or unproven):
+        timing = _earlier_gpu_win(target, hardware)
     # The record must exist and name the target profile; anything else is
     # state drift the candidate transaction converges under its own fence.
-    profile_state_pending = embedding_transition.profile_record_needs_rewrite(
-        profile_record,
-        target_profile=target_profile,
+    stale_record = embedding_transition.profile_record_needs_rewrite(
+        record,
+        target_profile=target,
         requested_mode=requested_mode,
         requested_source=requested_source,
-        current_runtime=current_rt,
-        runtime_version=target_runtime_plan.runtime_version,
-        runtime_distribution=execution_profile.distribution_for_mode(
-            target_profile.mode,
-        ),
-        profile_suspect=profile_suspect,
-    )
-    # This is a read-only currency probe. The candidate's own planner repairs
-    # missing execution stamps or changed embedding identity under its fence.
-    try:
-        served_embedding = embedding_transition.index_embedding_identity()
-    except embedding_transition.ConfigUnavailableError as exc:
-        term.step(
-            'fail',
-            'Configuration could not be loaded',
-            detail=(
-                f'{exc}; the update cannot prove embedding compatibility for '
-                'the served index. Candidate convergence needs the same '
-                'configuration. Fix the configuration '
-                '(`daecore doctor`), then re-run `daecore update`'
-            ),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    embedding_execution_change = embedding_transition.embedding_transition_required(
-        served_embedding, target_profile,
+        current_runtime=current,
+        runtime_version=runtime_plan.runtime_version,
+        runtime_distribution=profile.distribution_for_mode(target.mode),
+        profile_suspect=suspect,
     )
     return ExecutionUpdate(
-        accelerator_mode=target_accelerator_mode, requested_mode=requested_mode,
-        requested_source=requested_source, accelerator_pending=accelerator_pending,
-        profile_state_pending=profile_state_pending, embedding_execution_change=embedding_execution_change,
-        activation_unproven=profile_activation_unproven, measured_auto=measured_auto, timing=timing,
+        accelerator_mode=target.mode, requested_mode=requested_mode, requested_source=requested_source,
+        accelerator_pending=not supported, profile_state_pending=stale_record,
+        embedding_execution_change=embedding_transition.embedding_transition_required(_served_embedding(), target),
+        activation_unproven=unproven, measured_auto=hardware is not None, timing=timing,
     )
+
+
+def _recorded_choice(record, python: str):
+    """The profile the recorded choice selects today, with the mode asked for and who asked."""
+    from daecore.inference import profile
+
+    try:
+        target, requested_mode, requested_source, _reason = profile.select_update_target(None, record, python)
+    except profile.ProfileNotSupported as exc:
+        refuse('Accelerator override is not supported on this machine', f'{exc}; the active runtime is unchanged',
+               hint=f"daecore setup --accelerator <{'|'.join(exc.supported_modes)}>")
+    except RuntimeError as exc:
+        stop('Current accelerator could not be verified', f'{exc}; the active runtime is unchanged',
+             fix='daecore setup --accelerator <auto|cpu>')
+    return target, requested_mode, requested_source
+
+
+def _gpu_to_measure():
+    """This device, when automatic choice could pick its GPU, else ``None``."""
+    from daecore.inference import profile
+
+    hardware = profile.probe_hardware()
+    return None if profile.resolve_auto(hardware).profile.mode == 'cpu' else hardware
+
+
+def _measured_choice(hardware):
+    """The profile a stored timing selects, and the timing still to make when none applies."""
+    from daecore.daemon.profile_setup import GpuTiming
+    from daecore.inference import profile
+
+    resolution = profile.resolve_requested('auto', hardware)
+    timing = GpuTiming(resolution.profile, hardware, optional=True) if resolution.needs_timing else None
+    return resolution.profile, timing
+
+
+def _earlier_gpu_win(target, hardware) -> GpuTiming | None:
+    """An earlier timing the GPU won, for a runtime that has to prove that GPU again.
+
+    A matching timing also survives a rollback, a repair or a change of software release. The new provider is
+    verified before the update commits to it, and a refusal can still keep the CPU.
+    """
+    from daecore.daemon.profile_setup import GpuTiming
+    from daecore.inference import profile
+
+    if target.mode == 'cpu':
+        return None
+    check = profile.load_speed_check()
+    if check is None or check.outcome != 'gpu' or not check.describes(target, hardware):
+        return None
+    return GpuTiming(target, hardware, optional=True, cached=check)
+
+
+def _served_embedding():
+    """What embedded the served index. Only read here: the candidate repairs it under its own fence."""
+    from daecore.daemon import embedding_transition
+
+    try:
+        return embedding_transition.index_embedding_identity()
+    except embedding_transition.ConfigUnavailableError as exc:
+        stop(
+            'Configuration could not be loaded',
+            f'{exc}; the update cannot prove embedding compatibility for '
+            'the served index. Candidate convergence needs the same '
+            'configuration. Fix the configuration '
+            '(`daecore doctor`), then re-run `daecore update`',
+        )
+
+
+__all__ = ['ExecutionUpdate', 'inspect_execution']

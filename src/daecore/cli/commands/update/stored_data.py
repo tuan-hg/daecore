@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import runtime_use
-from daecore.cli.commands.update import currency
+from daecore.cli.commands.update import installed_runtime
 from daecore.subprocesses import no_window_kwargs
 
 
@@ -66,7 +66,7 @@ def _reconcile_plan(payload, returncode: int, expected_version: str) -> list[Rec
     responder = payload.get('runtime_version')
     if not isinstance(responder, str) or not responder:
         return None
-    if not currency.versions_equal(responder, expected_version):
+    if not installed_runtime.versions_equal(responder, expected_version):
         return None
     planned = payload.get('planned')
     if not isinstance(planned, list):
@@ -109,7 +109,7 @@ def remaining_reconcile_rules(
     try:
         proc = runtime_use.runtime_run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd,
-                              env=currency.isolated_runtime_env(currency.update_convergence_env()),
+                              env=installed_runtime.update_environment(),
                               timeout=_DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs())
         if proc.returncode not in (0, 3):
             return None
@@ -127,12 +127,13 @@ def converge_data_migrations(
     *,
     expected_version: str | None,
     update_lock,
-) -> tuple[bool, str | None]:
-    """Use the same candidate-owned transaction for an already-current package."""
+) -> str | None:
+    """Run ``rules`` through the transaction a new runtime uses, for packages that are already current. The answer
+    is why the stored data is still behind, or ``None``."""
     if rules is None:
-        return False, 'the runtime could not inspect required data migrations'
+        return 'the runtime could not inspect required data migrations'
     if not rules:
-        return True, None
+        return None
     from types import SimpleNamespace
 
     from daecore.daemon.update import dispatch as update_dispatch
@@ -144,7 +145,7 @@ def converge_data_migrations(
     receipt = update_state.read_update_state()
     record = profile.load_state_strict()
     if receipt is None or record is None or expected_version is None:
-        return False, 'installed runtime provenance is required before data migration'
+        return 'installed runtime provenance is required before data migration'
     request = SimpleNamespace(
         candidate_version=expected_version, predecessor_exe=new_exe,
         requested_mode=record.requested_mode, requested_source=record.requested_source,
@@ -154,7 +155,7 @@ def converge_data_migrations(
     update_dispatch.verify_protocol(candidate)
     journal_id = update_journal.prepare_request(request, candidate)
     outcome = update_dispatch.dispatch(update_lock=update_lock, journal_id=journal_id)
-    return outcome.status == 'committed', None if outcome.status == 'committed' else outcome.detail
+    return None if outcome.status == 'committed' else outcome.detail
 
 
 __all__ = [

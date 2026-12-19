@@ -1,14 +1,14 @@
 """Update runtime, source, reconciliation, and currency-input contracts."""
 
 import json
+import subprocess
 from argparse import Namespace
 from unittest import mock
 
 import pytest
 
 from daecore import package_build
-from daecore.cli.commands.update import command as up
-from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import plan as update_plan
 from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon.update import ownership as update_ownership
 from daecore.subprocesses import no_window_kwargs
@@ -20,7 +20,7 @@ class VenvDetectionTests:
     def test_venv_root_is_grandparent_of_executable(self, tmp_path):
         # An absolute path in the running system's own form: "C:/x" is a relative path elsewhere.
         venv = tmp_path / "pipx" / "venvs" / "daecore"
-        assert update_currency.venv_root_of(venv / "Scripts" / "python.exe") == venv
+        assert update_plan.venv_root_of(venv / "Scripts" / "python.exe") == venv
 
 
 class HandoverPlanTests:
@@ -30,33 +30,33 @@ class HandoverPlanTests:
             'schema': 1, 'version': '2.0.0', 'runtime_name': '2.0.0+src1', 'source': 'C:/tree', 'wheels': ['a.whl'],
             'core_identity': 'f' * 64, 'events': [{'kind': 'update.core_reuse', 'disposition': 'cached'}],
         }), encoding='utf-8')
-        plan = update_currency.build_plan(Namespace(handover=str(path)))
+        plan = update_plan.build_plan(Namespace(handover=str(path)))
         assert (plan.version, plan.runtime_name, plan.source) == ('2.0.0', '2.0.0+src1', 'C:/tree')
-        assert plan.wheels == ('a.whl',) and plan.core_identity == 'f' * 64
+        assert plan.wheels == ('a.whl',) and plan.core_identity == 'f' * 64 and plan.staging == tmp_path
         assert plan.events == ({'kind': 'update.core_reuse', 'disposition': 'cached'},)
 
     def test_a_published_plan_names_no_source(self, tmp_path):
         path = tmp_path / 'plan.json'
         path.write_text(json.dumps({'schema': 1, 'version': '2.0.0', 'runtime_name': '2.0.0', 'source': None}),
                         encoding='utf-8')
-        assert update_currency.build_plan(Namespace(handover=str(path))).source is None
+        assert update_plan.build_plan(Namespace(handover=str(path))).source is None
 
     def test_a_later_field_is_ignored(self, tmp_path):
         path = tmp_path / 'plan.json'
         path.write_text(json.dumps({'schema': 9, 'version': '2.0.0', 'runtime_name': '2.0.0', 'source': None,
                                     'added_later': True}), encoding='utf-8')
-        assert update_currency.build_plan(Namespace(handover=str(path))).version == '2.0.0'
+        assert update_plan.build_plan(Namespace(handover=str(path))).version == '2.0.0'
 
     def test_no_plan_points_at_the_command(self):
         with pytest.raises(ValueError, match='run `daecore update`'):
-            update_currency.build_plan(Namespace(handover=None))
+            update_plan.build_plan(Namespace(handover=None))
 
     def test_an_unreadable_plan_is_refused(self, tmp_path):
         with pytest.raises(ValueError, match='could not be read'):
-            update_currency.build_plan(Namespace(handover=str(tmp_path / 'missing.json')))
+            update_plan.build_plan(Namespace(handover=str(tmp_path / 'missing.json')))
         (tmp_path / 'partial.json').write_text('{}', encoding='utf-8')
         with pytest.raises(ValueError, match='could not be read'):
-            update_currency.build_plan(Namespace(handover=str(tmp_path / 'partial.json')))
+            update_plan.build_plan(Namespace(handover=str(tmp_path / 'partial.json')))
 
 
 class ReconcilePlanProbeTests:
@@ -73,7 +73,7 @@ class ReconcilePlanProbeTests:
                 '[{"name":"schema","command":["refresh","--all"]}]}'
             ),
         )
-        with mock.patch.object(up.subprocess, 'run', return_value=completed) as run:
+        with mock.patch.object(subprocess, 'run', return_value=completed) as run:
             result = update_reconcile.remaining_reconcile_rules(
                 'C:/runtime/daecore.exe',
                 'C:/unregistered-cwd',
@@ -103,7 +103,7 @@ class ReconcilePlanProbeTests:
                 '[{"name":"schema","command":["refresh","--all"]}]}'
             ),
         )
-        with mock.patch.object(up.subprocess, 'run', return_value=completed):
+        with mock.patch.object(subprocess, 'run', return_value=completed):
             return update_reconcile.remaining_reconcile_rules(
                 'C:/runtime/daecore.exe', 'C:/cwd',
                 expected_version=expected_version,
@@ -113,7 +113,7 @@ class ReconcilePlanProbeTests:
         assert self._probe(expected_version='1.0.0') is None
 
     def test_probe_fails_closed_when_expected_runtime_identity_is_unreadable(self):
-        with mock.patch.object(up.subprocess, 'run') as run:
+        with mock.patch.object(subprocess, 'run') as run:
             assert update_reconcile.remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version=None) is None
         run.assert_not_called()
 
@@ -157,8 +157,8 @@ class ReconcilePlanProbeTests:
 
     def test_probe_fails_closed_on_timeout(self):
         with mock.patch.object(
-            up.subprocess, 'run',
-            side_effect=up.subprocess.TimeoutExpired(cmd='x', timeout=1),
+            subprocess, 'run',
+            side_effect=subprocess.TimeoutExpired(cmd='x', timeout=1),
         ):
             assert update_reconcile.remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9') is None
 

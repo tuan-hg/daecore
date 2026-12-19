@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 
 from daecore import term
-from daecore.cli.commands.update import currency
+from daecore.cli.commands.update import installed_runtime, plan
 from daecore.package_install import runtime_executable as _exe
 
 
@@ -45,9 +45,9 @@ def _restart_after_model_repair(args, *, running: bool, stopped: bool, rc: int) 
     # to use the repair, and one this step stopped starts again even after
     # a failure or an error. A stopped one loads them when next started.
     if running and (stopped or rc in {exit_codes.OK, exit_codes.PARTIAL}) and (
-            not currency.installation_fenced_for_update()):
+            not installed_runtime.kept_stopped()):
         current = runtime.current_target()
-        daecore_exe = str(_exe(current if current is not None else currency.venv_root_of(), 'daecore'))
+        daecore_exe = str(_exe(current if current is not None else plan.venv_root_of(), 'daecore'))
         if not restart_runtime_daemon(daecore_exe):
             term.step('fail', 'Restarting Daecore', detail='Daecore did not start again after the model test',
                       fix='daecore restart', stream=sys.stderr)

@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import package_build, source_build
-from daecore.cli.commands.update import command as update
 from tests._helpers.fingerprint_tree import NATIVE_CORE_IDENTITY, write_fingerprint_tree
+from tests._helpers.source_update import install_tree
 
 
 @pytest.fixture
@@ -267,7 +267,7 @@ def test_runtime_install_records_the_core_identity_beside_the_runtime(tmp_path, 
     wheel.write_bytes(b'wheel')
     venv = tmp_path / 'runtime'
     venv.mkdir()
-    update._runtime_pip_install((str(wheel),), core_identity=identity)(venv, '0.1.0')
+    install_tree(tmp_path, (str(wheel),), venv, core_identity=identity)
     assert len(installs) == 2, 'the locked list, then the wheels'
     marker = venv / 'core-identity.json'
     if identity is None:

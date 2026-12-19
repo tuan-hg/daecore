@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from daecore import package_install
-from daecore.cli.commands.update import command as update_commands
+from daecore.cli.commands.update import installed_runtime
 
 
 def test_full_runtime_install_uses_uv_and_has_no_accelerator_deadline(monkeypatch):
@@ -31,7 +31,7 @@ def test_failed_steps_keep_distinct_complete_logs(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     for message in ('original compiler failure', 'later setup failure'):
         command = [sys.executable, '-c', f"print({message!r}); raise SystemExit(1)"]
-        assert update_commands._run(command, check=False, quiet=True) == 1
+        assert installed_runtime.run_quietly(command) == 1
         assert message in capsys.readouterr().err
     logs = list((tmp_path / 'update-errors').glob('*.log'))
     assert len(logs) == 2
@@ -47,14 +47,13 @@ def test_diagnostic_home_failure_preserves_the_actual_command_error(monkeypatch,
         raise RuntimeError('home resolution failed')
 
     monkeypatch.setattr(paths, 'home', unavailable)
-    with pytest.raises(RuntimeError, match='command failed .*exit 3'):
-        update_commands._run([sys.executable, '-c', "print('compiler failed'); raise SystemExit(3)"], quiet=True)
+    assert installed_runtime.run_quietly([sys.executable, '-c', "print('compiler failed'); raise SystemExit(3)"]) == 3
     assert 'compiler failed' in capsys.readouterr().err
 
 
 def test_quiet_failure_without_output_creates_no_empty_log(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    assert update_commands._run([sys.executable, '-c', 'raise SystemExit(1)'], check=False, quiet=True) == 1
+    assert installed_runtime.run_quietly([sys.executable, '-c', 'raise SystemExit(1)']) == 1
     assert capsys.readouterr().err == ''
     assert not list(tmp_path.rglob('*.log'))
 

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import package_install, source_build
-from daecore.cli.commands.update import command as update
+from tests._helpers.source_update import install_tree
 
 _CORE_PROJECT = '[project]\nname="daecore-core"\n[tool.daecore-core]\nbuild-inputs = ["pyproject.toml"]\n'
 
@@ -94,7 +94,7 @@ def test_runtime_installs_the_locked_dependencies_and_then_both_local_wheels(tmp
     wheels = _built_wheels(tmp_path)
     venv = tmp_path / 'runtime'
     venv.mkdir()
-    update._runtime_pip_install(wheels)(venv, '0.1.0')
+    install_tree(tmp_path, wheels, venv)
     assert len(commands) == 2
     locked, local = commands
     assert all(isinstance(item, str) for command in commands for item in command), \
@@ -119,7 +119,7 @@ def test_a_runtime_without_uv_refuses_instead_of_falling_back(tmp_path, monkeypa
     venv = tmp_path / 'runtime'
     venv.mkdir()
     with pytest.raises(RuntimeError, match='uv installer'):
-        update._runtime_pip_install(_built_wheels(tmp_path))(venv, '0.1.0')
+        install_tree(tmp_path, _built_wheels(tmp_path), venv)
 
 
 def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, monkeypatch):
@@ -137,7 +137,7 @@ def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, 
     venv = tmp_path / 'runtime'
     venv.mkdir()
     with pytest.raises(RuntimeError, match='resolution failed'):
-        update._runtime_pip_install(wheels)(venv, '0.1.0')
+        install_tree(tmp_path, wheels, venv)
     assert [copy.name for copy in copies] == [Path(wheel).name for wheel in wheels]
     assert not any(copy.exists() for copy in copies), 'the copies are gone even though the install failed'
     assert list(venv.iterdir()) == []

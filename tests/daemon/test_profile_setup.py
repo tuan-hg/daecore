@@ -390,4 +390,4 @@ def test_only_setup_and_update_can_decline_a_staged_gpu_candidate():
     root = Path(daecore.__file__).parent
     callers = sorted(path.relative_to(root).as_posix() for path in root.rglob('*.py')
                      if 'before_journal=' in path.read_text(encoding='utf-8'))
-    assert callers == ['cli/commands/update/command.py', 'daemon/profile_setup.py']
+    assert callers == ['cli/commands/update/candidate.py', 'daemon/profile_setup.py']

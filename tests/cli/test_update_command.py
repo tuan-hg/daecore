@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import sys
 import tempfile
 from argparse import Namespace
 from pathlib import Path
@@ -16,8 +17,11 @@ from unittest import mock
 import pytest
 
 from daecore import package_build, source_build
+from daecore.cli.commands.update import activate, installed_runtime
 from daecore.cli.commands.update import command as up
-from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import packages as update_packages
+from daecore.cli.commands.update import plan as update_plan
+from daecore.cli.commands.update import receipt as update_receipt
 from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon import activation, embedding_transition, runtime, runtime_change, runtime_switch
 from daecore.daemon.update import ownership as update_ownership
@@ -45,7 +49,7 @@ _OUTCOME_DETAIL = {
 
 def _plan(version='9.9.9', *, current='9.9.8', source=None, **fields):
     """What a handover leaves for the runtime it built."""
-    return update_currency.UpdatePlan(
+    return update_plan.UpdatePlan(
         venv_root=Path('C:/u/pipx/venvs/daecore'), source=source, current_version=current,
         version=version, runtime_name=version, **fields,
     )
@@ -111,8 +115,8 @@ class CmdUpdateFlowTests:
                 return_value=(True, ''),
             ),
             mock.patch('daecore.daemon.candidate_checks.validate_runtime_candidate'),
-            mock.patch.object(update_currency, 'build_plan', return_value=_plan('1.0.0', current='1.0.0')),
-            mock.patch.object(update_currency, 'published_code_current', return_value=True),
+            mock.patch.object(update_plan, 'build_plan', return_value=_plan('1.0.0', current='1.0.0')),
+            mock.patch.object(update_packages.PublishedRelease, 'installed_in', return_value=True),
             mock.patch(
                 'daecore.daemon.runtime.artifact_currency',
                 return_value=artifacts,
@@ -223,27 +227,24 @@ class CmdUpdateFlowTests:
                     side_effect=list(provider_results),
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'templates_current', return_value=True,
+                    installed_runtime, 'connections_current', return_value=True,
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.runtime.publish_seed_launcher', return_value=None,
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'published_code_current', return_value=repair or relay_repair,
+                    update_packages.PublishedRelease, 'installed_in', return_value=repair or relay_repair,
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.runtime_install.default_runtime_root',
                     return_value=runtime_root,
-                ))
-                patches.enter_context(mock.patch.object(
-                    update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore'),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.runtime.current_target',
                     side_effect=lambda: promoted_target[0],
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency, 'build_plan', return_value=_plan(
+                    update_plan, 'build_plan', return_value=_plan(
                         latest_version, current=latest_version, repair_relay=relay_repair,
                     ),
                 ))
@@ -257,7 +258,7 @@ class CmdUpdateFlowTests:
                     side_effect=RuntimeError('installed files need repair') if repair else None,
                 ))
                 patches.enter_context(mock.patch.object(
-                    update_currency,
+                    installed_runtime,
                     'installed_version',
                     side_effect=lambda path: (
                         latest_version
@@ -278,10 +279,10 @@ class CmdUpdateFlowTests:
                     update_reconcile, 'remaining_reconcile_rules', side_effect=probe_values,
                 ))
                 patches.enter_context(mock.patch.object(
-                    up.Path, 'cwd', return_value=ws,
+                    Path, 'cwd', return_value=ws,
                 ))
                 patches.enter_context(mock.patch.object(
-                    up, '_run', side_effect=_record,
+                    installed_runtime, 'run_quietly', side_effect=_record,
                 ))
                 transition_mock = patches.enter_context(mock.patch(
                     'daecore.daemon.activation.run_update_transition',
@@ -327,25 +328,23 @@ class CmdUpdateFlowTests:
             order.append('lock')
             return lock if update_lock == '__real__' else update_lock
 
-        def _currency(_version, _current):
+        def _currency(_current):
             order.append('currency')
             return True
 
         stderr, stdout = io.StringIO(), io.StringIO()
-        with mock.patch.object(
-                 update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch(
+        with mock.patch(
                  'daecore.daemon.update.ownership.acquire_update_lock', side_effect=_acquire,
              ) as acquire, \
-             mock.patch.object(update_currency, 'published_code_current', side_effect=_currency), \
-             mock.patch.object(update_currency, 'templates_current', return_value=True), \
+             mock.patch.object(update_packages.PublishedRelease, 'installed_in', side_effect=_currency), \
+             mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(
                  runtime_change, 'assurance_intent_pending', return_value=False), \
              mock.patch('daecore.daemon.activation.run_update_transition') as run, \
-             mock.patch.object(up, '_run') as child, \
-             mock.patch.object(up.sys, 'stderr', stderr), \
-             mock.patch.object(up.sys, 'stdout', stdout):
+             mock.patch.object(installed_runtime, 'run_quietly') as child, \
+             mock.patch.object(sys, 'stderr', stderr), \
+             mock.patch.object(sys, 'stdout', stdout):
             rc = up.cmd_update(self._args())
         return SimpleNamespace(
             rc=rc, order=order, acquire=acquire, transition=run, child=child,
@@ -468,16 +467,16 @@ class CmdUpdateFlowTests:
                 request.pip_install(ws / 'candidate', request.candidate_version)
                 return _committed_transition(requests, promoted)(request, **kwargs)
 
-            with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=str(src), wheels=(wheel,))), \
+            with mock.patch.object(update_plan, 'build_plan', return_value=_plan(source=str(src), wheels=(wheel,))), \
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=activate), \
                  mock.patch('daecore.package_install.install_runtime',
                             side_effect=lambda _python, *, wheels: installed.extend(wheels)), \
                  mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
-                 mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
+                 mock.patch.object(installed_runtime, 'installed_version', return_value='9.9.9'), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', return_value=0):
+                 mock.patch.object(Path, 'cwd', return_value=ws), \
+                 mock.patch.object(installed_runtime, 'run_quietly', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src)))
             assert rc == 0
             assert requests[0].pip_install is not None
@@ -508,7 +507,7 @@ class CmdUpdateFlowTests:
                 request.pip_install(ws / 'candidate', request.candidate_version)
                 return _committed_transition(requests, promoted)(request, **kwargs)
 
-            with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=str(src))), \
+            with mock.patch.object(update_plan, 'build_plan', return_value=_plan(source=str(src), staging=ws)), \
                  mock.patch('daecore.source_build.build_wheels', side_effect=build), \
                  mock.patch('daecore.package_install.require_uv', return_value='uv'), \
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
@@ -516,11 +515,11 @@ class CmdUpdateFlowTests:
                  mock.patch('daecore.package_install.install_runtime',
                             side_effect=lambda _python, *, wheels: installed.extend(wheels)), \
                  mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
-                 mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
+                 mock.patch.object(installed_runtime, 'installed_version', return_value='9.9.9'), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', return_value=0):
-                rc = up.cmd_update(self._args(source=str(src), handover=str(ws / 'update-plan.json')))
+                 mock.patch.object(Path, 'cwd', return_value=ws), \
+                 mock.patch.object(installed_runtime, 'run_quietly', return_value=0):
+                rc = up.cmd_update(self._args(source=str(src)))
             assert rc == 0
             assert builds == [(src, ws / 'wheels')]
             assert requests[0].wheels == (wheel,)
@@ -530,7 +529,7 @@ class CmdUpdateFlowTests:
         events = ({'kind': 'update.core_reuse', 'disposition': 'cached'},
                   {'kind': 'update.build_component', 'component': 'openssl', 'duration_ms': 12})
         with mock.patch('daecore.daemon.maintenance.events.emit_maintenance_event') as emit, \
-             mock.patch.object(update_currency, 'build_plan', return_value=_plan(events=events)), \
+             mock.patch.object(update_plan, 'build_plan', return_value=_plan(events=events)), \
              mock.patch('daecore.daemon.runtime.current_target', side_effect=RuntimeError('stop')), \
              pytest.raises(RuntimeError, match='stop'):
             up.cmd_update(self._args())
@@ -584,15 +583,15 @@ class CmdUpdateFlowTests:
             package = src / 'src' / 'daecore'
             package.mkdir(parents=True)
             (package / '__init__.py').write_text('', encoding='utf-8')
-            with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=str(src), **built)), \
+            with mock.patch.object(update_plan, 'build_plan', return_value=_plan(source=str(src), **built)), \
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
                  mock.patch.object(package_build, 'store_core_wheel', return_value=None) as store, \
                  mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
-                 mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
+                 mock.patch.object(installed_runtime, 'installed_version', return_value='9.9.9'), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', return_value=0):
+                 mock.patch.object(Path, 'cwd', return_value=ws), \
+                 mock.patch.object(installed_runtime, 'run_quietly', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src)))
         assert (rc == 0) == (status == 'committed')
         assert store.call_args_list == ([mock.call('f' * 64, wheel)] if published else [])
@@ -605,7 +604,7 @@ class CmdUpdateFlowTests:
             ws = Path(tmp)
             promoted = [None]
 
-            with mock.patch.object(update_currency, 'build_plan', return_value=_plan()), \
+            with mock.patch.object(update_plan, 'build_plan', return_value=_plan()), \
                  mock.patch(
                      'daecore.daemon.runtime.current_target',
                      side_effect=lambda: promoted[0],
@@ -614,16 +613,16 @@ class CmdUpdateFlowTests:
                      'daecore.daemon.activation.run_update_transition',
                      side_effect=_committed_transition(requests, promoted),
                  ), \
-                 mock.patch.object(update_currency, 'published_code_current', return_value=False), \
+                 mock.patch.object(update_packages.PublishedRelease, 'installed_in', return_value=False), \
                  mock.patch('daecore.__version__', '9.9.8'), \
                  mock.patch(
                      'daecore.inference.hardware.detect_runtime_mode',
                      return_value='cpu',
                  ), \
-                 mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
+                 mock.patch.object(installed_runtime, 'installed_version', return_value='9.9.9'), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', return_value=0):
+                 mock.patch.object(Path, 'cwd', return_value=ws), \
+                 mock.patch.object(installed_runtime, 'run_quietly', return_value=0):
                 rc = up.cmd_update(self._args())
             assert rc == 0
             assert requests[0].pip_install is None
@@ -644,7 +643,7 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         gone = str(tmp_path / 'gone')
-        with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=gone)), \
+        with mock.patch.object(update_plan, 'build_plan', return_value=_plan(source=gone)), \
              mock.patch('daecore.daemon.activation.run_update_transition') as transition:
             rc = up.cmd_update(self._args(source=gone))
         assert rc == exit_codes.FAILED
@@ -678,7 +677,7 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         stderr = io.StringIO()
-        with mock.patch.object(up.sys, 'stderr', stderr):
+        with mock.patch.object(sys, 'stderr', stderr):
             rc, calls = self._run_full(
                 status='failed', notes=('a staged candidate was left behind',),
             )
@@ -709,7 +708,7 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         stderr = io.StringIO()
-        with mock.patch.object(up.sys, 'stderr', stderr):
+        with mock.patch.object(sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='restoration-failed')
 
         assert rc == exit_codes.FAILED
@@ -727,7 +726,7 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         stderr = io.StringIO()
-        with mock.patch.object(up.sys, 'stderr', stderr):
+        with mock.patch.object(sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='refused-downgrade')
 
         assert rc == exit_codes.FAILED
@@ -740,7 +739,7 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         stderr = io.StringIO()
-        with mock.patch.object(up.sys, 'stderr', stderr):
+        with mock.patch.object(sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='refused-state')
 
         assert rc == exit_codes.FAILED
@@ -757,7 +756,7 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         stderr = io.StringIO()
-        with mock.patch.object(up.sys, 'stderr', stderr):
+        with mock.patch.object(sys, 'stderr', stderr):
             rc, _calls = self._run_full(status='refused-maintenance')
 
         assert rc == exit_codes.FAILED
@@ -769,7 +768,7 @@ class CmdUpdateFlowTests:
 
     def test_refusal_without_a_payload_still_declares_the_update_operation(self):
         stderr = io.StringIO()
-        with mock.patch.object(up.sys, 'stderr', stderr):
+        with mock.patch.object(sys, 'stderr', stderr):
             self._run_full(status='refused-maintenance', maintenance_payload=None)
 
         payload = json.loads(stderr.getvalue().strip())
@@ -787,11 +786,11 @@ class CmdUpdateFlowTests:
             return next(ticks)
 
         with mock.patch.object(
-            up,
+            activate,
             'time',
             SimpleNamespace(monotonic=_clock, time=lambda: 100.0),
         ), \
-             mock.patch.object(up.update_receipt, 'render_receipt') as receipt:
+             mock.patch.object(update_receipt, 'render_receipt') as receipt:
             rc, _calls = self._run_full()
 
         assert rc == 0
@@ -951,13 +950,11 @@ class CmdUpdateFlowTests:
     # --- Currency: nothing to install, or nothing to do at all. ---
 
     def test_up_to_date_short_circuits_before_any_transition(self):
-        with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch.object(update_currency, 'code_current', return_value=True), \
-             mock.patch.object(update_currency, 'templates_current', return_value=True), \
+        with mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch(
                  'daecore.daemon.activation.run_update_transition') as transition, \
-             mock.patch.object(up, '_run') as run:
+             mock.patch.object(installed_runtime, 'run_quietly') as run:
             rc = up.cmd_update(self._args())
         assert rc == 0
         transition.assert_not_called()  # nothing stale -> no transaction at all
@@ -1021,9 +1018,9 @@ class CmdUpdateFlowTests:
             selection_reason='seeded for the noop case',
             verification_detail='seeded',
         )
-        with mock.patch.object(update_currency, 'build_plan', return_value=plan), \
+        with mock.patch.object(update_plan, 'build_plan', return_value=plan), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=active), \
-             mock.patch.object(update_currency, 'installed_version', return_value='1.2.3'), \
+             mock.patch.object(installed_runtime, 'installed_version', return_value='1.2.3'), \
              mock.patch(
                  'daecore.inference.hardware.detect_runtime_mode',
                  return_value='cpu',
@@ -1034,14 +1031,14 @@ class CmdUpdateFlowTests:
              ), \
              mock.patch.object(candidate_checks, 'validate_runtime_candidate'), \
              mock.patch.object(decoder_activation, 'enroll_reader', wraps=decoder_activation.enroll_reader) as enroll, \
-             mock.patch.object(update_currency, 'templates_current', return_value=True), \
+             mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
              mock.patch.object(update_ownership, 'acquire_update_lock') as update_lock, \
              mock.patch(
                  'daecore.daemon.activation.run_update_transition') as transition, \
-             mock.patch.object(up, '_run') as run, \
-             mock.patch.object(up.sys, 'stdout', out):
+             mock.patch.object(installed_runtime, 'run_quietly') as run, \
+             mock.patch.object(sys, 'stdout', out):
             rc = up.cmd_update(self._args())
         assert rc == 0
         assert 'Daecore is already up to date' in out.getvalue()
@@ -1062,13 +1059,11 @@ class CmdUpdateFlowTests:
             calls.append(cmd)
             return 0
 
-        with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch.object(update_currency, 'code_current', return_value=True), \
-             mock.patch.object(update_currency, 'templates_current', return_value=False), \
+        with mock.patch.object(installed_runtime, 'connections_current', return_value=False), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch(
                  'daecore.daemon.activation.run_update_transition') as transition, \
-             mock.patch.object(up, '_run', side_effect=_record):
+             mock.patch.object(installed_runtime, 'run_quietly', side_effect=_record):
             rc = up.cmd_update(self._args())
         assert rc == 0
         transition.assert_not_called()
@@ -1087,15 +1082,13 @@ class CmdUpdateFlowTests:
             verification_detail='seeded')
         execution_profile.write_speed_check(gpu_timing(adapter=iris, driver='32.0.101.7095', stale=True))
         out = io.StringIO()
-        with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch.object(update_currency, 'code_current', return_value=True), \
-             mock.patch.object(update_currency, 'templates_current', return_value=False), \
+        with mock.patch.object(installed_runtime, 'connections_current', return_value=False), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch('daecore.daemon.activation.run_update_transition') as transition, \
              mock.patch('daecore.inference.hardware.detect_gpu_hardware',
                         return_value=GpuHardware(False, None)), \
-             mock.patch.object(up, '_run', return_value=0), \
-             mock.patch.object(up.sys, 'stdout', out):
+             mock.patch.object(installed_runtime, 'run_quietly', return_value=0), \
+             mock.patch.object(sys, 'stdout', out):
             rc = up.cmd_update(self._args())
         assert rc == 0
         transition.assert_not_called()
@@ -1127,8 +1120,8 @@ class CmdUpdateFlowTests:
                 raise stop_error
             return running
 
-        with mock.patch.object(update_currency, 'build_plan', side_effect=AssertionError('resolved a source')), \
-             mock.patch.object(update_currency, 'installation_fenced_for_update', return_value=False), \
+        with mock.patch.object(update_plan, 'build_plan', side_effect=AssertionError('resolved a source')), \
+             mock.patch.object(installed_runtime, 'kept_stopped', return_value=False), \
              mock.patch('daecore.cli.commands.models.cmd_models_prepare', side_effect=prepare), \
              mock.patch('daecore.daemon.runtime_switch.restart_runtime_daemon',
                         side_effect=lambda _exe: note('restart') or restarted), \
@@ -1248,12 +1241,11 @@ class CmdUpdateFlowTests:
                                  mock.patch.object(runtime, 'artifact_currency', return_value=report), \
                                  mock.patch.object(runtime, 'publish_relay' if artifact == 'relay'
                                                    else 'publish_seed_launcher', side_effect=publish), \
-                                 mock.patch.object(update_currency, 'venv_root_of', return_value=root), \
-                                 mock.patch.object(update_currency, 'templates_current', return_value=not refresh_hosts), \
+                                 mock.patch.object(installed_runtime, 'connections_current', return_value=not refresh_hosts), \
                                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
                                  mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
                                  mock.patch.object(activation, 'run_update_transition') as transition, \
-                                 mock.patch.object(up, '_run', side_effect=refresh) as child, \
+                                 mock.patch.object(installed_runtime, 'run_quietly', side_effect=refresh) as child, \
                                  mock.patch('sys.stdout', stdout), mock.patch('sys.stderr', stderr):
                                 rc = up.cmd_update(self._args())
 
@@ -1269,12 +1261,10 @@ class CmdUpdateFlowTests:
                                 child.assert_not_called()
 
     def test_stale_template_refresh_failure_exits_nonzero(self):
-        with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch.object(update_currency, 'code_current', return_value=True), \
-             mock.patch.object(update_currency, 'templates_current', return_value=False), \
+        with mock.patch.object(installed_runtime, 'connections_current', return_value=False), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch('daecore.daemon.activation.run_update_transition'), \
-             mock.patch.object(up, '_run', return_value=9):
+             mock.patch.object(installed_runtime, 'run_quietly', return_value=9):
             rc = up.cmd_update(self._args())
         assert rc != 0
 
@@ -1287,12 +1277,10 @@ class CmdUpdateFlowTests:
             probed.append(exe)
             return True
 
-        with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-             mock.patch.object(update_currency, 'code_current', return_value=True), \
-             mock.patch.object(update_currency, 'templates_current', side_effect=capture), \
+        with mock.patch.object(installed_runtime, 'connections_current', side_effect=capture), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch('daecore.daemon.activation.run_update_transition'), \
-             mock.patch.object(up, '_run') as run:
+             mock.patch.object(installed_runtime, 'run_quietly') as run:
             rc = up.cmd_update(self._args())
         assert rc == 0
         run.assert_not_called()
@@ -1312,14 +1300,12 @@ class CmdUpdateFlowTests:
     def test_current_code_routes_global_data_to_the_candidate_without_reinstall(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
-            with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-                 mock.patch.object(update_currency, 'code_current', return_value=True), \
-                 mock.patch.object(update_currency, 'templates_current', return_value=True), \
+            with mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[_REFRESH_ACTION]) as probe, \
-                 mock.patch.object(up.Path, 'cwd', return_value=cwd), \
-                 mock.patch.object(update_reconcile, 'converge_data_migrations', return_value=(True, None)) as converge, \
+                 mock.patch.object(Path, 'cwd', return_value=cwd), \
+                 mock.patch.object(update_reconcile, 'converge_data_migrations', return_value=None) as converge, \
                  mock.patch('daecore.daemon.activation.run_update_transition') as install, \
-                 mock.patch.object(up, '_run') as child:
+                 mock.patch.object(installed_runtime, 'run_quietly') as child:
                 rc = up.cmd_update(self._args())
         assert rc == 0
         install.assert_not_called()
@@ -1332,12 +1318,10 @@ class CmdUpdateFlowTests:
         from daecore import exit_codes
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-                 mock.patch.object(update_currency, 'code_current', return_value=True), \
-                 mock.patch.object(update_currency, 'templates_current', return_value=True), \
+            with mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=None), \
-                 mock.patch.object(up.Path, 'cwd', return_value=Path(tmp)), \
-                 mock.patch.object(up, '_run') as run:
+                 mock.patch.object(Path, 'cwd', return_value=Path(tmp)), \
+                 mock.patch.object(installed_runtime, 'run_quietly') as run:
                 rc = up.cmd_update(self._args())
 
         assert rc == exit_codes.FAILED
@@ -1345,8 +1329,8 @@ class CmdUpdateFlowTests:
 
 
 @pytest.mark.parametrize('reason, shown', [
-    ({'code_current': False}, 'code update required'),
-    ({'repair_detail': 'the relay is damaged'}, 'installed files need repair · the relay is damaged'),
+    ({'packages_current': False}, 'code update required'),
+    ({'damage': 'the relay is damaged'}, 'installed files need repair · the relay is damaged'),
     ({'accelerator_pending': True}, 'hardware support needs updating'),
     ({'embedding_execution_change': True}, 'the search index needs rebuilding'),
     ({'profile_state_pending': True}, 'the recorded hardware setup needs updating'),
@@ -1354,13 +1338,16 @@ class CmdUpdateFlowTests:
 ])
 def test_an_update_names_the_change_it_makes(reason, shown):
     from daecore.cli.commands.update.hardware import ExecutionUpdate
+    from daecore.cli.commands.update.needs import UpdateNeeds
 
-    found = {'code_current': True, 'repair_detail': None, 'accelerator_pending': False,
+    found = {'packages_current': True, 'damage': None, 'accelerator_pending': False,
              'profile_state_pending': False, 'embedding_execution_change': False, **reason}
     execution = ExecutionUpdate(
         accelerator_mode='cpu', requested_mode='auto', requested_source='auto', activation_unproven=False,
         measured_auto=False, timing=None, accelerator_pending=found['accelerator_pending'],
         profile_state_pending=found['profile_state_pending'],
         embedding_execution_change=found['embedding_execution_change'])
-    assert up.required_change(code_current=found['code_current'], repair_detail=found['repair_detail'],
-                              execution=execution) == shown
+    needs = UpdateNeeds(plan=None, packages=None, installed=None, execution=execution,
+                        packages_current=found['packages_current'], damage=found['damage'])
+    assert needs.change == shown
+    assert needs.new_runtime == bool(reason)

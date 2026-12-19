@@ -12,7 +12,8 @@ import pytest
 
 from daecore import decoder_activation, package_install, paths
 from daecore.cli.commands.update import command as update
-from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import installed_runtime
+from daecore.cli.commands.update import plan as update_plan
 from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon import (
     candidate_checks,
@@ -56,7 +57,7 @@ def laptop(tmp_path, monkeypatch):
     def plan(_args):
         target = old if not lab.newer else old.parent / 'daecore-1.1.0'
         version = target.name.removeprefix('daecore-')
-        return update_currency.UpdatePlan(target, None, version, version, version)
+        return update_plan.UpdatePlan(target, None, version, version, version)
 
     real_stage = runtime_install.install_side_by_side
 
@@ -136,12 +137,12 @@ def laptop(tmp_path, monkeypatch):
     def version(path):
         return Path(path).name.removeprefix('daecore-').split('+')[0]
 
-    monkeypatch.setattr(update_currency, 'build_plan', plan)
+    monkeypatch.setattr(update_plan, 'build_plan', plan)
     monkeypatch.setattr(profile_setup, 'capture_packages', capture)
-    monkeypatch.setattr(update_currency, 'installed_version', version)
-    monkeypatch.setattr(update_currency, 'templates_current', lambda _exe: lab.templates)
+    monkeypatch.setattr(installed_runtime, 'installed_version', version)
+    monkeypatch.setattr(installed_runtime, 'connections_current', lambda _exe: lab.templates)
     monkeypatch.setattr(update_reconcile, 'remaining_reconcile_rules', lambda *_a, **_kw: [])
-    monkeypatch.setattr(update, '_refresh_host_configs', lambda exe: lab.refreshed.append(exe) or 0)
+    monkeypatch.setattr(installed_runtime, 'rewrite_connections', lambda exe: lab.refreshed.append(exe) or 0)
     monkeypatch.setattr(runtime, 'artifact_currency', lambda _target: SimpleNamespace(stale=(), unassessable=()))
     monkeypatch.setattr(runtime, 'publish_seed_launcher', lambda _target: None)
     monkeypatch.setattr(runtime_change, 'assurance_intent_pending', lambda: False)

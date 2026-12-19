@@ -26,12 +26,6 @@
   "_lanes_to_result",
   "_restart"
  ],
- "daecore.cli.commands.update.command": [
-  "_cmd_update",
-  "_refresh_host_configs",
-  "_run",
-  "_runtime_pip_install"
- ],
  "daecore.cli.dispatch": [
   "_dispatch",
   "_maybe_capture_drift",

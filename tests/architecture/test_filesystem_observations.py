@@ -36,7 +36,7 @@ SAFETY_OWNERS = (
     'observability/rotate.py', 'observability/telemetry_seal.py',
     'assurance_runtime/provider_set.py', 'inference/memory_budget.py',
     'inference/roles/classifier_artifacts.py', 'package_build.py',
-    'cli/commands/update/command.py', 'source_build.py', 'release_install.py', 'cli/commands/update/currency.py',
+    'cli/commands/update/command.py', 'source_build.py', 'release_install.py', 'cli/commands/update/packages.py',
     'cli/commands/lifecycle.py',
     'retrieval/delta.py', 'retrieval/searcher.py', 'retrieval/freshness.py',
     'server/reads/_exact_snapshot.py', 'server/reads/recent_context.py', 'setup/cli.py', 'setup/hosts.py',

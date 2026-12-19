@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import __version__, package_build, relay_payload, release_install, source_build
-from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import plan as update_plan
 
 
 def _line(name, data):
@@ -98,7 +98,7 @@ def test_a_changed_record_at_the_same_version_reaches_the_repair_plan(tmp_path, 
     release_install.update(request)
     target, argv = entries.pop()
     assert target == repaired
-    plan = update_currency.build_plan(SimpleNamespace(handover=argv[-1]))
+    plan = update_plan.build_plan(SimpleNamespace(handover=argv[-1]))
     assert plan.runtime_name == f'{__version__}.r1' and plan.repair_relay
     assert Path(argv[-1]).is_file()
 

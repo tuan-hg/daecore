@@ -15,7 +15,9 @@ import pytest
 
 from daecore import exit_codes, package_build
 from daecore.cli.commands.update import command as up
-from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import installed_runtime
+from daecore.cli.commands.update import packages as update_packages
+from daecore.cli.commands.update import plan as update_plan
 from daecore.daemon import activation, embedding_transition, runtime_switch
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
@@ -39,7 +41,7 @@ class RenderedTransitionOutcomeTests:
         run reaches the transition owner and the returned outcome is the only
         thing under test.
         """
-        plan = update_currency.UpdatePlan(
+        plan = update_plan.UpdatePlan(
             venv_root=Path('C:/u/pipx/venvs/daecore'),
             source=None,
             current_version='9.9.8',
@@ -52,11 +54,11 @@ class RenderedTransitionOutcomeTests:
             {'side_effect': config_error} if config_error is not None
             else {'return_value': served}
         )
-        with mock.patch.object(update_currency, 'build_plan', return_value=plan), \
+        with mock.patch.object(update_plan, 'build_plan', return_value=plan), \
              mock.patch.object(package_build, 'source_tree_hash', return_value=None), \
-             mock.patch.object(update_currency, 'published_code_current', return_value=False), \
+             mock.patch.object(update_packages.PublishedRelease, 'installed_in', return_value=False), \
              mock.patch.object(embedding_transition, 'index_embedding_identity', **identity), \
-             mock.patch.object(update_currency, 'installed_version', return_value='9.9.8'), \
+             mock.patch.object(installed_runtime, 'installed_version', return_value='9.9.8'), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
              mock.patch(
                  'daecore.inference.accelerator.verify_runtime_provider',
@@ -67,7 +69,7 @@ class RenderedTransitionOutcomeTests:
                  side_effect=lambda request, **_kw: requests.append(request) or outcome,
              ) as transition, \
              mock.patch('daecore.daemon.update.state.write_update_state') as receipt, \
-             mock.patch.object(up, '_run', return_value=0), \
+             mock.patch.object(installed_runtime, 'run_quietly', return_value=0), \
              mock.patch('sys.stdout', stdout), \
              mock.patch('sys.stderr', stderr):
             rc = up.cmd_update(_args())

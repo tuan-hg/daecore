@@ -1,14 +1,14 @@
 """Managed update host-refresh scope regression coverage."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-from daecore.cli.commands.update import command as up
-from daecore.cli.commands.update import currency as update_currency
+from daecore.cli.commands.update import installed_runtime
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -22,7 +22,7 @@ def test_installed_runtime_environment_cannot_be_shadowed_by_source(
     home = str(tmp_path / 'operator' / '.daecore')
     monkeypatch.setenv('DAECORE_HOME', home)
 
-    env = update_currency.isolated_runtime_env()
+    env = installed_runtime.isolated_environment()
 
     assert 'PYTHONPATH' not in env
     assert 'PYTHONHOME' not in env
@@ -41,8 +41,8 @@ def test_template_probe_runs_the_selected_runtime_without_temporary_work(
         assert 'PYTHONPATH' not in kwargs['env']
         return SimpleNamespace(returncode=0)
 
-    with mock.patch.object(up.subprocess, 'run', side_effect=capture_run):
-        current = update_currency.templates_current('C:/runtime/daecore.exe')
+    with mock.patch.object(subprocess, 'run', side_effect=capture_run):
+        current = installed_runtime.connections_current('C:/runtime/daecore.exe')
 
     assert current is True
 
@@ -61,21 +61,15 @@ def test_behind_a_finished_uninstall_update_does_not_restart_daecore(monkeypatch
 
 
 @pytest.mark.parametrize('proof', [{}, {'DAECORE_UPDATE_CONVERGENCE': 'validated-original-owner'}])
-def test_refresh_host_configs_uses_the_same_selected_runtime_and_scope(proof) -> None:
-    with (mock.patch.object(up, '_run', return_value=7) as run,
+def test_agent_files_are_rewritten_by_the_selected_runtime_under_the_updates_own_lock(proof, monkeypatch) -> None:
+    monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
+    with (mock.patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=7)) as run,
           mock.patch('daecore.daemon.update.ownership.update_convergence_environment', return_value=proof)):
-        result = up._refresh_host_configs('C:/runtime/daecore.exe')
+        result = installed_runtime.rewrite_connections('C:/runtime/daecore.exe')
 
     assert result == 7
-    run.assert_called_once_with(
-        [
-            'C:/runtime/daecore.exe',
-            'setup',
-            '--refresh-templates',
-            '--yes',
-        ],
-        check=False,
-        quiet=True,
-        env=proof,
-        isolated_python=True,
-    )
+    run.assert_called_once()
+    assert run.call_args.args == (['C:/runtime/daecore.exe', 'setup', '--refresh-templates', '--yes'],)
+    environment = run.call_args.kwargs['env']
+    assert proof.items() <= environment.items()
+    assert 'PYTHONPATH' not in environment
