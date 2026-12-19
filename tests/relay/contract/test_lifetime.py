@@ -74,9 +74,10 @@ def test_quiet_pair_reattaches_without_an_extra_process_or_call(relay, reference
                 episodes = [f['params']['_meta']['daecore/episode'] for f in peer.matching('tools/list')]
                 assert len(set(episodes)) == 2
                 assert [f['params']['_meta']['daecore/episode'] for f in peer.matching('tools/call')] == episodes
-            assert successor.count() == 1 and not owners[1].is_running()
+            # Each relay was waited for. A process list can still name a process just after that.
+            assert successor.count() == 1 and second.process.returncode == 0
             assert first.call('tools/list', 3) == result(3, {'echo': 3})
-        assert successor.count() == 0 and not owners[0].is_running()
+        assert successor.count() == 0 and first.process.returncode == 0
         assert sorted(successor.releases) == sorted(successor.leases)
 
 
