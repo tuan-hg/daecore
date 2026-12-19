@@ -5,9 +5,9 @@ import sys
 from dataclasses import dataclass
 
 from daecore import exit_codes, term
-from daecore.retrieval import rebuild
+from daecore.retrieval import rebuild_preflight
 from daecore.retrieval.build.results import PublicationStatus
-from daecore.retrieval.rebuild import RebuildPreflightState
+from daecore.retrieval.rebuild_preflight import RebuildPreflightState
 
 
 def preflight(
@@ -25,7 +25,7 @@ def preflight(
     from daecore.retrieval import embedders
     from daecore.storage.index import model_policy
 
-    state = state or rebuild.inspect_rebuild(config)
+    state = state or rebuild_preflight.inspect_rebuild(config)
     _show_scope(registry, refresh_all)
     _ComputeObservation.observe(config, model_policy, embedders).show(accelerator_notice)
     _show_served(state, GEOMETRY_VERSION, CHUNKING_CONTRACT_VERSION)

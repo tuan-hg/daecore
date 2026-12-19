@@ -30,9 +30,9 @@ def _stranded_config(tmp_path):
 
 def test_workspace_refresh_projection_reports_global_instead_of_raising(tmp_path):
     config = _stranded_config(tmp_path)
-    from daecore.retrieval.build import ledger_candidate
+    from daecore.retrieval.build import candidate_start
 
-    assert not ledger_candidate.can_copy_served_index(config)
+    assert not candidate_start.can_copy_served_index(config)
 
 
 def test_workspace_build_falls_back_to_the_global_rebuild_that_heals(

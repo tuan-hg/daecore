@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.retrieval.build.ledger_candidate import ProofIncomplete, sealed_document_texts
+from daecore.retrieval.build.source_selection import ProofIncomplete, sealed_document_texts
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from tests._helpers.held_files import held_open
 from tests.indexing.test_ledger_candidate import _note, _texts, _unlistable, _Workspaces
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolate
 
 def test_a_restore_candidate_is_continued_only_by_its_own_restore(tmp_path):
     from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
-    from daecore.retrieval.build.ledger_candidate import CandidateRequest, ledger_start
+    from daecore.retrieval.build.candidate_start import CandidateRequest, ledger_start
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     workspaces.candidate('ws-a', restore='checkpoint-1', documents_sealed=lambda _conn: None)

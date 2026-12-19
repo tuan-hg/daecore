@@ -10,12 +10,10 @@ import pytest
 
 from daecore.retrieval import embedders
 from daecore.retrieval.build import state
-from daecore.retrieval.build.ledger_candidate import (
-    Approval,
-    CandidateRequest,
-    build_ledger_candidate,
-)
+from daecore.retrieval.build.candidate_start import CandidateRequest
+from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
 from daecore.retrieval.build.vectors import BuildCancelled
+from daecore.retrieval.build.workspaces import Approval
 from daecore.storage.index import connections, file_ledger, generations
 from tests.indexing.test_ledger_candidate import _NOW, _Embedder, _note, _reads, _texts, _Workspaces
 

@@ -6,6 +6,32 @@ import dataclasses
 import time
 from contextlib import closing
 
+from daecore.storage.index.document_reads import retained_document_texts
+
+
+class ProofIncomplete(ValueError):
+    """Documents cannot prove a reference absent: a file the proof needs has no current read, or a name that could
+    hold one could not be listed or examined."""
+
+
+def sealed_document_texts(conn):
+    """A candidate's complete document texts for a proof, as ``retained_document_texts`` gives them. A file the
+    candidate selected that has no current read, because it waits for one or its read failed, refuses with
+    ``ProofIncomplete``, as does a workspace whose last look could not list or examine everything, since a file
+    there may hold no row: a dependency no one could read cannot prove a reference absent."""
+    unread = [f'{workspace_id}: {key}' for workspace_id, key in conn.execute(
+        "SELECT workspace_id, source_path FROM ledger_files WHERE verdict IS NULL OR attempt_cause IS NOT NULL "
+        "OR pending = 'read' ORDER BY workspace_id, source_path")]
+    if unread:
+        more = f' (and {len(unread) - 5} more)' if len(unread) > 5 else ''
+        raise ProofIncomplete(f'files with no current read: {", ".join(unread[:5])}{more}')
+    unseen = [str(row[0]) for row in conn.execute(
+        'SELECT workspace_id FROM ledger_workspaces WHERE NOT walk_complete ORDER BY workspace_id')]
+    if unseen:
+        raise ProofIncomplete('; '.join(f'{workspace_id}: its last look could not list or examine everything'
+                                        for workspace_id in unseen))
+    return retained_document_texts(conn)
+
 
 @dataclasses.dataclass(frozen=True)
 class LiveSources:
@@ -23,7 +49,6 @@ class LiveSources:
         from daecore.documents.record_units import document_dependency_texts
         from daecore.file_read import ReadFailed
         from daecore.retrieval import file_ingest, sweep
-        from daecore.retrieval.build.ledger_candidate import ProofIncomplete
         from daecore.retrieval.corpus_date import GitState
         from daecore.retrieval.document_projection import CorpusPass
         from daecore.retrieval.survey_storage import runtime_survey_storage
@@ -66,7 +91,7 @@ def live_sources(config, registry) -> LiveSources:
     unavailable is left out.
     """
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
 
     unavailable = {}
     if config.authority_geometry_hash is not None:

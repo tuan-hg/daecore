@@ -20,7 +20,7 @@ from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.identity import BuildIdentityError
 
 if TYPE_CHECKING:
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
 
 
 def _entry_digest(entry) -> str:

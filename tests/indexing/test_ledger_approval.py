@@ -7,13 +7,9 @@ from datetime import timedelta
 import pytest
 
 from daecore.retrieval import sweep
-from daecore.retrieval.build.ledger_candidate import (
-    Approval,
-    ApprovalStale,
-    LossNotProven,
-    check_approval,
-)
 from daecore.retrieval.build.ledger_publication import CannotPublish, publish_ledger_candidate
+from daecore.retrieval.build.loss_checks import LossNotProven
+from daecore.retrieval.build.workspaces import Approval, ApprovalStale, check_approval
 from daecore.storage.index import file_ledger
 from tests._authority_fixtures import sync_authority_with_registry
 from tests._helpers.git import run_git
@@ -188,7 +184,7 @@ def test_publishing_an_approved_candidate_checks_its_approval_again(tmp_path, ho
 
 @pytest.mark.parametrize('payload', [{}, {'files': []}, {'policy_sha256': 'x' * 64}])
 def test_a_malformed_export_is_refused_as_an_invalid_approval(payload):
-    from daecore.retrieval.build.ledger_candidate import Approval
+    from daecore.retrieval.build.workspaces import Approval
 
     with pytest.raises(ValueError, match='invalid workspace approval'):
         Approval.from_export(payload)

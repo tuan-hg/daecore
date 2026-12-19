@@ -72,7 +72,7 @@ def _served(root: Path, workspace_id: str = 'ws-a'):
     """The workspace's configuration as the watcher resolves it from the published index."""
     config = load_config(repo_root=root)
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
 
     entry = load_registry().get(workspace_id)
     return CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(load_authority_document(), workspace_id)).config

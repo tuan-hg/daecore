@@ -14,11 +14,7 @@ from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.operation_files import WorkArea
 from daecore.paths import home
-from daecore.retrieval.build.ledger_candidate import (
-    Approval,
-    CandidateWorkspace,
-    check_approval,
-)
+from daecore.retrieval.build.workspaces import Approval, CandidateWorkspace, check_approval
 from daecore.subprocesses import python_module_command, run_captured
 
 

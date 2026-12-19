@@ -5,7 +5,8 @@ from contextlib import closing
 import pytest
 
 from daecore.eligibility import decide_path
-from daecore.retrieval.build.ledger_candidate import Approval, EmptyRebuildError
+from daecore.retrieval.build.loss_checks import EmptyRebuildError
+from daecore.retrieval.build.workspaces import Approval
 from daecore.storage.index import connections, file_ledger, metadata, search_atoms
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests.indexing.test_ledger_candidate import _note, _passage_ids, _texts, _Workspaces

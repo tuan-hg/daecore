@@ -104,7 +104,7 @@ class _Workspace:
 
     def _served(self):
         config = load_config(repo_root=self.root)
-        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+        from daecore.retrieval.build.workspaces import CandidateWorkspace
 
         return CandidateWorkspace.from_policy(config, load_registry().get('ws-a'), self.policy()).config
 

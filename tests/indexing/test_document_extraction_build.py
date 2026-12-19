@@ -330,7 +330,7 @@ def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkey
 def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard(tmp_path, monkeypatch, cold):
     from daecore.config import load_config
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
+    from daecore.retrieval.build.loss_checks import EmptyRebuildError
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
 

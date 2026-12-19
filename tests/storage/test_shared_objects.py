@@ -678,6 +678,7 @@ def test_fenced_projection_uses_one_descriptor_writer_and_no_catalog_housekeepin
     from daecore.storage import database
     from daecore.storage.index.pointer import logical_index_base
     from daecore.storage.index.shared_objects import Root, SharedObjects
+    from daecore.transfer import index_additions
     from daecore.transfer.contracts import PUBLICATION_OPERATION_TYPE
     from daecore.workspace.registry import load_registry
     from tests._helpers.operation_authority import offline_store_operation
@@ -694,7 +695,7 @@ def test_fenced_projection_uses_one_descriptor_writer_and_no_catalog_housekeepin
         base = Path(config.index_path)
     opened = []
     called = []
-    project = rebuild.project_additions
+    project = index_additions.project_additions
     open_db = database.open_encrypted_db
 
     def observe_open(path, *args, **kwargs):
@@ -717,7 +718,7 @@ def test_fenced_projection_uses_one_descriptor_writer_and_no_catalog_housekeepin
             observe_method(patch, SharedObjects, 'collection_candidates')
             return project(*args, **kwargs)
 
-    monkeypatch.setattr(rebuild, 'project_additions', project_and_count)
+    monkeypatch.setattr(index_additions, 'project_additions', project_and_count)
     publish_checked(homes)
     assert called == []
     assert len(opened) == 1, opened

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import envconf, exception_text, file_probe
+from daecore import envconf, file_probe
 from daecore.retrieval.index_state import (
     derived_index_artifacts_exist as derived_index_artifacts_exist,
 )
@@ -20,7 +20,7 @@ from daecore.retrieval.index_state import memory_only_index_exists as memory_onl
 from daecore.time_utils import utc_now
 
 if TYPE_CHECKING:
-    from daecore.retrieval.build.ledger_candidate import CandidateRequest, LedgerStart
+    from daecore.retrieval.build.candidate_start import CandidateRequest, LedgerStart
 
 
 @dataclass(frozen=True)
@@ -29,26 +29,6 @@ class RefreshRequest:
 
     root: Path | None
     cold: bool
-
-
-@dataclass(frozen=True)
-class RebuildPreflightState:
-    """Read-only evidence available before a refresh starts expensive work."""
-
-    served_chunks: int | None = None
-    served_embedder_model: str | None = None
-    served_embedder_dim: str | None = None
-    served_embedder_max_seq: str | None = None
-    served_embedding_semantic_sha256: str | None = None
-    served_geometry_version: str | None = None
-    served_chunking_contract_version: str | None = None
-    candidate_name: str | None = None
-    candidate_chunks: int | None = None
-    candidate_vectors: int | None = None
-    candidate_top_sources: tuple[tuple[str, int], ...] = ()
-    historical_embed_ms: float | None = None
-    historical_perf_sig: str | None = None
-    inspection_error: str | None = None
 
 
 def _pin_corpus_config(config, registry):
@@ -74,89 +54,6 @@ def _pin_corpus_config(config, registry):
     validate_authority_document(doc, registry)
     requested = config_from_authority(doc, registry=registry)
     return project_corpus_plane(config, requested)
-
-
-def inspect_rebuild(config) -> RebuildPreflightState:
-    """Inspect served/candidate generations without opening a writer."""
-    from daecore.storage.index import connections, metadata, pointer
-    from daecore.storage.index import generations as gens
-
-    values: dict[str, object] = {}
-    errors: list[str] = []
-    base = Path(config.index_path)
-    try:
-        served = pointer.resolve_index_path(base)
-        if file_probe.path_exists(served):
-            conn = connections.open_db_readonly(served, allow_wal=True)
-            try:
-                values.update(
-                    served_chunks=int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-                    ).fetchone()[0]),
-                    served_embedder_model=metadata.get_meta(conn, "embedder_model"),
-                    served_embedder_dim=metadata.get_meta(conn, "embedder_dim"),
-                    served_embedder_max_seq=metadata.get_meta(
-                        conn, "embedder_max_seq"
-                    ),
-                    served_embedding_semantic_sha256=metadata.get_meta(
-                        conn, "embedding_semantic_sha256"
-                    ),
-                    served_geometry_version=metadata.get_meta(
-                        conn, "geometry_version"
-                    ),
-                    served_chunking_contract_version=metadata.get_meta(
-                        conn, "chunking_contract_version"
-                    ),
-                )
-                try:
-                    perf = json.loads(
-                        metadata.get_meta(conn, "ingest_perf") or "{}"
-                    )
-                    last = perf.get("last") if isinstance(perf, dict) else None
-                    if isinstance(last, dict) and last.get("embed_ms") is not None:
-                        values["historical_embed_ms"] = float(last["embed_ms"])
-                        values["historical_perf_sig"] = str(perf.get("sig") or "")
-                except (TypeError, ValueError):
-                    pass
-            finally:
-                conn.close()
-    except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory
-        errors.append(f"served index: {exception_text.error_kind(exc)}")
-
-    try:
-        candidate = gens.next_generation_candidate(base)
-        if candidate is not None:
-            values["candidate_name"] = candidate.name
-            conn = connections.open_db_readonly(candidate, allow_wal=True)
-            try:
-                try:
-                    values["candidate_chunks"] = int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-                    ).fetchone()[0])
-                    values["candidate_vectors"] = int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks "
-                        "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
-                        "WHERE chunks.memory_id IS NULL"
-                    ).fetchone()[0])
-                    values["candidate_top_sources"] = tuple(
-                        (str(row[0] or "<unknown>"), int(row[1]))
-                        for row in conn.execute(
-                            "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), "
-                            "COUNT(*) AS chunk_count FROM chunks "
-                            "WHERE memory_id IS NULL GROUP BY 1 "
-                            "ORDER BY chunk_count DESC, 1 LIMIT 3"
-                        ).fetchall()
-                    )
-                except Exception:  # noqa: BLE001 - a pre-schema candidate is valid
-                    pass
-            finally:
-                conn.close()
-    except Exception as exc:  # noqa: BLE001 - build performs authoritative validation
-        errors.append(f"candidate: {exception_text.error_kind(exc)}")
-
-    if errors:
-        values["inspection_error"] = "; ".join(errors)
-    return RebuildPreflightState(**values)
 
 
 class ManualBuildWait:
@@ -325,7 +222,7 @@ def _select_refresh(config, registry, refresh: RefreshRequest, *, workspace_id, 
 
 def _enabled_workspaces(config, registry, *, workspace_id, restore_memory_only: bool):
     """Return the enabled workspaces, or refuse a request they cannot answer."""
-    from daecore.retrieval.build import ledger_candidate
+    from daecore.retrieval.build.loss_checks import EmptyRebuildError
 
     enabled = registry.enabled_workspaces()
     if workspace_id is not None:
@@ -336,9 +233,9 @@ def _enabled_workspaces(config, registry, *, workspace_id, restore_memory_only: 
             raise ValueError(f'workspace {entry.display_name!r} is disabled; run daecore enable {entry.display_name}')
     if not enabled:
         if registry.workspaces and not restore_memory_only:
-            raise ledger_candidate.EmptyRebuildError('every registered workspace is disabled; run daecore enable <workspace>')
+            raise EmptyRebuildError('every registered workspace is disabled; run daecore enable <workspace>')
         if derived_index_artifacts_exist(config) and not memory_only_index_exists(config):
-            raise ledger_candidate.EmptyRebuildError('no workspace is enabled and the existing index may contain documents')
+            raise EmptyRebuildError('no workspace is enabled and the existing index may contain documents')
     elif restore_memory_only:
         raise ValueError('a memory-only restore requires no enabled workspaces')
     return enabled
@@ -361,7 +258,7 @@ def _plan_candidate(config, registry, enabled, request: CandidateRequest, overri
 
     from daecore import term
     from daecore.config import load_authority_document
-    from daecore.retrieval.build import ledger_candidate
+    from daecore.retrieval.build import candidate_start
     from daecore.workspace.availability import prepare_refresh
 
     if (overrides or {}).keys() - {entry.workspace_id for entry in enabled}:
@@ -375,7 +272,7 @@ def _plan_candidate(config, registry, enabled, request: CandidateRequest, overri
         request = replace(request, workspaces=workspaces, approvals=approvals)
         if request.scope is not None and request.scope in unavailable:
             return _Plan(request, None, unavailable)
-        start = ledger_candidate.ledger_start(config, request)
+        start = candidate_start.ledger_start(config, request)
         if request.scope is None or start.start == 'copy':
             break
         # A new layout cannot copy the other workspaces. Recompute the whole population; retain the request
@@ -394,13 +291,13 @@ def _resolve_workspaces(config, registry, workspace_ids, document, overrides, un
     from dataclasses import replace
 
     from daecore.config import resolve_workspace_policy
-    from daecore.retrieval.build import ledger_candidate
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
     from daecore.workspace.intake import WorkspaceApproval
 
     workspaces, approvals = [], {}
     for key in workspace_ids:
         entry = registry.get(key)
-        workspace = ledger_candidate.CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(document, key))
+        workspace = CandidateWorkspace.from_policy(config, entry, resolve_workspace_policy(document, key))
         approved = (overrides or {}).get(key)
         if approved is not None:
             if not isinstance(approved, WorkspaceApproval):
@@ -522,7 +419,8 @@ def _finish_first_indexing(config, plan: _Plan, target, result: dict, approval, 
     from contextlib import closing
 
     from daecore.retrieval import embedders
-    from daecore.retrieval.build import ledger_candidate, precommit
+    from daecore.retrieval.build import first_indexing, precommit
+    from daecore.retrieval.build.workspaces import ApprovalStale
     from daecore.storage.index import connections
 
     request, start = plan.request, plan.start
@@ -532,10 +430,10 @@ def _finish_first_indexing(config, plan: _Plan, target, result: dict, approval, 
     def validate():
         approval.validate(workspace.entry)
         if reason := precommit.check(target, revision):
-            raise ledger_candidate.ApprovalStale(reason)
+            raise ApprovalStale(reason)
 
     with closing(connections.open_db(target, encryption_key=request.target_encryption_key)) as conn:
-        ledger_candidate.finish_initial_indexing(
+        first_indexing.finish_initial_indexing(
             conn, workspace, request.approvals[workspace.workspace_id], now=now, validate=validate, result=result,
             start=start, embed=lambda passages: embedders.embed_passages(passages, lease))
     if not result.get('publication_incomplete'):
@@ -555,6 +453,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
     from daecore.memory.store import ensure_master_key_provisioned
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build, ledger_candidate, results
+    from daecore.retrieval.build.candidate_start import CandidateRequest
     from daecore.storage.index import generations
     from daecore.workspace.registry import load_registry
 
@@ -580,7 +479,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
     scope = workspace_id if predecessor is not None and not (broken or cold or hard_refresh) else None
     plan = _plan_candidate(
         config, registry, enabled,
-        ledger_candidate.CandidateRequest(
+        CandidateRequest(
             workspaces=(), serving_path=predecessor, target_encryption_key=target_encryption_key,
             reuse_inference_artifacts=not cold, restore=restore, scope=scope, requested_workspace=workspace_id),
         workspace_config_overrides, persist=persist_workspace_availability)
@@ -638,101 +537,6 @@ def rebuild_restored_memories(config, registry, **options):
 
     return build_global_index(config, registry if registry is not None else Registry(), cold=True,
                               persist_workspace_availability=False, restore_memory_only=True, **options)
-
-
-def addition_index_target(base):
-    """Return the serving path, or prove a private first generation can be reserved."""
-    from daecore.storage.index import generations
-    from daecore.storage.index.pointer import resolve_index_path
-
-    serving = resolve_index_path(base)
-    if file_probe.path_exists(serving):
-        return serving
-    generations.refuse_next_generation_candidate(base)
-    return None
-
-
-def project_additions(config, records, *, encryption_key, undo, roots, kept=None, scopes=(), on_embed=None, on_projected=None):
-    """Project the selected canonical rows under one generation lease, then return the generation verified."""
-    import hashlib
-    from contextlib import closing
-    from itertools import batched
-    from pathlib import Path
-
-    from daecore.config import registry_signature
-    from daecore.inference import passage_geometry
-    from daecore.memory.index_projection import (
-        project_linked_citations,
-        project_selected,
-        require_projection_profile,
-        verify_selected_projection,
-    )
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-    from daecore.retrieval.build import identity
-    from daecore.retrieval.embedders import BuildEmbedderLease
-    from daecore.storage.index import connections, generations, metadata, model_policy
-    from daecore.storage.index.chunk_projection import init_schema
-    from daecore.workspace.registry import Registry
-
-    require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
-    from daecore.testing.crashpoints import crashpoint
-
-    base = Path(config.index_path)
-    dimensions = model_policy.infer_embed_dim(config.embedder_model)
-    judgements = hashlib.sha256()
-    scopes = frozenset(scopes)
-    with generations.generation_lease(base):
-        serving = addition_index_target(base)
-        first = serving is None
-        target = generations.begin_generation(base) if first else serving
-        undo.select_target(target, first=first)
-        embedder = BuildEmbedderLease(model_id=config.embedder_model)
-        try:
-            with closing(connections.open_db(target, encryption_key=encryption_key)) as conn:
-                with undo.track_catalog(conn):
-                    if first:
-                        init_schema(conn, embed_dim=dimensions)
-                        contract = identity.semantic_contract_for_build(
-                            config, resolved_config_sha256=identity.resolved_config_sha256_from_configs(()),
-                            encrypted_index=True, passage_counter_sha256='0' * 64, passage_total_tokens=1,
-                            embedder_bundle_path=passage_geometry.stage_embedder_bundle(config.embedder_model),
-                        )
-                        empty_signature = registry_signature(Registry(), config.embedder_model, config.reranker_model,
-                                                             authority_geometry_hash=config.authority_geometry_hash)
-                        identity.stamp_index_identity(conn, config, embedder_model=config.embedder_model,
-                                                      embedder_dim=dimensions, watermark=metadata.IndexWatermark.now(),
-                                                      config_hash=empty_signature)
-                        for key, value in contract.serving_meta().items():
-                            metadata.set_meta(conn, key, value)
-                    require_projection_profile(conn, config, dimensions)
-                    if not first:
-                        undo.capture(conn)
-                    with closing(records()) as additions:
-                        projected = project_selected(conn, additions, embedder=embedder, citation_roots=roots,
-                                                     on_embed=on_embed, on_projected=on_projected)
-                    if scopes:
-                        with closing(kept()) as holders:
-                            for batch in batched(holders, 64):
-                                project_linked_citations(conn, batch, scopes, roots, judgements)
-                                projected += len(batch)
-                                if on_projected:
-                                    on_projected(projected)
-                    conn.commit(before_publish=undo.seal_rows)
-                    crashpoint('import-index-descriptor-committed')
-            if first:
-                # Read the completed private generation before making it visible. Keyword and
-                # payload writes become readable when the index connection commits.
-                with (closing(connections.open_db_readonly(target, encryption_key=encryption_key)) as private,
-                      closing(records()) as additions):
-                    for batch in batched(additions, 64):
-                        verify_selected_projection(private, batch, dimensions=dimensions, citation_roots=roots)
-                crashpoint('import-private-generation-verified')
-                generations.commit_generation(base, target, encryption_key=encryption_key)
-                crashpoint('import-pointer-activated')
-        finally:
-            embedder.release()
-    return target.name, judgements.hexdigest()
 
 
 def rebuild_while_leased(config, registry, *, embedder_factory=None):

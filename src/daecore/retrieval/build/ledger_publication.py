@@ -24,12 +24,14 @@ from daecore.retrieval import sweep
 from daecore.retrieval.build import (
     global_build,
     identity,
-    ledger_candidate,
+    loss_checks,
     precommit,
     results,
+    served_evidence,
     state,
 )
-from daecore.retrieval.build.ledger_candidate import LossNotProven
+from daecore.retrieval.build.loss_checks import LossNotProven
+from daecore.retrieval.build.workspaces import Approval, CandidateWorkspace, check_approval
 from daecore.storage.index import connections, file_ledger, generations
 from daecore.storage.index import pointer as _pointer
 
@@ -41,11 +43,11 @@ class CannotPublish(ValueError):
 def can_adopt(target, serving, *, finalized: bool) -> bool:
     """A stopped build may reproject newer memories. A sealed one may no longer change its rows."""
     handoff = state.read_ledger_handoff(target)
-    present = ledger_candidate.served_state(serving)
+    present = served_evidence.served_state(serving)
     if not finalized:
         record = state.read_ledger_build_record(target)
         rechecked = {key for key, _ in json.loads(record.basis_json)['workspaces']}
-        return ledger_candidate.same_ledger(handoff.fork, present, rechecked=rechecked)
+        return served_evidence.same_ledger(handoff.fork, present, rechecked=rechecked)
     if not _same_predecessor(handoff, present):
         return False
     # A file can return after an empty publication was withheld. Rebuild from that file instead of
@@ -55,7 +57,7 @@ def can_adopt(target, serving, *, finalized: bool) -> bool:
             return False
         try:
             _refuse_empty_publication(target, serving, scope=json.loads(handoff.basis_json)['scope'], emptied=handoff.emptied)
-        except ledger_candidate.EmptyRebuildError:
+        except loss_checks.EmptyRebuildError:
             return False
     return True
 
@@ -63,15 +65,15 @@ def can_adopt(target, serving, *, finalized: bool) -> bool:
 def _same_predecessor(handoff, present) -> bool:
     rechecked = {key for key, outcome in handoff.outcomes.items() if outcome in ('settled', 'approved')}
     return (handoff.fork['search_revision'] == present['search_revision']
-            and ledger_candidate.same_ledger(handoff.fork, present, rechecked=rechecked))
+            and served_evidence.same_ledger(handoff.fork, present, rechecked=rechecked))
 
 
 def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, target_encryption_key: bytes | None,
                              now: datetime, built: str | None = None, watched_quiet: Iterable[str] = (),
                              precommit_validator: Callable[[Path], None] | None = None,
                              after_switch: Callable[[dict, dict], None] | None = None,
-                             approved: Iterable[tuple[ledger_candidate.CandidateWorkspace,
-                                                      ledger_candidate.Approval]] = ()) -> dict:
+                             approved: Iterable[tuple[CandidateWorkspace,
+                                                      Approval]] = ()) -> dict:
     """Publish the sealed ledger candidate at ``candidate_path`` in place of the served generation. The caller holds
     the generation lease and the authority to replace the served generation.
 
@@ -109,7 +111,7 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
             served, allow_wal=True, metadata_only=True)))
         # What the served generation took in since the build began, even a file edit whose size and time did not
         # change or a memory saved meanwhile, is not something a sweep after the switch can find again.
-        if not _same_predecessor(handoff, ledger_candidate.served_state(serving)):
+        if not _same_predecessor(handoff, served_evidence.served_state(serving)):
             raise CannotPublish('the served index changed since the candidate was built')
         if handoff.dropped and not allow_loss:
             raise LossNotProven(f'publishing the candidate drops what its build could not see: '
@@ -128,7 +130,7 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
 
     def current_contract():
         for workspace, approval in approved:
-            ledger_candidate.check_approval(workspace, approval)
+            check_approval(workspace, approval)
         bundle = passage_geometry.resolve_staged_embedder_bundle(root_config.embedder_model)
         if bundle is None:
             raise identity.BuildIdentityError('the staged embedder bundle is unavailable at publication')
@@ -225,7 +227,7 @@ def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tu
         corpus = 'SELECT 1 FROM chunks WHERE workspace_id = ? AND memory_id IS NULL LIMIT 1'
         if scope not in emptied and serving.execute(corpus, (scope,)).fetchone() and not target.execute(
                 corpus, (scope,)).fetchone():
-            raise ledger_candidate.EmptyRebuildError(f'scoped re-index of workspace {scope!r} produced 0 chunks; refusing to wipe it; '
+            raise loss_checks.EmptyRebuildError(f'scoped re-index of workspace {scope!r} produced 0 chunks; refusing to wipe it; '
                                              'set DAECORE_ALLOW_EMPTY_REBUILD=1 to publish it')
         return
     if target.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is not None:
@@ -233,7 +235,7 @@ def _refuse_empty_publication(target, serving, *, scope: str | None, emptied: tu
     owners = serving.execute('SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks').fetchall()
     if all(not memory and str(owner) in emptied for owner, memory in owners):
         return
-    raise ledger_candidate.EmptyRebuildError(
+    raise loss_checks.EmptyRebuildError(
         'the candidate holds nothing while the index it replaces is not empty, refusing to wipe it. Check the '
         'registered workspace folders for moved or emptied repositories. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to '
         'publish it.')

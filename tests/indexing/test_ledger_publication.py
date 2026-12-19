@@ -11,17 +11,14 @@ from daecore.memory.projection_outbox import (
     enqueue_query_result_withdrawals,
 )
 from daecore.retrieval.build import global_build, state
-from daecore.retrieval.build.ledger_candidate import (
-    CannotContinue,
-    EmptyRebuildError,
-    LossNotProven,
-)
+from daecore.retrieval.build.ledger_candidate import CannotContinue
 from daecore.retrieval.build.ledger_publication import (
     CannotPublish,
     can_adopt,
     complete_ledger_publication,
     publish_ledger_candidate,
 )
+from daecore.retrieval.build.loss_checks import EmptyRebuildError, LossNotProven
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage.index import connections, file_ledger
 from tests._helpers.held_files import held_open

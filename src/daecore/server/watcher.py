@@ -93,7 +93,7 @@ class WatcherService:
     def _workspace_config_map(self) -> dict[str, Config] | None:
         """Bind watch roots to the current settings without walking or reading their documents."""
         from daecore.config import load_authority_document, resolve_workspace_policy
-        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+        from daecore.retrieval.build.workspaces import CandidateWorkspace
 
         with self._config_lock:
             if self._watcher_workspace_configs is not None:

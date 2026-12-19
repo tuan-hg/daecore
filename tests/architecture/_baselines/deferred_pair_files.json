@@ -178,7 +178,8 @@
  ],
  "transfer->config": [
   "transfer/_verify.py",
-  "transfer/import_flow.py"
+  "transfer/import_flow.py",
+  "transfer/index_additions.py"
  ],
  "transfer->daemon": [
   "transfer/_verify.py",
@@ -189,6 +190,7 @@
   "transfer/recovery.py"
  ],
  "transfer->retrieval": [
+  "transfer/index_additions.py",
   "transfer/publication.py"
  ],
  "workspace->config": [

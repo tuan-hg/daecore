@@ -691,7 +691,7 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
         plans.append(supplied)
         return True
 
-    monkeypatch.setattr('daecore.retrieval.build.ledger_candidate.can_copy_served_index', plan)
+    monkeypatch.setattr('daecore.retrieval.build.candidate_start.can_copy_served_index', plan)
     monkeypatch.setattr(
         'daecore.retrieval.build.residency.capture_build_memory',
         lambda *_a, **_k: pytest.fail('unexpected escalation'),

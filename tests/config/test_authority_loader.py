@@ -436,7 +436,7 @@ def test_registry_signature_never_resolves_workspaces(
         raise AssertionError('the staleness fold must not resolve workspaces')
 
     from daecore import eligibility
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
 
     monkeypatch.setattr(CandidateWorkspace, 'from_policy', _boom)
     monkeypatch.setattr(eligibility, 'survey_workspace', _boom)

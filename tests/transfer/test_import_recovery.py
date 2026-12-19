@@ -234,7 +234,7 @@ def test_a_failed_rollback_preserves_the_journal_until_repair(homes) -> None:
     # strip the suite's control-plane isolation and point the second run at
     # the operator's real maintenance state.
     with pytest.MonkeyPatch.context() as patches:
-        patches.setattr('daecore.retrieval.rebuild.project_additions', _explode)
+        patches.setattr('daecore.transfer.index_additions.project_additions', _explode)
         patches.setattr(journal, 'restore_publication_targets', _explode_rollback)
         outcome = homes.import_file(exported.path, code)
 

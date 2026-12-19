@@ -280,7 +280,7 @@ def test_large_approval_survey_needs_no_core_or_scratch_file(tmp_path, monkeypat
     import tempfile
     from types import SimpleNamespace
 
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
     from daecore.workspace.intake import WorkspaceApproval
 
     root, scratch = tmp_path / 'workspace', tmp_path / 'temporary'

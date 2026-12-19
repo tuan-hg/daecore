@@ -18,7 +18,7 @@ from daecore import config as configuration
 from daecore.cli.commands.retrieval import refresh as retrieval
 from daecore.cli.commands.retrieval import refresh_targets
 from daecore.cli.commands.retrieval.refresh_reporting import build_receipt, preflight
-from daecore.retrieval.rebuild import RebuildPreflightState
+from daecore.retrieval.rebuild_preflight import RebuildPreflightState
 from tests._helpers.simulated_host import simulate_host
 from tests.term.shape import closing_verdicts
 

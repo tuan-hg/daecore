@@ -852,7 +852,7 @@ def _restore_checkpoint_owned(
                     def prove_documents(connection):
                         from contextlib import nullcontext
 
-                        from daecore.retrieval.build.ledger_candidate import sealed_document_texts
+                        from daecore.retrieval.build.source_selection import sealed_document_texts
 
                         nonlocal erasure_refused_count
                         documents = closing(sealed_document_texts(connection)) if connection is not None else nullcontext()

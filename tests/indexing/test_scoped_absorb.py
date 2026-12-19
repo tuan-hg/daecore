@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from daecore.retrieval.build import residency as build_residency
-from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
+from daecore.retrieval.build.loss_checks import EmptyRebuildError
 from daecore.retrieval.rebuild import build_global_index, build_workspace_index
 from daecore.storage.index import chunk_projection, connections, metadata, model_policy
 

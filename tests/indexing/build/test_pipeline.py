@@ -48,7 +48,8 @@ def seed_workspace(tmp_path, model_free_release, index_and_store_write_authority
 
 
 def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, seed_workspace):
-    from daecore.retrieval.build.ledger_candidate import CandidateRequest, build_ledger_candidate
+    from daecore.retrieval.build.candidate_start import CandidateRequest
+    from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
     from daecore.storage.index.payloads import payloads
     from daecore.storage.index.shared_generations import protect_index_removal
     from tests.indexing.test_ledger_candidate import _NOW, _Embedder
@@ -85,7 +86,8 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, 
 
 
 def test_a_serving_index_under_another_key_never_seeds_the_candidate(tmp_path, monkeypatch, seed_workspace):
-    from daecore.retrieval.build.ledger_candidate import CandidateRequest, build_ledger_candidate
+    from daecore.retrieval.build.candidate_start import CandidateRequest
+    from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
     from tests.indexing.test_ledger_candidate import _NOW, _Embedder, _texts
 
     workspace = seed_workspace

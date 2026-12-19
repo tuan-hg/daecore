@@ -313,9 +313,9 @@ class PreparedPublication(PublicationPlan):
 def plan_publication(config, *, home, state: ImportJob, master_key,
                      at: datetime, selected_scopes=None) -> PublicationPlan:
     """Classify a validated job against a single local read view and the device's forget authority."""
-    from daecore.retrieval.rebuild import addition_index_target
     from daecore.storage.index.generations import GenerationCandidateExistsError
     from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
+    from daecore.transfer.index_additions import addition_index_target
 
     # Preserve a resumable corpus build before taking any rollback copy. The build owner
     # checks again under its lease when it reserves a first generation.
@@ -433,9 +433,9 @@ def complete_publication(
     """Publish and project the selected additions, then check both from a fresh process."""
     from daecore.memory.citation_upkeep import workspace_roots
     from daecore.memory.store import MemoryStore
-    from daecore.retrieval.rebuild import project_additions
     from daecore.security.key_material import derive_index_key, derive_memory_key
     from daecore.testing.crashpoints import crashpoint
+    from daecore.transfer.index_additions import project_additions
 
     manifest, manifest_digest = prepared.source.manifest, prepared.source.manifest_digest
     erasure, withheld = prepared.erasure, len(prepared.refused)

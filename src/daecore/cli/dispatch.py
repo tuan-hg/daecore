@@ -432,7 +432,7 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
         scoped_requires_global = False
         if not getattr(args, 'rebuild_global', False):
             from daecore.cli.commands.retrieval.refresh_targets import workspace_root
-            from daecore.retrieval.build.ledger_candidate import can_copy_served_index
+            from daecore.retrieval.build.candidate_start import can_copy_served_index
             from daecore.workspace.registry import load_registry
             from daecore.workspace.scope import workspace_owning_path
 

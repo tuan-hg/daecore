@@ -27,7 +27,7 @@ class WorkspaceApproval:
 
     @classmethod
     def listed(cls, workspace):
-        from daecore.retrieval.build.ledger_candidate import Approval, ApprovalStale
+        from daecore.retrieval.build.workspaces import Approval, ApprovalStale
         from daecore.workspace.filesystem import root_identity
 
         identity = root_identity(workspace.root)
@@ -37,7 +37,7 @@ class WorkspaceApproval:
         return cls(workspace.workspace_id, workspace.entry.root_path, identity, Approval.listed(workspace.policy, survey))
 
     def validate(self, entry):
-        from daecore.retrieval.build.ledger_candidate import ApprovalStale
+        from daecore.retrieval.build.workspaces import ApprovalStale
         from daecore.workspace.filesystem import root_identity
         from daecore.workspace.identity import root_key
 
@@ -467,7 +467,7 @@ class WorkspaceIntakePlan:
     def excluding(self, patterns, flagged):
         """Bind the preview's narrower policy and listing to the same new registration."""
         from daecore.config import load_authority
-        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+        from daecore.retrieval.build.workspaces import CandidateWorkspace
 
         if self.is_update:
             raise ValueError('review lines belong to a new workspace stanza')
@@ -511,7 +511,7 @@ class WorkspaceIntakeDisabled(ValueError):
 def resolve_intake(path=None, *, reattach=None, preview=False):
     """Resolve the registration, file list and policy covered by one intake approval."""
     from daecore.config import authority_config_path, load_authority, load_config
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.identity import (
         default_display_name,

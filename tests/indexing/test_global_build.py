@@ -23,7 +23,7 @@ from daecore.config import load_config
 from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, freshness, ingest_governor, rebuild
 from daecore.retrieval.build import global_build
-from daecore.retrieval.build.ledger_candidate import EmptyRebuildError
+from daecore.retrieval.build.loss_checks import EmptyRebuildError
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import GenerationCandidateExistsError
 from daecore.storage.index.pointer import generation_path, read_pointer
@@ -358,7 +358,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
 ):
     from daecore import document_formats, eligibility
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
     from tests._authority_fixtures import sync_authority_with_registry
 
     repo = tmp_path / "repo"
@@ -506,7 +506,7 @@ def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
 
 
 def test_a_cold_build_preserves_the_served_generation_if_a_workspace_is_unobservable(tmp_path):
-    from daecore.retrieval.build.ledger_candidate import LossNotProven
+    from daecore.retrieval.build.loss_checks import LossNotProven
 
     config = _single_workspace(tmp_path, {'guard.md': '# Guard\n\nNever discard these passages.'})
     _build_global(config, load_registry())

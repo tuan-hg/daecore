@@ -182,8 +182,11 @@ def test_daemon_checks_first_survey_then_only_due_unheld_sweeps(tmp_path):
 def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
     from daecore.ignore_policy import WorkspaceIgnore
     from daecore.retrieval import sweep
-    from daecore.retrieval.build.ledger_candidate import ProofIncomplete, sealed_document_texts
-    from daecore.retrieval.build.source_selection import LiveSources
+    from daecore.retrieval.build.source_selection import (
+        LiveSources,
+        ProofIncomplete,
+        sealed_document_texts,
+    )
     from daecore.server.lifecycle import ServingContext
     from tests.indexing.test_sweep import _embed
 
@@ -222,7 +225,7 @@ def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
         assert (work.row(first), work.row(second)) == (kept, new)
         with work.connect() as conn, pytest.raises(ProofIncomplete, match='no current read'):
             list(sealed_document_texts(conn))
-        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+        from daecore.retrieval.build.workspaces import CandidateWorkspace
         from daecore.workspace.registry import load_registry
 
         workspace = CandidateWorkspace.from_policy(work.config, load_registry().get('ws-a'), work.policy())
@@ -322,8 +325,8 @@ def test_classified_system_stops_keep_passages(tmp_path, monkeypatch, code):
 def test_native_copy_read_error_keeps_passages_and_stops_dependency_proof(tmp_path, monkeypatch, proof):
     from daecore.document_extraction import session
     from daecore.file_read import ReadFailed
-    from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
     from daecore.retrieval.build.source_selection import LiveSources
+    from daecore.retrieval.build.workspaces import CandidateWorkspace
     from daecore.workspace.registry import load_registry
 
     key = 'docs/sample.html'

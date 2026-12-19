@@ -10,15 +10,15 @@ operation_hooks.install()
 
 mode = sys.argv[2]
 if mode == 'disk-full':
-    from daecore.retrieval import rebuild
-    project = rebuild.project_additions
+    from daecore.transfer import index_additions
+    project = index_additions.project_additions
     def fill_volume(*args, undo, **kwargs):
         def full():
             print('projection write reached ENOSPC', file=sys.stderr, flush=True)
             raise OSError(errno.ENOSPC, 'projection volume full')
         undo.seal_rows = full
         return project(*args, undo=undo, **kwargs)
-    rebuild.project_additions = fill_volume
+    index_additions.project_additions = fill_volume
 if mode == 'recover':
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.maintenance.completion import collect_completed_operation_work

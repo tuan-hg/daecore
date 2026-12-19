@@ -17,14 +17,11 @@ from daecore.config import load_authority_document, load_config, resolve_workspa
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
 from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build import global_build, state
-from daecore.retrieval.build.ledger_candidate import (
-    CandidateRequest,
-    CandidateWorkspace,
-    CannotContinue,
-    LossNotProven,
-    build_ledger_candidate,
-)
+from daecore.retrieval.build.candidate_start import CandidateRequest
+from daecore.retrieval.build.ledger_candidate import CannotContinue, build_ledger_candidate
+from daecore.retrieval.build.loss_checks import LossNotProven
 from daecore.retrieval.build.state import BuildStateIntegrityError
+from daecore.retrieval.build.workspaces import CandidateWorkspace
 from daecore.storage.index import (
     chunk_projection,
     connections,
@@ -1107,7 +1104,7 @@ def test_a_scoped_build_takes_exactly_the_workspace_it_names(tmp_path):
 
 def _assess_current(workspaces: _Workspaces, workspace_id: str, **how):
     from daecore.retrieval.build.candidate import assess_ledger_candidate
-    from daecore.retrieval.build.ledger_candidate import ledger_start
+    from daecore.retrieval.build.candidate_start import ledger_start
 
     request = CandidateRequest((workspaces.workspace(workspace_id),), workspaces.served_path(), **how)
     begun = ledger_start(workspaces.config, request)

@@ -356,7 +356,7 @@ def _refresh_install_plan_currentness(
 
         from daecore.config import load_authority, resolve_workspace_policy
         from daecore.retrieval import sweep
-        from daecore.retrieval.build.ledger_candidate import CandidateWorkspace
+        from daecore.retrieval.build.workspaces import CandidateWorkspace
         from daecore.retrieval.freshness import index_contracts_current
         from daecore.storage.index.connections import open_db_readonly
         from daecore.storage.index.pointer import resolve_index_path

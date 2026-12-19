@@ -12,7 +12,7 @@ from daecore import input_budget
 from daecore.file_read import ReadFailed
 from daecore.retrieval import embedders, file_ingest, ingest_governor
 from daecore.retrieval.build import cancellation
-from daecore.retrieval.build.ledger_candidate import LossNotProven
+from daecore.retrieval.build.loss_checks import LossNotProven
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.storage.index import chunk_projection, connections, file_ledger, vector_encoding
 from daecore.testing import crashpoints

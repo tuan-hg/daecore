@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from daecore.retrieval.build.ledger_candidate import LossNotProven
+from daecore.retrieval.build.loss_checks import LossNotProven
 from daecore.storage.index import connections, file_ledger, metadata, search_atoms
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests.indexing.test_ledger_candidate import (

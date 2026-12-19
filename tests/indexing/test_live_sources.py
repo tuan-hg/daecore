@@ -6,8 +6,7 @@ from contextlib import closing
 import pytest
 
 from daecore.documents.identity import document_id
-from daecore.retrieval.build.ledger_candidate import ProofIncomplete
-from daecore.retrieval.build.source_selection import live_sources
+from daecore.retrieval.build.source_selection import ProofIncomplete, live_sources
 from daecore.storage.index import connections
 from daecore.storage.index.document_reads import retained_document_texts
 from daecore.workspace.registry import load_registry
