@@ -1,1 +1,0 @@
-Fixed `daecore status` ending with a check mark while it said Daecore needs attention, such as after its service was killed or while an uninstall blocks startup. It now ends with a warning, names the fix and lists the problem under `degradation` in its JSON.

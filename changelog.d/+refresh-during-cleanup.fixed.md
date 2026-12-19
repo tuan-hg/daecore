@@ -1,1 +1,0 @@
-Fixed `daecore refresh` failing now and then with "index verification could not run" and "uncheckpointed WAL data" when Daecore's service was clearing unused search data at the same moment. The service now leaves a new index alone until it is in use.

@@ -6,6 +6,29 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.9 · December 19, 2026
+
+### New
+
+- Added the `[search] results` setting, which fixes how many results each `recall` and `daecore search` reply shows, from 3 to 20. The default, `auto`, still decides from estimated relevance.
+
+### Improved
+
+- (breaking) Removed `daecore add --reattach`. Run `daecore add NEW_PATH` in a terminal instead, which recognizes the workspace that moved there.
+- Improved `daecore add` for a workspace whose folder moved. It recognizes the folder at its new path and keeps the same workspace instead of adding a second one. When only the files match, it asks first, and with `--yes` it stops without changing anything.
+- Improved `daecore update` when it must rebuild the search index but a workspace it needs is disabled or its folder is missing. It now stops before it pauses Daecore, names the workspace and says how to fix it.
+- Improved questions with several choices in `daecore add` and `daecore setup`. Each choice now has one letter instead of a number and a letter.
+
+### Fixed
+
+- Fixed `daecore refresh` failing now and then with "index verification could not run" and "uncheckpointed WAL data" when Daecore's service was clearing unused search data at the same moment. The service now leaves a new index alone until it is in use.
+- Fixed `daecore setup` not finishing on a slow device when Daecore's service stopped itself during the final checks. Setup now keeps the service running until those checks end.
+- Fixed `daecore status` ending with a check mark while it said Daecore needs attention, such as after its service was killed or while an uninstall blocks startup. It now ends with a warning, names the fix and lists the problem under `degradation` in its JSON.
+- Fixed `daecore update` building a local source folder instead of installing the published release when it ran in a folder that contains a Daecore checkout named `daecore`. Only `--source` now updates from a folder.
+- Fixed `recall` and `daecore search` missing keyword matches in some languages written without spaces between words.
+- Fixed a citation of a data file, such as JSON or CSV, silently using another file with the same name when its relative `target_path` named the wrong folder. Daecore now treats that path as a file it has not indexed.
+- Fixed an agent's call failing with "Daecore did not answer in time" when it arrived just as Daecore's idle service was stopping or starting again. The call now waits for the service.
+
 ## 0.3.8 · December 17, 2026
 
 ### New

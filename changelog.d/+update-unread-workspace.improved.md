@@ -1,1 +1,0 @@
-Improved `daecore update` when it must rebuild the search index but a workspace it needs is disabled or its folder is missing. It now stops before it pauses Daecore, names the workspace and says how to fix it.
