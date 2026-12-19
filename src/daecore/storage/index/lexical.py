@@ -6,12 +6,15 @@ term counts and source changes commit together, after payload durability.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from functools import cache
 from threading import RLock
 
+from daecore.documents.excerpts import UNSPACED
 from daecore.storage import native
+from daecore.storage.index import metadata
 from daecore.storage.index.errors import SchemaMismatchError
 
 # Matches core/src/directory.rs: both sides address the same persisted pages.
@@ -51,12 +54,64 @@ def initialize(conn) -> None:
     conn.initialize_payloads()
     for statement in DDL:
         conn.execute(statement)
-    conn.execute('INSERT INTO lexical_state SELECT 1,0,0,0 WHERE NOT EXISTS (SELECT 1 FROM lexical_state)')
+    if conn.execute('SELECT 1 FROM lexical_state').fetchone() is None:
+        conn.execute('INSERT INTO lexical_state VALUES(1,0,0,0)')
+        metadata.set_meta(conn, WORD_RULE_META, WORD_RULE)
 
 
 def tokenizer(conn):
     module = native.load()
     return module.open_tokenizer(conn, module.__file__)
+
+
+# How ``split_word`` cuts the words the index holds. The ranking policy names it, because the relevance mappings are
+# fitted to the texts those words find, and each index is stamped with the rule that cut it.
+WORD_RULE = f'unicode61, runs of [{UNSPACED}] as pairs'
+WORD_RULE_META = 'word_rule'
+_UNSPACED = re.compile(f'[{UNSPACED}]')
+_RUN = re.compile(f'[{UNSPACED}]+|[^{UNSPACED}]+')
+
+
+def split_word(word: str) -> list[str]:
+    """The words the index holds for one word of the tokenizer.
+
+    The tokenizer reads a whole run of Chinese or Japanese text as one word, which only the same run could match. The
+    index holds the run's overlapping pairs instead, and the Latin word or number beside it as a word of its own.
+    """
+    parts = []
+    for run in _RUN.findall(word):
+        if len(run) > 2 and _UNSPACED.match(run):
+            parts += [run[at:at + 2] for at in range(len(run) - 1)]
+        else:
+            parts.append(run)
+    return parts
+
+
+def index_tokens(words, text: str) -> list[tuple[str, int, int]]:
+    """The words the index holds for ``text``, each with the place of the tokenizer's word it came from."""
+    tokens = words.tokens(text)
+    if _UNSPACED.search(text) is None:
+        return tokens
+    return [(part, start, end) for word, start, end in tokens for part in split_word(word)]
+
+
+def word_rule_fault(conn) -> str | None:
+    """Why this version can neither search the index's words nor add to them, or None: another rule cut them."""
+    if metadata.get_meta(conn, WORD_RULE_META) == WORD_RULE:
+        return None
+    return ("Index keywords were split by another Daecore version's rule. "
+            'Run `daecore refresh --all` to split the stored text again.')
+
+
+def recut(conn) -> None:
+    """Empty the keyword index and queue every stored text, so the commit that ends this transaction cuts them all
+    again by this version's rule. No file is read and no vector changes."""
+    for table in ('lexical_files', 'lexical_pages', 'lexical_documents', 'lexical_terms', 'lexical_blocks',
+                  'lexical_pending'):
+        conn.execute(f'DELETE FROM {table}')
+    conn.execute('UPDATE lexical_state SET documents=0,tokens=0')
+    conn.execute('INSERT INTO lexical_pending SELECT atom_id,text_sha256,0 FROM search_atoms')
+    metadata.set_meta(conn, WORD_RULE_META, WORD_RULE)
 
 
 def native_bytes(conn) -> int:
@@ -270,6 +325,8 @@ def prepare_commit(conn) -> None:
         "SELECT 1 FROM lexical_files WHERE name='meta.json' AND complete=1"
     ).fetchone() is None):
         raise SchemaMismatchError('Index keyword state is missing; run `daecore refresh --all`.')
+    if fault := word_rule_fault(conn):
+        raise SchemaMismatchError(fault)
     module = native.load()
     words = tokenizer(conn)
     directory = Directory(lambda: conn, writable=True)
@@ -300,7 +357,7 @@ def prepare_commit(conn) -> None:
                 changes.append((atom, digest, deleted, previous_tokens))
         texts = read_texts(conn, (row[1] for row in changes))
         for (atom, digest, deleted, previous_tokens), content in zip(changes, texts, strict=True):
-            tokens = words.tokens(content)
+            tokens = index_tokens(words, content)
             terms = {word for word, _, _ in tokens}
             if deleted:
                 removed.append(atom)

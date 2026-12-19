@@ -134,6 +134,11 @@ Other identities follow these rules:
 - **Passages** use the index-wide geometry contract rather than repeating a
   version on each row. Separately exported evaluation records keep the geometry
   identity their own readers need.
+- **Keywords** use one index-wide rule for splitting text into words, named by
+  `WORD_RULE` in [storage/index/lexical.py](../../src/daecore/storage/index/lexical.py).
+  An index split by another rule is not searched or added to. A rebuild can
+  still start as a copy of it and split the stored text again, so a new rule
+  needs neither a new index schema nor the files.
 - **Document rows** carry the SHA-256 digest of their exact section input:
   the section's text as the file's stored document holds it. Every passage
   of the instance carries the same digest, so a change to how input is read

@@ -96,6 +96,7 @@ def semantic_contract_for_build(
     from daecore.inference.model.registry import EMBEDDING_CONTRACT_VERSION
     from daecore.inference.profile import ModelRole, active_profile
     from daecore.memory.index_projection import PROJECTION_CONTRACT_VERSION
+    from daecore.storage.index.lexical import WORD_RULE
 
     model_id = str(config.embedder_model)
     bundle = (
@@ -121,6 +122,7 @@ def semantic_contract_for_build(
         resolver_contract_version=RESOLVER_CONTRACT_VERSION,
         embedding_contract_version=EMBEDDING_CONTRACT_VERSION,
         projection_contract_version=PROJECTION_CONTRACT_VERSION,
+        word_rule=WORD_RULE,
         passage_counter_sha256=passage_counter_sha256,
         passage_total_tokens=passage_total_tokens,
         embedder_model=model_id,

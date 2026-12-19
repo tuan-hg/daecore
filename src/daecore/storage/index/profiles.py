@@ -298,9 +298,11 @@ def check_version_drift(
             "stored passage layout cannot be verified. Run `daecore refresh --all` "
             "to rebuild.",
         )
-    has_vec = _table_present(cur, "vec_chunks")
-    from daecore.storage.index.lexical import require_coverage
+    from daecore.storage.index.lexical import require_coverage, word_rule_fault
 
+    if fault := word_rule_fault(conn):
+        return DriftReport('word-rule', fault)
+    has_vec = _table_present(cur, "vec_chunks")
     try:
         require_coverage(conn)
         has_lexical = True

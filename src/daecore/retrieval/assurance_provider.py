@@ -1,7 +1,6 @@
 """Feature-owned assurance provider for the served retrieval generation."""
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -135,9 +134,6 @@ def _source_coverage_faults(connection: Any) -> int:
     return sum(1 for _ in passage_faults(connection))
 
 
-_PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
-
-
 # The populations dense discovery serves, probed in this order: live corpus occurrences, then current
 # memory, so an installation with saved memory and no workspace is searched too. Neither includes an
 # invalidated row; sealed copies have no sign-code partition row and must not be scored.
@@ -170,6 +166,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     if not rows:
         return 0, 0
     from daecore.storage.index.errors import SchemaMismatchError
+    from daecore.storage.index.lexical import index_tokens, tokenizer
     from daecore.storage.index.payloads import payloads, read_texts
 
     try:
@@ -181,12 +178,9 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
 
     selected = None
     tokens: tuple[str, ...] = ()
+    words = tokenizer(connection)
     for row in rows:
-        unique = dict.fromkeys(
-            token.casefold()
-            for token in _PROBE_TOKEN.findall(str(row[1]))
-            if len(token) >= 2
-        )
+        unique = dict.fromkeys(word for word, _, _ in index_tokens(words, str(row[1])) if len(word) >= 2)
         if unique:
             selected = row
             tokens = tuple(unique)[:16]

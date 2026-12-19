@@ -554,6 +554,16 @@ def test_source_and_memory_word_matching_agree(chronology, text, mode):
     assert any(item.get('source_path') == 'words.md' for item in items)
 
 
+@pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
+def test_an_exact_word_is_a_whole_chinese_run(chronology, mode):
+    """Recall's index holds a run as pairs. Holding a word's pairs, or the word inside a longer run, is no match."""
+    searcher, database, policy, _ = chronology
+    _dated(searcher, 'word.md', '数据库 已升级', '2026-09-01')
+    _dated(searcher, 'longer.md', '数据库连接', '2026-09-02')
+    _dated(searcher, 'pairs.md', '数据 据库', '2026-09-03')
+    assert [item['source_path'] for item in _modes(searcher, database, policy, '数据库', mode)['items']] == ['word.md']
+
+
 def test_an_unknown_match_mode_is_refused_before_any_read(chronology):
     searcher, database, policy, _ = chronology
     with pytest.raises(FilterError, match='match must be'):

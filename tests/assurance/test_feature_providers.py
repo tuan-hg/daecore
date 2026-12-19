@@ -823,6 +823,16 @@ def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_
         connection.close()
 
 
+def test_probe_reads_a_passage_whose_run_holds_more_words_than_one_lookup_takes(native_text_searcher):
+    """A run of Chinese text is one word to the reader and many to the keyword index."""
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.lexical import MAX_TERMS
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'probe.md', ''.join(chr(0x4e00 + index) for index in range(MAX_TERMS * 2)))
+    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)
+
+
 def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monkeypatch):
     from daecore.retrieval import dense
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe

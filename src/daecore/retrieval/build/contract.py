@@ -81,6 +81,7 @@ class BuildSemanticContract:
     resolver_contract_version: int
     embedding_contract_version: int
     projection_contract_version: int
+    word_rule: str
     passage_counter_sha256: str
     passage_total_tokens: int
     embedder_model: str
@@ -132,8 +133,8 @@ class BuildSemanticContract:
             raise ValueError("resolved config sha256 must be 64 lowercase hexadecimal characters")
         if not is_sha256(self.passage_counter_sha256):
             raise ValueError("passage counter sha256 must be a SHA-256 digest")
-        if not self.index_schema_version or not self.embedder_model or not self.precision:
-            raise ValueError("schema, embedder model, and precision must not be empty")
+        if not all((self.index_schema_version, self.word_rule, self.embedder_model, self.precision)):
+            raise ValueError("schema, word rule, embedder model, and precision must not be empty")
         if not all((
             self.embed_compat_contract,
             self.corpus_embed_provider,
@@ -156,7 +157,8 @@ class BuildSemanticContract:
 
         Only a whole build stamps the reader rules. Scoped builds and per-file
         updates leave other files as they were, so the stamp names the rules
-        every file not parsed since still carries.
+        every file not parsed since still carries. The keyword index stamps the
+        word rule itself, whenever it cuts its words.
         """
         from daecore.chunking.contract import GEOMETRY_VERSION
 

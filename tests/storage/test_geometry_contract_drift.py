@@ -50,3 +50,16 @@ def test_non_current_geometry_metadata_refuses(current_index, key, value):
     assert report.kind == "geometry-contract"
     assert not report.is_ok
     assert key in report.message
+
+
+@pytest.mark.parametrize('rule', [None, 'another rule'])
+def test_an_index_whose_keywords_another_rule_split_cannot_serve(current_index, rule):
+    metadata.delete_meta(current_index, 'word_rule')
+    if rule is not None:
+        metadata.set_meta(current_index, 'word_rule', rule)
+    current_index.commit()
+
+    report = _report(current_index)
+
+    assert report.kind == 'word-rule' and not report.is_ok
+    assert 'daecore refresh --all' in report.message

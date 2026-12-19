@@ -317,7 +317,9 @@ verification as separate steps. Each timer applies to its current phase.
 
 - When an update rebuilds the index in the foreground, each workspace shows its
   current step (**Finding files**, **Looking for changes**, **Indexing files**)
-  with the current folder or file, followed by **Indexing memories**.
+  with the current folder or file, followed by **Indexing memories**. An update
+  that changes how text is split into search words starts with **Updating
+  keyword search**.
 - When new settings leave workspace indexing to automatic sync, update reports
   that workspace files are queued and points to `daecore status --watch`, where
   the **workspace files** row shows the background progress.

@@ -113,9 +113,9 @@ def _runs(text: str, native):
     first token and the token after the last.
 
     A run is whole native tokens with the characters between and beside them
-    that join, less trailing sentence periods. Built from the words the index
-    holds, whatever the tokenizer reads as one, it never ends inside an indexed
-    word, so the query and every record cut identifiers alike.
+    that join, less trailing sentence periods. Built from what the tokenizer
+    reads as one word, it never ends inside one, so the query and every record
+    cut identifiers alike.
     """
     position = None if text.isascii() else _positions(text)
     floor = first = first_low = first_start = last_high = last_end = 0

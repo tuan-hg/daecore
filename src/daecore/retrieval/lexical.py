@@ -26,7 +26,8 @@ READER_PAGE_SHARE = 16
 
 
 def ranking_policy():
-    return json.loads(native.load().ranking_policy())
+    """The core's scoring rules, with how the words it scores are cut."""
+    return {**json.loads(native.load().ranking_policy()), 'tokens': storage.WORD_RULE}
 
 
 def _terms(conn, queries, *, chronology=False):
@@ -34,7 +35,7 @@ def _terms(conn, queries, *, chronology=False):
     result = []
     for text in queries:
         parts = [text] if chronology else dict.fromkeys(re.findall(r'\w{2,}', text))
-        terms = list(dict.fromkeys(word for part in parts for word, _, _ in words.tokens(part)))
+        terms = list(dict.fromkeys(word for part in parts for word, _, _ in storage.index_tokens(words, part)))
         if chronology and len(terms) > MAX_TERMS:
             raise ValueError('keyword queries accept at most 32 distinct terms')
         result.append(terms[:MAX_TERMS])
@@ -111,7 +112,8 @@ def matching_query(connection, query, *, owner=None):
     Intersect the rarest components first, then union the alternatives. This
     changes posting work, never chronological result order.
     """
-    groups = query.candidate_groups
+    # A text that holds one of the predicate's whole words holds every word the index cut it into.
+    groups = [[part for word in group for part in storage.split_word(word)] for group in query.candidate_groups]
     if any(not group for group in groups):
         return None
     conn = connection()

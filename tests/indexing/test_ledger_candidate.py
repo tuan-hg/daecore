@@ -27,12 +27,14 @@ from daecore.storage.index import (
     connections,
     file_ledger,
     generations,
+    lexical,
     metadata,
     vector_encoding,
 )
 from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.storage.index.schema import digest_column
 from daecore.workspace.registry import WorkspaceEntry, load_registry
+from tests._helpers.earlier_words import earlier_word_rule, forget_word_rule, held_and_wanted_words
 from tests._helpers.held_files import held_open
 from tests._helpers.workspace_registry import register_workspace
 from tests.indexing.build.equivalence import assert_semantic_equivalent
@@ -205,8 +207,9 @@ def test_a_ledger_candidate_holds_what_a_full_build_of_the_same_files_holds(tmp_
     assert all('b.md' not in text for text in workspaces.embedded)
 
 
-def test_an_unchanged_workspace_reads_and_embeds_nothing(tmp_path):
+def test_an_unchanged_workspace_reads_embeds_and_splits_nothing(tmp_path, monkeypatch):
     workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    monkeypatch.setattr(lexical, 'recut', None)  # Words this version split stay as they are.
 
     candidate, result = workspaces.candidate('ws-a')
 
@@ -766,6 +769,67 @@ def test_a_workspace_whose_folder_is_unavailable_keeps_its_rows(tmp_path, goes):
 
     assert result['outcomes'] == {'ws-a': 'settled', 'ws-b': 'unavailable'}
     assert _rows(candidate, 'ws-b') == before
+
+
+def _split_by_an_earlier_version(tmp_path: Path) -> _Workspaces:
+    """Two workspaces and a memory whose served index an earlier version built: it holds each run of Chinese
+    characters as one word, and does not say so."""
+    from daecore.memory.store import MemoryStore
+
+    with earlier_word_rule():
+        workspaces = _Workspaces(tmp_path, {
+            'ws-a': {'a.md': '# 升级\n\n升级之前请先备份数据库，然后重启服务。\n'.encode()},
+            'ws-b': {'b.md': '# 設定\n\nこの設定ファイルを編集すると再起動が必要です。\n'.encode()}})
+        MemoryStore(workspaces.config).remember('发布之前请先确认版本说明。')
+        workspaces.full_build()
+    forget_word_rule(workspaces.served_path())
+    held, wanted = held_and_wanted_words(workspaces.served_path())
+    assert held != wanted
+    return workspaces
+
+
+@pytest.mark.parametrize('scope', [None, 'ws-a'])
+def test_a_copy_splits_all_the_text_an_earlier_version_stored_again_without_its_files(tmp_path, monkeypatch, scope):
+    workspaces = _split_by_an_earlier_version(tmp_path)
+    before = [_rows(workspaces.served_path(), workspace_id)['chunks'] for workspace_id in ('ws-a', 'ws-b')]
+    workspaces.roots['ws-b'].rename(tmp_path / 'ws-b-away')
+    read = _reads(monkeypatch)
+
+    candidate, result = workspaces.candidate(*(('ws-a', 'ws-b') if scope is None else (scope,)), scope=scope)
+
+    assert (result['start'], result['outcomes']['ws-a']) == ('copy', 'settled')
+    assert (read, workspaces.embedded, workspaces.memory_embedded) == ([], [], [])
+    assert [_rows(candidate, workspace_id)['chunks'] for workspace_id in ('ws-a', 'ws-b')] == before
+    held, wanted = held_and_wanted_words(candidate)
+    assert held == wanted
+    # A word from inside a longer run of each workspace's file, and of the memory.
+    assert {'数据', '設定', '版本'} <= held.keys()
+    with closing(connections.open_db(candidate)) as conn:
+        assert lexical.word_rule_fault(conn) is None
+        state.verify_finalized_build_receipt(conn, state.read_finalized_build_receipt(conn))
+
+
+def test_a_stopped_build_keeps_the_words_it_split_again(tmp_path, monkeypatch):
+    workspaces = _split_by_an_earlier_version(tmp_path)
+    workspaces.write('ws-a', 'a.md', '# 升级\n\n升级之后请先检查日志文件。\n'.encode())
+    _stopped(workspaces, monkeypatch, 'ws-a', at='after a file')
+    monkeypatch.setattr(lexical, 'recut', None)  # A build that continues does not split them another time.
+
+    resumed, _result = workspaces.resume('ws-a')
+
+    held, wanted = held_and_wanted_words(resumed)
+    assert held == wanted and {'日志', '設定', '版本'} <= held.keys()
+
+
+def test_a_build_an_earlier_version_stopped_is_not_continued_with_other_words(tmp_path, monkeypatch):
+    from daecore.retrieval.build.candidate import CandidateCompatibility
+
+    with earlier_word_rule():
+        workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+        _stopped(workspaces, monkeypatch, 'ws-a')
+        assert _assess_current(workspaces, 'ws-a') is CandidateCompatibility.EXACT
+
+    assert _assess_current(workspaces, 'ws-a') is CandidateCompatibility.REJECT
 
 
 def test_a_workspace_new_to_the_index_takes_its_files_as_a_full_build_would(tmp_path):

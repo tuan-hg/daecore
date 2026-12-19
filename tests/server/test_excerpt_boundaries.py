@@ -102,6 +102,8 @@ def test_chinese_and_japanese_text_breaks_between_characters_and_keeps_its_allow
     start = body.index('Daecore')
     window, cut = excerpt(body, MatchSpan(start, start + len('Daecore')), 240)
     assert cut and 'Daecore' in window and len(window) >= 230
+    # The iteration mark and zero count among them.
+    assert bounded_prefix('가々人〇、', 4) == '가々人〇'
     # Korean spaces its words, so its openings still end on a whole word.
     korean = '다음 회의에서 결정된 사항을 정리합니다 ' * 20
     opening = bounded_prefix(korean, 64, size=_utf8)

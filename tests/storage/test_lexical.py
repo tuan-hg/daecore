@@ -12,9 +12,10 @@ from daecore_core import sqlcipher
 from daecore.retrieval.channel_fusion import LANE_DEPTH
 from daecore.retrieval.lexical import RANK_DEPTH, nominations
 from daecore.storage import native
-from daecore.storage.index import lexical
+from daecore.storage.index import lexical, metadata
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.storage.index.errors import SchemaMismatchError
+from tests._helpers.earlier_words import earlier_word_rule
 
 
 @pytest.fixture
@@ -192,6 +193,111 @@ def test_query_words_remain_literal_and_bounded(native_text_searcher):
     assert ranked('why NOT this') == ranked('why not this')
     assert ranked(' '.join(f'term{i}' for i in range(33))) == [[]]
     assert ranked('term32')[0]
+
+
+@pytest.mark.parametrize(('text', 'stored'), [
+    ('先备份数据库。', {'先备', '备份', '份数', '数据', '据库'}),
+    ('設定ファイル', {'設定', '定フ', 'ファ', 'ァイ', 'イル'}),
+    ('佐々木、猫', {'佐々', '々木', '猫'}),
+    ('用API v2调用', {'用', 'api', 'v2', '调用'}),
+])
+def test_chinese_and_japanese_text_is_stored_as_overlapping_pairs(catalog, text, stored):
+    """Neither language puts spaces between words, so a word is rarely the whole run that holds it."""
+    conn, _, _ = catalog
+    _put(conn, 1, text)
+    conn.commit()
+    assert {word for (word,) in conn.execute('SELECT term FROM lexical_terms')} == stored
+    lexical.verify_integrity(conn)
+    conn.execute('DELETE FROM search_atoms')
+    conn.commit()
+    assert lexical.read_state(conn)[1:] == (0, 0)
+    assert conn.execute('SELECT 1 FROM lexical_terms').fetchone() is None
+
+
+def test_words_of_other_scripts_are_stored_as_the_tokenizer_reads_them(catalog):
+    conn, _, _ = catalog
+    text = ('Straße snake_case v2.1 Việt Nam İstanbul Привет мир Ελλάδα עברית العربية हिन्दी '
+            '한국어 데이터베이스를 ภาษาไทย')
+    _put(conn, 1, text)
+    conn.commit()
+    assert ({word for (word,) in conn.execute('SELECT term FROM lexical_terms')}
+            == {word for word, _, _ in lexical.tokenizer(conn).tokens(text)})
+
+
+@pytest.mark.parametrize('named', [False, True])
+def test_an_index_another_rule_split_takes_no_word_until_its_stored_text_is_split_again(catalog, named):
+    conn, _, _ = catalog
+    texts = ['升级之前请先备份数据库', 'ordinary words', 'この設定ファイル and ordinary words']
+
+    def store():
+        for atom, text in enumerate(texts, 1):
+            _put(conn, atom, text)
+        conn.commit()
+
+    def held():
+        return lexical.read_state(conn)[1:], [
+            [tuple(row) for row in conn.execute(f'SELECT * FROM {table} ORDER BY 1')]
+            for table in ('lexical_terms', 'lexical_documents', 'lexical_blocks')]
+
+    store()
+    fresh = held()
+    conn.execute('DELETE FROM search_atoms')
+    conn.commit()
+    with earlier_word_rule():
+        metadata.set_meta(conn, lexical.WORD_RULE_META, lexical.WORD_RULE)
+        store()
+    earlier = held()
+    assert earlier != fresh
+    if not named:
+        metadata.delete_meta(conn, lexical.WORD_RULE_META)
+        conn.commit()
+
+    lexical.initialize(conn)  # Preparing the tables again says nothing about the words they hold.
+    _put(conn, 4, 'one more text')
+    with pytest.raises(SchemaMismatchError, match="another Daecore version's rule"):
+        conn.commit()
+    assert held() == earlier
+
+    lexical.recut(conn)
+    conn.commit()
+
+    assert lexical.word_rule_fault(conn) is None and held() == fresh
+    lexical.require_coverage(conn)
+    lexical.verify_integrity(conn)
+
+
+def _files_found(searcher, question):
+    """The files the keyword lane finds for one question, best first."""
+    from daecore.retrieval.lexical import retrieve
+    from daecore.retrieval.selection import ChunkSelection
+
+    conn = searcher.conn
+    return [conn.execute('SELECT source_path FROM chunks JOIN chunk_search_atoms ON chunk_id=chunks.id WHERE atom_id=?',
+                         (atom,)).fetchone()[0]
+            for atom, _, _ in retrieve(lambda: conn, None, [question], ChunkSelection.corpus())[0]]
+
+
+@pytest.mark.parametrize(('passage', 'question'), [
+    ('升级之前请先备份数据库，然后重启服务。', '数据库在哪里？'),
+    ('この設定ファイルを編集すると再起動が必要です。', '設定ファイルの場所'),
+    ('请用API调用服务', 'the API reference'),
+])
+def test_a_question_finds_a_chinese_or_japanese_word_inside_longer_text(native_text_searcher, passage, question):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'other.md', '完全无关的内容')
+    _put(native_text_searcher, 'wanted.md', passage)
+    assert _files_found(native_text_searcher, question) == ['wanted.md']
+
+
+def test_a_long_chinese_question_keeps_its_first_pairs(native_text_searcher):
+    from daecore.retrieval.lexical import MAX_TERMS
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    question = ''.join(chr(0x4e00 + index) for index in range(MAX_TERMS + 2))
+    _put(native_text_searcher, 'last-kept.md', question[MAX_TERMS - 1:MAX_TERMS + 1])
+    _put(native_text_searcher, 'first-dropped.md', question[MAX_TERMS:])
+    assert _files_found(native_text_searcher, question) == ['last-kept.md']
 
 
 def test_query_terms_are_normalized_and_deduplicated_before_the_limit(catalog):

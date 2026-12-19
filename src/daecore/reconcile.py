@@ -103,6 +103,14 @@ def _passage_contract_package_fp(key: str) -> Callable[..., str]:
     return package_fp
 
 
+def _word_rule_package_fp(config=None) -> str:
+    # The serving check refuses an index whose keywords another rule cut. The
+    # rebuild this plans can start as a copy, which cuts its stored text again.
+    from daecore.storage.index.lexical import WORD_RULE
+
+    return WORD_RULE
+
+
 def _authority_geometry_package_fp(config=None) -> str | None:
     # The service refuses an index published under other refresh-requiring
     # settings, so an update that changes those settings, or how their
@@ -163,6 +171,12 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         name='passage-geometry',
         meta_key='geometry_version',
         package_fp=_passage_contract_package_fp('geometry_version'),
+        command=['refresh', '--all'],
+    ),
+    ReconcileRule(
+        name='word-rule',
+        meta_key='word_rule',
+        package_fp=_word_rule_package_fp,
         command=['refresh', '--all'],
     ),
     ReconcileRule(

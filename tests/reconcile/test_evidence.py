@@ -14,7 +14,7 @@ _EMPTY_INDEX_FINGERPRINTS = dict.fromkeys((
     'schema_version', 'embedder_fingerprint', 'embed_compat_contract',
     'corpus_embed_provider', 'corpus_embed_realization',
     'query_embed_realization', 'chunking_contract_version', 'geometry_version',
-    'authority_geometry_hash',
+    'word_rule', 'authority_geometry_hash',
 ))
 
 @pytest.fixture(autouse=True)
@@ -102,6 +102,27 @@ def test_old_index_plans_its_schema_rebuild(tmp_path, monkeypatch):
     assert [(rule.name, rule.command) for rule in plan] == [('schema', ['refresh', '--all'])]
 
 
+def test_the_update_rebuilds_an_index_whose_keywords_another_rule_split(tmp_path, monkeypatch):
+    from daecore.storage.index import chunk_projection, connections, metadata
+    from tests._helpers.earlier_words import forget_word_rule
+
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
+    conn = connections.open_db(config.index_path)
+    try:
+        chunk_projection.init_schema(conn)
+        for key, value in rc.package_fingerprints(rc.RECONCILE_RULES, config).items():
+            metadata.set_meta(conn, key, value)
+        conn.commit()
+    finally:
+        conn.close()
+    assert rc.plan_current(config) == ()
+
+    forget_word_rule(config.index_path)  # As versions before the rule had a name left it.
+
+    assert [(rule.name, rule.command) for rule in rc.plan_current(config)] == [('word-rule', ['refresh', '--all'])]
+
+
 def test_the_update_rebuilds_an_index_whose_passages_were_cut_under_other_rules(tmp_path, monkeypatch):
     from daecore.chunking.contract import passage_contract_meta
     from daecore.storage.index import chunk_projection, connections, metadata
@@ -136,7 +157,7 @@ def test_the_update_rebuilds_an_index_whose_passages_were_cut_under_other_rules(
 
 
 def test_stored_fingerprints_read_the_index_anchors(tmp_path, monkeypatch):
-    from daecore.storage.index import chunk_projection, connections, metadata, schema
+    from daecore.storage.index import chunk_projection, connections, lexical, metadata, schema
     _prepare_home(tmp_path, monkeypatch)
     config = load_config()
     conn = connections.open_db(config.index_path)
@@ -153,6 +174,7 @@ def test_stored_fingerprints_read_the_index_anchors(tmp_path, monkeypatch):
         **_EMPTY_INDEX_FINGERPRINTS,
         'schema_version': str(schema.SCHEMA_VERSION),
         'embedder_fingerprint': 'embed-fp',
+        'word_rule': lexical.WORD_RULE,
     }
 
 
@@ -210,7 +232,7 @@ def test_eligible_rules_with_an_index_are_every_rule(tmp_path, monkeypatch):
     names = [r.name for r in rc.eligible_rules(config)]
     assert names == ['schema', 'embedder', 'embedding-compatibility', 'corpus-embedding-provider',
                      'corpus-embedding-realization', 'query-embedding-realization', 'chunking-contract',
-                     'passage-geometry', 'authority-geometry']
+                     'passage-geometry', 'word-rule', 'authority-geometry']
 
 
 def test_a_store_without_an_index_owes_no_migration(tmp_path, monkeypatch):

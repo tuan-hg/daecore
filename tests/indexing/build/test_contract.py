@@ -77,6 +77,7 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
         replace(contract, resolved_config_sha256="6" * 64),
         replace(contract, embedding_contract_version=2),
         replace(contract, projection_contract_version=2),
+        replace(contract, word_rule="other words"),
         replace(contract, passage_counter_sha256="5" * 64),
         replace(contract, passage_total_tokens=1234),
         replace(contract, embedder_model="other/model"),

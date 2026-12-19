@@ -7,6 +7,7 @@ keeps what the copy holds. Publication uses the receipt sealed with the finished
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime
@@ -14,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import file_probe
+from daecore import file_probe, term
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.retrieval import embedders, freshness
@@ -36,7 +37,7 @@ from daecore.retrieval.build.served_evidence import (
 )
 from daecore.retrieval.build.workspaces import check_approval
 from daecore.retrieval.survey_storage import runtime_survey_storage
-from daecore.storage.index import chunk_projection, metadata
+from daecore.storage.index import chunk_projection, lexical, metadata
 
 
 @runtime_survey_storage()
@@ -200,6 +201,12 @@ def _begun(conn, begun: LedgerStart, serving) -> metadata.IndexWatermark:
     contracts = contract.serving_meta()
     if begun.start == 'copy':
         contracts = freshness.first_passage_sizing(conn, contracts)
+        if lexical.word_rule_fault(conn):
+            term.step('info', 'Updating keyword search', detail='splitting the stored text into words again',
+                      stream=sys.stderr)
+            lexical.recut(conn)
+            # Before the build record exists: a candidate that has one can be continued, and must hold these words.
+            conn.commit()
     # The reader stamp advances at the seal after files have been read.
     for key, value in contracts.items():
         if key != 'reader_contract_version':

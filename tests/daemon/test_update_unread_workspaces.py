@@ -41,6 +41,8 @@ FROM_FILES = 'chunking_contract_version'
 NEW_LAYOUT = 'schema_version'
 # Other settings, which a copy of the index can take.
 BY_COPY = 'authority_geometry_hash'
+# Another way to split text into keywords, which a copy does again from the text it stores.
+KEYWORDS = 'word_rule'
 # Another embedding model.
 NEW_MODEL = 'embedder_fingerprint'
 
@@ -176,10 +178,11 @@ def test_an_update_that_cannot_read_every_file_changes_nothing_until_its_advice_
     assert indexed.holds() == ({'ws-notes': 1} if fix == 'remove' else {'ws-notes': 1, 'ws-photos': 1})
 
 
+@pytest.mark.parametrize('rule', [BY_COPY, KEYWORDS])
 @pytest.mark.parametrize('lost', ['deleted', 'disabled'])
-def test_an_update_that_can_copy_the_index_keeps_a_workspace_it_cannot_read(indexed, lost):
+def test_an_update_that_can_copy_the_index_keeps_a_workspace_it_cannot_read(indexed, lost, rule):
     indexed.lose(lost)
-    indexed.owe(BY_COPY)
+    indexed.owe(rule)
 
     assert indexed.update()['status'] == 'committed'
     assert indexed.holds() == {'ws-notes': 1, 'ws-photos': 1}

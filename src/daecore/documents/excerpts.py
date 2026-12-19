@@ -1,8 +1,16 @@
 """Exact text slices that prefer whole words inside a caller's hard bound."""
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Callable
+
+# The characters of Chinese and Japanese, which put no spaces between words, as a regular expression class:
+# the iteration mark and zero (々 to 〇), kana with its halfwidth forms, and ideographs. Korean spaces its words.
+# The keyword index cuts words by them too, so a change here makes each index cut its stored text again.
+UNSPACED = ('\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f'
+            '\U00020000-\U000323af')
+_UNSPACED = re.compile(f'[{UNSPACED}]')
 
 
 def _attached(char: str) -> bool:
@@ -12,14 +20,8 @@ def _attached(char: str) -> bool:
 
 
 def _breaks_beside(char: str) -> bool:
-    """Chinese and Japanese write words without spaces, so text may break beside
-    any ideograph or kana; Korean spaces its words and keeps whole ones."""
-    if _attached(char):
-        return False
-    code = ord(char)
-    return (0x3040 <= code <= 0x30FF or 0x31F0 <= code <= 0x31FF or 0x3400 <= code <= 0x4DBF
-            or 0x4E00 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF66 <= code <= 0xFF9F
-            or 0x20000 <= code <= 0x323AF)
+    """Text may break beside any character of a language that puts no spaces between words."""
+    return _UNSPACED.match(char) is not None and not _attached(char)
 
 
 def _word_part(char: str) -> bool:

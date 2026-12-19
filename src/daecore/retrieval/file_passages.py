@@ -57,10 +57,11 @@ class PlannedChange:
 
 
 def check_index_contracts(conn, geometry, *, active=None) -> None:
-    """Refuse a write into an index whose passage geometry, document rules or embedding identity differ."""
+    """Refuse a write into an index whose passage geometry, document rules, keyword rule or embedding identity
+    differ."""
     from daecore.inference import profile as execution_profile
     from daecore.retrieval import freshness
-    from daecore.storage.index import errors
+    from daecore.storage.index import errors, lexical
 
     mismatched_contracts = freshness._build_contract_meta_mismatches(conn, geometry)
     if mismatched_contracts:
@@ -68,6 +69,8 @@ def check_index_contracts(conn, geometry, *, active=None) -> None:
             "index passage geometry or document rules do not match this "
             f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
         )
+    if word_fault := lexical.word_rule_fault(conn):
+        raise errors.PassageGeometryMismatchError(word_fault)
     compat_fault = execution_profile.embed_compat_mismatch(conn, active=active)
     if compat_fault:
         raise errors.EmbeddingCompatibilityMismatchError(compat_fault)

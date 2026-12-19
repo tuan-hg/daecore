@@ -33,6 +33,7 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "resolver_contract_version": 1,
         "embedding_contract_version": 1,
         "projection_contract_version": 1,
+        "word_rule": "words",
         "passage_counter_sha256": "9" * 64,
         "passage_total_tokens": 1024,
         "embedder_model": "model",

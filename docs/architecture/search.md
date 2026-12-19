@@ -120,11 +120,16 @@ memory. That slows a search; it never changes the result.
 
 **The word lane scores every match exactly.**
 
-1. Each form contributes its first 32 distinct words.
+1. Each form contributes its first 32 distinct words. Chinese and Japanese put
+   no spaces between words, so a run of their characters counts as its
+   overlapping pairs, here and in the index: `数据库` becomes `数据` and `据库`.
+   A question can then match a word inside a longer run.
 2. The keyword index is a [Tantivy](https://github.com/quickwit-oss/tantivy)
    index. Its files are stored as pages inside Daecore's encrypted storage and
    its file list commits with the passages it indexes, so no plaintext search
-   file exists on disk.
+   file exists on disk. The index records the rule that split its words. After an
+   update changes that rule, Daecore splits the text stored in a copy of the
+   index again, so a workspace whose folder is missing keeps its passages.
 3. Every eligible text that holds a query word is scored with BM25, which
    rewards rare words and discounts long texts. The
    [scorer](https://github.com/tuan-hg/daecore/blob/main/core/src/scoring.rs)
@@ -370,8 +375,10 @@ word filter. Ordinary words ignore case and accents; terms containing `_`, `.`,
 `/` or `-` use whole-identifier matching. Internal capitals alone do not make an
 identifier. That difference matters when looking for a particular configuration
 key or path instead of any passage about the same
-topic. The [browse reference](../reference/mcp-tools.md#browse) specifies the
-matching options.
+topic. A run of Chinese or Japanese characters is one word here, unlike in
+recall, so `数据库` does not match `数据库连接`. The
+[browse reference](../reference/mcp-tools.md#browse) specifies the matching
+options.
 
 Exact results are paged with `order: "newest_first"` by default. To follow how a
 topic changed, use `order: "oldest_first"` and `where.state: "all"`: retired

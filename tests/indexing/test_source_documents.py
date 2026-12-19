@@ -354,9 +354,12 @@ def test_whole_file_observation_survives_source_date_availability_changes(worksp
     assert _documents(cfg)['docs/guide.md'] == (first, text)
 
 
-@pytest.mark.parametrize('contract_key,old_value', [('resolver_contract_version', '1'),
-                                                  ('chunking_contract_version', '0')])
-def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key, old_value) -> None:
+@pytest.mark.parametrize('contract_key,old_value,told', [
+    ('resolver_contract_version', '1', 'resolver_contract_version'),
+    ('chunking_contract_version', '0', 'chunking_contract_version'),
+    ('word_rule', 'another rule', "another Daecore version's rule"),
+])
+def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key, old_value, told) -> None:
     from daecore.retrieval.freshness import index_contracts_current
 
     cfg = _config(workspace)
@@ -378,7 +381,7 @@ def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key,
     from daecore.corpus_pause import read_corpus_pause
 
     assert apply_file_turn(cfg, workspace / 'docs' / 'guide.md') == 'contract'
-    assert contract_key in read_corpus_pause().detail
+    assert told in read_corpus_pause().detail
     _build(cfg)
 
     assert _documents(cfg) == built
