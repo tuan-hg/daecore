@@ -154,6 +154,39 @@ def test_one_path_answers_what_the_declarations_and_the_walk_take(tmp_path):
     assert (overlap.owner, overlap.also) == ('first', ('second',))
 
 
+@pytest.mark.parametrize(('path', 'reason', 'rule', 'ignored'), [
+    ('docs', 'this path is a folder', None, False),
+    ('build', 'ignore policy excludes this directory', 'build', True),
+    ('build/out.md', "ignore policy excludes directory 'build'", 'build', True),
+    ('docs/secret.md', 'ignore policy excludes this file', 'docs/secret.md', True),
+    ('docs/table.csv', "unsupported discovery suffix '.csv'", None, True),
+    ('LICENSE', "unsupported discovery suffix '<none>'", None, True),
+    ('docs/gone.md', 'no such file', None, False),
+    ('chosen/empty.md', 'empty file', None, False),
+])
+def test_one_path_says_why_nothing_takes_it(tmp_path, path, reason, rule, ignored):
+    from types import SimpleNamespace
+
+    from daecore.eligibility.path_verdict import PathVerdict, decide_path
+
+    root = _workspace(tmp_path / 'ws', gitignore='secret.md\nbuild/\n')
+    for name, body in (('build/out.md', _NOTE), ('docs/table.csv', 'a,b\n'), ('LICENSE', _NOTE), ('chosen/empty.md', '')):
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text(body, encoding='utf-8')
+
+    verdict = decide_path(root, root / path, declarations=[SimpleNamespace(name='chosen', path='chosen', files=('*',))],
+                          discovers=True, ignore_rules=WorkspaceIgnore(root, ()))
+
+    assert (verdict.lane, verdict.owner, verdict.reason, verdict.ignored) == (None, None, reason, ignored)
+    assert (verdict.ignore_rule and verdict.ignore_rule['path']) == rule
+    # With discovery off and nothing declared, no ignore rule is asked.
+    alone = decide_path(root, root / path, declarations=(), discovers=False, ignore_rules=WorkspaceIgnore(root, ()))
+    assert alone == {'docs': PathVerdict(path, reason='this path is a folder'),
+                     'build': PathVerdict(path, reason='this path is a folder'),
+                     'docs/gone.md': PathVerdict(path, reason='no such file')}.get(
+        path, PathVerdict(path, reason='no declared source selects it and discovery is off', ignored=True))
+
+
 def _directory_link(path: Path, target: Path) -> None:
     if os.name == 'nt':
         import _winapi
