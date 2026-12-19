@@ -210,6 +210,7 @@ impl Pump {
         let method = frame["method"].as_str().unwrap_or("");
         let init = method == "initialize";
         let tool = method == "tools/call";
+        let wait = !init && method != "ping";
         if method == "tools/list" && self.host.lock().unwrap().waiting {
             return vec![result(id, json!({"tools":[]}))];
         }
@@ -241,7 +242,7 @@ impl Pump {
                     if round == 0
                         && self
                             .launch
-                            .recover(req.deadline, failure == Fault::Drain, init)
+                            .recover(req.deadline, failure == Fault::Drain, wait)
                     {
                         continue;
                     }
@@ -323,7 +324,7 @@ impl Pump {
             old = Some(peer);
             if !self
                 .launch
-                .recover(req.deadline, failure == Fault::Drain, false)
+                .recover(req.deadline, failure == Fault::Drain, true)
             {
                 break;
             }
@@ -448,5 +449,27 @@ impl Pump {
         while host.active != 0 {
             host = self.space.wait(host).unwrap()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::tests::{soon, starting, stopped_service};
+
+    #[test]
+    fn a_ping_is_answered_while_the_service_starts() {
+        let launch = Arc::new(stopped_service());
+        let pump = Pump::new(launch.clone()).unwrap();
+        let _held = starting(&launch);
+        let ping = Request {
+            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+            cancel: Arc::default(),
+            deadline: soon(),
+            execution: soon(),
+        };
+        let began = Instant::now();
+        assert_eq!(pump.handle(&ping), vec![result(&json!(1), json!({}))]);
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 }

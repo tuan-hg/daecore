@@ -88,6 +88,18 @@ impl Installation {
         Some((installation, plan))
     }
 
+    /// No program is installed here, so every start fails at once.
+    #[cfg(test)]
+    pub fn missing() -> Self {
+        Self {
+            python: PathBuf::new(),
+            python_sha256: String::new(),
+            launcher: PathBuf::new(),
+            managed: None,
+            console: None,
+        }
+    }
+
     pub fn plan(&self) -> Option<Value> {
         let plan = self.helper("plan", Duration::ZERO)?;
         if let Some(expected) = &self.console

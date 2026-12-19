@@ -229,22 +229,43 @@ impl Launch {
         });
         let _ = rx.recv_timeout(Duration::from_secs(HANDSHAKE_START_WAIT_SEC));
     }
-    pub fn recover(&self, deadline: Instant, draining: bool, init: bool) -> bool {
+    pub fn recover(&self, deadline: Instant, draining: bool, wait: bool) -> bool {
         if !self.enabled() || self.updating() {
             return false;
         }
-        if draining && !init {
+        if draining && wait {
             let end = deadline.min(Instant::now() + self.timeout.min(Duration::from_secs(30)));
             while Instant::now() < end && self.alive() {
                 thread::sleep(Duration::from_millis(200))
             }
         }
-        self.alive()
-            || (!init
-                && self.start(
-                    self.timeout
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                ) == Some(true))
+        // The relay can answer a handshake or a ping itself, so neither waits here.
+        if !wait {
+            return self.alive();
+        }
+        let end = deadline.min(Instant::now() + self.timeout);
+        loop {
+            // This connection's lease keeper may already be starting the service.
+            // A call waits for that start: failing beside it would tell the host to
+            // retry a service that is seconds away. The start ends once the service
+            // has proved itself, which a port that merely listens has not.
+            while self.starting.try_lock().is_err() {
+                if Instant::now() >= end {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if self.alive() {
+                return true;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if let Some(started) = self.start(left) {
+                return started;
+            }
+            if left.is_zero() || self.explicit || !self.enabled() {
+                return false;
+            }
+        }
     }
 }
 
@@ -301,4 +322,93 @@ pub fn watch_parent() {
             std::process::exit(0)
         }
     });
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{net::TcpListener, sync::MutexGuard};
+
+    fn plan(port: u16) -> Arc<Value> {
+        let home = env::temp_dir().join("daecore-relay-no-such-home");
+        Arc::new(json!({"home": home, "host": "127.0.0.1", "port": port}))
+    }
+
+    // Nothing answers on port 0, and the missing helper makes every start fail.
+    pub fn stopped_service() -> Launch {
+        Launch {
+            installation: Installation::missing(),
+            plan: RwLock::new(plan(0)),
+            starting: Mutex::new(()),
+            explicit: false,
+            console: false,
+            timeout: Duration::from_secs(60),
+            budget: Duration::from_secs(60),
+            workspace: Value::Null,
+            client: None,
+        }
+    }
+
+    /// Hold the start this connection's lease keeper would be running.
+    pub fn starting(launch: &Launch) -> MutexGuard<'_, ()> {
+        launch.starting.lock().unwrap()
+    }
+
+    pub fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    fn recover_beside_a_start(finish: impl FnOnce(&Launch) + Send) -> (bool, Duration) {
+        let launch = stopped_service();
+        let began = Instant::now();
+        let held = starting(&launch);
+        let recovered = thread::scope(|scope| {
+            let call = scope.spawn(|| launch.recover(soon(), false, true));
+            thread::sleep(Duration::from_millis(500));
+            finish(&launch);
+            drop(held);
+            call.join().unwrap()
+        });
+        (recovered, began.elapsed())
+    }
+
+    #[test]
+    fn a_call_waits_for_a_start_that_is_already_running() {
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = service.local_addr().unwrap().port();
+        let (recovered, _) = recover_beside_a_start(|launch| {
+            *launch.plan.write().unwrap() = plan(port);
+        });
+        assert!(recovered);
+    }
+
+    #[test]
+    fn a_listening_port_is_no_answer_while_the_start_still_runs() {
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        let launch = stopped_service();
+        *launch.plan.write().unwrap() = plan(service.local_addr().unwrap().port());
+        let held = starting(&launch);
+        thread::scope(|scope| {
+            let call = scope.spawn(|| launch.recover(soon(), false, true));
+            thread::sleep(Duration::from_millis(500));
+            assert!(!call.is_finished());
+            drop(held);
+            assert!(call.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_call_stops_waiting_when_the_other_start_fails() {
+        let (recovered, took) = recover_beside_a_start(|_| {});
+        assert!(!recovered);
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    #[test]
+    fn a_request_the_relay_can_answer_never_waits_for_a_start() {
+        let launch = stopped_service();
+        let _held = starting(&launch);
+        assert!(!launch.recover(soon(), false, false));
+    }
 }
