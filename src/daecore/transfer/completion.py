@@ -17,6 +17,7 @@ from daecore.transfer.contracts import (
     TransferRefusal,
 )
 from daecore.transfer.members import REPAIR_DOCTOR
+from daecore.transfer.receipt import result_identity_sha256
 
 if TYPE_CHECKING:
     from daecore.transfer.import_job import ImportJob, VerifiedPublication
@@ -117,14 +118,34 @@ def _existing_result(path: Path) -> bytes | None:
         return read_bounded_regular(path, max_bytes=16 * 1024, root=path.parent)
 
 
+def _result_document(raw: bytes) -> dict:
+    try:
+        result = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def require_replay_result(home: Path, state: ImportJob) -> None:
+    raw = _existing_result(result_path(home, state.manifest.export_id))
+    if raw is None:
+        raise TransferRefusal('completion_missing', 'the result of the previous import is missing', repair=REPAIR_DOCTOR)
+    try:
+        result_identity_sha256(_result_document(raw), state.manifest, state.manifest_digest)
+    except TransferRefusal as exc:
+        raise TransferRefusal('import_binding_invalid', 'the previous import record is incomplete or invalid. '
+                              'Keep the export file and its code.', repair=REPAIR_DOCTOR) from exc
+
+
 def check_result_binding(home: Path, export_id: str, digest: str, *, sealed: bool = False) -> bytes | None:
+    """A retained seal can repair a damaged result, but cannot replace a different export."""
     raw = _existing_result(result_path(home, export_id))
     if raw is not None:
+        result = _result_document(raw)
         try:
-            result = json.loads(raw)
             if result['export_id'] != export_id or result['manifest_digest'] != digest:
                 raise TransferRefusal('import_binding_invalid', 'the saved result belongs to a different export')
-        except (ValueError, TypeError, KeyError) as exc:
+        except KeyError as exc:
             if not sealed:
                 raise TransferRefusal('import_binding_invalid', 'the saved import record is unreadable') from exc
     return raw

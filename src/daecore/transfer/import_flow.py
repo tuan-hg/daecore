@@ -14,9 +14,9 @@ from daecore.file_read import open_checked_regular
 from daecore.operation_files import WorkError
 from daecore.transfer.capacity import check_import_space
 from daecore.transfer.completion import (
-    check_result_binding,
     finish_job,
     publication_completion,
+    require_replay_result,
     result_path,
 )
 from daecore.transfer.contracts import (
@@ -119,11 +119,8 @@ def _publish_staged(config, home, job, master, space, approve, approve_link, pro
             decisions = plan.decisions
             adjustments = decisions.adjustments()
             if decisions.already_applied:
-                # The canonical binding is restored with the store. A result file alone
-                # cannot suppress a new publication after restoring an earlier checkpoint.
-                if check_result_binding(home, manifest.export_id, job.manifest_digest) is None:
-                    raise TransferRefusal('completion_missing', 'the result of the previous import is missing',
-                                          repair=REPAIR_DOCTOR)
+                # Restoring an earlier checkpoint can leave a receipt without the canonical binding.
+                require_replay_result(home, job)
             preview_space = space
             if plan.projects and plan.projects.citation_bytes:
                 report('Checking free space', None)

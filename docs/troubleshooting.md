@@ -708,6 +708,9 @@ writes stay in place.
   recovery files are kept for investigation; check `daecore status -v`.
 - If the result could not be saved, run `daecore memory import FILE` again with
   the same file and code.
+- If Daecore reports an incomplete or invalid record for a previous import,
+  keep the export file and its code. Run `daecore doctor -v`. Daecore
+  leaves the existing memories in place.
 
 ### The old folder is still being removed after a move
 

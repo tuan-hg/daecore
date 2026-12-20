@@ -64,10 +64,28 @@ def publication_identity_sha256(identity: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json(validated)).hexdigest()
 
 
+def result_identity_sha256(result: object, manifest, manifest_digest: str) -> str:
+    """Validate the same result at sealing and replay, independent of later memory changes."""
+    counters = ('index_chunk_count', 'erasure_withheld', 'already_here', 'skipped_records', 'removed_links')
+    if (not isinstance(result, dict)
+            or set(result) != {'export_id', 'manifest_digest', 'verified', 'publication_identity', *counters}
+            or result['export_id'] != manifest.export_id or result['manifest_digest'] != manifest_digest
+            or result['verified'] is not True
+            or any(type(result[k]) is not int or result[k] < 0 for k in counters)):
+        raise TransferRefusal('import_binding_invalid', 'the saved import record is incomplete or invalid')
+    identity = result['publication_identity']
+    digest = publication_identity_sha256(identity)
+    accounted = (identity['counts']['records'] + result['erasure_withheld']
+                 + result['already_here'] + result['skipped_records'])
+    if accounted != manifest.counts['records'] or result['index_chunk_count'] != identity['index_memory_count']:
+        raise TransferRefusal('import_binding_invalid', 'the saved import counts disagree with the export or index')
+    return digest
+
+
 def validate_publication_identity(value: object) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != _IDENTITY_FIELDS:
         raise TransferRefusal('receipt_invalid', 'publication identity fields are invalid')
-    if value.get('schema_version') != PUBLICATION_RECEIPT_SCHEMA_VERSION:
+    if type(value['schema_version']) is not int or value['schema_version'] != PUBLICATION_RECEIPT_SCHEMA_VERSION:
         raise TransferRefusal(
             'receipt_version_unsupported',
             f'publication identity schema {value.get("schema_version")!r} is not supported',

@@ -22,7 +22,7 @@ from daecore.transfer.contracts import TransferRefusal, canonical_json
 from daecore.transfer.export_file import ExportFileReader
 from daecore.transfer.export_payload import ExportManifest, read_export_payload
 from daecore.transfer.members import MemberValidator
-from daecore.transfer.receipt import publication_identity_sha256
+from daecore.transfer.receipt import result_identity_sha256
 
 IMPORT_JOB_SCHEMA_VERSION = 3
 
@@ -227,17 +227,6 @@ class ImportJob:
     def phase(self) -> str:
         return self._db.execute('SELECT phase FROM job WHERE id=1').fetchone()[0]
 
-    def _identity(self, result):
-        if (not isinstance(result, dict)
-                or set(result) != {'export_id', 'manifest_digest', 'verified', 'publication_identity',
-                                   'index_chunk_count', 'erasure_withheld', 'already_here', 'skipped_records', 'removed_links'}
-                or result['export_id'] != self.manifest.export_id or result['manifest_digest'] != self.manifest_digest
-                or result['verified'] is not True
-                or any(type(result[k]) is not int or result[k] < 0 for k in (
-                    'index_chunk_count', 'erasure_withheld', 'already_here', 'skipped_records', 'removed_links'))):
-            raise _refuse_binding()
-        return publication_identity_sha256(result['publication_identity'])
-
     def _checked_scopes(self, scopes, identity):
         from daecore.transfer.receipt import identity_sha256
 
@@ -258,7 +247,7 @@ class ImportJob:
         if phase != 'verified' or not is_lower_hex(journal_digest, 64):
             raise _refuse_binding()
         document = json.loads(result)
-        if self._identity(document) != digest:
+        if result_identity_sha256(document, self.manifest, self.manifest_digest) != digest:
             raise _refuse_binding()
         selected = self._checked_scopes(json.loads(scopes), document['publication_identity'])
         return VerifiedPublication(operation, journal, digest, document, journal_digest, selected)
@@ -274,7 +263,7 @@ class ImportJob:
                         result: dict[str, Any], scopes=()) -> VerifiedPublication:
         """Seal fresh-verifier evidence for the exact operation before it reopens."""
         reference = _operation_reference(operation_id, journal_id)
-        digest = self._identity(result)
+        digest = result_identity_sha256(result, self.manifest, self.manifest_digest)
         scopes = self._checked_scopes(scopes, result['publication_identity'])
         if (not is_lower_hex(journal_sha256, 64) or self._group is None or self.phase != 'validated'
                 or self._group.reference != reference):
