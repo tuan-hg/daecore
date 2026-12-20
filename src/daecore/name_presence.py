@@ -99,35 +99,29 @@ def recipe_expands(earlier: str, current: str) -> bool:
 
 
 def hidden_name_possible(reference, logical: str, physical: str, *, is_dir: bool) -> bool:
-    """Whether an unvisited entry could contain a reference, without reading it.
-
-    A pruned directory can contain any name regardless of its suffix. A
-    relative inventory path cannot disprove an absolute reference's unknown
-    root prefix, so compare only the overlapping trailing components.
-    """
+    """Unvisited directories can hide any name. Relative paths only prove a trailing part of an absolute name."""
     if reference is None or is_dir:
         return True
     if reference.kinds & {'identifier', 'flag'} and code_file(physical):
         return True
-    for path in (logical, physical):
-        parts = PurePosixPath(path).parts
-        if 'filename' in reference.kinds and parts and reference.value == parts[-1]:
-            return True
-        if 'path' in reference.kinds:
-            named = PurePosixPath(reference.value).parts
-            size = min(len(parts), len(named))
-            if size and parts[-size:] == named[-size:]:
-                return True
-    return False
+    return any(_possible_path(reference, path) for path in (logical, physical))
+
+
+def _possible_path(reference, path):
+    parts = PurePosixPath(path).parts
+    if not parts:
+        return False
+    if 'filename' in reference.kinds and reference.value == parts[-1]:
+        return True
+    if 'path' not in reference.kinds:
+        return False
+    named = PurePosixPath(reference.value).parts
+    size = min(len(parts), len(named))
+    return size > 0 and parts[-size:] == named[-size:]
 
 
 class NameMatcher:
-    """Match a frozen set of candidates without rereading source bytes.
-
-    Path components and identifier words retain case. Qualified code tokens
-    supply only complete contiguous word sequences; `worker` cannot match
-    `worker_count`, and flags retain their whole option spelling.
-    """
+    """Match case-sensitive paths, whole flags and contiguous words of a qualified identifier."""
 
     def __init__(self, references):
         self._references = {}
@@ -141,17 +135,20 @@ class NameMatcher:
             if reference not in variants:
                 self._references[reference.value] = (*variants, reference)
             for kind in reference.kinds:
-                if kind == 'filename':
-                    self._filenames.add(reference.value)
-                elif kind == 'path':
-                    node = self._paths
-                    for part in reversed(PurePosixPath(reference.value).parts):
-                        node = node.setdefault(part, {})
-                    node[None] = reference.value
-                elif kind == 'identifier':
-                    self._identifiers.setdefault(reference.value.count('.') + 1, set()).add(reference.value)
-                elif kind == 'flag':
-                    self._flags.add(reference.value)
+                self._index(kind, reference.value)
+
+    def _index(self, kind, value):
+        if kind == 'filename':
+            self._filenames.add(value)
+        elif kind == 'path':
+            node = self._paths
+            for part in reversed(PurePosixPath(value).parts):
+                node = node.setdefault(part, {})
+            node[None] = value
+        elif kind == 'identifier':
+            self._identifiers.setdefault(value.count('.') + 1, set()).add(value)
+        elif kind == 'flag':
+            self._flags.add(value)
 
     def in_file(self, path: str, tokens=()) -> frozenset[str]:
         """Names witnessed by one eligible absolute or workspace-relative path."""
@@ -159,6 +156,17 @@ class NameMatcher:
 
     def matching_references(self, path: str, tokens=()):
         """A filename-only mention cannot inherit a code-only hit for the same spelling in another memory."""
+        found = self._path_matches(path)
+        for token in tokens:
+            if token.startswith('--'):
+                if token in self._flags:
+                    found.setdefault(token, set()).add('flag')
+            else:
+                self._match_words(token.split('.'), found)
+        return frozenset(reference for value, kinds in found.items() for reference in self._references[value]
+                         if kinds & reference.kinds)
+
+    def _path_matches(self, path):
         normalized = path.replace('\\', '/')
         parts = normalized.split('/')
         if '' in parts or '.' in parts:
@@ -171,19 +179,14 @@ class NameMatcher:
                 break
             if None in node:
                 found.setdefault(node[None], set()).add('path')
-        for token in tokens:
-            if token.startswith('--'):
-                if token in self._flags:
-                    found.setdefault(token, set()).add('flag')
-                continue
-            words = token.split('.')
-            for size, candidates in self._identifiers.items():
-                for start in range(len(words) - size + 1):
-                    value = '.'.join(words[start:start + size])
-                    if value in candidates:
-                        found.setdefault(value, set()).add('identifier')
-        return frozenset(reference for value, kinds in found.items() for reference in self._references[value]
-                         if kinds & reference.kinds)
+        return found
+
+    def _match_words(self, words, found):
+        for size, candidates in self._identifiers.items():
+            for start in range(len(words) - size + 1):
+                value = '.'.join(words[start:start + size])
+                if value in candidates:
+                    found.setdefault(value, set()).add('identifier')
 
 
 __all__ = ['MAX_CODE_BYTES', 'CODE_SUFFIXES', 'CODE_FILENAMES', 'code_file', 'code_tokens',

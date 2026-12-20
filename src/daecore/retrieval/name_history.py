@@ -44,7 +44,9 @@ from daecore.storage.index.pointer import resolve_index_path
 
 def _stored_path(signature):
     fields = json.loads(signature)
-    if not isinstance(fields, list) or len(fields) < 2 or not isinstance(fields[1], str):
+    if not isinstance(fields, list) or len(fields) < 2:
+        raise ValueError('invalid name inventory path')
+    if not isinstance(fields[1], str):
         raise ValueError('invalid name inventory path')
     return fields[1]
 
@@ -100,79 +102,89 @@ class _MoveDestinations:
         return False
 
 
-def _match_inventory(items, root, resolved_root, matcher, matched, file_matches, destinations, check_cancelled):
-    """Match one ordered inventory as its logical and physical pairs feed the listing digest."""
-    prefix = str(resolved_root) + os.sep
-    logical_prefix = root.as_posix().removesuffix('/') + '/'
-    physical_prefix = resolved_root.as_posix() + '/'
-    for item in items:
-        check_cancelled()
-        stored = _stored_path(item.signature)
-        relative = item.path
-        # Only identical, normalized spellings can bypass path resolution and the containment check.
-        if (relative and ':' not in relative and '\\' not in relative and '\x00' not in relative
-                and all(part not in ('', '.', '..') for part in relative.split('/'))
-                and stored == prefix + relative.replace('/', os.sep)
-                and os.path.abspath(stored) == stored):
-            actual = relative
-            physical_path = physical_prefix + relative
-            path = logical_prefix + relative
-        else:
-            physical = lexical_path(stored)
-            physical_path = physical.as_posix()
-            actual = physical.relative_to(resolved_root).as_posix()
-            path = (root / relative).as_posix()
-        if destinations is not None:
-            destinations.observe(item.path, actual)
-        path_matches = matcher.matching_references(path)
-        for reference in path_matches:
-            file_matches.setdefault(reference, set()).add(physical_path)
-        # Only the encoder's exact empty payload proves there are no extra code hits.
-        # Other encodings still go through validation, even for non-code files.
-        all_matches = (path_matches if item.tokens == EMPTY_TOKENS else
-                       matcher.matching_references(path, decode_tokens(item.tokens)))
-        for reference in all_matches:
-            # Only one distinct physical path, never a code-only hit, can name a move.
+def _simple_relative(value):
+    if ':' in value or '\\' in value:
+        return False
+    if '\x00' in value:
+        return False
+    return all(part not in ('', '.', '..') for part in value.split('/'))
+
+
+class _Inventory:
+    """Accumulate one project's witnesses while streaming its listing in order."""
+
+    def __init__(self, root, matcher, destinations):
+        self.root = lexical_path(root)
+        self.resolved = lexical_path(self.root.resolve())
+        self.matcher = matcher
+        self.destinations = destinations(self.resolved)
+        self.matched = {}
+        self.files = {}
+        self._prefix = str(self.resolved) + os.sep
+        self._logical = self.root.as_posix().removesuffix('/') + '/'
+        self._physical = self.resolved.as_posix() + '/'
+
+    def _paths(self, relative, stored):
+        # Only an exact canonical spelling under the resolved root proves containment without a Path.
+        exact = stored == self._prefix + relative.replace('/', os.sep)
+        if exact and _simple_relative(relative):
+            if os.path.abspath(stored) == stored:
+                return relative, self._physical + relative, self._logical + relative
+        physical = lexical_path(stored)
+        return physical.relative_to(self.resolved).as_posix(), physical.as_posix(), (self.root / relative).as_posix()
+
+    def pairs(self, items, check_cancelled):
+        for item in items:
+            check_cancelled()
+            actual, physical, path = self._paths(item.path, _stored_path(item.signature))
+            if self.destinations is not None:
+                self.destinations.observe(item.path, actual)
+            path_matches = self.matcher.matching_references(path)
+            for reference in path_matches:
+                self.files.setdefault(reference, set()).add(physical)
+            # Every other encoding still needs token validation, even for non-code files.
+            matches = (path_matches if item.tokens == EMPTY_TOKENS else
+                       self.matcher.matching_references(path, decode_tokens(item.tokens)))
+            self._witnesses(matches, path_matches, actual)
+            yield item.path, physical
+
+    def _witnesses(self, matches, path_matches, actual):
+        for reference in matches:
             witness = actual if reference in path_matches else None
-            if reference not in matched:
-                matched[reference] = witness
-            elif matched[reference] != witness:
-                matched[reference] = None
-        yield item.path, physical_path
+            if reference not in self.matched:
+                self.matched[reference] = witness
+            elif self.matched[reference] != witness:
+                self.matched[reference] = None
+
+    def sighting(self, reference, moves, absent):
+        path = self.matched[reference]
+        return replace(
+            absent, present=True, witness_path=path,
+            git_witness=moves.witness(self.resolved, path) if path is not None else None,
+            file_paths=tuple(sorted(self.files.get(reference, ()))))
 
 
-def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
-                           unchecked: list | None = None, clock=time.time) -> RoundReport:
-    """Match outside the writer lock and recheck authority before publishing. Unchecked projects keep prior results."""
-    from daecore.workspace.filesystem import root_identity
-    from daecore.workspace.registry import load_registry
+class _Reconciliation:
+    """Keep one observation per spelling and project, with moves specific to each assertion."""
 
-    started = clock()
-    if capture is None:
-        capture = (store.capture_name_targets(cancelled=cancelled) if store is not None
-                   else NameCapture(None, 0, {}, ()))
-    entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
-    enabled = sorted((workspace_id, entry) for workspace_id, entry in entries.items() if not entry.disabled)
-    # A path no enabled project's root holds is set aside: no project checks it, and its history stays.
-    roots = root_parts(entry.root_path for _workspace_id, entry in enabled)
-    set_aside = frozenset(target_key(target) for target in capture.targets
-                          if outside_every_root(target.reference, roots))
-    tracked = tuple(target for target in capture.targets if target_key(target) not in set_aside)
-    matcher = NameMatcher(frozenset(target.reference for target in tracked))
-    # The same reference can appear in many memories. Keep one observation per match, a shared
-    # absence per checked workspace, and only the move hints specific to a memory's earlier sighting.
-    findings, moved = {}, {}
-    by_workspace = {scan.workspace_id: scan for scan in scans}
-    same_registry = load_registry() == registry
-    authority = load_authority('ordinary')
-    projects, validated = [], []
+    def __init__(self, capture, registry, boot_id, cancelled):
+        entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
+        self.enabled = sorted((key, entry) for key, entry in entries.items() if not entry.disabled)
+        roots = root_parts(entry.root_path for _, entry in self.enabled)
+        self.set_aside = frozenset(target_key(t) for t in capture.targets if outside_every_root(t.reference, roots))
+        self.tracked = tuple(t for t in capture.targets if target_key(t) not in self.set_aside)
+        self.matcher = NameMatcher(frozenset(t.reference for t in self.tracked))
+        self.capture = capture
+        self.boot_id = boot_id
+        self.cancelled = cancelled
+        self.findings, self.moved = {}, {}
+        self.validated, self.projects = [], []
 
-    def check_cancelled():
-        if cancelled is not None and cancelled():
+    def check_cancelled(self):
+        if self.cancelled is not None and self.cancelled():
             raise InterruptedError('name history observation cancelled')
 
-    def unscanned(scan, entry) -> str | None:
-        """Why this project has no scan this round can use, before its inventory is opened."""
+    def _unscanned(self, scan, entry, same_registry):
         if not same_registry:
             return UncheckedReason.REGISTRY_CHANGED
         if entry.availability != 'available':
@@ -181,107 +193,136 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             return UncheckedReason.NOT_SCANNED
         if not scan.complete:
             return UncheckedReason.SCAN_INCOMPLETE
-        if scan.boot_id != boot_id:
+        if scan.boot_id != self.boot_id:
             return UncheckedReason.SCAN_FROM_EARLIER_START
-        floor = capture.floors.get(entry.workspace_id)
+        floor = self.capture.floors.get(entry.workspace_id)
         if floor is not None and scan.started_at < floor:
             return UncheckedReason.CLOCK_SET_BACK
         return None
 
-    opened_path = resolve_index_path(config.index_path)
-    with ExitStack() as stack:
-        if enabled:
-            # Only an enabled project needs the index: a fresh installation may have none yet.
-            connection = stack.enter_context(closing(open_db_readonly(
-                opened_path, allow_wal=True, metadata_only=True, require_current_schema=True)))
-            moves = NameMoves(stack.enter_context(closing(GitState(deadline=time.monotonic() + 30,
-                                                                   cancelled=cancelled))))
-            connection.execute('BEGIN')
-        for workspace_id, entry in enabled:
-            check_cancelled()
-            scan = by_workspace.get(workspace_id)
-            matched, file_matches = {}, {}
-            reason = unscanned(scan, entry)
-            if reason is None:
-                try:
-                    if resolve_workspace_policy(authority, workspace_id).policy_hash != scan.policy_hash:
-                        reason = UncheckedReason.POLICY_CHANGED
-                    elif root_identity(Path(entry.root_path)) != scan.root_identity:
-                        reason = UncheckedReason.ROOT_CHANGED
-                    elif read_scan(connection, workspace_id) != scan:
-                        reason = UncheckedReason.SCAN_REPLACED
-                    else:
-                        root = lexical_path(entry.root_path)
-                        resolved_root = lexical_path(root.resolve())
-                        eligible_paths = (_MoveDestinations(connection, scan, resolved_root, check_cancelled)
-                                          if capture.witnesses else None)
-                        pairs = _match_inventory(inventory_files(connection, scan) if tracked else (),
-                                                 root, resolved_root, matcher, matched, file_matches,
-                                                 eligible_paths, check_cancelled)
-                        listing = AliasListing.capture(pairs, partial(_listing_pages, opened_path, scan, check_cancelled))
-                except InterruptedError:
-                    raise
-                except (OSError, ValueError, IndexError, *DB_ERRORS):
-                    reason = UncheckedReason.INVENTORY_UNREADABLE
-            if reason is not None:
-                detail = scan.error if reason is UncheckedReason.SCAN_INCOMPLETE else None
-                projects.append(RoundProject(workspace_id, unchecked=reason, detail=detail))
-                if unchecked is not None:
-                    unchecked.append((workspace_id, reason, detail))
-                continue
-            validated.append((entry, scan))
-            finished = scan.finished_at or scan.started_at
-            projects.append(RoundProject(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
-                                         scan.coverage_hash, listing=listing,
-                                         root=root.as_posix()))
-            absent = NameObservation(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
-                                     scan.coverage_hash, False, coverage=scan.coverage)
-            present = {}
-            for target in tracked:
-                reference = target.reference
-                if reference in matched:
-                    if reference not in present:
-                        path = matched[reference]
-                        present[reference] = replace(
-                            absent, present=True, witness_path=path,
-                            git_witness=moves.witness(resolved_root, path) if path is not None else None,
-                            file_paths=tuple(sorted(file_matches.get(reference, ()))))
-                    continue
-                key = (*target_key(target), workspace_id)
-                witness = capture.witnesses.get(key)
-                if witness is not None:
-                    destination = moves.moved_to(resolved_root, witness, eligible_paths=eligible_paths)
-                    if destination is not None:
-                        moved[key] = replace(absent, moved_to=destination)
-            findings[workspace_id] = (present, absent)
-        if enabled:
-            connection.rollback()
-    check_cancelled()
+    def _inventory(self, entry, scan, authority):
+        from daecore.workspace.filesystem import root_identity
 
-    def still_valid() -> bool:
-        """Whether the registry, policies, roots and index this round used still stand."""
+        def destinations(root):
+            if self.capture.witnesses:
+                return _MoveDestinations(self.connection, scan, root, self.check_cancelled)
+            return None
+
+        try:
+            if resolve_workspace_policy(authority, entry.workspace_id).policy_hash != scan.policy_hash:
+                return UncheckedReason.POLICY_CHANGED, None, None
+            if root_identity(Path(entry.root_path)) != scan.root_identity:
+                return UncheckedReason.ROOT_CHANGED, None, None
+            if read_scan(self.connection, entry.workspace_id) != scan:
+                return UncheckedReason.SCAN_REPLACED, None, None
+            inventory = _Inventory(entry.root_path, self.matcher, destinations)
+            items = inventory_files(self.connection, scan) if self.tracked else ()
+            pairs = inventory.pairs(items, self.check_cancelled)
+            listing = AliasListing.capture(pairs, partial(_listing_pages, self.index, scan, self.check_cancelled))
+            return None, inventory, listing
+        except InterruptedError:
+            raise
+        except (OSError, ValueError, IndexError, *DB_ERRORS):
+            return UncheckedReason.INVENTORY_UNREADABLE, None, None
+
+    def _observe(self, entry, scan, inventory, listing):
+        workspace = entry.workspace_id
+        self.validated.append((entry, scan))
+        finished = scan.finished_at or scan.started_at
+        self.projects.append(RoundProject(workspace, scan.scan_id, scan.boot_id, scan.started_at, finished,
+                                          scan.coverage_hash, listing=listing, root=inventory.root.as_posix()))
+        absent = NameObservation(workspace, scan.scan_id, scan.boot_id, scan.started_at, finished,
+                                 scan.coverage_hash, False, coverage=scan.coverage)
+        present = {}
+        for target in self.tracked:
+            reference = target.reference
+            if reference in inventory.matched:
+                if reference not in present:
+                    present[reference] = inventory.sighting(reference, self.moves, absent)
+                continue
+            self._find_move(target, workspace, inventory, absent)
+        self.findings[workspace] = present, absent
+
+    def _find_move(self, target, workspace, inventory, absent):
+        key = (*target_key(target), workspace)
+        witness = self.capture.witnesses.get(key)
+        if witness is not None:
+            destination = self.moves.moved_to(inventory.resolved, witness, eligible_paths=inventory.destinations)
+            if destination is not None:
+                self.moved[key] = replace(absent, moved_to=destination)
+
+    def collect(self, index, scans, same_registry, authority, unchecked):
+        self.index = index
+        if not self.enabled:
+            return
+        with ExitStack() as stack:
+            self.connection = stack.enter_context(closing(open_db_readonly(
+                index, allow_wal=True, metadata_only=True, require_current_schema=True)))
+            git = stack.enter_context(closing(GitState(deadline=time.monotonic() + 30, cancelled=self.cancelled)))
+            self.moves = NameMoves(git)
+            self.connection.execute('BEGIN')
+            for workspace, entry in self.enabled:
+                self.check_cancelled()
+                scan = scans.get(workspace)
+                reason = self._unscanned(scan, entry, same_registry)
+                if reason is None:
+                    reason, inventory, listing = self._inventory(entry, scan, authority)
+                if reason is None:
+                    self._observe(entry, scan, inventory, listing)
+                    continue
+                detail = scan.error if reason is UncheckedReason.SCAN_INCOMPLETE else None
+                self.projects.append(RoundProject(workspace, unchecked=reason, detail=detail))
+                if unchecked is not None:
+                    unchecked.append((workspace, reason, detail))
+            self.connection.rollback()
+
+    def empty_report(self, valid):
+        return RoundReport(valid, {p.workspace_id: {'eligible': 0} for p in self.projects if p.unchecked is None})
+
+    def observations(self, target):
+        key = target_key(target)
+        return {workspace: self.moved.get((*key, workspace)) or present.get(target.reference, absent)
+                for workspace, (present, absent) in self.findings.items()}
+
+    def current(self, authority):
+        from daecore.workspace.filesystem import root_identity
+
+        return all(resolve_workspace_policy(authority, entry.workspace_id).policy_hash == scan.policy_hash
+                   and root_identity(Path(entry.root_path)) == scan.root_identity for entry, scan in self.validated)
+
+
+def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
+                           unchecked: list | None = None, clock=time.time) -> RoundReport:
+    """Match outside the writer lock and recheck authority before publishing."""
+    from daecore.workspace.registry import load_registry
+
+    started = clock()
+    if capture is None:
+        capture = store.capture_name_targets(cancelled=cancelled) if store is not None else NameCapture(None, 0, {}, ())
+    checks = _Reconciliation(capture, registry, boot_id, cancelled)
+    by_workspace = {scan.workspace_id: scan for scan in scans}
+    same_registry = load_registry() == registry
+    authority = load_authority('ordinary')
+    opened_path = resolve_index_path(config.index_path)
+    checks.collect(opened_path, by_workspace, same_registry, authority, unchecked)
+    checks.check_cancelled()
+
+    def still_valid():
         current = load_authority('ordinary')
         try:
-            return (load_registry() == registry and resolve_index_path(config.index_path) == opened_path
-                    and all(resolve_workspace_policy(current, entry.workspace_id).policy_hash == scan.policy_hash
-                            and root_identity(Path(entry.root_path)) == scan.root_identity
-                            for entry, scan in validated))
+            if load_registry() != registry or resolve_index_path(config.index_path) != opened_path:
+                return False
+            return checks.current(current)
         except (OSError, ValueError):
             return False
 
     if store is None:
-        return RoundReport(still_valid(), {project.workspace_id: {'eligible': 0} for project in projects
-                                           if project.unchecked is None})
+        return checks.empty_report(still_valid())
     authorities = {'index': str(opened_path),
-                   'projects': {entry.workspace_id: [scan.policy_hash, scan.root_identity] for entry, scan in validated}}
-
-    def observations(target):
-        key = target_key(target)
-        return {workspace: moved.get((*key, workspace)) or present.get(target.reference, absent)
-                for workspace, (present, absent) in findings.items()}
-
-    return store.publish_name_round(capture, tuple(projects), observations, started_at=started,
-                                    authorities=authorities, set_aside=set_aside, still_valid=still_valid,
+                   'projects': {entry.workspace_id: [scan.policy_hash, scan.root_identity]
+                                for entry, scan in checks.validated}}
+    return store.publish_name_round(capture, tuple(checks.projects), checks.observations, started_at=started,
+                                    authorities=authorities, set_aside=checks.set_aside, still_valid=still_valid,
                                     cancelled=cancelled, clock=clock)
 
 
@@ -317,6 +358,36 @@ def _coverage_unknown() -> NameReviewError:
                            'disappearance can be acknowledged now; retry after the next check')
 
 
+def _review_state(store, config, record_id, requested, withdraw):
+    from daecore.memory.name_state import assertion_basis, current_targets
+    from daecore.memory.support_reads import upkeep_snapshot
+
+    with upkeep_snapshot(store, None, config=config) as (reader, _index):
+        view = current_name_support(reader)
+        record = reader.get_record(record_id)
+        if view is None or not view.complete:
+            raise _coverage_unknown()
+        if record is None:
+            raise _coverage_unknown()
+        flagged = {name.name for name in view.missing(record)}
+        acknowledged = {name.name for name, _ in view.acknowledged.get(record.id, ())}
+        _require_reviewable(requested, flagged | acknowledged)
+        basis = assertion_basis(record, view.events[record.id], view.undone[record.id])
+        keys = {target.reference.value: target.key for target in current_targets(record, basis)}
+        remaining = flagged - requested.keys()
+        if withdraw:
+            removed = frozenset(keys[name] for name in requested if name in acknowledged)
+            remaining = {name.name for name in view.assess(record, without_reviews=removed).gone}
+        return basis, keys, acknowledged, remaining
+
+
+def _require_reviewable(requested, known):
+    unknown = [name for name in requested if name not in known]
+    if unknown:
+        raise NameReviewError('code_references_not_flagged', 'these references are neither flagged nor '
+                              'acknowledged on this memory now', names=unknown)
+
+
 def change_name_reviews(
     store,
     record_id: str,
@@ -329,41 +400,12 @@ def change_name_reviews(
     config,
     now: datetime,
 ) -> dict:
-    """Acknowledge flagged names, or withdraw their acknowledgments, on one reviewed memory.
-
-    ``references`` maps each name, as inspect shows it, to the disappearance the reader saw. Each sets the
-    requested state, so a name may already hold it and a repeat changes nothing more. A name the memory neither
-    flags nor acknowledges now is refused, as every name is on a memory that is no longer current, and so is the
-    whole request when any name's disappearance changed since it was read: it returned, and perhaps went again.
-    """
+    """Change only reviews whose disappearance still matches the one the caller saw."""
     from daecore.memory.canonical.errors import NameReviewChanged
-    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
-    from daecore.memory.support_reads import upkeep_snapshot
+    from daecore.memory.name_state import NameReview
 
     requested = dict(references)
-    with upkeep_snapshot(store, None, config=config) as (reader, _index):
-        view = current_name_support(reader)
-        record = reader.get_record(record_id)
-        if view is None or not view.complete or record is None:
-            raise _coverage_unknown()
-        flagged = {name.name: name for name in view.missing(record)}
-        acknowledged = {name.name: name for name, _review in view.acknowledged.get(record.id, ())}
-        unknown = [name for name in requested if name not in flagged and name not in acknowledged]
-        if unknown:
-            raise NameReviewError('code_references_not_flagged', 'these references are neither flagged nor '
-                                  'acknowledged on this '
-                                  'memory now', names=unknown)
-        # A flagged or acknowledged name means the memory was assessed, so its events are loaded.
-        events = view.events[record.id]
-        basis = assertion_basis(record, events, view.undone[record.id])
-        keys = {target.reference.value: target.key for target in current_targets(record, basis)}
-        if withdraw:
-            # A withdrawn acknowledgment returns its name to its state now, which need not be flagged:
-            # a name no enabled workspace ever held, for one, is not tracked at all.
-            withdrawn_keys = frozenset(keys[name] for name in requested if name in acknowledged)
-            still_flagged = {name.name for name in view.assess(record, without_reviews=withdrawn_keys).gone}
-        else:
-            still_flagged = set(flagged) - set(requested)
+    basis, keys, acknowledged, still_flagged = _review_state(store, config, record_id, requested, withdraw)
     if withdraw:
         entries, withdrawn = {}, [keys[name] for name in requested if name in acknowledged]
     else:
