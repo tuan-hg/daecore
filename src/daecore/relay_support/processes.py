@@ -1,8 +1,4 @@
-"""What the operating system can say about one process, and stopping exactly that process.
-
-Whether it still runs, when it started, and a stop pinned to that start. Stdlib only, so the standalone relay,
-the daemon and every command read a process the same way.
-"""
+"""Check process identity and stop only the observed process."""
 from __future__ import annotations
 
 import contextlib
@@ -28,58 +24,56 @@ GPU_WORKER = 'daecore-gpu'
 FILE_CHECK = 'daecore-workspace'
 
 
-def named_interpreter(python: Path, *, relay: bool = False) -> Path:
-    """Use only another name for the exact interpreter the launcher selected.
+def _interpreter_info(python, alias, relay):
+    info = alias.lstat()
+    if os.name != 'nt' and not relay:
+        if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
+            return None
+        info = alias.stat()
+    if not stat.S_ISREG(info.st_mode) or not info.st_ino:
+        return None
+    if getattr(info, 'st_file_attributes', 0) & 0x400:
+        return None
+    return info
 
-    A POSIX service uses a relative link inside its own virtual environment.
-    A Windows image must match the complete file derived from this Python
-    or be a hard link to it. A display name never selects another interpreter.
-    """
+
+def _has_path_override(python, alias):
+    if os.name != 'nt':
+        return False
+    # A renamed executable must neither add nor drop an import-path override.
+    overrides = (python.with_suffix('._pth'), alias.with_suffix('._pth'), python.with_name('python314._pth'))
+    return any(file_probe.path_exists(path, follow_symlinks=False) for path in overrides)
+
+
+def _matches_label(python, alias, relay):
+    if os.name != 'nt' or python.name.lower() != ('pythonw.exe' if relay else 'python.exe'):
+        return False
+    title = windows_images.WINDOWS_CONNECTION if relay else windows_images.WINDOWS_SERVICE
+    expected = windows_images.labeled_interpreter(python, title)
+    return bool(expected and windows_images.matches_image(alias, expected))
+
+
+def named_interpreter(python: Path, *, relay: bool = False) -> Path:
+    """Use only an alias or a verified labeled copy of the selected interpreter."""
     if not python.is_absolute() or not python.name:
         return python
     alias = python.with_name(RELAY_IMAGE if relay else HOST_IMAGE)
     try:
-        info = alias.lstat()
-        if os.name != 'nt' and not relay:
-            if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
-                return python
-            info = alias.stat()
-        if (not stat.S_ISREG(info.st_mode) or not info.st_ino
-                or getattr(info, 'st_file_attributes', 0) & 0x400):
+        info = _interpreter_info(python, alias, relay)
+        if info is None or _has_path_override(python, alias):
             return python
-        if os.name == 'nt':
-            # A ._pth file beside the executable or DLL overrides Python's
-            # import path. A different name must neither add nor drop one.
-            overrides = (python.with_suffix('._pth'), alias.with_suffix('._pth'), python.with_name('python314._pth'))
-            if any(file_probe.path_exists(path, follow_symlinks=False) for path in overrides):
-                return python
-        if os.path.samestat(info, python.stat()):
+        if os.path.samestat(info, python.stat()) or _matches_label(python, alias, relay):
             return alias
-        if os.name == 'nt' and python.name.lower() == ('pythonw.exe' if relay else 'python.exe'):
-            title = windows_images.WINDOWS_CONNECTION if relay else windows_images.WINDOWS_SERVICE
-            expected = windows_images.labeled_interpreter(python, title)
-            if expected and windows_images.matches_image(alias, expected):
-                return alias
     except OSError:
         pass
     return python
 
 
 def pid_is_alive(pid) -> bool:
-    """Whether ``pid`` names a process that has not exited, without touching it.
-
-    The start token is the one reading of a process, so only a confirmed exit
-    counts as gone. A pid staying addressable proves less: Windows keeps a
-    process object and its pid valid while any handle to it stays open, and
-    POSIX ``os.kill(pid, 0)`` keeps succeeding for a child that exited and was
-    not yet reaped. Either would read a stopped process as running forever.
-
-    Anything undecidable reads as alive, such as a process a sandboxed client
-    may not inspect. Reading a live daemon as dead could start a second one,
-    while reading a dead one as alive only costs a wait. Non-integer, boolean,
-    non-positive and out-of-range values are never alive.
-    """
-    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= PID_MAX:
+    """A PID can outlive its process. Treat an unreadable start token as still running."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        return False
+    if not 0 < pid <= PID_MAX:
         return False
     return process_start_token(pid) != ''
 
@@ -124,9 +118,7 @@ def process_executable(pid: int) -> str | None:
         return None
 
 
-@contextlib.contextmanager
-def pinned_windows_process(pid: int, *, terminate: bool = True):
-    """Pin a Windows process object for identity checks and termination."""
+def _process_kernel():
     import ctypes
     from ctypes import wintypes
 
@@ -137,8 +129,17 @@ def pinned_windows_process(pid: int, *, terminate: bool = True):
     kernel.GetProcessTimes.argtypes = [wintypes.HANDLE, *([ctypes.POINTER(wintypes.FILETIME)] * 4)]
     kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    # Reading identity must not require termination rights: Windows can deny
-    # those for a process already exiting while its query handle still proves exit.
+    return kernel
+
+
+@contextlib.contextmanager
+def pinned_windows_process(pid: int, *, terminate: bool = True):
+    """Pin a Windows process object for identity checks and termination."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = _process_kernel()
+    # Request termination rights only for stops. A query can still prove exit.
     handle = kernel.OpenProcess(0x00100000 | 0x1000 | int(terminate), False, pid)
     if not handle:
         if ctypes.get_last_error() == 87:
@@ -154,6 +155,50 @@ def pinned_windows_process(pid: int, *, terminate: bool = True):
         kernel.CloseHandle(handle)
 
 
+def _darwin_start_token(pid):
+    import ctypes
+    import errno
+
+    # proc_pidinfo(PROC_PIDTBSDINFO), from sys/proc_info.h.
+    class BsdInfo(ctypes.Structure):
+        _fields_ = [
+            ('flags', ctypes.c_uint32), ('status', ctypes.c_uint32),
+            ('exit_status', ctypes.c_uint32), ('pid', ctypes.c_uint32),
+            ('parent', ctypes.c_uint32), ('credentials', ctypes.c_uint32 * 7),
+            ('command', ctypes.c_char * 16), ('name', ctypes.c_char * 32),
+            ('terminal', ctypes.c_uint32 * 6),
+            ('start_seconds', ctypes.c_uint64), ('start_microseconds', ctypes.c_uint64),
+        ]
+
+    library = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    query = library.proc_pidinfo
+    query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    query.restype = ctypes.c_int
+    info = BsdInfo()
+    if query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+        # It answers ESRCH once the process is gone and reaped.
+        return '' if ctypes.get_errno() == errno.ESRCH else None
+    if info.status == 5:  # SZOMB
+        return ''
+    if info.pid != pid:
+        return None
+    if not info.start_seconds or info.start_microseconds >= 1_000_000:
+        return None
+    return str(info.start_seconds * 1_000_000 + info.start_microseconds)
+
+
+def _unreadable_start(pid):
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return ''
+        except OSError:
+            pass
+    # A failed handle query is insufficient proof of exit.
+    return None
+
+
 def process_start_token(pid: int) -> str | None:
     """A start token, empty for a confirmed exit, or None if unobservable."""
     try:
@@ -161,33 +206,7 @@ def process_start_token(pid: int) -> str | None:
             with pinned_windows_process(pid, terminate=False) as (kernel, handle, start):
                 return '' if kernel.WaitForSingleObject(handle, 0) == 0 else start
         if sys.platform == 'darwin':
-            import ctypes
-            import errno
-
-            # proc_pidinfo(PROC_PIDTBSDINFO), from sys/proc_info.h.
-            class BsdInfo(ctypes.Structure):
-                _fields_ = [
-                    ('flags', ctypes.c_uint32), ('status', ctypes.c_uint32),
-                    ('exit_status', ctypes.c_uint32), ('pid', ctypes.c_uint32),
-                    ('parent', ctypes.c_uint32), ('credentials', ctypes.c_uint32 * 7),
-                    ('command', ctypes.c_char * 16), ('name', ctypes.c_char * 32),
-                    ('terminal', ctypes.c_uint32 * 6),
-                    ('start_seconds', ctypes.c_uint64), ('start_microseconds', ctypes.c_uint64),
-                ]
-
-            library = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
-            query = library.proc_pidinfo
-            query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-            query.restype = ctypes.c_int
-            info = BsdInfo()
-            if query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
-                # It answers ESRCH once the process is gone and reaped.
-                return '' if ctypes.get_errno() == errno.ESRCH else None
-            if info.status == 5:  # SZOMB
-                return ''
-            if info.pid != pid or not info.start_seconds or info.start_microseconds >= 1_000_000:
-                return None
-            return str(info.start_seconds * 1_000_000 + info.start_microseconds)
+            return _darwin_start_token(pid)
         # Linux start ticks plus boot identity survive PID reuse and reboot.
         stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
         if stat[0] == 'Z':
@@ -196,16 +215,14 @@ def process_start_token(pid: int) -> str | None:
     except ProcessLookupError:
         return ''
     except (OSError, ValueError, IndexError):
-        if os.name != 'nt':
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return ''
-            except OSError:
-                pass
-        # A failed Windows OpenProcess/GetProcessTimes query is not proof of
-        # exit. The handle helper reports only ERROR_INVALID_PARAMETER as gone.
-        return None
+        return _unreadable_start(pid)
+
+
+def _valid_ticks(ticks):
+    return (
+        0 < len(ticks) <= 20 and ticks.isascii() and ticks.isdecimal()
+        and str(int(ticks)) == ticks and 0 < int(ticks) < 2**64
+    )
 
 
 def valid_process_start_token(token) -> bool:
@@ -220,23 +237,11 @@ def valid_process_start_token(token) -> bool:
                 return False
         except ValueError:
             return False
-    return (
-        0 < len(ticks) <= 20 and ticks.isascii() and ticks.isdecimal()
-        and str(int(ticks)) == ticks and 0 < int(ticks) < 2**64
-    )
+    return _valid_ticks(ticks)
 
 
 def stop_process(pid: int, start: str, *, timeout: float) -> bool:
-    """Stop the process ``pid`` that started at ``start``; True once it is gone.
-
-    The process is pinned before it is signalled, by a handle on Windows and a
-    pidfd on Linux, and its start token is rechecked through that pin, so a
-    PID that now names another process is never signalled: the process
-    ``start`` names has already exited. macOS has nothing that pins a process,
-    so there the token is read immediately before the signal
-    (:func:`signal_unpinned`). On a Linux kernel without pidfds no signal is
-    sent and the exit is only awaited. An unobservable token signals nothing.
-    """
+    """Stop only the matching process. Without a Linux pidfd we can only wait."""
     if os.name == 'nt':
         return _stop_windows_process(pid, start, timeout)
     pin = None
@@ -245,13 +250,7 @@ def stop_process(pid: int, start: str, *, timeout: float) -> bool:
             import signal
 
             return signal_unpinned(pid, start, signal.SIGTERM, timeout=timeout)
-        if hasattr(os, 'pidfd_open'):
-            try:
-                pin = os.pidfd_open(pid)
-            except ProcessLookupError:
-                return True
-            except OSError:
-                pass
+        pin = _linux_pidfd(pid)
         return _await_exit(pid, start, timeout) if pin is None else _signal_pinned(pin, pid, start, timeout)
     except ProcessLookupError:
         return True
@@ -260,6 +259,17 @@ def stop_process(pid: int, start: str, *, timeout: float) -> bool:
     finally:
         if pin is not None:
             os.close(pin)
+
+
+def _linux_pidfd(pid):
+    if not hasattr(os, 'pidfd_open'):
+        return None
+    try:
+        return os.pidfd_open(pid)
+    except ProcessLookupError:
+        raise
+    except OSError:
+        return None
 
 
 def _stop_windows_process(pid: int, start: str, timeout: float) -> bool:
@@ -290,17 +300,7 @@ def _signal_pinned(pin: int, pid: int, start: str, timeout: float) -> bool:
 
 
 def signal_unpinned(pid: int, start: str, signum: int, *, timeout: float) -> bool:
-    """Signal the macOS process ``pid`` that started at ``start``; True once it is gone.
-
-    macOS has no handle or descriptor that holds a process's number, so the start
-    token is read immediately before the signal and nothing is sent unless it still
-    matches. One gap remains that a pin would close: the process could exit, and
-    its number pass to a new process, in the time between that read and the
-    signal. The alternative, never signalling, left an interrupted update unable
-    to stop the process it had started (decided 2026-12-09). A caller that owns
-    the process object, or can ask the process to exit by itself, still does
-    that first.
-    """
+    """macOS has no process pin. Recheck the token immediately before signalling."""
     observed = process_start_token(pid)
     if observed is None:
         return False
