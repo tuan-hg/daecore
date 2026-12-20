@@ -1,4 +1,4 @@
-"""Local generated-memory store for Daecore — public facade."""
+"""Public interface to the local memory store."""
 from __future__ import annotations
 
 import os
@@ -12,6 +12,7 @@ from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore._exclusive_lock import lock_contended
+from daecore.memory.canonical._import_history import ImportHistory
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
@@ -58,7 +59,6 @@ def _canonical_store_mutation(method):
     return guarded
 
 
-
 def _writer_name() -> str:
     """The running operation in words, so a waiter and health can name the holder."""
     context = current_operation_context()
@@ -74,6 +74,7 @@ else:
 
 __all__ = [
     'MemoryStore',
+    'ImportHistory',
     'empty_inventory_counts',
     'MemoryStoreIntegrityError',
     'MemoryStoreLockError',
@@ -90,26 +91,11 @@ class EcsRequiredButUnavailableError(RuntimeError):
 
 
 class StoreNotProvisionedError(RuntimeError):
-    """Read-only construction found no store to open (``create=False``).
-
-    Raised by :func:`_resolve_memory_store_key` when a caller constructs
-    ``MemoryStore(config, create=False)`` and the installation-global
-    ``store.enc`` does not yet exist. Read-only/probe callers catch this and
-    treat the store as absent, so observation never seals a key or creates a
-    fresh encrypted authority.
-    """
+    """Opening an absent store with create=False must never provision its key or database."""
 
 
 def ensure_master_key_provisioned(config) -> None:
-    """Provision the home's single master key under the store's minting rules.
-
-    A fresh home mints once (domain-authority scoped); a home with any
-    provisioned material resolves get-only. The index build calls this BEFORE
-    its first index open: the index key derives get-only from the same master,
-    so resolving the index key first would cache a machine-derived key while
-    the mid-build store bootstrap seals a strong-database master — one home,
-    two keys, and the next process cannot open the index it just built.
-    """
+    """Resolve or create the shared master key before the first index open can cache a fallback."""
     _resolve_memory_store_key(config, create=True)
 
 
@@ -163,14 +149,11 @@ class MemoryStore:
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
-        # Home for the installation-wide access lease (see access_lock).
         self._access_home = location.home
         self.authority_config = config
-        # Explicit-key staged/test stores already belong to their recovery
-        # owner. Ordinary active facades must also gate each warm writer.
+        # Callers that inject a key already own the exclusion checks.
         self._check_exclusions_on_write = not recovery_ro and not injected_encryption_key
-        # Correction isolation also covers the installation's retained source
-        # snapshot. Minimal memory-only configs still check the fixed location.
+        # Even memory-only configurations must check the retained source snapshot.
         self.correction_index_path = Path(getattr(config, 'index_path', location.home / 'index.db'))
         self.lock_timeout_seconds = max(0.0, float(getattr(config, 'lock_timeout_seconds', DEFAULT_LOCK_TIMEOUT_SECONDS)))
         self.lock_retry_interval_seconds = max(
@@ -267,17 +250,9 @@ class MemoryStore:
         """Create a consistent encrypted snapshot without exposing the key."""
         return self._database.backup_to(destination)
 
-    # ------------------------------------------------------------------
-    # Public database handle for atomic store operations and projection workers.
-    # ------------------------------------------------------------------
-
     @property
     def database(self):
         return self._database
-
-    # ------------------------------------------------------------------
-    # Canonical encrypted-store paths.
-    # ------------------------------------------------------------------
 
     @property
     def memory_dir(self):
@@ -290,11 +265,6 @@ class MemoryStore:
     @property
     def lock_path(self):
         return self._database.lock_path
-
-    # ------------------------------------------------------------------
-    # Locking — lives here so test patches on store._locked /
-    # store._acquire_file_lock_nonblocking intercept every acquisition.
-    # ------------------------------------------------------------------
 
     def _acquire_file_lock_nonblocking(self, handle) -> bool:
         """Whether the store lock was taken; False only when another holder has it."""
@@ -420,20 +390,12 @@ class MemoryStore:
 
     @contextmanager
     def _observation_snapshot(self):
-        # Keep normal lazy provisioning/admission, but never let a public
-        # observation borrow an unfinished writer transaction. A token for
-        # rolled-back state could otherwise match an unrelated later edit.
+        # A token read from a transaction that rolls back could match an unrelated later edit.
         self._database._connection()
         with self._database.query_snapshot(frozen=True) as reader:
             yield reader
 
-    # ------------------------------------------------------------------
-    # Reads and writes
-    # ------------------------------------------------------------------
-
     def get(self, record_id: str) -> MemoryRecord | None:
-        # One statement reads the record and its correction facts. Work grows with the decisions
-        # that name this memory, independently of the length of the history behind them.
         return self._database.get_record(record_id)
 
     def observe(self, record_id: str) -> ObservedMemory | None:
@@ -442,11 +404,7 @@ class MemoryStore:
             return reader.observe_record(record_id)
 
     def require_reviewed(self, expected: dict[str, str]) -> None:
-        """Refuse with ``memory_changed`` unless each reviewed memory still reads as reviewed.
-
-        A change checks this before any slower lookup, so a stale call learns
-        that first; its commit checks the same tokens again under the lock.
-        """
+        """Reject stale edits before slower lookups. Commit checks the same tokens under lock."""
         with self._observation_snapshot() as reader:
             reader.require_revisions(expected)
 
@@ -456,11 +414,7 @@ class MemoryStore:
             return reader.observe_records()
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
-        """Stored records; the default view is every CURRENT revision.
-
-        Only retired correction revisions leave the default read;
-        ``include_inactive=True`` adds them.
-        """
+        """Exclude retired correction revisions unless requested."""
         records = list(self._database.read_records().values())
         if include_inactive:
             return records
@@ -623,11 +577,7 @@ class MemoryStore:
 
     @_canonical_store_mutation
     def compact(self, *, on_start=lambda: None) -> tuple[int, int] | None:
-        """Rewrite the store file once without its empty space: its bytes before and after, None when already done.
-
-        For a caller that has stopped every other user of the store, as an update has. ``on_start`` runs only
-        before a rewrite.
-        """
+        """Call on_start only before an offline rewrite. Return both sizes in bytes or None if skipped."""
         with self._locked():
             return self._database.compact(on_start=on_start)
 
@@ -640,10 +590,7 @@ class MemoryStore:
     # Classifier labels: derived results keyed by the exact text they describe.
 
     def facet_labels(self, digests: Iterable[bytes], *, contract: str):
-        """Stored labels for these inputs under ``contract``; an unlabeled input is absent.
-
-        Reads on a pooled query connection, never the writer's.
-        """
+        """Read matching labels on a pooled connection so uncommitted writes stay private."""
         with self._database.query_snapshot(frozen=True) as reader:
             return reader.facet_labels(digests, contract=contract)
 

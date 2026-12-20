@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 from daecore.digests import is_sha256
-from daecore.memory.canonical import ImportHistory
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.relay_support.protocol import is_lower_hex
 from daecore.transfer.contracts import TransferRefusal, canonical_json
 from daecore.transfer.receipt import result_identity_sha256
+
+if TYPE_CHECKING:
+    from daecore.memory.store import ImportHistory
 
 IMPORT_RESULT_SCHEMA_VERSION = 1
 

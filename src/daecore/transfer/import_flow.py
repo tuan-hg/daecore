@@ -217,7 +217,8 @@ class _Publication:
                                                     plan.projects.observation, pairs)
 
     def replay(self, plan):
-        from daecore.transfer.history import ImportHistory, load_result
+        from daecore.memory.store import ImportHistory
+        from daecore.transfer.history import load_result
 
         attempt = self.attempt
         attempt.application = 'already_applied'

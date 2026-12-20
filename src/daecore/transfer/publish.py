@@ -144,8 +144,7 @@ def _first_leaf(group: BaseExceptionGroup) -> BaseException:
 
 def _fence_refusal(state: ImportJob, exc: BaseException) -> TransferRefusal:
     if state.phase == 'verified':
-        # Cutover, verification, and the recorded publication are done; only
-        # the fence's reopen failed. The next run finishes from the state.
+        # The next run can finish reopening without publishing again.
         return TransferRefusal(
             'reopen_failed',
             f'the saved memories were added and verified, but the maintenance '
@@ -180,10 +179,12 @@ def _publish_fenced(
     from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
     from daecore.memory.canonical.errors import MemoryStoreLockError
     from daecore.memory.publication import exclusive_publication
+    from daecore.memory.store import ImportHistory
     from daecore.operations.contract import Authority, Effect
     from daecore.security.key_material import derive_index_key
     from daecore.storage.index.snapshots import ProjectionUndo
     from daecore.testing.crashpoints import crashpoint
+    from daecore.transfer.history import save_result
 
     try:
         with (exclusive_publication(), store_access(home, operation='memory import'),
@@ -243,8 +244,6 @@ def _publish_fenced(
                     config, home=home, master_key=master_key,
                     prepared=prepared, report=report, undo=undo,
                 )
-                from daecore.transfer.history import ImportHistory, save_result
-
                 save_result(ImportHistory(config, master_key), state, receipt, approved_digest)
                 sealed = state.record_verified(
                     operation_id=fence.manifest.operation_id, journal_id=journal_id,
