@@ -32,13 +32,13 @@ pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='managed Windows
 LIBRARIES = ('python314.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 
 
-def _old_folder(base):
+def _old_folder(base, *, linked=False):
     folder = base / 'daecore-workspace'
     folder.mkdir()
     for name in LIBRARIES:
         os.link(base / name, folder / name)
     image = windows_images.labeled_interpreter(base / 'python.exe', 'Daecore File Check')
-    if image is None:
+    if linked or image is None:
         os.link(base / 'python.exe', folder / 'Daecore.exe')
     else:
         (folder / 'Daecore.exe').write_bytes(image)
@@ -126,18 +126,23 @@ def _running(image, base):
         assert process.returncode == 0
 
 
-def test_reader_accepts_the_remaining_images_on_upgrade_and_rollback(installs, runtime_replacement_authority):
+@pytest.mark.parametrize('linked', [False, True])
+def test_reader_accepts_the_remaining_images_on_upgrade_and_rollback(installs, runtime_replacement_authority, linked):
     with installs() as (owner, _, _):
         first, base, _ = reader_runtime(owner.home, 'first')
         _copy_windows_python(base / 'python.exe')
         runtime_enrollment.prepare_process_names(first)
         owner.select(first, first=True)
         second, _, _ = reader_runtime(owner.home, 'second')
-        folder = _old_folder(base)
+        folder = _old_folder(base, linked=linked)
         try:
             with pytest.raises(OSError, match='unexpected decoder access link'):
                 list(windows_access.descendants(base, interpreter=True))
-            with _running(base / 'python.exe', base) as updater:
+            # With a linked worker, pythonw loads the same DLLs without running the file being removed.
+            image = base / 'python.exe'
+            if image.samefile(folder / 'Daecore.exe'):
+                image = base / 'pythonw.exe'
+            with _running(image, base) as updater:
                 convergence.remove_obsolete_workers(SimpleNamespace(candidate=second, old_runtime=first))
                 assert not folder.exists()
                 assert updater.poll() is None
@@ -163,10 +168,12 @@ def cleanup(tmp_path, upgraded_base, monkeypatch, runtime_replacement_authority)
     return lambda: convergence.remove_obsolete_workers(journal)
 
 
-def test_busy_worker_survives_and_cleanup_can_retry(upgraded_base, cleanup):
+@pytest.mark.parametrize('linked', [False, True])
+def test_busy_worker_survives_and_cleanup_can_retry(upgraded_base, cleanup, linked):
     base = upgraded_base
-    folder = _old_folder(base)
-    with _running(folder / 'Daecore.exe', base) as worker:
+    folder = _old_folder(base, linked=linked)
+    running = base / 'python.exe' if linked else folder / 'Daecore.exe'
+    with _running(running, base) as worker:
         with pytest.raises(OSError):
             cleanup()
         assert worker.poll() is None
