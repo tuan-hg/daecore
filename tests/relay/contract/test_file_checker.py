@@ -193,6 +193,16 @@ def _workers(parent, existing):
     return set(parent.children()) - existing
 
 
+def _check_command(process, checker):
+    assert Path(process.exe()).samefile(checker)
+    if sys.platform == 'linux':
+        # psutil splits a single argument at spaces on Linux, even in a valid executable path.
+        raw = Path(f'/proc/{process.pid}/cmdline').read_bytes()
+        assert raw == os.fsencode(checker) + b'\0'
+    else:
+        assert process.cmdline() == [str(checker)]
+
+
 def _restore_staggered_pair(pool, entries, parent, existing):
     deadline = time.monotonic() + 15
     while len(_workers(parent, existing)) > 1 and time.monotonic() < deadline:
@@ -221,7 +231,8 @@ def test_check_worker_isolation_and_recovery(worker, checker, tmp_path):
         assert all(r.state == 'present' for r in _collect(pool, initial))
         children = _workers(parent, existing)
         assert len(children) == 2
-        assert all(p.cmdline() == [str(checker)] for p in children)
+        for process in children:
+            _check_command(process, checker)
         blocked = next(iter(children))
         blocked.suspend()
         entries = [_entry(tmp_path, index=i) for i in range(2, 4)]
@@ -230,6 +241,7 @@ def test_check_worker_isolation_and_recovery(worker, checker, tmp_path):
         assert 'timed out' in done[1].detail
         _restore_staggered_pair(pool, initial, parent, existing)
         for process in _workers(parent, existing):
+            _check_command(process, checker)
             process.suspend()
         assert all(r.state == 'inaccessible' for r in _collect(pool, entries))
     finally:
