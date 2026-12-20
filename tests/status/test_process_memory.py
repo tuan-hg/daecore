@@ -21,16 +21,15 @@ from daecore.subprocesses import WINDOWS_RELAY_LOADER, no_window_kwargs
 from tests._helpers.processes import correct_wall_clock, publish_service
 
 
-def _started(pid, script):
+def _started(child, script):
+    # A command line can be visible before the interpreter has loaded its script.
+    ready = script.with_suffix('.ready')
     deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        try:
-            if str(script) in psutil.Process(pid).cmdline():
-                return
-        except psutil.Error:
-            pass
+    while not ready.exists():
+        assert child.poll() is None, f'relay exited with {child.returncode}'
+        assert time.monotonic() < deadline, 'the relay never started'
         time.sleep(0.05)
-    raise AssertionError('the relay never started')
+    assert str(script) in psutil.Process(child.pid).cmdline()
 
 
 def _others_private_memory_readable(pid) -> bool:
@@ -46,7 +45,10 @@ def _others_private_memory_readable(pid) -> bool:
 def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path, loader):
     script = relay_script_path()
     script.parent.mkdir(parents=True)
-    script.write_text('import time\ntime.sleep(60)\n', encoding='utf-8')
+    script.write_text(
+        "import time\nfrom pathlib import Path\nPath(__file__).with_suffix('.ready').touch()\ntime.sleep(60)\n",
+        encoding='utf-8',
+    )
     # Hosts start the relay with a base interpreter; a venv launcher would add a second process.
     interpreter = getattr(sys, '_base_executable', sys.executable)
     children = []
@@ -56,7 +58,7 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
         children.append(subprocess.Popen([interpreter, '-I', '-c', 'import time; time.sleep(60)', str(script)],
                                          **no_window_kwargs()))
         children.append(subprocess.Popen([interpreter, *loader, str(script)], **no_window_kwargs()))
-        _started(children[-1].pid, script)
+        _started(children[-1], script)
         # Where the system refuses, status reports another process's private memory as unknown, never as zero.
         readable = _others_private_memory_readable(children[-1].pid)
         stopped = measure_process_memory(None, tmp_path)
