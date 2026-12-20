@@ -1,18 +1,4 @@
-"""The ingestion step: one eligible file in, its passages and its ledger row brought up to the file as it is now.
-
-The step looks at the file, reads it through the checked reader, and decides by the cause of what happened. A
-file whose bytes give passages is indexed; one whose stored passages came from the same bytes under the same
-reader, lane and parser options is confirmed without being parsed. A file whose own property stops the read
-(over a limit, unsupported, malformed, nothing to index, content not on this device) is left out and its
-passages are withdrawn. A failure of the moment (a deadline, the decoder's memory, a crash, a locked or changing
-file, an error nobody typed, the embedding model's error in a file's input) records an attempt and keeps the last
-good passages; two crashes of fresh decoders on the same bytes leave the file out. A budget the whole operation
-shares stops it, and so does, once the file is read, an error of the index, of the system or of the embedding
-model itself. A file that is gone, or is now a folder, is withdrawn. Passages, document, withdrawal handoff and
-ledger row change in one transaction. In a build's run the model embeds one file on the run's model thread while
-the writer commits the file before it, so that file's write waits until the next file's model work starts.
-``read_document`` reads a file the same way for a proof that needs its text now, and writes nothing.
-"""
+"""Ingest one file and commit its passages and ledger row together."""
 from __future__ import annotations
 
 import stat
@@ -22,7 +8,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from daecore import file_probe
@@ -34,6 +20,18 @@ from daecore.file_read import FileChangedError, ReadFailed
 from daecore.inference.failures import INPUT, classify_fault
 from daecore.input_budget import DocumentLimitExceeded, InputBudgetExceeded
 from daecore.retrieval import file_passages, packed_files
+from daecore.retrieval._file_attempts import (
+    CRASHES_TO_LEAVE_OUT,
+    EMBEDDING_INPUT,
+    FIRST_RETRY,
+    LONGEST_RETRY,
+    MOMENT_CAUSES,
+    attempt_wait,
+    crash_count,
+    current_verdict,
+    is_moment,
+    retry_wait,
+)
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.corpus_date import GitState
@@ -62,30 +60,15 @@ from daecore.storage.index.generations import (
 from daecore.storage.index.key import IndexKeyUnavailable
 from daecore.time_utils import utc_now
 
-# Causes that say nothing about the file itself: its last good passages stay and it is read again later, at once
-# after a watched edit's first failure. A failure nobody typed is one too, recorded as ``unknown:`` and its type, and
-# so is the embedding model's error in the file's input (``EMBEDDING_INPUT``); both wait the whole retry schedule.
-MOMENT_CAUSES = frozenset({
-    'time_limit', 'memory_limit', 'input_changed', 'input_unreadable',
-    'decoder_crash', 'decoder_reply', 'decoder_start', 'decoder_failure',
-})
-EMBEDDING_INPUT = 'embedding_input'
-
 
 class _PublicationRefused(RuntimeError):
     """A file cannot become visible under the approval that started the operation."""
 
 
-# Once a file is read, these are failures of the whole operation, never of the file: the index's own database (a
-# deadline included), its contracts and key, its generations' lifecycle, and the system's.
+# After capture these failures stop the operation, even if they occurred on a single file.
 _OPERATION_FAILURES = (OSError, *DB_ERRORS, _PublicationRefused, EncryptedDbUnavailable, IndexKeyUnavailable, SchemaMismatchError,
                        EmbedderMismatchError, IndexIntegrityError, GenerationLeaseHeldError,
                        GenerationSnapshotChangedError, BuildPriorityFenceError, PointerDurabilityError)
-# Crashes of fresh decoders on the same bytes under the same reader that leave a file out.
-CRASHES_TO_LEAVE_OUT = 2
-# A file that keeps failing is read again after waits that double from one sweep interval up to a day.
-FIRST_RETRY = timedelta(minutes=15)
-LONGEST_RETRY = timedelta(days=1)
 # Limit only the extra work in flight. Larger files still take their ordinary turn.
 _PREPARE_BYTES = 256 * 1024
 
@@ -94,27 +77,19 @@ Embed = Callable[[list[dict]], dict[str, bytes]]
 
 @dataclass(frozen=True)
 class IngestResult:
-    """What the step did (``indexed``, ``reused``, ``left_out``, ``attempt``, ``waiting`` or ``withdrawn``), the row it left,
-    and the cause behind a failure or a refusal."""
+    """The action, resulting ledger row and any reason for a refusal or failed attempt."""
 
     action: str
     row: LedgerFile | None
     cause: str | None = None
 
 
-def is_moment(cause: str | None) -> bool:
-    """Whether a cause belongs to the moment rather than to the file."""
-    return cause is not None and (cause in MOMENT_CAUSES or cause == EMBEDDING_INPUT or cause.startswith('unknown:'))
+def _repeated_crash(crashed, fingerprint, crashes):
+    return crashed and fingerprint is not None and crashes >= CRASHES_TO_LEAVE_OUT
 
 
 def _failure_cause(exc: Exception, *, after_read: bool = False, from_embedder: bool = False) -> str | None:
-    """The cause a failure in the ingestion step records against its file, or None when it stops the operation.
-
-    A budget the whole operation shares, or the disk reserve, is the operation's. So, once the file is read
-    (``after_read``), is an error of the index or of the system, and any failure of the embedding model
-    (``from_embedder``) other than the error in its input it gives as its own kind. Every other failure, such as an
-    error of the step's own code on this file, is the file's: its typed cause, or ``unknown:`` and its type.
-    """
+    """Return a file failure cause, or None for a failure that stops the operation."""
     if isinstance(exc, InputBudgetExceeded):
         return None
     if from_embedder:
@@ -122,12 +97,6 @@ def _failure_cause(exc: Exception, *, after_read: bool = False, from_embedder: b
     if after_read and isinstance(exc, _OPERATION_FAILURES):
         return None
     return getattr(exc, 'cause', None) or f'unknown:{type_name(exc)}'
-
-
-def retry_wait(count: int) -> timedelta:
-    """The wait before the next read of a file whose last ``count`` attempts failed."""
-    # The exponent is bounded so the product stays a valid time after any number of failures.
-    return min(FIRST_RETRY * 2 ** min(count - 1, 16), LONGEST_RETRY)
 
 
 @dataclass(frozen=True)
@@ -163,8 +132,7 @@ class _ModelWork:
     stop: threading.Event
 
     def result(self) -> dict[str, bytes]:
-        # Short waits let an interrupt reach the writer between them, as it did between batches when the model
-        # ran on the writer: a lock wait without a timeout ignores Ctrl-C on Windows.
+        # Windows ignores Ctrl-C during an unbounded lock wait.
         while not self.future.done():
             wait((self.future,), timeout=0.2)
         return self.future.result()
@@ -175,13 +143,26 @@ class _ModelWork:
         wait((self.future,))
 
 
-class FileRun:
-    """One workspace's file reads share repository dates, a text input copy and a bounded decoder session.
+def _prefetch_info(path):
+    try:
+        info = file_probe.path_stat(path)
+    except OSError:
+        return None
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return None
+    if not file_identity(info) or content_locality(info) != 'local':
+        return None
+    return info if info.st_size <= _PREPARE_BYTES else None
 
-    A build's drain sets ``defer_writes``: then the model embeds each file on the run's model thread while the
-    writer commits the file before it, and the file's own write waits in the run's one pending slot until the next
-    file's model work has started or another write comes first.
-    """
+
+def _same_capture(stamp, info):
+    if stamp is None:
+        return False
+    return (stamp.identity, stamp.size, stamp.mtime_ns) == (file_identity(info), info.st_size, info.st_mtime_ns)
+
+
+class FileRun:
+    """Share reader resources and at most one deferred write across a workspace run."""
 
     def __init__(self, workspace_id: str, *, git_state=None, before_publish: Callable[[LedgerFile | None], None] | None = None,
                  leased_model: tuple[str, Path] | None = None):
@@ -207,12 +188,8 @@ class FileRun:
         reader = packed_files.reader_for(source, key)
         if reader.decoded or reader.records:
             return
-        try:
-            info = file_probe.path_stat(path)
-        except OSError:
-            return
-        if (info is None or not stat.S_ISREG(info.st_mode) or not file_identity(info)
-                or content_locality(info) != 'local' or info.st_size > _PREPARE_BYTES):
+        info = _prefetch_info(path)
+        if info is None:
             return
         included = _operator_included(config, source, key, ignore_rules)
         identity = _identity(path, source, info, geometry, included)
@@ -224,17 +201,18 @@ class FileRun:
                 return
             read = None
             if capture is not None:
-                stamp = capture.stamp
-                if stamp is None or (stamp.identity, stamp.size, stamp.mtime_ns) != (
-                        file_identity(info), info.st_size, info.st_mtime_ns):
+                if not _same_capture(capture.stamp, info):
                     return
-                if self._worker is None:
-                    self._worker = self._resources.enter_context(
-                        ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-pack'))
-                built = ledger_rows.built_under(source, key, operator_included=included)
-                read = self._worker.submit(copy_context().run, _read_copy, copy, capture, source, key,
-                                           self.workspace_id, geometry, built['stored_reader'], included)
+                read = self._pack_later(copy, capture, source, key, geometry, included)
             self._prepared = _Prepared(identity, captured, read)
+
+    def _pack_later(self, copy, capture, source, key, geometry, included):
+        if self._worker is None:
+            self._worker = self._resources.enter_context(
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-pack'))
+        built = ledger_rows.built_under(source, key, operator_included=included)
+        return self._worker.submit(copy_context().run, _read_copy, copy, capture, source, key,
+                                   self.workspace_id, geometry, built['stored_reader'], included)
 
     def prepared_text(self, path, source, info, geometry, included):
         prepared, self._prepared = self._prepared, None
@@ -271,8 +249,7 @@ class FileRun:
         return self._text_copy
 
     def embed_later(self, embedding: _Embedding, chunks: list[dict]) -> _ModelWork | None:
-        """Start the model batches for ``chunks`` on the run's model thread, under a copy of this thread's context;
-        None when there are none."""
+        """Start nonempty batches on the model thread with this thread's context."""
         if not chunks:
             return None
         if self._model is None:
@@ -288,8 +265,7 @@ class FileRun:
                                              between_batches=between_batches), stop)
 
     def brings_any(self, chunks: list[dict]) -> bool:
-        """Whether the file whose write is pending brings the exact text of any of these passages: a lookup made
-        before that write commits would miss it."""
+        """A pending write can supply text this lookup would otherwise miss."""
         pending = self._pending
         return pending is not None and any(chunk['content'] in pending.texts for chunk in chunks)
 
@@ -310,8 +286,7 @@ class FileRun:
             pending.commit()
 
     def end_pending(self, stopping: BaseException, *, write: bool) -> None:
-        """Settle the pending file while ``stopping`` ends the turns: commit it when ``write``, keeping ``stopping``
-        as the error raised, or drop it, so it is read again."""
+        """Preserve the original failure when settling or discarding a pending write."""
         pending, self._pending = self._pending, None
         if pending is None or not write:
             return
@@ -358,22 +333,7 @@ def _operator_included(config, source, key, rules):
 def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None,
                 history=None, run: FileRun | None = None, checked_geometry=None, watched_edit=False,
                 ignore_rules=None, prepare_next=None) -> IngestResult:
-    """Bring one file's ledger row and passages up to the file as it is now.
-
-    ``source`` is the declaration or discovered source that owns the file, or None when no lane takes it any
-    more, and its row and passages are withdrawn. ``conn`` is an open connection to the index being written,
-    and ``embed`` turns new passages into vectors by passage id. ``history``, a connection to the generation
-    before it, gives the file's first-seen revisions and dates when ``conn`` holds none for the file, as in a
-    build that started empty. ``run`` is what a caller reading many files shares across them; without it the
-    file reads its repository and makes its copy itself. In a run that defers writes, a file read for storage
-    is written once the next file's model work has started, or before any other write: its result describes
-    that write, and ``FileRun.pending_write`` gives it until then. The caller serializes work on one path; the
-    step observes the present, so a late delete hint for a file that has since been recreated ingests the new
-    file. A budget the whole operation shares and the disk reserve stop the operation, and so, once the file is
-    read, do an error of the index or of the system and any failure of the embedding model other than an error in
-    its input; every other failure is the file's. The served writer may pass the geometry it has already checked
-    for this connection under the current generation lease.
-    """
+    """Refresh one file under its current owner, or withdraw it if that owner is gone."""
     from daecore.inference.passage_geometry import passage_geometry_for_config
 
     if not config.workspace_id:
@@ -386,44 +346,7 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
         file_passages.check_index_contracts(conn, geometry)
     step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
                  now or utc_now(), history=history, run=run, watched_edit=watched_edit, ignore_rules=ignore_rules)
-    if source is None:
-        return step.withdraw()
-    try:
-        info = file_probe.path_stat(path)
-    except OSError:
-        return step.attempt('input_unreadable')
-    if info is None or not stat.S_ISREG(info.st_mode):
-        return step.withdraw()
-    step.observe(info)
-    if step.observed['observed_locality'] == 'nonlocal':
-        # Reading it would download it: left out on what was observed, and never opened.
-        return step.leave_out('not_local', 'the file content is not on this device', fingerprint=None)
-    # A queued new file cannot reuse an earlier verdict. A file of a different size cannot have the
-    # same bytes. Both can still be decided from the input-size limit before opening a private copy.
-    can_confirm = step.row and step.row.verdict_fingerprint and step.row.verdict_size == info.st_size
-    need_bytes = can_confirm or not decoder_wait(source, step.key)
-    ready = run.prepared_text(path, source, info, geometry, step.operator_included) if run else None
-    with (nullcontext(ready.captured) if ready else _captured(
-            path, config.repo_root, info, workspace_id=config.workspace_id, run=run,
-            need_bytes=need_bytes)) as (capture, copy, failure):
-        if isinstance(failure, SourceTooLarge):
-            step.observe(failure.info)
-            return step.leave_out(failure.cause, failure.reason, fingerprint=None)
-        if failure is not None:
-            if decoder_wait(source, step.key):
-                # The copy only looked for unchanged bytes. While reading is paused the file waits, unrecorded.
-                return step.wait()
-            return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
-        if capture is None:
-            return step.wait()
-        if step.reusable(capture):
-            return step.confirm(capture)
-        if decoder_wait(source, step.key):
-            return step.wait()
-        # The reader and the document's dates read the one copy, whose stamp is the read of the file itself.
-        step.capture = capture
-        return step.read_packed(copy, geometry=geometry, embed=embed, prepared=ready.read if ready else None,
-                                prepare_next=prepare_next)
+    return step.ingest(path, geometry, embed, prepare_next)
 
 
 def decoder_wait(source, key):
@@ -431,18 +354,13 @@ def decoder_wait(source, key):
 
 
 def read_document(config, source, path, *, corpus, run=None, date_cache=None, ignore_rules=None):
-    """The document one eligible file gives as it is now, read once through the checked reader as the ingestion step
-    reads it, with nothing written; None when it gives none.
-
-    A file that is gone or is not a file gives none, as does one the step leaves out unread (its content is not on
-    this device, or it is over its format's limit) or leaves out for a property of its own bytes. A read that fails for
-    a reason of the moment raises the reader's own error, or ``ReadFailed`` when the read names only a cause.
-    A caller reading many files shares the ``corpus`` projection, the workspace's run and its date cache.
-    """
+    """Read a file without writing. Transient failures propagate so callers can retry."""
     path = Path(path)
     key = build_source.normalize_source_path(path, config.repo_root)
     info = file_probe.path_stat(path)
-    if info is None or not stat.S_ISREG(info.st_mode) or content_locality(info) == 'nonlocal':
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return None
+    if content_locality(info) == 'nonlocal':
         return None
     workspace_id = str(config.workspace_id)
     with _captured(path, config.repo_root, info, workspace_id=workspace_id, run=run,
@@ -451,19 +369,8 @@ def read_document(config, source, path, *, corpus, run=None, date_cache=None, ig
             return None
         if failure is not None:
             raise failure
-        reader = packed_files.reader_for(source, key)
-        if capture is None:
-            raise ReadFailed('decoder_level')
-        reader_id = ledger_rows.reader_identity(source, key) if reader.decoded else None
-        try:
-            read = packed_files.read_file(reader, copy, size=capture.size,
-                                          sha256=capture.sha256, source=source, source_path=key,
-                                          workspace_id=workspace_id, reader_identity=reader_id,
-                                          operator_included=_operator_included(config, source, key, ignore_rules))
-        except DocumentLimitExceeded as exc:
-            # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
-            if is_moment(exc.cause):
-                raise ReadFailed(exc.cause) from exc
+        read = _document_read(config, source, key, workspace_id, capture, copy, ignore_rules)
+        if read is None:
             return None
         if read.outcome.disposition != 'parsed':
             return None
@@ -472,14 +379,26 @@ def read_document(config, source, path, *, corpus, run=None, date_cache=None, ig
                                           captured=copy)
 
 
+def _document_read(config, source, key, workspace_id, capture, copy, ignore_rules):
+    reader = packed_files.reader_for(source, key)
+    if capture is None:
+        raise ReadFailed('decoder_level')
+    reader_id = ledger_rows.reader_identity(source, key) if reader.decoded else None
+    try:
+        return packed_files.read_file(reader, copy, size=capture.size,
+                                      sha256=capture.sha256, source=source, source_path=key,
+                                      workspace_id=workspace_id, reader_identity=reader_id,
+                                      operator_included=_operator_included(config, source, key, ignore_rules))
+    except DocumentLimitExceeded as exc:
+        # The step leaves a file out over its own limit, and reads it again after a limit of the moment.
+        if is_moment(exc.cause):
+            raise ReadFailed(exc.cause) from exc
+        return None
+
+
 @contextmanager
 def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None, need_bytes, max_bytes=None):
-    """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
-
-    A file that changes while it is read is read once more. A text file in a run takes the run's copy in turn,
-    since its reader is done with the copy before the next file is read; a document a decoder reads gets a copy of
-    its own, which a decoder that failed to stop keeps until it stops.
-    """
+    """Keep the checked copy for this read and any retry of a failed decoder stop."""
     from daecore.document_extraction import decoder_copy
 
     if run is not None and run.workspace_id != workspace_id:
@@ -492,19 +411,23 @@ def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun |
         return
     shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
     with nullcontext(run.text_copy()) if shared else decoder_copy(run.decoder if run else None) as copy:
-        capture = failure = None
-        for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
-            try:
-                with copy.open(mode) as target:
-                    capture = capture_source(path, root=root, destination=target, max_bytes=max_bytes)
-                failure = None
-                break
-            except FileChangedError as exc:
-                failure = exc
-            except (SourceTooLarge, OSError) as exc:
-                failure = exc
-                break
-        yield capture, copy, failure
+        yield _write_copy(copy, path, root, shared, max_bytes)
+
+
+def _write_copy(copy, path, root, shared, max_bytes):
+    capture = failure = None
+    for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
+        try:
+            with copy.open(mode) as target:
+                capture = capture_source(path, root=root, destination=target, max_bytes=max_bytes)
+            failure = None
+            break
+        except FileChangedError as exc:
+            failure = exc
+        except (SourceTooLarge, OSError) as exc:
+            failure = exc
+            break
+    return capture, copy, failure
 
 
 def _no_vectors(chunks: list[dict]) -> dict[str, bytes]:
@@ -520,12 +443,7 @@ def _withdrawal(conn, workspace_id: str, key: str) -> file_passages.PassageChang
 
 
 class _Embedding:
-    """The embedding call one run of the step makes, keeping the exception the model raised, so the step can tell
-    the model's failure from one of its own code.
-
-    A build's ``embed`` lends the earlier generation's vectors (``lend``, on the writer's thread) before the model
-    computes the rest (``compute``); any other ``embed`` lends nothing and computes in one call.
-    """
+    """Track model failures separately from failures preparing a file."""
 
     def __init__(self, embed: Embed):
         self._embed = embed
@@ -559,8 +477,7 @@ class _Embedding:
 
 @dataclass
 class PendingWrite:
-    """A file whose passages and row are ready, waiting for their transaction until the next file's model work has
-    started. ``texts`` are the exact texts of the passages it inserts."""
+    """Hold one complete write until the next file starts embedding."""
 
     step: _Step
     row: LedgerFile
@@ -575,8 +492,7 @@ class PendingWrite:
         self.reports.append(report)
 
     def commit(self) -> IngestResult:
-        """Write the file in its own transaction. A failure the file owns records its attempt, as if it had been
-        written at once; any other failure stops the operation."""
+        """Commit one file and report its settled result."""
         def write(_embedding: Embed) -> IngestResult:
             self.step._write(self.row, self.change)
             return self.result
@@ -604,6 +520,55 @@ class _Step:
         self.reader = self.built.get('stored_reader')
         self.observed: dict = {}
         self.capture = None
+
+    def ingest(self, path, geometry, embed, prepare_next):
+        source = self.source
+        if source is None:
+            return self.withdraw()
+        try:
+            info = file_probe.path_stat(path)
+        except OSError:
+            return self.attempt('input_unreadable')
+        if info is None or not stat.S_ISREG(info.st_mode):
+            return self.withdraw()
+        self.observe(info)
+        if self.observed['observed_locality'] == 'nonlocal':
+            # Reading it would download it: left out on what was observed, and never opened.
+            return self.leave_out('not_local', 'the file content is not on this device', fingerprint=None)
+        return self._capture_file(path, info, geometry, embed, prepare_next)
+
+    def _capture_file(self, path, info, geometry, embed, prepare_next):
+        source, run, config = self.source, self.run, self.config
+        # A paused decoder can still confirm unchanged bytes.
+        can_confirm = self.row and self.row.verdict_fingerprint and self.row.verdict_size == info.st_size
+        need_bytes = can_confirm or not decoder_wait(self.source, self.key)
+        ready = run.prepared_text(path, source, info, geometry, self.operator_included) if run else None
+        with (nullcontext(ready.captured) if ready else _captured(
+                path, config.repo_root, info, workspace_id=config.workspace_id, run=run,
+                need_bytes=need_bytes)) as captured:
+            read = ready.read if ready else None
+            return self._ingest_copy(captured, geometry, embed, read, prepare_next)
+
+    def _ingest_copy(self, captured, geometry, embed, read, prepare_next):
+        capture, copy, failure = captured
+        if isinstance(failure, SourceTooLarge):
+            self.observe(failure.info)
+            return self.leave_out(failure.cause, failure.reason, fingerprint=None)
+        if failure is not None:
+            if decoder_wait(self.source, self.key):
+                # The copy only looked for unchanged bytes. While reading is paused the file waits, unrecorded.
+                return self.wait()
+            return self.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
+        if capture is None:
+            return self.wait()
+        if self.reusable(capture):
+            return self.confirm(capture)
+        if decoder_wait(self.source, self.key):
+            return self.wait()
+        # The reader and the document's dates read the one copy, whose stamp is the read of the file itself.
+        self.capture = capture
+        return self.read_packed(copy, geometry=geometry, embed=embed, prepared=read,
+                                prepare_next=prepare_next)
 
     def observe(self, info) -> None:
         self.observed = {
@@ -646,9 +611,7 @@ class _Step:
         return IngestResult('waiting', row)
 
     def read_packed(self, copy: Path, *, geometry, embed: Embed, prepared, prepare_next) -> IngestResult:
-        """Read the copy through the file's reader and store its packed passages with the file's verdict, or, when
-        the read gave none to store, withdraw them under the verdict it gives. A copy that cannot be read now, or no
-        longer holds the bytes the capture hashed, records an attempt and keeps the last good passages."""
+        """Project a checked copy and settle its changes now or through the deferred writer."""
         fingerprint = self.capture.sha256
         if self.run is not None and self.run.defer_writes:
             return self._read_packed_later(copy, geometry=geometry, embed=embed, prepared=prepared,
@@ -674,14 +637,7 @@ class _Step:
 
     def _read_packed_later(self, copy: Path, *, geometry, embed: Embed, prepared, prepare_next,
                            fingerprint: str) -> IngestResult:
-        """``read_packed`` in a run that defers writes: the model embeds this file on the run's model thread while
-        the writer commits the file before it, then this file's write waits for the next file's model work.
-
-        The lookup finds what it would find in turn order. A file that needs a text only the pending file brings
-        has that file committed first and looks again: it reuses what that write stored, or embeds the text itself
-        when the write failed for its own file. A change that removes passages is written at once, since its
-        removals change what the next lookup finds.
-        """
+        """Start embedding before committing the preceding file, unless that file supplies a missing text."""
         run = self.run
         embedding = _Embedding(embed)
         projected, looked_up = [], []
@@ -754,14 +710,7 @@ class _Step:
 
     def _settled(self, work: Callable[[Embed], IngestResult | None], *, fingerprint: str | None,
                  embed: Embed = _no_vectors, embedding: _Embedding | None = None) -> IngestResult | None:
-        """Run the part of the step after the read, ``work``, which embeds through the call it is given, and settle a
-        failure by whose it is.
-
-        A document limit leaves the file out, or records an attempt when the limit is of the moment. A failure the
-        file owns (``_failure_cause``) records an attempt and keeps the last good passages. Any other failure stops
-        the operation, raised unchanged. ``embedding`` is the call the work's model batches already record their
-        failure in, when they run elsewhere.
-        """
+        """Preserve the last good passages on transient failures and propagate operation failures."""
         if embedding is None:
             embedding = _Embedding(embed)
         try:
@@ -798,23 +747,12 @@ class _Step:
         lane, name = ledger_rows.lane_of(self.source)
         base = replace(self.row, lane=lane, source_name=name) if self.row else LedgerFile(
             self.workspace_id, self.key, lane, name)
-        pending = base.attempt_cause is not None
-        same_bytes = pending and (base.attempt_fingerprint, base.attempt_reader) == (fingerprint, self.reader)
-        # Time limits, memory limits and a decoder that cannot start never count toward leaving a file out.
-        crashes = ((base.attempt_crashes or 0) if same_bytes else 0) + int(crashed)
-        if crashed and fingerprint is not None and crashes >= CRASHES_TO_LEAVE_OUT:
+        crashes = crash_count(base, fingerprint, self.reader, crashed)
+        if _repeated_crash(crashed, fingerprint, crashes):
             return self.leave_out('decoder_crash', 'the document reader stopped unexpectedly two times',
                                   fingerprint=fingerprint)
-        count = base.attempt_count + 1 if pending else 1
-        wait = retry_wait(count)
-        if not pending and self.watched_edit and cause in MOMENT_CAUSES:
-            wait = timedelta(0)
-        elif pending and base.attempted_at and base.next_attempt_at:
-            # Any turn can take the quick retry. Keep its backoff one step behind the ordinary series,
-            # even when the next turn runs in a sweep or after a restart.
-            quick_series = timedelta(0) if count == 2 else retry_wait(count - 2)
-            if datetime.fromisoformat(base.next_attempt_at) - datetime.fromisoformat(base.attempted_at) == quick_series:
-                wait = retry_wait(count - 1)
+        count = base.attempt_count + 1 if base.attempt_cause is not None else 1
+        wait = attempt_wait(base, count, self.watched_edit, cause)
         row = replace(
             base, **self.observed, attempt_cause=cause, attempt_fingerprint=fingerprint or base.attempt_fingerprint,
             attempt_reader=self.reader,
@@ -822,12 +760,7 @@ class _Step:
             next_attempt_at=ledger_rows.ledger_time(self.now + wait),
             queued_at=base.queued_at or ledger_rows.ledger_time(self.now),
         )
-        if row.verdict == 'left_out' and (_verdict_stamp(row) != _observed_stamp(row)
-                                          or row.latest_fingerprint != row.verdict_fingerprint):
-            # The verdict described other bytes: the file now waits for its turn like a new one.
-            row = replace(row, verdict=None, reason=None, detail=None, verdict_fingerprint=None,
-                          verdict_reader=None, verdict_size=None, verdict_mtime_ns=None, verdict_identity=None,
-                          verdict_at=None, recheck=False)
+        row = current_verdict(row)
         self._write(row)
         return IngestResult('attempt', row, cause)
 
@@ -853,8 +786,7 @@ class _Step:
                        verdict_identity=row.observed_identity, verdict_at=row.observed_at)
 
     def _keeping_later_mark(self, row: LedgerFile) -> LedgerFile:
-        """``row``, keeping what the file is owed when a sweep marked it after this step took it: the step answered
-        the mark it took, not that one. Run inside the write transaction."""
+        """Keep any mark that arrived between taking the row and writing its result."""
         current = file_ledger.read_file(self.conn, self.workspace_id, self.key)
         if current is None:
             return row
@@ -878,12 +810,7 @@ class _Step:
             self.run.write_pending()
 
     def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
-        """Write the passage change and the row in one transaction.
-
-        The row keeps the path its owner's walk reached the file by while it keeps that owner: a read does not see it.
-        A file still waiting, after a failed read, waits for its next turn with this step; any other is owed nothing,
-        unless it was marked again while this step read it.
-        """
+        """Commit the row and passages together, preserving ownership and any newer read request."""
         self._write_pending()
         if self.row is not None and (self.row.lane, self.row.source_name) == (row.lane, row.source_name):
             row = replace(row, selected_as=self.row.selected_as, selectors=self.row.selectors)
@@ -909,17 +836,8 @@ _NO_ATTEMPT = {'attempt_cause': None, 'attempt_fingerprint': None, 'attempt_read
                'attempted_at': None, 'attempt_crashes': None, 'next_attempt_at': None}
 
 
-def _verdict_stamp(row: LedgerFile) -> tuple:
-    return row.verdict_size, row.verdict_mtime_ns, row.verdict_identity
-
-
-def _observed_stamp(row: LedgerFile) -> tuple:
-    return row.observed_size, row.observed_mtime_ns, row.observed_identity
-
-
 def withdraw_file(conn, workspace_id: str, key: str) -> None:
-    """Remove one file's passages, document and row, handing its passages to the memory owner, inside the
-    caller's transaction."""
+    """Remove the ledger row and passages in the caller's transaction."""
     file_passages.apply_change(conn, conn.cursor(), _withdrawal(conn, workspace_id, key))
     file_ledger.delete_file(conn, workspace_id, key)
 

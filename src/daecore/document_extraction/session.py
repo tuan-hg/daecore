@@ -38,16 +38,20 @@ _LOCK = threading.RLock()
 _ACTIVE_RESOURCES = None
 
 
+def _read_input(path, limit):
+    with open_checked_regular(path) as fd:
+        size = os.fstat(fd).st_size
+        if size > limit:
+            raise DocumentLimitExceeded(path, f'input byte limit exceeded ({limit_size(limit)})')
+        charge(allocation=size)
+        with os.fdopen(fd, 'rb', closefd=False) as source:
+            return size, source.read(size)
+
+
 def _input_bytes(path, suffix, digest):
     limit = document_input_limit(suffix)
     try:
-        with open_checked_regular(path) as fd:
-            size = os.fstat(fd).st_size
-            if size > limit:
-                raise DocumentLimitExceeded(path, f'input byte limit exceeded ({limit_size(limit)})')
-            charge(allocation=size)
-            with os.fdopen(fd, 'rb', closefd=False) as source:
-                data = source.read(size)
+        size, data = _read_input(path, limit)
     except FileChangedError:
         pass
     except MemoryError:
@@ -103,18 +107,17 @@ class _Worker:
                 self.classify_exit(None, digest, self.start_deadline)
             raise DecoderStartFailed('document extraction worker did not become ready') from exc
 
+    def _exchange(self, suffix, number, data):
+        if begin := getattr(self.child, 'begin_request', None):
+            begin()
+        frames.send(self.child.stdin, suffix.encode('ascii'), number, data)
+        return frames.receive(self.child.stdout, frames.RESULT, number)
+
     def extract(self, data, suffix, path, digest):
         number = self.completed + 1
-
-        def request():
-            if begin := getattr(self.child, 'begin_request', None):
-                begin()
-            frames.send(self.child.stdin, suffix.encode('ascii'), number, data)
-            return frames.receive(self.child.stdout, frames.RESULT, number)
-
         try:
             deadline = time.monotonic() + limits.WORKER_SECONDS
-            encoded = self._until(deadline, request)
+            encoded = self._until(deadline, lambda: self._exchange(suffix, number, data))
         except TimeoutError:
             raise TimeLimitExceeded(
                 path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
@@ -128,46 +131,56 @@ class _Worker:
         self.completed = number
         return result, encoded
 
+    def recycle_if_due(self):
+        if self.completed >= limits.DOCUMENTS_PER_WORKER:
+            self.close()
+
     def close(self):
-        child = self.child
-        if child is None:
+        if self.child is None:
             return
-        if owned_close := getattr(child, 'close', None):
-            # The Windows launcher owns its job, diagnostic pipe and confirmed reap on all exits.
+        if owned_close := getattr(self.child, 'close', None):
+            # The Windows launcher owns its job, diagnostic pipe and confirmed reap.
             owned_close()
-            if self.io is not None:
-                self.io.join(timeout=1)
-                if self.io.is_alive():
-                    raise DocumentExtractionError('document extraction pipe did not close')
-            self.child = None
-            return
+            self._join_exchange()
+        else:
+            self._stop_child()
+            self._join_exchange()
+            self._close_pipes()
+            self.classify_exit = None
+        self.child = None
+
+    def _stop_child(self):
         if not self.abort:
             try:
-                child.stdin.close()
-                child.wait(timeout=1)
+                self.child.stdin.close()
+                self.child.wait(timeout=1)
             except (OSError, subprocess.SubprocessError):
                 self.abort = True
-        # The confined POSIX exit classifier can already have reaped the decoder. Its process group
-        # has no reader-created children and its numeric ID is then eligible for reuse.
-        if self.abort and not (self.classify_exit is not None and child.returncode is not None):
-            # Reap first. Closing a buffered pipe while the exchange thread holds it can itself block.
-            failure = DocumentExtractionError('document extraction worker could not be stopped')
-            stop_process_tree(child, failure)
-            if getattr(failure, '__notes__', None):
-                raise failure
+        # A confined POSIX worker may already be reaped and its process group number reused.
+        reaped = self.classify_exit is not None and self.child.returncode is not None
+        if self.abort and not reaped:
+            self._abort_tree()
+
+    def _abort_tree(self):
+        failure = DocumentExtractionError('document extraction worker could not be stopped')
+        stop_process_tree(self.child, failure)
+        if getattr(failure, '__notes__', None):
+            raise failure
+
+    def _join_exchange(self):
         if self.io is not None:
             self.io.join(timeout=1)
             if self.io.is_alive():
                 raise DocumentExtractionError('document extraction pipe did not close')
+
+    def _close_pipes(self):
+        # Closing a buffered pipe before reaping its reader can block on the exchange thread.
         try:
-            child.stdin.close()
+            self.child.stdin.close()
         except OSError:
-            # Closing a buffered writer to a dead child can report its pending flush even after closing the fd.
-            if not child.stdin.closed:
+            if not self.child.stdin.closed:
                 raise
-        child.stdout.close()
-        self.child = None
-        self.classify_exit = None
+        self.child.stdout.close()
 
 
 class _Resources:
@@ -182,6 +195,10 @@ class _Resources:
         self.verified = None
         self.closing = False
 
+    def retain_if_running(self, temporary):
+        if self.worker is not None and self.worker.child is not None:
+            self.stack.callback(temporary.pop_all().close)
+
     def stop_worker(self):
         with _LOCK:
             self.verified = None
@@ -193,9 +210,7 @@ class _Resources:
     def close(self):
         with _LOCK:
             self.closing = True
-            # Do not pop resource callbacks if stopping fails. The active
-            # resource owner survives even a failed garbage-collection cleanup;
-            # starting another decoder must retry this stop first.
+            # A failed finalizer leaves the active owner and its callbacks available for a stop retry.
             self.stop_worker()
 
 
@@ -218,20 +233,17 @@ class ExtractionSession:
                 'parser-input', reason='parser input copy is no longer in use'))
             try:
                 yield work.payload
-                # Ingestion can record a decoder failure and return normally. Retry an owed stop here, outside
-                # that file's error handler, before the batch can give another file to this session.
+                # Retry a stop that ingestion handled as a file failure before admitting more work.
                 with _LOCK:
                     if self._stop_owed and not self._resources.closing:
                         self.stop_worker()
             finally:
                 with _LOCK:
-                    worker = self._resources.worker
-                    if (self._stop_owed or self._resources.closing) and worker is not None and worker.child is not None:
-                        self._resources.stack.callback(temporary.pop_all().close)
+                    if self._stop_owed or self._resources.closing:
+                        self._resources.retain_if_running(temporary)
 
     def _admit(self):
-        """Another process can publish a failure at any moment, so the level is checked again before each start
-        and each send; the file then waits instead of failing."""
+        """Check for a pause published by another process before each start and send."""
         from daecore.document_extraction.level import installed_decoder, reading_paused
 
         if self.installation is not installed_decoder() or reading_paused():
@@ -243,66 +255,82 @@ class ExtractionSession:
             if self._resources.closing or self._stop_owed:
                 raise DocumentExtractionError('document extraction session is closed')
             suffix = suffix.lower()
-            key = None
-            if validate is not None and reader_identity is not None:
-                from daecore.document_extraction.providers import document_format
-
-                key = sha256, document_format(suffix), hashlib.sha256(reader_identity.encode()).digest()
-            encoded = None
-            try:
-                with stage('decode'):
-                    data = _input_bytes(path, suffix, sha256)
-                    if isinstance(data, ExtractedDocument):
-                        result = data
-                    elif self._resources.verified is not None and self._resources.verified[0] == key:
-                        result = read_result(self._resources.verified[1], source=path, sha256=sha256)
-                    else:
-                        self._resources.verified = None
-                        result, encoded = self._decode(data, suffix, path, sha256)
-                    del data
-            except BaseException as exc:
-                try:
-                    self.stop_worker()
-                except Exception as cleanup:
-                    if not isinstance(exc, DocumentLimitExceeded):
-                        exc.add_note(f'document extraction cleanup failed: {cleanup}')
-                        raise exc from cleanup
-                    cleanup.add_note(str(exc))
-                    raise cleanup from exc
-                if not isinstance(exc, Exception) or isinstance(
-                    exc, (InputBudgetExceeded, DocumentLimitExceeded, DocumentExtractionError, ReadFailed)
-                ):
-                    raise
-                raise DocumentExtractionError(f'{path}: document extraction failed') from exc
+            key = self._reply_key(suffix, sha256, reader_identity, validate)
+            result, encoded = self._checked_read(path, suffix, sha256, key)
             if validate is None:
                 return result
             checked = validate(result)
-            if (key is not None and encoded is not None and result.document is not None
-                    and _ACTIVE_RESOURCES is self._resources):
-                self._resources.verified = key, encoded
+            self._cache_verified(key, result, encoded)
             return checked
 
-    def _decode(self, data, suffix, path, digest):
+    def _cache_verified(self, key, result, encoded):
+        if key is None or encoded is None:
+            return
+        if result.document is not None and _ACTIVE_RESOURCES is self._resources:
+            self._resources.verified = key, encoded
+
+    def _checked_read(self, path, suffix, digest, key):
+        try:
+            with stage('decode'):
+                return self._read(path, suffix, digest, key)
+        except BaseException as exc:
+            self._stop_after_failure(exc)
+            if not isinstance(exc, Exception) or isinstance(
+                exc, (InputBudgetExceeded, DocumentLimitExceeded, DocumentExtractionError, ReadFailed)
+            ):
+                raise
+            raise DocumentExtractionError(f'{path}: document extraction failed') from exc
+
+    @staticmethod
+    def _reply_key(suffix, digest, reader_identity, validate):
+        if validate is None or reader_identity is None:
+            return None
+        from daecore.document_extraction.providers import document_format
+
+        return digest, document_format(suffix), hashlib.sha256(reader_identity.encode()).digest()
+
+    def _read(self, path, suffix, digest, key):
+        data = _input_bytes(path, suffix, digest)
+        if isinstance(data, ExtractedDocument):
+            return data, None
+        verified = self._resources.verified
+        if verified is not None and verified[0] == key:
+            return read_result(verified[1], source=path, sha256=digest), None
+        self._resources.verified = None
+        del verified  # Release a stale wire reply before allocating the next one.
+        return self._decode(data, suffix, path, digest)
+
+    def _stop_after_failure(self, exc):
+        try:
+            self.stop_worker()
+        except Exception as cleanup:
+            if not isinstance(exc, DocumentLimitExceeded):
+                exc.add_note(f'document extraction cleanup failed: {cleanup}')
+                raise exc from cleanup
+            cleanup.add_note(str(exc))
+            raise cleanup from exc
+
+    def _ready_worker(self, digest):
         global _ACTIVE_RESOURCES
+        worker = self._resources.worker
+        if worker is None or worker.child is None:
+            self._admit()
+            if _ACTIVE_RESOURCES is not None:
+                _ACTIVE_RESOURCES.stop_worker()
+            worker = self._resources.worker = _Worker(self.installation.program)
+            _ACTIVE_RESOURCES = self._resources
+            worker.ready(digest)
+        return worker
+
+    def _decode(self, data, suffix, path, digest):
         while True:
-            worker = self._resources.worker
-            if worker is None or worker.child is None:
-                self._admit()
-                if _ACTIVE_RESOURCES is not None:
-                    _ACTIVE_RESOURCES.stop_worker()
-                worker = self._resources.worker = _Worker(self.installation.program)
-                _ACTIVE_RESOURCES = self._resources
-                worker.ready(digest)
+            worker = self._ready_worker(digest)
             self._admit()
             reused = worker.completed > 0
             try:
-                result, encoded = worker.extract(data, suffix, path, digest)
-            except DecoderReplyRefused:
-                worker.abort = True
-                raise
+                result, encoded = self._request(worker, data, suffix, path, digest)
             except TimeLimitExceeded:
-                # The elapsed request deadline belongs to the parent, independent of the decoder heap.
-                raise
+                raise  # The deadline belongs to the parent, not the decoder heap.
             except (DocumentLimitExceeded, DecoderCrashed):
                 if not reused:
                     raise
@@ -311,9 +339,16 @@ class ExtractionSession:
             if reused and result.disposition == 'malformed':
                 worker.close()
                 continue
-            if worker.completed >= limits.DOCUMENTS_PER_WORKER:
-                worker.close()
+            worker.recycle_if_due()
             return result, encoded
+
+    @staticmethod
+    def _request(worker, data, suffix, path, digest):
+        try:
+            return worker.extract(data, suffix, path, digest)
+        except DecoderReplyRefused:
+            worker.abort = True
+            raise
 
     def stop_worker(self):
         with _LOCK:
