@@ -79,25 +79,38 @@ def check_paths(data: bytes, paths: list[Path]) -> None:
                 raise ValueError(f'Relay contains a private build path ({path.name})')
 
 
+def _within_floor(version, maximum):
+    if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', version):
+        return False
+    return tuple(map(int, version.split('.'))) <= maximum
+
+
 def check_linux(dynamic: str, versions: str, *, maximum=(2, 28)) -> list[str]:
     imports = re.findall(r'\(NEEDED\).+?\[(.*?)\]', dynamic)
     allowed = {'libgcc_s.so.1', 'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'librt.so.1',
                'libdl.so.2', 'ld-linux-x86-64.so.2'}
-    if 'libc.so.6' not in imports or set(imports) - allowed or re.search(r'\((RPATH|RUNPATH)\)', dynamic):
+    if 'libc.so.6' not in imports or set(imports) - allowed:
+        raise ValueError(f'unexpected Linux runtime dependencies: {imports}')
+    if re.search(r'\((RPATH|RUNPATH)\)', dynamic):
         raise ValueError(f'unexpected Linux runtime dependencies: {imports}')
     glibc = set(re.findall(r'Name: GLIBC_(\S+)', versions))
-    if not glibc or any(not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', v)
-                        or tuple(map(int, v.split('.'))) > maximum for v in glibc):
+    if not glibc or not all(_within_floor(v, maximum) for v in glibc):
         raise ValueError(f'Relay exceeds the glibc {maximum[0]}.{maximum[1]} floor or has no version evidence: {sorted(glibc)}')
     return imports
+
+
+def _system_libraries(imports):
+    return all(lib.startswith(('/usr/lib/', '/System/Library/')) for lib in imports)
 
 
 def check_macos(commands: str, libraries: str) -> list[str]:
     targets = re.findall(r'^\s+minos\s+(\S+)', commands, re.M)
     imports = [line.strip().split(' (', 1)[0] for line in libraries.splitlines()[1:]]
-    if (len(targets) != 1 or not re.fullmatch(r'11\.0(?:\.0)?', targets[0])
-            or 'LC_RPATH' in commands or not imports
-            or any(not lib.startswith(('/usr/lib/', '/System/Library/')) for lib in imports)):
+    if len(targets) != 1 or not re.fullmatch(r'11\.0(?:\.0)?', targets[0]):
+        raise ValueError('unexpected macOS deployment target or dependency')
+    if 'LC_RPATH' in commands or not imports:
+        raise ValueError('unexpected macOS deployment target or dependency')
+    if not _system_libraries(imports):
         raise ValueError('unexpected macOS deployment target or dependency')
     return imports
 
@@ -105,17 +118,27 @@ def check_macos(commands: str, libraries: str) -> list[str]:
 def check_target(data: bytes, platform: str) -> None:
     """The final Linux runner can also check the target without running foreign binaries."""
     if platform == 'linux':
-        if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\x3e\x00':
-            raise ValueError('expected Linux x86-64')
-    elif platform == 'darwin':
+        return _linux_target(data)
+    if platform == 'darwin':
         if data[:8] != b'\xcf\xfa\xed\xfe\x0c\0\0\x01':
             raise ValueError('expected macOS arm64')
-    elif platform == 'win32':
-        start = int.from_bytes(data[60:64], 'little')
-        if data[:2] != b'MZ' or start < 64 or data[start:start + 6] != b'PE\0\0\x64\x86':
-            raise ValueError('expected Windows AMD64')
-    else:
-        raise ValueError('unsupported Relay target')
+        return
+    if platform == 'win32':
+        return _windows_target(data)
+    raise ValueError('unsupported Relay target')
+
+
+def _linux_target(data):
+    if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\x3e\x00':
+        raise ValueError('expected Linux x86-64')
+
+
+def _windows_target(data):
+    start = int.from_bytes(data[60:64], 'little')
+    if data[:2] != b'MZ' or start < 64:
+        raise ValueError('expected Windows AMD64')
+    if data[start:start + 6] != b'PE\0\0\x64\x86':
+        raise ValueError('expected Windows AMD64')
 
 
 def inspect_binary(path: Path, data: bytes, *, local=False) -> list[str]:
@@ -126,20 +149,32 @@ def inspect_binary(path: Path, data: bytes, *, local=False) -> list[str]:
         raise ValueError('Relay is not executable')
     check_target(data, sys.platform)
     if sys.platform == 'linux':
-        maximum = (2, 28)
-        if local:
-            libc, version = os.confstr('CS_GNU_LIBC_VERSION').split()
-            if libc != 'glibc':
-                raise ValueError('the local Relay needs glibc')
-            maximum = tuple(map(int, version.split('.')))
-        return check_linux(output('readelf', '-dW'), output('readelf', '-VW'), maximum=maximum)
+        return _inspect_linux(output, local)
     if sys.platform == 'darwin':
-        if output('lipo', '-archs').strip() != 'arm64':
-            raise ValueError('expected macOS arm64')
-        subprocess.run(['codesign', '--verify', '--strict', path], check=True)
-        if 'com.apple.quarantine' in output('xattr').splitlines():
-            raise ValueError('quarantined Relay')
-        return check_macos(output('otool', '-l'), output('otool', '-L'))
+        return _inspect_macos(output, path)
+    return _inspect_windows(output)
+
+
+def _inspect_linux(output, local):
+    maximum = (2, 28)
+    if local:
+        libc, version = os.confstr('CS_GNU_LIBC_VERSION').split()
+        if libc != 'glibc':
+            raise ValueError('the local Relay needs glibc')
+        maximum = tuple(map(int, version.split('.')))
+    return check_linux(output('readelf', '-dW'), output('readelf', '-VW'), maximum=maximum)
+
+
+def _inspect_macos(output, path):
+    if output('lipo', '-archs').strip() != 'arm64':
+        raise ValueError('expected macOS arm64')
+    subprocess.run(['codesign', '--verify', '--strict', path], check=True)
+    if 'com.apple.quarantine' in output('xattr').splitlines():
+        raise ValueError('quarantined Relay')
+    return check_macos(output('otool', '-l'), output('otool', '-L'))
+
+
+def _inspect_windows(output):
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     tools = subprocess.check_output([vswhere, '-latest', '-products', '*', '-find',
                                      r'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe'], text=True)
@@ -151,6 +186,19 @@ def inspect_binary(path: Path, data: bytes, *, local=False) -> list[str]:
     }:
         raise ValueError(f'unexpected Windows runtime dependencies: {imports}')
     return imports
+
+
+def _license_texts(folder, name):
+    files = [p for p in folder.iterdir() if p.is_file() and p.name.lower().startswith(('license', 'notice', 'copying'))]
+    if name == 'aws-lc-sys':
+        files.extend([folder / 'aws-lc/LICENSE', folder / 'aws-lc/third_party/fiat/LICENSE'])
+    if not files:
+        raise ValueError(f'missing license for {name}')
+    for path in files:
+        text = path.read_text(encoding='utf-8')
+        if not text.strip():
+            raise ValueError(f'empty notice for {name}')
+        yield text
 
 
 def notices(crate: Path, env: dict[str, str]) -> str:
@@ -168,29 +216,12 @@ def notices(crate: Path, env: dict[str, str]) -> str:
             continue
         if pkg['source'] != 'registry+https://github.com/rust-lang/crates.io-index' or not pkg['license']:
             raise ValueError(f'unreviewed Relay dependency: {pkg["name"]}')
-        files = [p for p in folder.iterdir() if p.is_file() and p.name.lower().startswith(('license', 'notice', 'copying'))]
-        if pkg['name'] == 'aws-lc-sys':
-            files.extend([folder / 'aws-lc/LICENSE', folder / 'aws-lc/third_party/fiat/LICENSE'])
-        if not files:
-            raise ValueError(f'missing license for {pkg["name"]}')
         texts.append(f'{pkg["name"]} {pkg["version"]} ({pkg["license"]})')
-        for path in sorted(files):
-            text = path.read_text(encoding='utf-8')
-            if not text.strip():
-                raise ValueError(f'empty notice for {pkg["name"]}')
-            texts.append(text)
+        texts.extend(_license_texts(folder, pkg['name']))
     return '\n\n'.join(texts)
 
 
-def build(crate: Path, destination: Path, *, local=False) -> str:
-    sources = crate_files(crate)
-    pin = tomllib.loads((crate / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
-    rust = subprocess.check_output(['rustc', '-Vv'], cwd=crate, text=True).splitlines()
-    if f'release: {pin}' not in rust or f'host: {TARGETS[sys.platform]}' not in rust:
-        raise ValueError('wrong Relay compiler or target')
-    destination.mkdir(exist_ok=False)
-    target = destination / 'build'
-    env = build_env(crate, target)
+def _compile(crate, env):
     subprocess.run(['cargo', 'test', '--locked', '--release'], cwd=crate, env=env, check=True)
     messages = subprocess.check_output(['cargo', 'build', '--locked', '--release',
                                         '--message-format=json-render-diagnostics'], cwd=crate, env=env)
@@ -198,6 +229,23 @@ def build(crate: Path, destination: Path, *, local=False) -> str:
     binary, = [Path(r['executable']) for r in records if r.get('executable')]
     out, = [Path(r['out_dir']) for r in records if r['reason'] == 'build-script-executed'
             and (Path(r['out_dir']) / 'wire.rs').is_file()]
+    return binary, out
+
+
+def _check_toolchain(crate):
+    pin = tomllib.loads((crate / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
+    rust = subprocess.check_output(['rustc', '-Vv'], cwd=crate, text=True).splitlines()
+    if f'release: {pin}' not in rust or f'host: {TARGETS[sys.platform]}' not in rust:
+        raise ValueError('wrong Relay compiler or target')
+
+
+def build(crate: Path, destination: Path, *, local=False) -> str:
+    sources = crate_files(crate)
+    _check_toolchain(crate)
+    destination.mkdir(exist_ok=False)
+    target = destination / 'build'
+    env = build_env(crate, target)
+    binary, out = _compile(crate, env)
     shipped = destination / binary.name
     shutil.copyfile(binary, shipped)
     shipped.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)

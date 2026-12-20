@@ -37,7 +37,9 @@ def wheel_tag(platform=sys.platform) -> str:
 def new_output(root: Path, destination: Path) -> Path:
     """Never clean, reuse or write to the ordinary release directory for a rehearsal."""
     path = destination.resolve()
-    if path.is_relative_to(root.resolve()) or destination.exists() or destination.is_symlink():
+    if path.is_relative_to(root.resolve()):
+        raise ValueError('choose a fresh directory outside the checkout for the Relay rehearsal')
+    if destination.exists() or destination.is_symlink():
         raise ValueError('choose a fresh directory outside the checkout for the Relay rehearsal')
     path.mkdir(mode=0o700, exist_ok=False)
     return path
@@ -60,6 +62,16 @@ def require_program(crate: dict[str, bytes], files: dict[str, bytes], expected: 
         raise ValueError('Relay build digest differs from this platform, source, executable or notices')
 
 
+def _native_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+        raise ValueError(f'invalid Relay build output: {path.name}')
+    if info.st_nlink != 1 or not 0 < info.st_size <= MAX_MEMBER_BYTES:
+        raise ValueError(f'invalid Relay build output: {path.name}')
+    with path.open('rb') as stream:
+        return residue.read_member(stream, info.st_size)
+
+
 def verified_files(root: Path, native: Path, expected: str) -> dict[str, bytes]:
     """Verify against the build job's independent digest before inspecting native code."""
     from packaging.tags import sys_tags
@@ -69,12 +81,7 @@ def verified_files(root: Path, native: Path, expected: str) -> dict[str, bytes]:
     program = native / program_name()
     files = {}
     for path in (program, native / NOTICES):
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or info.st_nlink != 1
-                or not 0 < info.st_size <= MAX_MEMBER_BYTES):
-            raise ValueError(f'invalid Relay build output: {path.name}')
-        with path.open('rb') as stream:
-            files[f'{DIRECTORY}/{path.name}'] = residue.read_member(stream, info.st_size)
+        files[f'{DIRECTORY}/{path.name}'] = _native_file(path)
     require_build(root, files, expected)
     relay_artifact.inspect_binary(program, files[f'{DIRECTORY}/{program.name}'])
     relay_source.compare(root, native)
@@ -88,6 +95,30 @@ def build(source: Path, files: dict[str, bytes], output: Path) -> Path:
     return relay_build_hook.platform_wheel(source, files, output, tag=wheel_tag(), program=program_name())
 
 
+def _require_permission(item, platform):
+    if platform != 'win32' and not (item.external_attr >> 16 & stat.S_IXUSR):
+        raise ValueError('missing Relay executable permission in wheel')
+
+
+def _wheel_bytes(archive, item, info):
+    if item.filename in (f'{info}/RECORD', f'{info}/WHEEL') and item.file_size > MAX_METADATA_BYTES:
+        raise ValueError('oversized Relay wheel metadata')
+    with archive.open(item) as stream:
+        return residue.read_member(stream, item.file_size)
+
+
+def _check_tag(data, tag):
+    metadata = BytesParser().parsebytes(data)
+    fields = {'Tag': tag, 'Root-Is-Purelib': 'false', 'Wheel-Version': '1.0'}
+    if metadata.defects or any(metadata.get_all(key) != [value] for key, value in fields.items()):
+        raise ValueError('invalid platform WHEEL metadata')
+
+
+def _file_record(data):
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')
+    return [f'sha256={digest}', str(len(data))]
+
+
 def verify_metadata(path: Path, version: str, *, platform=sys.platform) -> None:
     """Check the tags, installed executable permissions and every RECORD row."""
     tag = wheel_tag(platform)
@@ -96,34 +127,44 @@ def verify_metadata(path: Path, version: str, *, platform=sys.platform) -> None:
     info = f'daecore-{version}.dist-info'
     record = f'{info}/RECORD'
     program = f'{DIRECTORY}/{program_name(platform)}'
+    expected, rows = _inventory(path, info, program, platform)
+    if not {program, f'{info}/WHEEL', record} <= expected.keys():
+        raise ValueError('missing Relay program, WHEEL or RECORD')
+    _verify_record(rows, expected)
+
+
+def _inventory(path, info, program, platform):
     expected = {}
+    record = f'{info}/RECORD'
     rows = ()
     with residue.bounded_zip(path) as archive:
         for item in archive.infolist():
             name = item.filename
             if name in expected or item.is_dir():
                 raise ValueError('unexpected Relay wheel entry')
-            if name == program and platform != 'win32' and not (item.external_attr >> 16 & stat.S_IXUSR):
-                raise ValueError('missing Relay executable permission in wheel')
-            if name in (record, f'{info}/WHEEL') and item.file_size > MAX_METADATA_BYTES:
-                raise ValueError('oversized Relay wheel metadata')
-            with archive.open(item) as stream:
-                data = residue.read_member(stream, item.file_size)
+            if name == program:
+                _require_permission(item, platform)
+            data = _wheel_bytes(archive, item, info)
             if name == f'{info}/WHEEL':
-                metadata = BytesParser().parsebytes(data)
-                if (metadata.get_all('Tag') != [tag] or metadata.get_all('Root-Is-Purelib') != ['false']
-                        or metadata.get_all('Wheel-Version') != ['1.0'] or metadata.defects):
-                    raise ValueError('invalid platform WHEEL metadata')
+                _check_tag(data, wheel_tag(platform))
             if name == record:
                 rows = csv.reader(io.StringIO(data.decode('utf-8')), strict=True)
                 expected[name] = ['', '']
             else:
-                digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')
-                expected[name] = [f'sha256={digest}', str(len(data))]
-    if not {program, f'{info}/WHEEL', record} <= expected.keys():
-        raise ValueError('missing Relay program, WHEEL or RECORD')
+                expected[name] = _file_record(data)
+    return expected, rows
+
+
+def _check_row(row, expected):
+    if not row or expected.pop(row[0], None) != row[1:]:
+        raise ValueError('wheel RECORD differs from the archived files')
+
+
+def _verify_record(rows, expected):
     try:
-        if any(not row or expected.pop(row[0], None) != row[1:] for row in rows) or expected:
+        for row in rows:
+            _check_row(row, expected)
+        if expected:
             raise ValueError('wheel RECORD differs from the archived files')
     except csv.Error as exc:
         raise ValueError('invalid wheel RECORD') from exc
@@ -140,13 +181,22 @@ def platform_payload(source: dict[str, str], platform: str = sys.platform) -> di
     return expected
 
 
+def _reserved(name):
+    folded = name.casefold()
+    return folded == DIRECTORY or folded.startswith(f'{DIRECTORY}/')
+
+
 def compare_members(original: dict[str, str], candidate: dict[str, str], version: str, files: dict[str, bytes],
                     *, platform: str = sys.platform) -> None:
     """Only two metadata files change. The Python package, licenses and entry points stay identical."""
-    if any(name.casefold() == DIRECTORY or name.casefold().startswith(f'{DIRECTORY}/') for name in original):
+    if any(_reserved(name) for name in original):
         raise ValueError('Relay wheel would overwrite an existing package member')
     expected = platform_payload(original, platform)
     expected.update({name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
+    _check_differences(expected, candidate, version)
+
+
+def _check_differences(expected, candidate, version):
     changes = {name for name in expected.keys() | candidate.keys() if expected.get(name) != candidate.get(name)}
     permitted = {f'daecore-{version}.dist-info/{file}' for file in ('WHEEL', 'RECORD')}
     if changes != permitted:

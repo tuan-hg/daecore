@@ -1,8 +1,4 @@
-"""Build a source tree's wheels for a local update.
-
-The tree's own handover runs this in its small environment, before a runtime for this
-code exists. The candidate reports what happened.
-"""
+"""Build the wheels for a local source update."""
 from __future__ import annotations
 
 import hashlib
@@ -64,10 +60,14 @@ def _reuse_core(source: _SourceProjects, wheel_dir: Path, say, events: list[dict
     return cached
 
 
-def _timings(path: Path, events: list[dict]) -> None:
-    """Retain content-free component durations after disposable build logs close."""
+def _valid_duration(duration):
     import math
 
+    return type(duration) in (int, float) and math.isfinite(duration) and duration >= 0
+
+
+def _timings(path: Path, events: list[dict]) -> None:
+    """Retain content-free component durations after disposable build logs close."""
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
         if payload.get('schema') != 1:
@@ -75,7 +75,7 @@ def _timings(path: Path, events: list[dict]) -> None:
         for component, duration in payload['durations_ms'].items():
             if (component in {'toolchain', 'source_downloads', 'compiler_environment', 'openssl',
                               'sqlcipher_generation', 'storage_driver', 'rust_and_packaging'}
-                    and type(duration) in (int, float) and math.isfinite(duration) and duration >= 0):
+                    and _valid_duration(duration)):
                 events.append({'kind': 'update.build_component', 'component': component, 'duration_ms': duration})
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         pass  # Optional diagnostics never replace the build's own outcome.
@@ -119,11 +119,7 @@ def _receipt(runtime: Path) -> bytes | None:
 
 
 def inherit_relay_receipt(original: Path, target: Path) -> None:
-    """A new accelerator installation may carry the same source-built app.
-
-    Transfer only an existing receipt, never mint one from the sibling's
-    files. A future reuse still checks its source key and all three digests.
-    """
+    """Transfer only a verified receipt to an accelerator installation."""
     receipt = _receipt(original)
     if receipt is None:
         return
@@ -164,21 +160,11 @@ def reusable_relay(current: Path | None, key: str, *, tree: Path | None = None) 
         return None
 
 
-def _rust_environment(crate: Path, env: dict[str, str], *, required: bool) -> None:
-    """Expose an installed compiler to this wheel build only. Never trigger a download here."""
-    manifest = crate / 'rust-toolchain.toml'
-    if not file_probe.path_is_file(manifest):
-        return  # No native build declared. The backend validates incomplete crates.
-    pin = tomllib.loads(manifest.read_text(encoding='utf-8'))['toolchain']['channel']
-    if not isinstance(pin, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', pin):
-        raise RuntimeError('expected a pinned Rust release')
-    target = {'win32': 'x86_64-pc-windows-msvc', 'linux': 'x86_64-unknown-linux-gnu',
-              'darwin': 'aarch64-apple-darwin'}[sys.platform]
+def _compiler_paths(env, pin, target):
     home = Path.home()
     roots = [Path(env.get('RUSTUP_HOME', home / '.rustup'))]
     if 'RUSTUP_HOME' not in env:
-        # The isolated Core backend can have prepared Rust with puccinialin
-        # even when the account has no rustup proxies on PATH.
+        # Core can prepare Rust without putting rustup on PATH.
         if sys.platform == 'win32':
             cache = Path(env.get('LOCALAPPDATA', home / 'AppData/Local')) / 'puccinialin/puccinialin/Cache'
         elif sys.platform == 'darwin':
@@ -191,14 +177,31 @@ def _rust_environment(crate: Path, env: dict[str, str], *, required: bool) -> No
     bins = [root / 'toolchains' / f'{pin}-{target}' / 'bin' for root in roots]
     bins.extend(Path(entry) for entry in path.split(os.pathsep))
     bins.append(Path(env.get('CARGO_HOME', home / '.cargo')) / 'bin')
-    for folder in bins:
-        if not folder.is_absolute() or os.pathsep in str(folder):
-            continue
-        if all(find_executable(name, path=str(folder)) for name in ('rustc', 'cargo')):
-            # Keep the pair together, including when PATH had only one tool.
-            if Path(path.split(os.pathsep, 1)[0]) != folder:
-                env['PATH'] = str(folder) + (os.pathsep + path if path else '')
-            return
+    return bins
+
+
+def _compiler_pair(folder):
+    if not folder.is_absolute() or os.pathsep in str(folder):
+        return False
+    return all(find_executable(name, path=str(folder)) for name in ('rustc', 'cargo'))
+
+
+def _rust_environment(crate: Path, env: dict[str, str], *, required: bool) -> None:
+    """Expose an installed compiler to this wheel build only. Never trigger a download here."""
+    manifest = crate / 'rust-toolchain.toml'
+    if not file_probe.path_is_file(manifest):
+        return  # No native build declared. The backend validates incomplete crates.
+    pin = tomllib.loads(manifest.read_text(encoding='utf-8'))['toolchain']['channel']
+    if not isinstance(pin, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', pin):
+        raise RuntimeError('expected a pinned Rust release')
+    target = {'win32': 'x86_64-pc-windows-msvc', 'linux': 'x86_64-unknown-linux-gnu',
+              'darwin': 'aarch64-apple-darwin'}[sys.platform]
+    folder = next((p for p in _compiler_paths(env, pin, target) if _compiler_pair(p)), None)
+    if folder is not None:
+        path = env.get('PATH', '')
+        if Path(path.split(os.pathsep, 1)[0]) != folder:
+            env['PATH'] = str(folder) + (os.pathsep + path if path else '')
+        return
     if required:
         raise RuntimeError(f'Building the relay requires Rust {pin} for {target}. '
                            'Install the pinned toolchain with rustc and cargo, or use a prebuilt Daecore wheel.')
@@ -266,6 +269,23 @@ class SourceWheels:
             atomic_write_bytes(target / 'relay-identity.sha256', _binding(self.relay_key, self.relay))
 
 
+def _built_packages(wheels, source):
+    identities = {path: _project_of(path) for path in wheels}
+    if sorted(name for name, _ in identities.values()) != sorted(name for name, _, _ in source.projects):
+        raise RuntimeError('source build did not produce exactly the requested local packages')
+    app, = (path for path, item in identities.items() if item[0] == 'daecore')
+    return identities, app
+
+
+def _compiled_core(source, cached, identities):
+    if source.core_identity is not None:
+        if package_build.native_core_identity(source.native) != source.core_identity:
+            raise RuntimeError('compiled source changed during its build; retry from stable inputs')
+        if cached is None:
+            return str(next(path for path, item in identities.items() if item[0] == 'daecore-core'))
+    return None
+
+
 def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
                  say: Callable[[str], None], current: Path | None = None) -> SourceWheels:
     """Build ``tree`` into ``wheel_dir``, refusing anything but exactly its packages."""
@@ -280,20 +300,12 @@ def build_wheels(tree: Path, wheel_dir: Path, *, uv: str, python: str,
             continue
         _build_project(uv, python, project, wheel_dir, say, events, reuse=reuse if project[0] == 'daecore' else None)
     wheels = sorted(file_probe.path_glob(wheel_dir, '*.whl'))
-    identities = {path: _project_of(path) for path in wheels}
-    if sorted(name for name, _ in identities.values()) != sorted(name for name, _, _ in source.projects):
-        raise RuntimeError('source build did not produce exactly the requested local packages')
-    app, = (path for path, item in identities.items() if item[0] == 'daecore')
+    identities, app = _built_packages(wheels, source)
     version = identities[app][1]
     expected = relay_payload.from_wheel(app) if key else None
     if reuse and expected != reuse.payload:
         raise RuntimeError('the packaged Relay differs from the verified installation')
-    built = None
-    if source.core_identity is not None:
-        if package_build.native_core_identity(source.native) != source.core_identity:
-            raise RuntimeError('compiled source changed during its build; retry from stable inputs')
-        if cached is None:
-            built = str(next(path for path, item in identities.items() if item[0] == 'daecore-core'))
+    built = _compiled_core(source, cached, identities)
     return SourceWheels(tuple(str(path) for path in wheels), version, source.core_identity, built,
                         tuple(events), expected, key)
 
