@@ -1,8 +1,4 @@
-"""The forward half of an update, run by the candidate inside the maintenance fence.
-
-It saves the predecessor, prepares the profile and the models, brings stored data up to date, proves a real
-search, selects the candidate, and checks what it left selected.
-"""
+"""Prepare and verify the candidate under the update maintenance fence."""
 from __future__ import annotations
 
 import sys
@@ -47,11 +43,7 @@ def select_profile(journal: update_journal.Journal):
 
 
 def rebuild_blocker(config) -> tuple[str, str] | None:
-    """What would stop the index rebuild this update owes, and how to fix it, found before the update pauses Daecore.
-
-    None when nothing would stop it, and when that cannot be told yet, as for a rebuild only a new acceleration
-    profile needs: the build then refuses by itself.
-    """
+    """Report any known reason to refuse a rebuild before pausing the service."""
     from daecore.reconcile import plan_current
     from daecore.retrieval.build.candidate_start import ModelNotPrepared, served_copy_refusal
     from daecore.retrieval.build.source_selection import build_blocker
@@ -211,10 +203,7 @@ def _prepare_profile(journal: update_journal.Journal):
 
 
 def _models_already_proven(config, journal: update_journal.Journal, fingerprint: str | None) -> bool:
-    """Whether the last passing check proved these exact models, code, runtime, profile and GPU.
-
-    This version then only takes over the lease.
-    """
+    """Reuse the lease only when the previous check covers these exact inputs."""
     from daecore.inference.model_preparation import lease_prepared_models
 
     return (
@@ -287,14 +276,24 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
     else:
         _refuse_unservable_models(prepared)
         journal.state["model_preparation"] = [asdict(role) for role in prepared.roles]
-    # Only this attempt's check, when every model passed it, is evidence a
-    # later update may reuse. Models that passed with the files a release
-    # leaves out prove nothing about the next runtime, which starts without them.
+    # A later update cannot rely on a check that used files left out of the release.
     proven = reused or (prepared.state == PREPARE_READY and not holds_unused_files(journal.candidate))
     journal.record(
         model_fingerprint=fingerprint if proven else None,
         models_reused=reused,
     )
+
+
+def remove_obsolete_workers(journal: update_journal.Journal) -> None:
+    """Clean up after cutover, before the reader verifies interpreter links."""
+    if sys.platform != 'win32':
+        return
+    from daecore.daemon.update import worker_cleanup
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
+    worker_cleanup.remove_from_interpreters((journal.candidate, journal.old_runtime))
 
 
 def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> None:
@@ -317,6 +316,7 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> N
     # A cold candidate can need documents before the runtime pointer flips. Use its own packages and pin.
     with ExitStack() as reader:
         with measure_update_step('reader', update_id=journal.id):
+            remove_obsolete_workers(journal)
             reader.enter_context(enroll_reader(journal.candidate))
         with measure_update_step('data', update_id=journal.id):
             journal.state["projection"] = _converge_data(config, fence)
@@ -360,8 +360,6 @@ def verify_candidate(
             raise RuntimeError('candidate verification requires its frozen maintenance identity')
         if current_sha256 != manifest.frozen_identity.config_sha256:
             raise RuntimeError('configuration changed during update; candidate cannot be certified')
-        # Data convergence ends by reading the plan back. In that same process
-        # and fence, activation changes no stored data and the candidate's
-        # pending profile is the one activated, so the plan cannot differ.
+        # Activation uses the pending profile already checked under this fence.
         if not plan_read_back and plan_current(config):
             raise RuntimeError("selected candidate still owes a data migration")

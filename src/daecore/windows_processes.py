@@ -25,8 +25,7 @@ def interpreter_aliases(base: Path) -> dict[Path, Path]:
     """Known enrolled hard links, including the previous release's Python connection."""
     aliases = {base / processes.HOST_IMAGE: base / 'python.exe',
                base / processes.RELAY_IMAGE: base / 'pythonw.exe'}
-    # Older runtimes still have hard links for the retired Python checker.
-    for role in (*_WORKERS, processes.FILE_CHECK):
+    for role in _WORKERS:
         aliases[base / role / processes.HOST_IMAGE] = base / 'python.exe'
         for name in _LIBRARIES:
             aliases[base / role / name] = base / name

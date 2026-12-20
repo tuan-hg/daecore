@@ -21,7 +21,6 @@ HOST_IMAGE = 'Daecore.exe' if os.name == 'nt' else 'daecore-host'
 RELAY_IMAGE = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
 CPU_WORKER = 'daecore-cpu'
 GPU_WORKER = 'daecore-gpu'
-FILE_CHECK = 'daecore-workspace'
 
 
 def _interpreter_info(python, alias, relay):

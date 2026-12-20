@@ -1,46 +1,4 @@
-"""A layered package's imports point down its layers.
-
-Each package lists its layers lowest first. An import between two modules of
-one layered package may stay in its layer or go down, never up, whether it runs
-at module level, when a function runs, or through a string route; typing-only
-imports do not count, as in the loop checks, and a probe that runs in another
-interpreter is not an import. A module of a layered package that no layer holds
-fails too, so a new module takes its layer deliberately.
-
-Storage: the native companion interface has no storage dependencies; the
-database is one deep module that opens encrypted databases and
-checks where they may live; the retrieval index builds on it; and the modules
-at storage's root (the metadata store and its schema, store integrity,
-assurance and artifact cleanup) build on both.
-
-Inference: hardware facts, device memory and the execution vocabulary; the
-execution-profile authority, one deep module whose own loop stays inside it,
-beside the batch geometry and budgets the roles plan with and the live
-evidence of what each role last served; the accelerator and
-provider selection, whose paths are frozen; the managed-model substrate and
-the build-time placement decision; the sessions that run models; the three
-model roles; and the flows above them: model preparation, status and progress,
-and the assurance plug-ins.
-
-Daemon: the pidfile, daemon identity, drain, the sealed relocation state, the
-update state record, the automatic-sync choice the update checks before
-switching, and the version helpers; the maintenance records, runtime
-custody and the uninstall transaction, whose loops stay inside them; the runtime
-switch steps, what a runtime change must leave selected, the update's staging,
-status and the spawn guard; process control;
-the client that asks the daemon to pause; the frozen read window over it;
-the maintenance drivers above it (the fence, recovery, quiescence, and the
-home-relocation and offline-refresh recovery adapters); background labeling; the update transaction; the
-flows that start it, activation and automatic recovery, beside the reader of maintenance barriers that every
-process installs for admission;
-and the retrieval client, which demand-starts the daemon. The daemon's services
-take the top layer together, since no layered module imports them.
-
-Daemon process: the diagnostic notes; the observations the background
-services run, then the services; stopping the process, the watcher beside it
-and startup, each above the last; and on top the serve command, which decides
-whether this process may start.
-"""
+"""Check that each package imports only its own layer and the layers below it."""
 from __future__ import annotations
 
 import pytest
@@ -115,6 +73,7 @@ LAYERS = {
             'daecore.daemon.update.recovery',
             'daecore.daemon.update.rollback',
             'daecore.daemon.update.transaction',
+            'daecore.daemon.update.worker_cleanup',
         ),
         'flows': (
             'daecore.daemon.activation', 'daecore.daemon.operation_hooks', 'daecore.daemon.automatic_recovery',
@@ -198,13 +157,7 @@ LAYERS = {
 }
 
 
-# Packages one entry above stands for: the entry places files beneath it, so
-# they share its layer and the imports between them are not ordered here; only
-# the loop guard binds them. That suits a package that is one layer. A folder
-# whose files span layers lists each file. The folder's own module, which every
-# import of one of its files runs first, is listed where its own imports allow:
-# with its lowest file when it holds only its purpose sentence, so a lower layer
-# may use that file.
+# A shared entry leaves only the loop guard between its files. List each file for stronger ordering.
 ONE_LAYER_PACKAGES = frozenset({
     'daecore.daemon.maintenance',
     'daecore.daemon.runtime',
@@ -223,11 +176,7 @@ def _within(package: str, module: str) -> bool:
 
 
 def _placement(package: str, module: str) -> tuple[int, str] | None:
-    """The layer a module of ``package`` sits in, lowest first, and the listed entry that puts it there.
-
-    The longest listed entry holding the module places it, so a file listed by itself keeps its own layer
-    wherever its folder is listed.
-    """
+    """Use the longest matching entry so a file can have its own layer below a listed folder."""
     holders = [(len(prefix), -rank, prefix) for rank, prefixes in enumerate(LAYERS[package].values())
                for prefix in prefixes if _within(prefix, module)]
     if not holders:

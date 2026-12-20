@@ -367,8 +367,10 @@ workers. The number changes as workers start and stop. If the workers
 appear on separate rows after an update, close and reopen Task Manager.
 You can leave Daecore running.
 
-**Daecore File Check** tests whether a workspace is reachable. Other
-rows can include **Daecore CPU Worker**, **Daecore GPU Worker**,
+**Daecore File Check** tests whether a folder is reachable. The monitor
+shares up to two workers across all registered workspaces. A refresh or
+a check of an unreadable agent memory folder can briefly start more
+workers. Other rows can include **Daecore CPU Worker**, **Daecore GPU Worker**,
 **Daecore Document Reader** and **Daecore Runtime Check**.
 
 The file watcher and routine scans run inside the service. In a Git
