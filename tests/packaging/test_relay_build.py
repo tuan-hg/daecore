@@ -22,7 +22,8 @@ def tree(tmp_path):
         dest = tmp_path / path.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
-    shutil.copytree(ROOT / 'relay', tmp_path / 'relay', ignore=shutil.ignore_patterns('target', '__pycache__'))
+    for folder in ('relay', 'filesystem'):
+        shutil.copytree(ROOT / folder, tmp_path / folder, ignore=shutil.ignore_patterns('target', '__pycache__'))
     for item in ('src/daecore/relay.py', 'LICENSE', 'NOTICE', 'pyproject.toml', 'scripts/relay_source.py',
                  'scripts/relay_build.py', 'scripts/relay_artifact.py', 'scripts/relay_build_hook.py',
                  'scripts/relay_bundle.py'):
@@ -39,7 +40,8 @@ def test_each_build_owns_its_inputs(tree):
 
     core, relay, local = identities()
     assert local and identities() == (core, relay, local)
-    for name in ('core/Cargo.lock', 'core/src/lib.rs', 'relay/Cargo.lock', 'relay/src/main.rs',
+    for name in ('core/Cargo.lock', 'core/src/lib.rs', 'filesystem/Cargo.lock', 'filesystem/src/main.rs',
+                 'filesystem/Cargo.toml', 'filesystem/build.rs', 'filesystem/src/windows.rc', 'relay/Cargo.lock', 'relay/src/main.rs',
                  'relay/Cargo.toml', 'relay/contract.py', 'relay/bootstrap.py', 'relay/build.rs',
                  'relay/src/windows.rc', 'relay/rust-toolchain.toml', 'src/daecore/relay.py', 'relay/README.md'):
         path = tree / name

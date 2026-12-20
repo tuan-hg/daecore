@@ -1,9 +1,4 @@
-"""Build the Daecore platform wheel or a source archive with the same locked Relay.
-
-Every wheel and source archive must carry exactly the ``daecore/relay.py`` its source modules generate
-(``scripts/relay_bundle.py``). The hook runs the generator's check from the tree being built, which a source
-archive includes, and never rewrites the file.
-"""
+"""Build the platform wheel and its standalone native sources."""
 from __future__ import annotations
 
 import importlib.util
@@ -57,12 +52,14 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
             if missing:
                 raise ValueError(f'reranker files missing from {tag}: {sorted(missing)}')
 
+    import relay_artifact
+
     additions = {}
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         for name, data in files.items():
             path = Path(folder) / Path(name).name
             path.write_bytes(data)
-            if path.name == program:
+            if path.name in {program, relay_artifact.checker_name()}:
                 path.chmod(0o700)
             additions[str(path)] = name
         wheel, = PlatformWheel(str(source)).build(directory=str(output), versions=['standard'], clean=False)
@@ -109,12 +106,16 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         output = Path(reuse) if reuse else Path(directory) / 'program'
         expected = None if reuse else relay_artifact.build(crate, output, local=True)
         binary = (output / program).read_bytes()
+        checker = relay_artifact.checker_name()
+        worker = (output / checker).read_bytes()
         notices = (output / 'THIRD-PARTY.txt').read_bytes()
         if reuse:
             # The updater verifies these bytes against the selected installation
             # before staging them and checks the wheel again before installing.
             relay_artifact.check_target(binary, sys.platform)
-        elif relay_artifact.build_identity(relay_artifact.crate_files(crate), binary, notices) != expected:
+            relay_artifact.check_target(worker, sys.platform)
+        elif relay_artifact.build_identity(relay_artifact.crate_files(crate), binary, notices, checker=worker) != expected:
             raise ValueError('the local Relay build changed before packaging')
         files = {f'daecore/_relay/{program}': binary, 'daecore/_relay/THIRD-PARTY.txt': notices}
+        files[f'daecore/_relay/{checker}'] = worker
         return platform_wheel(root, files, Path(wheel_directory), tag=f'py3-none-{platform}', program=program).name

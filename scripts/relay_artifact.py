@@ -38,7 +38,11 @@ def crate_files(crate: Path) -> dict[str, bytes]:
     return files
 
 
-def build_identity(files: dict[str, bytes], program: bytes, notices: bytes, *, platform=sys.platform) -> str:
+def checker_name(platform=sys.platform):
+    return 'daecore-file-check.exe' if platform == 'win32' else 'daecore-file-check'
+
+
+def build_identity(files: dict[str, bytes], program: bytes, notices: bytes, *, checker=None, platform=sys.platform) -> str:
     """Transport this digest separately from the executable and license texts."""
     identity = {
         'target': TARGETS[platform],
@@ -46,6 +50,10 @@ def build_identity(files: dict[str, bytes], program: bytes, notices: bytes, *, p
         'program': hashlib.sha256(program).hexdigest(),
         'notices': hashlib.sha256(notices).hexdigest(),
     }
+    if checker is not None:
+        identity['checker'] = hashlib.sha256(checker).hexdigest()
+    elif 'filesystem/Cargo.toml' in files:
+        raise ValueError('missing file checker in native build')
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -79,6 +87,10 @@ def check_paths(data: bytes, paths: list[Path]) -> None:
                 raise ValueError(f'Relay contains a private build path ({path.name})')
 
 
+def _supported_glibc(versions, maximum):
+    return bool(versions) and all(_within_floor(v, maximum) for v in versions)
+
+
 def _within_floor(version, maximum):
     if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', version):
         return False
@@ -94,9 +106,13 @@ def check_linux(dynamic: str, versions: str, *, maximum=(2, 28)) -> list[str]:
     if re.search(r'\((RPATH|RUNPATH)\)', dynamic):
         raise ValueError(f'unexpected Linux runtime dependencies: {imports}')
     glibc = set(re.findall(r'Name: GLIBC_(\S+)', versions))
-    if not glibc or not all(_within_floor(v, maximum) for v in glibc):
+    if not _supported_glibc(glibc, maximum):
         raise ValueError(f'Relay exceeds the glibc {maximum[0]}.{maximum[1]} floor or has no version evidence: {sorted(glibc)}')
     return imports
+
+
+def _apple_floor(targets):
+    return len(targets) == 1 and re.fullmatch(r'11\.0(?:\.0)?', targets[0])
 
 
 def _system_libraries(imports):
@@ -106,7 +122,7 @@ def _system_libraries(imports):
 def check_macos(commands: str, libraries: str) -> list[str]:
     targets = re.findall(r'^\s+minos\s+(\S+)', commands, re.M)
     imports = [line.strip().split(' (', 1)[0] for line in libraries.splitlines()[1:]]
-    if len(targets) != 1 or not re.fullmatch(r'11\.0(?:\.0)?', targets[0]):
+    if not _apple_floor(targets):
         raise ValueError('unexpected macOS deployment target or dependency')
     if 'LC_RPATH' in commands or not imports:
         raise ValueError('unexpected macOS deployment target or dependency')
@@ -201,19 +217,22 @@ def _license_texts(folder, name):
         yield text
 
 
-def notices(crate: Path, env: dict[str, str]) -> str:
-    """Ship original license text for the locked graph on this target, including AWS-LC."""
+def _dependencies(crate, env):
     raw = subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--locked',
                                    '--filter-platform', TARGETS[sys.platform]], cwd=crate, env=env)
-    packages = json.loads(raw)['packages']
+    return {p['id']: p for p in json.loads(raw)['packages'] if Path(p['manifest_path']).parent != crate}
+
+
+def notices(crate: Path, env: dict[str, str]) -> str:
+    """Ship each locked dependency's original license once across both programs."""
+    packages = _dependencies(crate, env) | _dependencies(crate / 'filesystem', env)
     texts = [(crate / name).read_text(encoding='utf-8') for name in ('LICENSE', 'NOTICE')]
     # The source updater can replace the first-party text while retaining
     # the verified licenses of this exact dependency build.
     texts.append('--- Daecore Relay dependency notices ---')
-    for pkg in sorted(packages, key=lambda p: p['id']):
+    for key in sorted(packages):
+        pkg = packages[key]
         folder = Path(pkg['manifest_path']).parent
-        if folder == crate:
-            continue
         if pkg['source'] != 'registry+https://github.com/rust-lang/crates.io-index' or not pkg['license']:
             raise ValueError(f'unreviewed Relay dependency: {pkg["name"]}')
         texts.append(f'{pkg["name"]} {pkg["version"]} ({pkg["license"]})')
@@ -227,9 +246,13 @@ def _compile(crate, env):
                                         '--message-format=json-render-diagnostics'], cwd=crate, env=env)
     records = [json.loads(line) for line in messages.splitlines()]
     binary, = [Path(r['executable']) for r in records if r.get('executable')]
+    return binary, records
+
+
+def _generated(records):
     out, = [Path(r['out_dir']) for r in records if r['reason'] == 'build-script-executed'
             and (Path(r['out_dir']) / 'wire.rs').is_file()]
-    return binary, out
+    return out
 
 
 def _check_toolchain(crate):
@@ -239,19 +262,30 @@ def _check_toolchain(crate):
         raise ValueError('wrong Relay compiler or target')
 
 
-def build(crate: Path, destination: Path, *, local=False) -> str:
-    sources = crate_files(crate)
-    _check_toolchain(crate)
-    destination.mkdir(exist_ok=False)
-    target = destination / 'build'
-    env = build_env(crate, target)
-    binary, out = _compile(crate, env)
+def _ship(binary, destination, paths, local):
     shipped = destination / binary.name
     shutil.copyfile(binary, shipped)
     shipped.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
     data = shipped.read_bytes()
-    check_paths(data, [crate, target, Path(env['CARGO_HOME']), Path(sys.executable), Path.home()])
+    check_paths(data, paths)
     imports = inspect_binary(shipped, data, local=local)
+    print(f'{binary.name} {hashlib.sha256(data).hexdigest()} dependencies: {imports}')
+    return data
+
+
+def build(crate: Path, destination: Path, *, local=False) -> str:
+    sources = crate_files(crate)
+    _check_toolchain(crate)
+    _check_toolchain(crate / 'filesystem')
+    destination.mkdir(exist_ok=False)
+    target = destination / 'build'
+    env = build_env(crate, target)
+    paths = [crate, target, Path(env['CARGO_HOME']), Path(sys.executable), Path.home()]
+    binary, records = _compile(crate, env)
+    out = _generated(records)
+    data = _ship(binary, destination, paths, local)
+    checker, _ = _compile(crate / 'filesystem', env)
+    checker_data = _ship(checker, destination, paths, local)
     for file in ('launcher.bin', 'wire.rs'):
         shutil.copyfile(out / file, destination / file)
     for file in (crate / 'mcp_relay.py', out / 'launcher.bin'):
@@ -261,8 +295,7 @@ def build(crate: Path, destination: Path, *, local=False) -> str:
     (destination / 'THIRD-PARTY.txt').write_bytes(license_text)
     if sources != crate_files(crate):
         raise ValueError('Relay source changed during the build')
-    print(f'{binary.name} {hashlib.sha256(data).hexdigest()} dependencies: {imports}')
-    digest = build_identity(sources, data, license_text)
+    digest = build_identity(sources, data, license_text, checker=checker_data)
     print(f'Relay build SHA-256: {digest}')
     return digest
 

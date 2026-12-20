@@ -56,6 +56,8 @@ def _platform_wheel(path, control, version, target):
     ).encode()
     program = f'daecore/_relay/{relay_wheel.program_name(target)}'
     files[program] = PROGRAMS[target]
+    checker = f'daecore/_relay/{relay_artifact.checker_name(target)}'
+    files[checker] = PROGRAMS[target] + b'checker'
     files['daecore/_relay/THIRD-PARTY.txt'] = b'notices'
     records = io.StringIO()
     writer = csv.writer(records)
@@ -64,7 +66,7 @@ def _platform_wheel(path, control, version, target):
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
             writer.writerow([name, f'sha256={digest}', len(data)])
             entry = zipfile.ZipInfo(name)
-            entry.external_attr = (0o100755 if name == program else 0o100644) << 16
+            entry.external_attr = (0o100755 if name in (program, checker) else 0o100644) << 16
             archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
         writer.writerow([f'{info}/RECORD', '', ''])
         archive.writestr(f'{info}/RECORD', records.getvalue())
@@ -109,7 +111,9 @@ def trial(tmp_path_factory, build_release):
         identity = matrix.core_identity(core, 'built')
         receipt = {
             'source_sha256': digest,
-            'native_sha256': relay_artifact.build_identity(crate, PROGRAMS[target], b'notices', platform=target),
+            'native_sha256': relay_artifact.build_identity(
+                crate, PROGRAMS[target], b'notices', checker=PROGRAMS[target] + b'checker', platform=target,
+            ),
             'core': identity,
             'comparison': {
                 'system': system, 'wheel': path.name, 'sha256': wheel.sha256, 'core': identity['runtime'],
@@ -183,6 +187,7 @@ def test_installer_checks_the_complete_bundle_and_selects_its_platform(trial, tm
     tools = tmp_path / 'update'
     assert expected.build_settings(tools).is_file()
     assert (tools / relay_wheel.program_name()).read_bytes() == PROGRAMS[sys.platform]
+    assert (tools / relay_artifact.checker_name()).read_bytes() == PROGRAMS[sys.platform] + b'checker'
     assert (tools / relay_wheel.NOTICES).read_bytes() == b'notices'
     damaged = expected.members.copy()
     del damaged[f'{relay_wheel.DIRECTORY}/{relay_wheel.program_name()}']

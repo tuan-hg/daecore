@@ -53,6 +53,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
           export PATH="$RUNNER_TEMP/$tool:$PATH"
           cargo deny --locked check advisories licenses sources
+          cd ../filesystem
+          cargo deny --locked check --config ../relay/deny.toml advisories licenses sources
       - name: The source tree holds no stale names or private paths
         run: python scripts/check_artifact_residue.py
       - name: Build one app source archive and a reference wheel
@@ -120,8 +122,9 @@ jobs:
         run: |
           python scripts/relay_build.py check
           cargo fetch --manifest-path "$RELAY_CRATE/Cargo.toml" --locked
+          cargo fetch --manifest-path "$RELAY_CRATE/filesystem/Cargo.toml" --locked
           mkdir "$RUNNER_TEMP/native"
-      - name: Build the standalone Windows or Apple silicon program
+      - name: Build the standalone Windows or Apple silicon programs
         if: runner.os != 'Linux'
         env:
           CARGO_NET_OFFLINE: 'true'

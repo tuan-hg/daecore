@@ -1,30 +1,4 @@
-"""Source, wheel, source-archive, and installed payload must be one payload.
-
-``scripts/build_release.py`` already proves the wheel and the source archive
-carry identical normalized runtime members and binds both to a custody
-manifest. It cannot prove the third and fourth links in the chain: that those
-bytes came from the checkout under test, and that installing them puts the same
-bytes on disk. A wheel built from a stale tree, or an installer that rewrites,
-drops, or shadows a module, both pass the builder and fail here.
-
-The comparison is exact rather than "the same filenames mostly exist". Every
-runtime member is compared by path and SHA-256 of its content, in the wheel's
-coordinates, because the source archive keeps the repository's ``src/`` layout
-while the wheel lays the payload out at its root.
-
-Three categories are excluded, all deliberately:
-
-* ``__pycache__`` and ``*.pyc`` — created by running the interpreter, not
-  shipped by the wheel, and their absence from the wheel is already enforced by
-  the builder;
-* ``*.dist-info/`` — installation metadata that the installer writes, which is
-  not runtime payload and legitimately differs from the archive member;
-* paths of the runtime package that ``pyproject.toml`` excludes from the build
-  (an evaluation package nothing installed imports, say) — a checkout carries
-  them and no artifact does.
-
-Anything else that differs is a finding, not a tolerance.
-"""
+"""Compare the runtime files across source, wheels and installations."""
 from __future__ import annotations
 
 import hashlib
@@ -79,11 +53,7 @@ def _sha256(path: Path) -> str:
 
 
 def _excluded_from_build(repo_root: Path) -> tuple[str, ...]:
-    """The runtime package's build excludes, in the wheel's coordinates.
-
-    Only plain anchored paths under ``/src/<package>/`` are understood; a glob
-    there is refused rather than applied in part.
-    """
+    """The runtime package's build excludes, in the wheel's coordinates."""
     pyproject = repo_root / 'pyproject.toml'
     if not pyproject.is_file():
         return ()
@@ -147,12 +117,7 @@ def installed_payload(site_packages: Path) -> dict[str, str]:
 
 
 def freeze_candidate_source(source_root: Path, manifest_path: Path, destination: Path) -> Path:
-    """Build from the sealed source archive after proving checkout equivalence.
-
-    The checkout may keep changing while a sandbox runs. Normal update and its
-    repeat must see the same source bytes, including the artifact's build
-    configuration, so the verifier uses a fresh sandbox-owned extraction.
-    """
+    """Build from the sealed source archive after proving checkout equivalence."""
     expected = manifest_payload(manifest_path, 'sdist')
     if source_payload(source_root) != expected:
         raise ValueError('candidate source runtime payload differs from its custody manifest')
@@ -189,13 +154,7 @@ _SDIST_ENTRY = 'src/_daecore_entry.py'
 
 
 def _normalize_member(path: str) -> str | None:
-    """Map one archive member to wheel coordinates, or drop it.
-
-    Returns ``None`` for anything that is not runtime payload: distribution
-    metadata, and the documentation, licence and build files the source archive
-    carries. Those are packaging surface, and the builder already enumerates
-    exactly which of them may differ between the two archives.
-    """
+    """Map one archive member to wheel coordinates, or drop it."""
     if '.dist-info/' in path:
         return None
     if path.startswith(_SDIST_PACKAGE_PREFIX):
@@ -216,24 +175,19 @@ def local_artifacts(manifest: dict) -> dict:
 
 
 def common_payload(manifest_path: Path, wheel: dict[str, str]) -> dict[str, str]:
-    """Only two files are platform outputs. The full wheel still has to match the installation."""
+    """The installed tree must still match the complete wheel."""
     if json.loads(manifest_path.read_text(encoding='utf-8')).get('manifest_version') != 2:
         return wheel
     import relay_wheel
 
     shared = wheel.copy()
-    for name in (relay_wheel.program_name(), relay_wheel.NOTICES):
+    for name in relay_wheel.bundled_files(manifest_payload(manifest_path, 'wheel')):
         del shared[f'{relay_wheel.DIRECTORY}/{name}']
     return shared
 
 
 def manifest_payload(manifest_path: Path, artifact: str) -> dict[str, str]:
-    """Read one artifact's runtime inventory from the manifest.
-
-    The manifest is the custody record the builder emitted; reading the
-    inventory from it rather than re-opening the archive is deliberate, so this
-    comparison is against the bytes custody actually attested to.
-    """
+    """Read one artifact's runtime inventory from the manifest."""
     payload = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
     artifacts = local_artifacts(payload)
     entry = artifacts.get(artifact)

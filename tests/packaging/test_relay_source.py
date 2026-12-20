@@ -27,7 +27,7 @@ def test_archive_generates_the_same_wire_and_launcher_without_a_checkout(tmp_pat
     crate = extract(tmp_path, exported)
     assert {p.name for p in crate.iterdir()} == {
         'Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain.toml', 'contract.py',
-        'bootstrap.py', 'src', 'mcp_relay.py', 'LICENSE', 'NOTICE',
+        'bootstrap.py', 'src', 'filesystem', 'mcp_relay.py', 'LICENSE', 'NOTICE',
     }
     for name, data in relay_build.inputs(ROOT).items():
         if name not in {'relay/Cargo.toml', 'src/daecore/relay.py'}:
@@ -72,12 +72,19 @@ def test_native_handoff_binds_the_export_to_the_program_and_notices(tmp_path, ex
     crate = extract(tmp_path, exported)
     files = relay_artifact.crate_files(crate)
     assert files == relay_source.source_files(ROOT)
-    identify = relay_artifact.build_identity
+
+    def identify(sources, program, notices):
+        return relay_artifact.build_identity(sources, program, notices, checker=b'checker')
+
     expected = identify(files, b'program', b'notices')
     assert identify(dict(reversed(files.items())), b'program', b'notices') == expected
     assert identify(files, b'program!', b'notices') != expected
     assert identify(files, b'program', b'notices!') != expected
-    for name in ('src/main.rs', 'mcp_relay.py', 'Cargo.lock', 'rust-toolchain.toml'):
+    with pytest.raises(ValueError, match='missing file checker'):
+        relay_artifact.build_identity(files, b'program', b'notices')
+    assert relay_artifact.build_identity(files, b'program', b'notices', checker=b'changed') != expected
+    for name in ('src/main.rs', 'mcp_relay.py', 'Cargo.lock', 'rust-toolchain.toml',
+                 'filesystem/src/main.rs', 'filesystem/Cargo.lock'):
         assert identify({**files, name: files[name] + b'\n'}, b'program', b'notices') != expected
     (crate / 'other.rs').write_bytes(b'')
     assert identify(relay_artifact.crate_files(crate), b'program', b'notices') != expected

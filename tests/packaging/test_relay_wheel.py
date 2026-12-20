@@ -54,19 +54,23 @@ def test_relay_destination_refuses_existing_or_in_tree_output(tmp_path):
 
 def test_relay_build_refuses_changed_files_before_opening_a_program(tmp_path):
     binary = tmp_path / relay_wheel.program_name()
+    checker = tmp_path / relay_artifact.checker_name()
+    checker.write_bytes(b'checker')
     notices = tmp_path / 'THIRD-PARTY.txt'
     binary.write_bytes(b'not an executable')
     binary.chmod(0o700)
     notices.write_bytes(b'notices')
     files = relay_source.source_files(ROOT)
-    expected = relay_artifact.build_identity(files, binary.read_bytes(), notices.read_bytes())
-    for path in (binary, notices):
+    expected = relay_artifact.build_identity(files, binary.read_bytes(), notices.read_bytes(),
+                                             checker=checker.read_bytes())
+    for path in (binary, checker, notices):
         data = path.read_bytes()
         path.write_bytes(data + b'!')
         with pytest.raises(ValueError, match='digest'):
             relay_wheel.verified_files(ROOT, tmp_path, expected)
         path.write_bytes(data)
-    stale = relay_artifact.build_identity({**files, 'Cargo.lock': b'other'}, binary.read_bytes(), notices.read_bytes())
+    stale = relay_artifact.build_identity({**files, 'Cargo.lock': b'other'}, binary.read_bytes(), notices.read_bytes(),
+                                             checker=checker.read_bytes())
     with pytest.raises(ValueError, match='digest'):
         relay_wheel.verified_files(ROOT, tmp_path, stale)
 
@@ -95,6 +99,7 @@ def test_platform_tag_and_metadata_are_checked_independently(tmp_path):
     assert tag == {'win32': 'py3-none-win_amd64', 'linux': 'py3-none-manylinux_2_28_x86_64',
                    'darwin': 'py3-none-macosx_11_0_arm64'}[sys.platform]
     expected = {f'daecore/_relay/{exe}': b'program', 'daecore/_relay/THIRD-PARTY.txt': b'notices'}
+    expected[f'daecore/_relay/{relay_artifact.checker_name()}'] = b'checker'
     relay_wheel.build(ROOT, expected, tmp_path / 'out')
     built, = (tmp_path / 'out').glob('*.whl')
     version = built.name.split('-')[1]

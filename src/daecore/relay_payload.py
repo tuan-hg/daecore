@@ -16,7 +16,10 @@ from pathlib import Path
 from daecore import file_probe, private_files
 
 PROGRAM = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
+CHECKER = 'daecore-file-check.exe' if os.name == 'nt' else 'daecore-file-check'
+CHECKER_PATH = f'daecore/_relay/{CHECKER}'
 PROGRAM_PATH = f'daecore/_relay/{PROGRAM}'
+EXECUTABLES = {CHECKER_PATH, PROGRAM_PATH}
 NOTICES = 'THIRD-PARTY.txt'
 HELPER = 'daecore/relay.py'
 MANIFEST = 'install.json'
@@ -86,20 +89,32 @@ def require_executable(path: Path) -> None:
 
 @dataclass(frozen=True)
 class RelayPayload:
-    """The app's expected program, notices and Python helper, in that order."""
+    """A verified app can publish the relay while keeping the checker local."""
 
     program: tuple[str, int]
     notices: tuple[str, int]
     helper: tuple[str, int]
+    checker: tuple[str, int] | None = None
+
+    def checker_bytes(self, package):
+        if self.checker is None:
+            if file_probe.path_exists(package / 'workspace/_checker.py'):
+                raise RuntimeError('missing bundled file checker')
+            return None
+        path = package / '_relay' / CHECKER
+        require_executable(path)
+        return _checked(path, self.checker)
 
     def read(self, package: Path) -> tuple[bytes, bytes, bytes]:
         """Return the very bytes that were checked, including for private copies."""
         folder = package / '_relay'
         _regular(package, directory=True)
         _regular(folder, directory=True)
-        if {p.name for p in folder.iterdir()} != {PROGRAM, NOTICES}:
+        expected = {PROGRAM, NOTICES, CHECKER} if self.checker else {PROGRAM, NOTICES}
+        if {p.name for p in folder.iterdir()} != expected:
             raise RuntimeError('unexpected or missing bundled relay files')
         require_executable(folder / PROGRAM)
+        self.checker_bytes(package)
 
         return (_checked(folder / PROGRAM, self.program), _checked(folder / NOTICES, self.notices),
                 _checked(package / 'relay.py', self.helper))
@@ -117,7 +132,7 @@ def _checked(path: Path, expected) -> bytes:
 
 
 def _member(row):
-    if len(row) != 3 or row[0] not in _MEMBERS:
+    if len(row) != 3 or row[0] not in _MEMBERS | {CHECKER_PATH}:
         raise RuntimeError('invalid bundled relay file record')
     _, value, size = row
     if not re.fullmatch(r'sha256=[\w-]{43}', value, flags=re.ASCII):
@@ -145,9 +160,30 @@ def from_record(record: str, *, required: bool = False) -> RelayPayload | None:
             files[row[0]] = _member(row)
     except csv.Error as exc:
         raise RuntimeError('invalid bundled relay file record') from exc
+    checker = files.pop(CHECKER_PATH, None)
     if set(files) != _MEMBERS:
         raise RuntimeError('incomplete bundled relay file record')
-    return RelayPayload(files[PROGRAM_PATH], files[f'daecore/_relay/{NOTICES}'], files[HELPER])
+    if not checker and 'daecore/workspace/_checker.py' in record:
+        raise RuntimeError('missing bundled file checker')
+    return RelayPayload(files[PROGRAM_PATH], files[f'daecore/_relay/{NOTICES}'], files[HELPER], checker)
+
+
+def file_checker(package: Path) -> Path | None:
+    """Only a wheel with a matching file record can supply a worker."""
+    from daecore import __version__
+
+    folder = package / '_relay'
+    if not file_probe.path_exists(folder, follow_symlinks=False):
+        if _platform_wheel(package, __version__):
+            raise RuntimeError('missing bundled file checker')
+        return None
+    _regular(folder, directory=True)
+    record = package.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
+    _regular(record)
+    payload = from_record(record.read_text(encoding='utf-8'), required=True)
+    if payload.checker_bytes(package) is None:
+        return None
+    return folder / CHECKER
 
 
 def requires_program(package: Path) -> bool:

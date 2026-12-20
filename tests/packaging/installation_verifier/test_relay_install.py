@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+import relay_artifact
 import relay_wheel
 from installation_verifier.relay_install import RelayWheel
 
@@ -15,10 +16,11 @@ def installation(tmp_path):
     folder.mkdir(parents=True)
     program = folder / relay_wheel.program_name()
     launcher = site / 'daecore/relay.py'
-    files = (program, launcher, folder / 'THIRD-PARTY.txt', site / '_daecore_entry.py')
+    checker = folder / relay_artifact.checker_name()
+    files = (program, checker, launcher, folder / 'THIRD-PARTY.txt', site / '_daecore_entry.py')
     for path in files:
         path.write_text(path.name, encoding='utf-8')
-        path.chmod(0o700 if path == program else 0o600)
+        path.chmod(0o700 if path in (program, checker) else 0o600)
     members = {file.relative_to(site).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest() for file in files}
     wheel = RelayWheel(Path('fixture.whl'), '0' * 64, members)
     return wheel, tmp_path / 'Scripts/python.exe', program, launcher
@@ -39,7 +41,8 @@ def test_disk_readback_checks_the_whole_package_and_all_neighbors(installation):
 def test_the_same_bytes_through_an_alias_do_not_qualify(installation, tmp_path):
     wheel, python, program, launcher = installation
     alias = tmp_path / 'alias'
-    for path in (program, launcher, program.with_name('THIRD-PARTY.txt')):
+    for path in (program, launcher, program.with_name('THIRD-PARTY.txt'),
+                 program.with_name(relay_artifact.checker_name())):
         alias.hardlink_to(path)
         with pytest.raises(ValueError, match='regular copy'):
             wheel.installed(python)

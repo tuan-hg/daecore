@@ -84,7 +84,7 @@ def _packaged(name, path, base, launchers):
         raise RuntimeError(f'installed package contains an unsupported external file: {name}')
     if file_probe.path_is_symlink(path) or not path.resolve().is_relative_to(base):
         raise RuntimeError(f'installed file escapes its package: {name}')
-    if name == relay_payload.PROGRAM_PATH:
+    if name in relay_payload.EXECUTABLES:
         relay_payload.require_executable(path)
     return True
 
@@ -200,7 +200,7 @@ def _write_member(archive, name, file):
     # ZipFile.open strips executable permission unless set explicitly.
     entry = zipfile.ZipInfo(member)
     entry.compress_type = archive.compression
-    if os.name != 'nt' and member == relay_payload.PROGRAM_PATH:
+    if os.name != 'nt' and member in relay_payload.EXECUTABLES:
         entry.external_attr = (stat.S_IFREG | 0o755) << 16
     with path.open('rb') as source, archive.open(entry, 'w') as destination:
         while block := source.read(1024 * 1024):

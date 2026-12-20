@@ -16,14 +16,19 @@ def _line(name, data):
     return f'{name},sha256={key},{len(data)}\n'
 
 
-def _install(site, program=b'program', notices=b'notices'):
+def _install(site, program=b'program', notices=b'notices', *, checker=b'checker'):
     files = {relay_payload.PROGRAM_PATH: program, 'daecore/_relay/THIRD-PARTY.txt': notices,
              'daecore/relay.py': b'helper', 'daecore/__init__.py': b''}
+    if checker:
+        files[relay_payload.CHECKER_PATH] = checker
+        files['daecore/workspace/_checker.py'] = b'client'
     for name, data in files.items():
         path = site / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     (site / relay_payload.PROGRAM_PATH).chmod(0o700)
+    if checker:
+        (site / relay_payload.CHECKER_PATH).chmod(0o700)
     info = site / f'daecore-{__version__}.dist-info'
     info.mkdir()
     (info / 'WHEEL').write_text('Root-Is-Purelib: false\n', encoding='utf-8')
@@ -51,8 +56,8 @@ def test_only_the_exact_record_and_actual_bytes_pass(tmp_path):
 
 def test_partial_duplicate_and_unexpected_relay_files_are_refused(tmp_path):
     package, version, record = _install(tmp_path)
-    program, notices, helper, _ = record.splitlines(keepends=True)
-    for bad in (program, program + helper, program + notices, record + program,
+    program, notices, helper, _, worker, _ = record.splitlines(keepends=True)
+    for bad in (program, program + helper, program + notices, record + program, record + worker,
                 record + _line('daecore/_relay/extra', b'other'),
                 record.replace('sha256=', 'md5='), record.replace(',7\n', ',0\n')):
         with pytest.raises(RuntimeError):
@@ -116,7 +121,7 @@ def test_ordinary_source_update_cannot_drop_the_active_relay(tmp_path, monkeypat
     assert not (tmp_path / 'wheels').exists()
 
 
-@pytest.mark.parametrize('damage', ['program', 'notices', 'helper', 'receipt', 'missing', 'link', 'record-and-file'])
+@pytest.mark.parametrize('damage', ['program', 'checker', 'notices', 'helper', 'receipt', 'missing', 'link', 'record-and-file'])
 def test_only_the_verified_source_installation_can_supply_relay_bytes(tmp_path, damage):
     root = tmp_path / 'runtime'
     package, _, record = evidence = _install(root / 'Lib/site-packages')
@@ -127,6 +132,7 @@ def test_only_the_verified_source_installation_can_supply_relay_bytes(tmp_path, 
     built.record_relay(root)
     original = source_build.reusable_relay(root, key)
     assert original.program == b'program' and original.notices == b'notices'
+    assert original.checker == b'checker'
     assert source_build.reusable_relay(root, 'b' * 64) is None
     receipt = root / 'relay-identity.sha256'
     program = package / '_relay' / relay_payload.PROGRAM
@@ -148,7 +154,8 @@ def test_only_the_verified_source_installation_can_supply_relay_bytes(tmp_path, 
         manifest.write_text(record.replace(_line(relay_payload.PROGRAM_PATH, b'program'),
                                            _line(relay_payload.PROGRAM_PATH, b'changed')), encoding='utf-8')
     else:
-        path = {'program': program, 'notices': program.with_name(relay_payload.NOTICES),
+        path = {'program': program, 'checker': program.with_name(relay_payload.CHECKER),
+                'notices': program.with_name(relay_payload.NOTICES),
                 'helper': package / 'relay.py'}[damage]
         path.write_bytes(b'x' * path.stat().st_size)
     assert source_build.reusable_relay(root, key) is None
@@ -223,3 +230,19 @@ def test_native_archive_tracks_relay_inputs_but_an_unrelated_folder_never_opts_i
     (tmp_path / 'relay/target').mkdir()
     (tmp_path / 'relay/target/binary').touch()
     assert package_build.source_tree_hash(str(tmp_path)) == after
+
+
+def test_missing_record_and_program_cannot_make_a_new_app_look_old(tmp_path):
+    package, version, record = _install(tmp_path / 'new')
+    checker = relay_payload.file_checker(package)
+    assert checker.read_bytes() == b'checker'
+    checker.write_bytes(b'changed')
+    with pytest.raises(RuntimeError, match='differs'):
+        relay_payload.file_checker(package)
+    checker.unlink()
+    reduced = record.replace(_line(relay_payload.CHECKER_PATH, b'checker'), '')
+    with pytest.raises(RuntimeError, match='file checker'):
+        relay_payload.installed(package, version, reduced)
+    legacy = _install(tmp_path / 'legacy', checker=None)
+    assert relay_payload.installed(*legacy).checker is None
+    assert relay_payload.file_checker(legacy[0]) is None

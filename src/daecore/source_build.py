@@ -84,6 +84,8 @@ def _timings(path: Path, events: list[dict]) -> None:
 def _binding(key: str, payload: relay_payload.RelayPayload) -> bytes:
     """Tie the source inputs to the program, licenses and exact startup helper."""
     digests = (key, payload.program[0], payload.notices[0], payload.helper[0])
+    if payload.checker:
+        digests += (payload.checker[0],)
     return hashlib.sha256(''.join(digests).encode('ascii')).hexdigest().encode('ascii')
 
 
@@ -94,6 +96,14 @@ class RelayReuse:
     payload: relay_payload.RelayPayload
     program: bytes
     notices: bytes
+    checker: bytes | None = None
+
+    def stage(self, folder):
+        folder.mkdir()
+        (folder / relay_payload.PROGRAM).write_bytes(self.program)
+        (folder / relay_payload.NOTICES).write_bytes(self.notices)
+        if self.checker is not None:
+            (folder / relay_payload.CHECKER).write_bytes(self.checker)
 
 
 def _refresh_notices(tree: Path, notices: bytes) -> bytes | None:
@@ -155,7 +165,7 @@ def reusable_relay(current: Path | None, key: str, *, tree: Path | None = None) 
                 return None
             notices = refreshed
             payload = replace(payload, notices=(hashlib.sha256(notices).hexdigest(), len(notices)))
-        return RelayReuse(payload, program, notices)
+        return RelayReuse(payload, program, notices, payload.checker_bytes(evidence[0]))
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -221,9 +231,7 @@ def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, eve
         options = []
         if reuse:
             folder = Path(staging) / 'verified'
-            folder.mkdir()
-            (folder / relay_payload.PROGRAM).write_bytes(reuse.program)
-            (folder / relay_payload.NOTICES).write_bytes(reuse.notices)
+            reuse.stage(folder)
             options.extend(('--config-setting', f'daecore-relay-reuse={folder}'))
         else:
             # Core retains its own standard build-cache setup when no pair

@@ -27,7 +27,7 @@ and fails when one is behind its release line
 | Ruff's range | A clean `ruff check src tests tools scripts core` under the new release |
 | `onnxruntime` | A qualification project, not a routine update ([below](#onnx-runtime)) |
 | Rust crates in `core/` | A rebuilt core and its checks ([below](#rust-crates)) |
-| Rust crates in `relay/` | A locked build, a dependency review and the [Relay checks](../../relay/README.md#build-and-compare) |
+| Rust crates in `relay/` and `filesystem/` | A locked build, a dependency review and the [Relay checks](../../relay/README.md#build-and-compare) |
 | SQLCipher, its driver or OpenSSL in `core/` | New pins, a rebuilt core and its checks ([below](#the-bundled-storage-engine)) |
 | pip, build and twine in the release workflows | A regenerated tools lock ([below](#tools-dependabot-does-not-update)) |
 | cibuildwheel in the core build | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
@@ -83,10 +83,14 @@ tests stop a bump that skips this:
 
 ### Rust crates
 
-For Relay, update `relay/Cargo.lock` in the Relay project. Run
-`cargo deny --locked check advisories licenses sources` from `relay/`
-with the cargo-deny version in `.github/workflows/relay-build.yml`. Review
-new dependencies and their license texts, including bundled native
+Update each project's `Cargo.lock` in its own directory. When a dependency
+is shared with the [file checker](../../filesystem/README.md), check both
+lockfiles. Use the cargo-deny version in `.github/workflows/relay-build.yml`.
+
+- In `relay/`, run `cargo deny --locked check advisories licenses sources`.
+- In `filesystem/`, run `cargo deny --locked check --config ../relay/deny.toml advisories licenses sources`.
+
+Review new dependencies and their license texts, including bundled native
 libraries. Keep the Core lock unchanged for Relay-only updates.
 
 A crate update keeps the core's package version, so an installer that compares

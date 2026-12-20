@@ -112,7 +112,8 @@ def test_snapshot_is_a_wheel_not_an_installed_environment_archive(installed):
         assert all('direct_url.json' not in name and '__pycache__' not in name for name in archive.namelist())
 
 
-def test_profile_change_keeps_only_the_bundled_relay_executable(tmp_path, monkeypatch):
+@pytest.mark.parametrize('has_checker', [False, True])
+def test_profile_change_keeps_only_the_bundled_programs_executable(tmp_path, monkeypatch, has_checker):
     from daecore import package_install, relay_payload
     from daecore.relay_support.runtime_selection import installed_package_root
 
@@ -126,9 +127,13 @@ def test_profile_change_keeps_only_the_bundled_relay_executable(tmp_path, monkey
     member = relay_payload.PROGRAM_PATH
     files = {'daecore/__init__.py': b'', 'daecore/relay.py': b'helper', member: b'program',
              'daecore/_relay/THIRD-PARTY.txt': b'license'}
+    if has_checker:
+        files[relay_payload.CHECKER_PATH] = b'checker'
     _distribution(site, 'daecore', files)
     _distribution(site, 'daecore_core', {'daecore_core/__init__.py': b''})
     (site / member).chmod(0o755)
+    if has_checker:
+        (site / relay_payload.CHECKER_PATH).chmod(0o755)
     (site / 'daecore/relay.py').chmod(0o755)
     snapshot = capture_packages(runtime, output)
     candidate = tmp_path / 'restored'
@@ -140,6 +145,10 @@ def test_profile_change_keeps_only_the_bundled_relay_executable(tmp_path, monkey
     snapshot.verify_and_restore_origins(candidate)
     for path in (program, package / 'relay.py', program.with_name(relay_payload.NOTICES)):
         assert path.stat().st_nlink == 1, path
+    if has_checker:
+        checker = program.with_name(relay_payload.CHECKER)
+        assert checker.stat().st_nlink == 1 and checker.read_bytes() == b'checker'
+        assert os.access(checker, os.X_OK)
     if os.name == 'nt':
         return  # Only POSIX encodes executable permissions in the wheel.
     assert os.access(program, os.X_OK)

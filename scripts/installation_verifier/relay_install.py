@@ -33,17 +33,12 @@ class RelayWheel:
         return cls(path, entry['sha256'], equivalence.manifest_payload(manifest, 'wheel'))
 
     def build_settings(self, folder: Path) -> Path:
-        """Give a source-update drill the tested native bytes, even without a compiler.
-
-        Local compiles can differ from a release build. The regular source-build
-        qualification exercises Cargo separately. This drill must promote the
-        exact candidate or fail its full installed-payload comparison.
-        """
+        """Supply verified native bytes to a source-update drill without recompiling."""
         folder.mkdir(mode=0o700)
         if archive_identity(self.path)[1] != self.sha256:
             raise ValueError('the source update wheel changed')
         with zipfile.ZipFile(self.path) as wheel:
-            for name in (relay_wheel.program_name(), relay_wheel.NOTICES):
+            for name in relay_wheel.bundled_files(self.members):
                 path = f'{relay_wheel.DIRECTORY}/{name}'
                 data = wheel.read(path)
                 if hashlib.sha256(data).hexdigest() != self.members[path]:
@@ -67,7 +62,7 @@ class RelayWheel:
         build_release.require_runtime_payload('Relay wheel', wheel.runtime)
         members = {item.path: item.sha256 for item in wheel.runtime}
         source = relay_wheel.platform_payload(equivalence.source_payload(build_release.ROOT))
-        additions = {f'{relay_wheel.DIRECTORY}/{name}' for name in (relay_wheel.program_name(), relay_wheel.NOTICES)}
+        additions = {f'{relay_wheel.DIRECTORY}/{name}' for name in relay_wheel.native_files()}
         shared = {name: digest for name, digest in members.items() if name not in additions}
         if not additions <= members.keys() or shared != source:
             raise ValueError('expected the exact source payload plus the Relay program and notices')
@@ -80,24 +75,38 @@ class RelayWheel:
         folder = site / relay_wheel.DIRECTORY
         program = folder / relay_wheel.program_name()
         launcher = site / 'daecore' / 'relay.py'
-        parts = folder.relative_to(venv).parts
-        for depth in range(len(parts) + 1):
-            directory = venv.joinpath(*parts[:depth])
-            info = directory.lstat()
-            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
-                raise ValueError('redirected Relay installation directory')
-            if os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o022):
-                raise ValueError('untrusted Relay installation directory')
-        if {p.name for p in folder.iterdir()} != {program.name, relay_wheel.NOTICES}:
+        _check_directories(folder, venv)
+        if {p.name for p in folder.iterdir()} != set(relay_wheel.bundled_files(self.members)):
             raise ValueError('unexpected contents of the installed Relay directory')
-        for path in (program, launcher, folder / relay_wheel.NOTICES):
-            info = path.lstat()
-            if (not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or info.st_nlink != 1
-                    or (os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o022))):
-                raise ValueError(f'expected a private regular copy of {path.name}')
-        if not os.access(program, os.X_OK):
-            raise ValueError('the installed Relay is not executable')
+        _check_copy(launcher)
+        for name in relay_wheel.bundled_files(self.members):
+            path = folder / name
+            _check_copy(path)
+            if name != relay_wheel.NOTICES and not os.access(path, os.X_OK):
+                raise ValueError('the installed Relay program or file checker is not executable')
         comparison = equivalence.compare('wheel', self.members, 'installed', equivalence.installed_payload(site))
         if not comparison.identical:
             raise ValueError(f'installed payload differs from the Relay wheel: {comparison.as_dict()}')
         return program, launcher
+
+
+def _untrusted(info):
+    return os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o022)
+
+
+def _check_copy(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+        raise ValueError(f'expected a private regular copy of {path.name}')
+    if info.st_nlink != 1 or _untrusted(info):
+        raise ValueError(f'expected a private regular copy of {path.name}')
+
+
+def _check_directories(folder, venv):
+    parts = folder.relative_to(venv).parts
+    for depth in range(len(parts) + 1):
+        info = venv.joinpath(*parts[:depth]).lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+            raise ValueError('redirected Relay installation directory')
+        if _untrusted(info):
+            raise ValueError('untrusted Relay installation directory')

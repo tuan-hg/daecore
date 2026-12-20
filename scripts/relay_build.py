@@ -1,4 +1,4 @@
-"""Build the Rust relay without touching the Core wheel, its lock or its cache."""
+"""Check the two standalone Rust programs shipped in the app wheel."""
 from __future__ import annotations
 
 import argparse
@@ -21,34 +21,55 @@ def compiler(root: Path) -> str:
 def check_pins(root: Path) -> None:
     # A deliberate split needs an explicit review of both platform matrices.
     core = tomllib.loads((root / 'core/rust-toolchain.toml').read_text(encoding='utf-8'))
+    checker = tomllib.loads((root / 'filesystem/rust-toolchain.toml').read_text(encoding='utf-8'))
+    if compiler(root) != checker['toolchain']['channel']:
+        raise ValueError('File checker and Relay toolchain pins differ')
     if compiler(root) != core['toolchain']['channel']:
         raise ValueError('Core and Relay toolchain pins differ')
 
 
 def inputs(root: Path) -> dict[str, bytes]:
     """Read the declared inputs once. The same bytes drive the identity and export."""
-    crate = root / 'relay'
+    files = {**_crate_inputs(root, 'relay'), **_crate_inputs(root, 'filesystem')}
+    for name in (relay_bundle.ARTIFACT, 'LICENSE', 'NOTICE'):
+        files[name] = (root / name).read_bytes()
+    return files
+
+
+def _crate_inputs(root, directory):
+    crate = root / directory
     manifest = (crate / 'Cargo.toml').read_bytes()
     entries = tomllib.loads(manifest.decode())['package']['metadata']['daecore']['build-inputs']
     if not isinstance(entries, list) or 'Cargo.toml' not in entries:
         raise ValueError('missing Relay build inputs')
     files = {}
     for entry in entries:
-        if (not isinstance(entry, str) or not entry or '\\' in entry or ':' in entry
-                or any(p in {'', '.', '..'} for p in entry.removesuffix('/').split('/'))):
-            raise ValueError(f'invalid Relay build input {entry!r}')
-        path = crate / entry
-        members = [p for p in path.rglob('*') if not p.is_dir()] if entry.endswith('/') else [path]
-        if not members:
-            raise ValueError(f'empty Relay build input {entry}')
-        for member in members:
+        for member in _members(crate, entry):
             name = member.relative_to(root).as_posix()
-            if name in files or not member.is_file() or member.resolve() != member:
+            if name in files or not _regular_input(member):
                 raise ValueError(f'missing, linked or duplicate Relay input {name}')
             files[name] = manifest if member == crate / 'Cargo.toml' else member.read_bytes()
-    for name in (relay_bundle.ARTIFACT, 'LICENSE', 'NOTICE'):
-        files[name] = (root / name).read_bytes()
     return files
+
+
+def _regular_input(member):
+    return member.is_file() and member.resolve() == member
+
+
+def _members(crate, entry):
+    if not isinstance(entry, str) or not entry:
+        raise ValueError(f'invalid Relay build input {entry!r}')
+    if '\\' in entry or ':' in entry:
+        raise ValueError(f'invalid Relay build input {entry!r}')
+    if any(p in {'', '.', '..'} for p in entry.removesuffix('/').split('/')):
+        raise ValueError(f'invalid Relay build input {entry!r}')
+    path = crate / entry
+    if not entry.endswith('/'):
+        return [path]
+    members = [p for p in path.rglob('*') if not p.is_dir()]
+    if not members:
+        raise ValueError(f'empty Relay build input {entry}')
+    return members
 
 
 def identity(root: Path) -> str:
@@ -63,10 +84,14 @@ def check(root: Path) -> None:
     check_pins(root)
     relay_bundle.require_fresh(root)
     print(f'Relay inputs: {identity(root)}', flush=True)
-    crate = root / 'relay'
+    for folder in ('relay', 'filesystem'):
+        _check_crate(root / folder, compiler(root))
+
+
+def _check_crate(crate, pin):
     version = subprocess.check_output(['rustc', '-V'], cwd=crate, text=True)
-    if version.split()[1] != compiler(root):
-        raise ValueError(f'expected rustc {compiler(root)}, found {version.strip()}')
+    if version.split()[1] != pin:
+        raise ValueError(f'expected rustc {pin}, found {version.strip()}')
     env = {**os.environ, 'PYTHON_SYS_EXECUTABLE': sys.executable}
     for args in (
         ['fmt', '--all', '--check'],

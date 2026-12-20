@@ -1,12 +1,4 @@
-"""Source fingerprints and reuse of compiled components across updates.
-
-A source update compiles ``daecore-core`` from ``core/``. While the files that
-``core/pyproject.toml`` declares as its build inputs are unchanged, the wheel an
-earlier update built and a selected runtime recorded is reused instead. The
-cache lives under the Daecore home and the artifact janitor bounds it.
-Relay ships inside the app. Its inputs identify the program we can reuse
-from the selected installation without keeping another copy.
-"""
+"""Fingerprint source inputs and reuse verified native builds."""
 from __future__ import annotations
 
 import hashlib
@@ -41,11 +33,7 @@ _SKIP_NAMES = {'.DS_Store'}
 
 
 def build_inputs(directory: Path, *, output: Path | None = None) -> list[Path]:
-    """Every file under ``directory`` that is a build input.
-
-    Build noise (``__pycache__``, bytecode, ``.DS_Store``), a nested ``.git``
-    and the compiler's ``output`` tree are not inputs; none is traversed.
-    """
+    """Every file under ``directory`` that is a build input."""
     # A standalone source archive has no bundled core project. Confirmed
     # absence is valid here; an inaccessible input tree is never empty.
     if not file_probe.path_is_dir(directory):
@@ -75,11 +63,7 @@ def digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
 
 
 def native_relay_identity(root: Path) -> str | None:
-    """Only inputs to the executable and its dependency notices require Cargo.
-
-    The platform wheel hook still runs on every app build. The app's own
-    license and notices are refreshed separately from the checked program.
-    """
+    """Only inputs to the executable and its dependency notices require Cargo."""
     packaging = {root / 'scripts/relay_build_hook.py', root / 'LICENSE', root / 'NOTICE',
                  root / 'relay/LICENSE', root / 'relay/NOTICE'}
     files = [path for path in _relay_files(root) if path not in packaging]
@@ -108,6 +92,10 @@ def _relay_files(root: Path) -> list[Path]:
         return [*files, *build_inputs(crate, output=crate / 'target')]
     files.extend((scripts / 'relay_source.py', scripts / 'relay_build.py',
                   root / 'src/daecore/relay.py', root / 'LICENSE', root / 'NOTICE'))
+    return [*files, *_crate_files(crate), *_crate_files(root / 'filesystem')]
+
+
+def _crate_files(crate):
     manifest = crate / 'Cargo.toml'
     try:
         declared = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']['metadata']['daecore']['build-inputs']
@@ -115,24 +103,11 @@ def _relay_files(root: Path) -> list[Path]:
         declared = None
     if not isinstance(declared, list) or 'Cargo.toml' not in declared:
         raise RuntimeError(f'compiled source is incomplete: {manifest} declares no Relay build inputs')
-    return [*files, *_declared_files(manifest, declared)]
+    return _declared_files(manifest, declared)
 
 
 def source_tree_hash(install_spec: str) -> str | None:
-    """Stable content hash of a LOCAL source tree, or None for a published spec.
-
-    Fingerprints EVERY file the wheel ships from ``src/`` — not just ``*.py``.
-    The Hatch wheel sets ``packages = ["src/daecore"]``, so it carries package
-    data (setup templates, ...) alongside the modules. Hashing only ``*.py`` would let a
-    template- or asset-only fix share a fingerprint with the
-    installed build, so the no-op fast path would wrongly skip shipping it. Build
-    noise (``__pycache__``/``*.pyc``/``.DS_Store``) is excluded so the hash is
-    deterministic. Native source and package metadata inputs are included; the
-    native compiler's target directory is not. Each file's repo-relative path
-    is hashed too, so a rename alone changes it.
-
-    A published install carries no inspectable tree → None → never short-circuits.
-    """
+    """Stable content hash of a LOCAL source tree, or None for a published spec."""
     if not file_probe.path_is_dir(install_spec):
         return None
     root = Path(install_spec)
@@ -151,29 +126,14 @@ def source_tree_hash(install_spec: str) -> str | None:
 
 @dataclass(frozen=True)
 class CompiledCore:
-    """The compiled core an update installs.
-
-    ``built`` is the wheel compiled by this run when no published entry matched
-    ``identity``. It is published for reuse only once a runtime recording this
-    identity has been validated and selected, so the cache never serves a core
-    that no update has run. Deleting ``core-wheels/<identity>`` under the
-    Daecore home forces a rebuild.
-    """
+    """The compiled core an update installs."""
 
     identity: str
     built: Path | None
 
 
 def core_build_files(native: Path) -> list[Path]:
-    """The files a compiled core is built from, as ``[tool.daecore-core] build-inputs`` names them.
-
-    The build backend copies exactly these into its stage and builds only from
-    that copy, so a file outside the declaration, such as a release note or a
-    release check, never reaches a wheel. A folder entry, ending in ``/``,
-    expands to every file beneath it as the backend expands it, so no staged
-    file escapes the key. A tree that declares nothing or lacks a declared
-    file cannot be built, and is refused before any compiling starts.
-    """
+    """The files a compiled core is built from, as ``[tool.daecore-core] build-inputs`` names them."""
     project = native / 'pyproject.toml'
     try:
         declared = tomllib.loads(project.read_text(encoding='utf-8'))['tool']['daecore-core']['build-inputs']
@@ -182,32 +142,35 @@ def core_build_files(native: Path) -> list[Path]:
     return _declared_files(project, declared)
 
 
+def _input_names(entries):
+    return all(isinstance(entry, str) and entry for entry in entries)
+
+
 def _declared_files(project: Path, declared: object) -> list[Path]:
     """Expand the build inputs in each project's own manifest, including directory entries."""
-    if not isinstance(declared, list) or not all(isinstance(entry, str) and entry for entry in declared):
+    if not isinstance(declared, list) or not _input_names(declared):
         raise RuntimeError(f'compiled source is incomplete: {project} declares no build inputs')
-    files: list[Path] = []
-    for entry in declared:
-        if ('\\' in entry or ':' in entry or any(part in {'', '.', '..'} for part in entry.removesuffix('/').split('/'))):
-            raise RuntimeError(f'compiled source is incomplete: invalid input in {project}')
-        path = project.parent / entry
-        if entry.endswith('/') and file_probe.path_is_dir(path):
-            files.extend(child for child in file_probe.path_rglob(path, '*') if file_probe.path_is_file(child))
-        elif not entry.endswith('/') and file_probe.path_is_file(path):
-            files.append(path)
-        else:
-            raise RuntimeError(f'compiled source is incomplete: {path} is missing')
-    return files
+    return [path for entry in declared for path in _input_paths(project, entry)]
+
+
+def _input_paths(project, entry):
+    if '\\' in entry or ':' in entry:
+        raise RuntimeError(f'compiled source is incomplete: invalid input in {project}')
+    if any(part in {'', '.', '..'} for part in entry.removesuffix('/').split('/')):
+        raise RuntimeError(f'compiled source is incomplete: invalid input in {project}')
+    return _expand_input(project.parent / entry, entry.endswith('/'))
+
+
+def _expand_input(path, directory):
+    if directory and file_probe.path_is_dir(path):
+        return [child for child in file_probe.path_rglob(path, '*') if file_probe.path_is_file(child)]
+    if not directory and file_probe.path_is_file(path):
+        return [path]
+    raise RuntimeError(f'compiled source is incomplete: {path} is missing')
 
 
 def native_core_identity(native: Path) -> str:
-    """Content hash of the files the core is built from, with the tags its wheel carries.
-
-    The interpreter tag and machine belong in the key because the wheel is
-    specific to both. The host toolchain is not part of the key: a compiler or
-    linker upgrade leaves a published wheel valid, and the next native source
-    change rebuilds with the new one.
-    """
+    """Content hash of the files the core is built from, with the tags its wheel carries."""
     seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
     return digest_inputs(core_build_files(native), root=native, seed=seed)
 
@@ -219,13 +182,7 @@ def _cache_root() -> Path:
 
 
 def cached_core_wheel(identity: str) -> Path | None:
-    """The one core wheel published for these native inputs, or None.
-
-    A directory holding anything but exactly one ``daecore-core`` wheel is not
-    a usable entry: publication is a directory rename, so a partial entry
-    cannot appear under this name, and an ambiguous or foreign one is a reason
-    to rebuild rather than guess.
-    """
+    """The one core wheel published for these native inputs, or None."""
     from packaging.utils import parse_wheel_filename
 
     entry = _cache_root() / identity
@@ -243,13 +200,7 @@ def cached_core_wheel(identity: str) -> Path | None:
 
 
 def store_core_wheel(identity: str, wheel: Path) -> str | None:
-    """Publish one core wheel for reuse; the reason when it could not be.
-
-    The entry is assembled under a private temporary name and renamed into
-    place, so a reader either sees a complete entry or none and two writers
-    never share a staging directory. A cache never fails an update: the caller
-    reports the reason and carries on.
-    """
+    """Publish one core wheel for reuse; the reason when it could not be."""
     cache = _cache_root()
     entry = cache / identity
     staging: Path | None = None
@@ -272,12 +223,7 @@ def store_core_wheel(identity: str, wheel: Path) -> str | None:
 
 
 def _prune(cache: Path, *, keep: int):
-    """Keep the entries most recently published or reused; remove the rest.
-
-    A staging directory older than the grace period was left by a writer that
-    died before renaming it into place, and goes too. Returns what was removed
-    or could not be, as work results.
-    """
+    """Keep the entries most recently published or reused; remove the rest."""
     from daecore.operation_files import WorkResult
 
     try:
@@ -328,15 +274,7 @@ def collect_core_wheels(home: Path):
 
 
 def record_core_identity(venv_dir: Path, identity: str) -> None:
-    """Bind an installed runtime to the native inputs its core was built from.
-
-    Written beside the runtime rather than into shared update state: the claim
-    is about this artifact, and it stays true for as long as the artifact does.
-    The installed payload digest covers the Daecore package only, so this file
-    changes no fingerprint. The update publishes a built core only when this
-    record names its identity, so a record that could not be written keeps the
-    core out of the cache.
-    """
+    """Bind an installed runtime to the native inputs its core was built from."""
     payload = {'schema': CORE_IDENTITY_SCHEMA_VERSION, 'core_identity': identity}
     atomic_write_bytes(
         venv_dir / 'core-identity.json',

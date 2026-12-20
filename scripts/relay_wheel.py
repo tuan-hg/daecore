@@ -28,6 +28,18 @@ def program_name(platform=sys.platform) -> str:
     return 'daecore-relay.exe' if platform == 'win32' else 'daecore-relay'
 
 
+def native_files(platform=sys.platform):
+    return program_name(platform), relay_artifact.checker_name(platform), NOTICES
+
+
+def bundled_files(members):
+    """Older platform wheels have only a relay and notices."""
+    checker = f'{DIRECTORY}/{relay_artifact.checker_name()}'
+    if checker in members or 'daecore/workspace/_checker.py' in members:
+        return native_files()
+    return program_name(), NOTICES
+
+
 def wheel_tag(platform=sys.platform) -> str:
     if platform not in PLATFORMS:
         raise ValueError('unsupported Relay platform')
@@ -53,13 +65,20 @@ def require_build(root: Path, files: dict[str, bytes], expected: str, *, platfor
 def require_program(crate: dict[str, bytes], files: dict[str, bytes], expected: str, platform: str) -> None:
     """Bind the program and notices to the exact exported crate and platform."""
     program = f'{DIRECTORY}/{program_name(platform)}'
-    if set(files) != {program, f'{DIRECTORY}/{NOTICES}'}:
-        raise ValueError('expected only the Relay program and its notices')
+    checker = f'{DIRECTORY}/{relay_artifact.checker_name(platform)}'
+    expected_files = {program, f'{DIRECTORY}/{NOTICES}'}
+    # The baseline release may predate the checker.
+    if 'filesystem/Cargo.toml' in crate:
+        expected_files.add(checker)
+    if set(files) != expected_files:
+        raise ValueError('expected only the Relay program, file checker and notices')
     digest = relay_artifact.build_identity(
-        crate, files[program], files[f'{DIRECTORY}/{NOTICES}'], platform=platform,
+        crate, files[program], files[f'{DIRECTORY}/{NOTICES}'], checker=files.get(checker), platform=platform,
     )
     if digest != expected:
         raise ValueError('Relay build digest differs from this platform, source, executable or notices')
+    if checker in files:
+        relay_artifact.check_target(files[checker], platform)
 
 
 def _native_file(path):
@@ -78,12 +97,10 @@ def verified_files(root: Path, native: Path, expected: str) -> dict[str, bytes]:
 
     if wheel_tag() not in {str(tag) for tag in sys_tags()}:
         raise ValueError('this machine cannot install the Relay wheel')
-    program = native / program_name()
-    files = {}
-    for path in (program, native / NOTICES):
-        files[f'{DIRECTORY}/{path.name}'] = _native_file(path)
+    files = {f'{DIRECTORY}/{name}': _native_file(native / name) for name in native_files()}
     require_build(root, files, expected)
-    relay_artifact.inspect_binary(program, files[f'{DIRECTORY}/{program.name}'])
+    for name in (program_name(), relay_artifact.checker_name()):
+        relay_artifact.inspect_binary(native / name, files[f'{DIRECTORY}/{name}'])
     relay_source.compare(root, native)
     return files
 
@@ -130,6 +147,9 @@ def verify_metadata(path: Path, version: str, *, platform=sys.platform) -> None:
     expected, rows = _inventory(path, info, program, platform)
     if not {program, f'{info}/WHEEL', record} <= expected.keys():
         raise ValueError('missing Relay program, WHEEL or RECORD')
+    if 'daecore/workspace/_checker.py' in expected:
+        if f'{DIRECTORY}/{relay_artifact.checker_name(platform)}' not in expected:
+            raise ValueError('missing file checker in wheel')
     _verify_record(rows, expected)
 
 
@@ -142,7 +162,7 @@ def _inventory(path, info, program, platform):
             name = item.filename
             if name in expected or item.is_dir():
                 raise ValueError('unexpected Relay wheel entry')
-            if name == program:
+            if name in {program, f'{DIRECTORY}/{relay_artifact.checker_name(platform)}'}:
                 _require_permission(item, platform)
             data = _wheel_bytes(archive, item, info)
             if name == f'{info}/WHEEL':

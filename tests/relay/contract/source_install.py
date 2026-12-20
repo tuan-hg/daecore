@@ -27,7 +27,7 @@ def _source_tree(tmp_path, monkeypatch, checkout):
         root.mkdir()
         for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE'):
             shutil.copyfile(ROOT / name, root / name)
-        for name in ('src', 'relay', 'scripts'):
+        for name in ('src', 'relay', 'filesystem', 'scripts'):
             shutil.copytree(ROOT / name, root / name, ignore=shutil.ignore_patterns('__pycache__', 'target'))
         return root
     with monkeypatch.context() as imports:
@@ -90,12 +90,13 @@ def test_explicit_source_build_installs_the_relay(pytestconfig, monkeypatch, tmp
     assert stage('repeat') == (target, [])
     program = evidence[0] / '_relay' / relay_payload.PROGRAM
     assert os.access(program, os.X_OK)
+    checker = relay_payload.file_checker(evidence[0])
+    assert checker is not None and os.access(checker, os.X_OK)
     relay = Relay(native_command(program, evidence[0] / 'relay.py'), tmp_path)
     with serving(relay) as peer, relay.connect(url=peer.url) as host:
         assert host.call('tools/list', 1) == result(1, {'echo': 1})
 
-    # A Python edit still produces a new app wheel. With an empty Cargo
-    # cache and networking disabled, recompilation could never pass.
+    # Rebuilding either program would fail with an empty offline Cargo cache.
     with (tree / 'src/daecore/__init__.py').open('ab') as stream:
         stream.write(b'\n# another update\n')
     assert package_build.source_tree_hash(str(tree)) != fingerprint

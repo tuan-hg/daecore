@@ -16,8 +16,8 @@ use the checks below. For ongoing use, install the checkout with
 `daecore update --source <checkout>` and run setup to connect your agent.
 
 Daecore ships one wheel per supported platform and one source archive.
-The release includes Relay under the app tag. Installing a wheel needs
-no Rust compiler.
+The release includes the relay and a separate [file checker](../filesystem/README.md)
+under the app tag. Installing a wheel needs no Rust compiler.
 
 Each native connection runs `daecore-relay` on Linux and macOS or
 `daecore-relay.exe` on Windows. Windows reads the description
@@ -37,15 +37,14 @@ build with one command.
 python scripts/relay_build.py check
 ```
 
-The command runs Cargo inside `relay/` with the selected Python. Relay and
-Core keep independent Cargo manifests, locks, compiler pins and release
-profiles. Keep compiler versions aligned unless a separate compatibility
+The command runs Cargo in `relay/` and `filesystem/`. Each program and
+the compiled core have separate manifests, locks and release profiles. Keep compiler versions aligned unless a separate compatibility
 review changes the check. A Relay dependency update leaves Core's build
 inputs and release lock alone.
 
 `python scripts/relay_build.py identity` prints a fingerprint of the files
-declared in [Cargo.toml](Cargo.toml), the generated launcher and the
-license and notices. A build also depends on its target, compiler and
+declared in the [relay](Cargo.toml) and [file checker](../filesystem/Cargo.toml)
+manifests, the generated launcher, the license and the notices. A build also depends on its target, compiler and
 Python environment. The fingerprint alone cannot identify a binary.
 
 Pass the absolute path of the trusted binary to the
@@ -93,13 +92,13 @@ The first command prints the archive's SHA-256 digest. Pass that digest
 separately to the machine checking the archive. The second command compares
 the archive with the complete source from that checkout, then prints the
 extracted crate path. The crate contains the exact generated Python helper,
-its content pin, the Rust sources, build scripts, lock, license and notices.
+its content pin, both Rust projects, their lockfiles, the license and notices.
 It can build on its own with `cargo build --release --locked` from the
 crate directory and `PYTHON_SYS_EXECUTABLE` set to the absolute Python path.
 Cargo still needs the locked dependencies or a populated cache.
 
-The third command runs the archive's Rust tests, inspects the binary and
-gathers dependency notices. On Windows it needs Visual Studio C++ tools
+The third command tests both Rust projects, inspects each executable
+and gathers their dependency notices. On Windows it needs Visual Studio C++ tools
 and the Windows SDK resource compiler (`rc.exe`) for the process name.
 On Linux build inside the manylinux 2.28 image. On Apple silicon use the
 macOS 11 deployment target. The last command checks the generated protocol
@@ -112,7 +111,7 @@ Use the development environment with Hatchling and the tools from
 [`release-tools.lock`](../.github/release-tools.lock). Keep the
 `Relay build SHA-256` line from the trusted build above separate from
 the files it produced. This digest covers the target, exported sources,
-executable and license notices. The source archive and executable each
+both executables and license notices. The source archive and each executable
 have their own digest, which covers less.
 
 Choose a fresh output directory outside the checkout. Run on the same
@@ -124,8 +123,8 @@ python scripts/build_release.py --relay-wheel NEW_DIR --relay-build BUILD_DIR --
 
 The builder puts the private reference wheel, source archive and custody manifest
 in `NEW_DIR/control/`. From that same source archive it builds a second
-Daecore wheel for this platform. The only added files are the executable
-and third-party notices under `daecore/_relay/`. The wheel uses the
+Daecore wheel for this platform. The builder adds both programs
+and their shared third-party notices under `daecore/_relay/`. The wheel uses the
 existing `daecore/relay.py` helper. Its platform metadata and file list
 change. All other members must match the reference wheel byte for byte.
 
