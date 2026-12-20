@@ -13,6 +13,7 @@ from daecore.memory.canonical import (
     _imported_files,
     _mirrors,
     _name_history,
+    _name_verification,
     _projection,
     _returns,
     _rows,
@@ -499,7 +500,7 @@ class RecordReads:
         return _name_history.round_evidence(self._connection(), round_id, targets, descriptions)
 
     def check_staged_names(self, before, round_id, live, checked, set_aside, headers):
-        return _name_history.check_staged_names(self._connection(), before, round_id, live, checked, set_aside, headers)
+        return _name_verification.check_staged_names(self._connection(), before, round_id, live, checked, set_aside, headers)
 
     def name_git_witnesses(self, round_id, record_ids):
         return _name_history.git_witnesses(self._connection(), round_id, record_ids)
@@ -523,13 +524,13 @@ class RecordReads:
         return _name_history.staging(self._connection(), round_id, before, removals)
 
     def name_staged_round(self, round_id):
-        return _name_history.staged_round(self._connection(), round_id)
+        return _name_verification.staged_round(self._connection(), round_id)
 
     def name_stuck_counts(self, round_id):
-        return _name_history.stuck_counts(self._connection(), round_id)
+        return _name_verification.stuck_counts(self._connection(), round_id)
 
     def name_outcome_counts(self, round_id):
-        return _name_history.outcome_counts(self._connection(), round_id)
+        return _name_verification.outcome_counts(self._connection(), round_id)
 
     def publication_epoch(self) -> str:
         """The store's identity across a restore or transfer, which rotates it."""

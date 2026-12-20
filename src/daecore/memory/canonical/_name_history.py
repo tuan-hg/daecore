@@ -8,8 +8,6 @@ from typing import NamedTuple
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.name_state import (
-    FRESH_OUTCOMES,
-    UNSTABLE_LIMIT,
     NameHistory,
     NameResult,
     NameReview,
@@ -274,93 +272,17 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
     return upto
 
 
-class StagedRound(NamedTuple):
-    """What one round staged, read back for its seal."""
-
-    # Global totals for assertions with a header, including any identities the capture never requested.
-    rows: int
-    results: int
-    # The ``(record, assertion)`` pairs it captured whole, and those it dropped.
-    headers: frozenset
-    dropped: frozenset
-    # For every other assertion, whose evidence is the predecessor's: how many of the predecessor's rows and results
-    # it lacks, and how many it holds that the predecessor does not.
-    inherited: tuple[int, int]
-
-
-def staged_round(conn, round_id: int) -> StagedRound:
-    """Read back what round ``round_id`` staged."""
-    headers = frozenset(tuple(row) for row in conn.execute(
-        'SELECT record_id,assertion_id FROM name_round_assertions WHERE round_id=?', (round_id,)))
-    dropped = frozenset(tuple(row) for row in conn.execute(
-        'SELECT record_id,assertion_id FROM name_round_dropped WHERE round_id=?', (round_id,)))
-
-    def written(table):
-        return conn.execute(
-            f'SELECT count(*) FROM {table} n JOIN name_targets t ON t.target_id=n.target_id '
-            'JOIN name_round_assertions a ON a.round_id=n.round_id AND a.record_id=t.record_id '
-            'AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,)).fetchone()[0]
-
-    return StagedRound(written('name_rows'), written('name_results'), headers, dropped, _inherited(conn, round_id))
-
-
-def _inherited(conn, round_id: int) -> tuple[int, int]:
-    """Compare, both ways, the rows and results round ``round_id`` holds for the assertions it did not capture
-    whole with its predecessor's for them: its copies must be exact, and it may hold nothing else."""
-    before = conn.execute('SELECT predecessor FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()[0]
-    outside = ('JOIN name_targets t ON t.target_id={0}.target_id WHERE {0}.round_id=? AND NOT EXISTS '
-               '(SELECT 1 FROM name_round_assertions a WHERE a.round_id=? AND a.record_id=t.record_id '
-               'AND a.assertion_id=t.assertion_id)')
-    # A copy keeps all evidence; its outcome and its run of blocked checks are the copy's own.
-    row_columns = ','.join(f'r.{column}' for column in ('target_id', *_EVIDENCE_COLUMNS))
-    rows = f'SELECT {row_columns} FROM name_rows r ' + outside.format('r')
-    results = ('SELECT n.target_id,n.state,n.since,n.disappearance,n.evidence_release FROM name_results n '
-               + outside.format('n'))
-
-    def count(sql, values):
-        return conn.execute(f'SELECT COUNT(*) FROM ({sql})', values).fetchone()[0]
-
-    kept = f"{rows} AND r.outcome='retained'"
-    missing = (count(f'{rows} EXCEPT {kept}', (before, round_id, round_id, round_id))
-               + count(f'{results} EXCEPT {results}', (before, round_id, round_id, round_id)))
-    unexpected = (count(f"{rows} AND r.outcome<>'retained'", (round_id, round_id))
-                  + count(f'{kept} EXCEPT {rows}', (round_id, round_id, before, round_id))
-                  + count(f'{results} EXCEPT {results}', (round_id, round_id, before, round_id)))
-    return missing, unexpected
-
-
-def outcome_counts(conn, round_id: int) -> dict[str, dict[str, int]]:
-    """How many names each project's check concluded about, or met each blocker for."""
-    counts = defaultdict(dict)
-    for workspace_id, outcome, count in conn.execute(
-            'SELECT workspace_id,outcome,count(*) FROM name_rows WHERE round_id=? AND outcome IN '
-            f"({','.join('?' for _ in FRESH_OUTCOMES)}) GROUP BY workspace_id,outcome",
-            (round_id, *sorted(FRESH_OUTCOMES))):
-        counts[workspace_id][outcome] = count
-    return dict(counts)
-
-
-def stuck_counts(conn, round_id: int) -> dict[str, int]:
-    """Per enabled project, how many names a file being written blocked through ``UNSTABLE_LIMIT`` published
-    checks in a row: rows the round decided or carried, never one it retained or of a name set aside."""
-    return dict(conn.execute(
-        'SELECT r.workspace_id,count(*) FROM name_rows r JOIN name_results n ON n.round_id=r.round_id '
-        "AND n.target_id=r.target_id WHERE r.round_id=? AND r.unstable_run>=? AND r.outcome<>'retained' "
-        "AND n.state<>'set_aside' GROUP BY r.workspace_id", (round_id, UNSTABLE_LIMIT)))
-
-
 def seal(conn, round_id: int) -> None:
     conn.execute("UPDATE name_rounds SET state='sealed' WHERE round_id=? AND state='staging'", (round_id,))
 
 
 def publish(conn, round_id: int, before: int | None, removals: int, *, published_at: float,
             listing_changes=()) -> bool:
-    """Make sealed round ``round_id`` the one readers see, if its predecessor still stands and no memory's
-    names left the store since it captured them; the round it replaces, and a converted baseline, are retired
-    at once. A listing both rounds name changes in the same transaction, so no reader pairs either round with
-    the other's files."""
+    """Publish the sealed round and shared listing edits atomically while its predecessor still stands."""
     row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
-    if row is None or row[0] != 'sealed' or predecessor(conn) != before or removal_revision(conn) != removals:
+    if row is None or row[0] != 'sealed':
+        return False
+    if predecessor(conn) != before or removal_revision(conn) != removals:
         return False
     for change in listing_changes:
         conn.executemany('DELETE FROM name_alias_maps WHERE alias_map=? AND logical=?',
@@ -425,27 +347,35 @@ def retirement_batch(conn, limit: int) -> _Retirement | None:
 
 def retire_step(conn, batch: _Retirement, limit: int) -> int:
     """Only remove rows still unused at the time of deletion."""
-    round_id = batch.round_id
-    if round_id is not None:
-        if not conn.execute("SELECT 1 FROM name_rounds WHERE round_id=? AND state='retired'", (round_id,)).fetchone():
-            return 0
-        for table, keys in _ROUND_TABLE_KEYS.items():
-            if deleted := _delete_round_rows(conn, table, keys, round_id, limit):
-                return deleted
-        conn.execute('DELETE FROM name_rounds WHERE round_id=?', (round_id,))
-        return 1
+    if batch.round_id is not None:
+        return _retire_round(conn, batch.round_id, limit)
+    removed = _retire_listings(conn, batch.listings)
+    for (table, keys, unused), victims in zip(_SHARED_ROWS, batch.rows, strict=True):
+        if victims:
+            where = ' AND '.join(f'{key}=?' for key in keys)
+            removed += conn.executemany(f'DELETE FROM {table} WHERE {where} AND {unused}', victims).rowcount
+    return removed
+
+
+def _retire_round(conn, round_id, limit):
+    if not conn.execute("SELECT 1 FROM name_rounds WHERE round_id=? AND state='retired'", (round_id,)).fetchone():
+        return 0
+    for table, keys in _ROUND_TABLE_KEYS.items():
+        if deleted := _delete_round_rows(conn, table, keys, round_id, limit):
+            return deleted
+    conn.execute('DELETE FROM name_rounds WHERE round_id=?', (round_id,))
+    return 1
+
+
+def _retire_listings(conn, listings):
     removed = 0
-    for listing, count in batch.listings:
+    for listing, count in listings:
         if _listing_used(conn, listing):
             continue
         removed += conn.execute(
             'DELETE FROM name_alias_maps WHERE alias_map=? AND logical IN '
             '(SELECT logical FROM name_alias_maps WHERE alias_map=? ORDER BY logical LIMIT ?)',
             (listing, listing, count)).rowcount
-    for (table, keys, unused), victims in zip(_SHARED_ROWS, batch.rows, strict=True):
-        if victims:
-            where = ' AND '.join(f'{key}=?' for key in keys)
-            removed += conn.executemany(f'DELETE FROM {table} WHERE {where} AND {unused}', victims).rowcount
     return removed
 
 
@@ -591,48 +521,6 @@ def round_evidence(conn, round_id, targets, descriptions):
     return histories, results
 
 
-def check_staged_names(conn, before, round_id, live, checked, set_aside, headers):
-    """Count missing evidence and matched identities for a page of independently captured, undropped names."""
-    if not live:
-        return 0, 0
-    source, joined, values = _wanted_names(live)
-    # Unstored names are still expected. Only a stored name with a written assertion header can satisfy a check.
-    ids, admitted, eligible = [], set(), set()
-    for tid, record, assertion, name in conn.execute(source + 'SELECT t.target_id,t.record_id,t.assertion_id,t.name_key'
-                                                     + joined, values):
-        ids.append(tid)
-        if (record, assertion) in headers:
-            admitted.add(tid)
-        if (record, assertion, name) not in set_aside:
-            eligible.add(tid)
-    missing = len(live) + len(checked) * sum((t.record_id, t.assertion_id, t.key) not in set_aside for t in live)
-    if not ids:
-        return missing, 0
-    within = f"IN ({','.join('?' for _ in ids)})"
-    matched = sum(tid in admitted for tid, in conn.execute(
-        f'SELECT target_id FROM name_results WHERE round_id=? AND target_id {within}', (round_id, *ids)))
-    fresh = conn.execute(f'SELECT target_id,workspace_id,outcome FROM name_rows WHERE round_id=? AND target_id {within}',
-                         (round_id, *ids))
-    matched += sum(tid in admitted and tid in eligible and workspace in checked and outcome in FRESH_OUTCOMES
-                   for tid, workspace, outcome in fresh)
-    missing -= matched
-    if before is not None:
-        # A LEFT JOIN visits every predecessor row even when the staged writer omitted its counterpart.
-        # SQLite's IS compares nullable columns for equality, including two absent values.
-        same = ' AND '.join(f'p.{col} IS r.{col}' for col in _EVIDENCE_COLUMNS)
-        kept = conn.execute(
-            f'SELECT p.target_id,p.workspace_id,r.outcome,({same}) FROM name_rows p LEFT JOIN name_rows r '
-            'ON r.round_id=? AND r.target_id=p.target_id AND r.workspace_id=p.workspace_id '
-            f'WHERE p.round_id=? AND p.target_id {within}', (round_id, before, *ids))
-        for tid, workspace, outcome, equal in kept:
-            if tid in eligible and workspace in checked:
-                continue
-            found = tid in admitted and outcome is not None and outcome not in FRESH_OUTCOMES
-            matched += found
-            missing += not (found and equal)
-    return missing, matched
-
-
 def git_witnesses(conn, round_id, record_ids):
     if round_id is None:
         return
@@ -760,8 +648,7 @@ def remove_records(conn, record_ids, *, erased: bool) -> None:
 
 
 def replace_body(conn, record) -> None:
-    """A rewritten body cannot keep the names its old text held. One that held none, as an imported memory's
-    never does, leaves a staging round alone: if the round captured it, it drops the changed text."""
+    """A rewrite drops the old text's names, leaving unrelated staging work alone."""
     row = conn.execute('SELECT incarnation_id,content FROM records WHERE id=?', (record.id,)).fetchone()
-    if row is not None and (row[0] != record.incarnation_id or row[1] != record.content):
+    if row is not None and tuple(row) != (record.incarnation_id, record.content):
         remove_records(conn, (record.id,), erased=False)
