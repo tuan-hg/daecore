@@ -511,6 +511,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/transfer/test_report_repair.py', rows={
+            'src/daecore/transfer/history.py:IMPORT_RESULT_SCHEMA_VERSION':
+                'transfer.import-result',
+        },
+    ),
+    **_group(
         kind='evaluation-artifact', compatibility='frozen-artifact',
         disposition='retrieval-evaluation', test_owner=None, rows={
             'src/daecore/inference/roles/classifier_artifacts.py:ARTIFACT_METADATA_SCHEMA_VERSION':

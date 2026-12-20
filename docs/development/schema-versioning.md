@@ -86,6 +86,7 @@ holds, and a source test cannot establish which bytes an installation holds.
 | `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
 | Export file and encrypted manifest | `EXPORT_FILE_VERSION` in [export_file.py](../../src/daecore/transfer/export_file.py) | The header bounds the work needed to open the file; the manifest binds what the export holds. |
 | Encrypted import job | `IMPORT_JOB_SCHEMA_VERSION` in [import_job.py](../../src/daecore/transfer/import_job.py) | The local job binds the validated manifest and verified publication to one maintenance operation and its journal. |
+| Saved import result | `IMPORT_RESULT_SCHEMA_VERSION` in [history.py](../../src/daecore/transfer/history.py) | Require the exact version before using the encrypted result to verify or repair an import report. |
 | Verified publication identity | `PUBLICATION_RECEIPT_SCHEMA_VERSION` in [contracts.py](../../src/daecore/transfer/contracts.py) | A fresh process checks the identities and links an import published before the job records success. |
 
 Notes on the rows above:

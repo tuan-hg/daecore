@@ -10,14 +10,22 @@ from daecore.relay_support.protocol import is_lower_hex
 from daecore.transfer.contracts import TransferRefusal, canonical_json
 from daecore.transfer.receipt import result_identity_sha256
 
+IMPORT_RESULT_SCHEMA_VERSION = 1
+
 
 def save_result(history: ImportHistory, state, result, approval):
     from daecore.testing.crashpoints import crashpoint
 
     operation, journal = state.publication_binding()
     result_identity_sha256(result, state.manifest, state.manifest_digest)
-    payload = canonical_json(dict(version=1, operation=operation, journal=journal, approval=approval,
-                                  offered=state.manifest.counts['records'], result=result))
+    payload = canonical_json({
+        'version': IMPORT_RESULT_SCHEMA_VERSION,
+        'operation': operation,
+        'journal': journal,
+        'approval': approval,
+        'offered': state.manifest.counts['records'],
+        'result': result,
+    })
     history.record(state.manifest.export_id, state.manifest_digest, payload)
     crashpoint('import-protected-pre-seal')
 
@@ -26,7 +34,7 @@ def _validate(document, state):
     fields = {'version', 'operation', 'journal', 'approval', 'offered', 'result'}
     if not isinstance(document, dict) or document.keys() != fields:
         raise ValueError('invalid protected import record')
-    if type(document['version']) is not int or document['version'] != 1:
+    if type(document['version']) is not int or document['version'] != IMPORT_RESULT_SCHEMA_VERSION:
         raise ValueError('unsupported protected import record')
     if not all(is_lower_hex(document[name], 32) for name in ('operation', 'journal')):
         raise ValueError('invalid publication reference')
