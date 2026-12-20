@@ -301,7 +301,7 @@ class SourceUpdate:
         self.hashes = iter(['abc', 'abc'])
         monkeypatch.setattr(package_build, 'source_tree_hash', lambda _tree: next(self.hashes))
         self.target = bundled_runtime(handed.home / 'runtime' / f'daecore-{release_install.__version__}+srcabc',
-                                      program=b'program', helper=b'helper', notices=b'notices')
+                                      program=b'program', helper=b'helper', notices=b'notices', checker=b'worker')
         self.relay = relay_payload.installed(*installed_distribution_evidence(self.target))
         self.built = source_build.SourceWheels(('a.whl',), '1', None, None, (), self.relay, 'a' * 64)
         monkeypatch.setattr(package_build, 'native_relay_identity', lambda _: self.built.relay_key)

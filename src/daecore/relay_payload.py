@@ -96,14 +96,16 @@ class RelayPayload:
     helper: tuple[str, int]
     checker: tuple[str, int] | None = None
 
-    def checker_bytes(self, package):
+    def require_checker(self) -> tuple[str, int]:
         if self.checker is None:
-            if file_probe.path_exists(package / 'workspace/_checker.py'):
-                raise RuntimeError('missing bundled file checker')
-            return None
+            raise RuntimeError('missing bundled file checker')
+        return self.checker
+
+    def checker_bytes(self, package) -> bytes:
+        record = self.require_checker()
         path = package / '_relay' / CHECKER
         require_executable(path)
-        return _checked(path, self.checker)
+        return _checked(path, record)
 
     def read(self, package: Path) -> tuple[bytes, bytes, bytes]:
         """Return the very bytes that were checked, including for private copies."""
@@ -114,7 +116,9 @@ class RelayPayload:
         if {p.name for p in folder.iterdir()} != expected:
             raise RuntimeError('unexpected or missing bundled relay files')
         require_executable(folder / PROGRAM)
-        self.checker_bytes(package)
+        # Rollback can restore a relay from a release that predates the checker.
+        if self.checker or file_probe.path_exists(package / 'workspace/_checker.py'):
+            self.checker_bytes(package)
 
         return (_checked(folder / PROGRAM, self.program), _checked(folder / NOTICES, self.notices),
                 _checked(package / 'relay.py', self.helper))
@@ -181,8 +185,7 @@ def file_checker(package: Path) -> Path | None:
     record = package.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
     _regular(record)
     payload = from_record(record.read_text(encoding='utf-8'), required=True)
-    if payload.checker_bytes(package) is None:
-        return None
+    payload.checker_bytes(package)
     return folder / CHECKER
 
 
@@ -222,6 +225,7 @@ def from_wheel(path: Path) -> RelayPayload:
                 raise RuntimeError('invalid local relay wheel record')
             payload = from_record(archive.read(records[0]).decode('utf-8'), required=True)
             assert payload is not None
+            payload.require_checker()
             return payload
     except (zipfile.BadZipFile, UnicodeError) as exc:
         raise RuntimeError('invalid local relay wheel') from exc

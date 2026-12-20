@@ -82,10 +82,8 @@ def _timings(path: Path, events: list[dict]) -> None:
 
 
 def _binding(key: str, payload: relay_payload.RelayPayload) -> bytes:
-    """Tie the source inputs to the program, licenses and exact startup helper."""
-    digests = (key, payload.program[0], payload.notices[0], payload.helper[0])
-    if payload.checker:
-        digests += (payload.checker[0],)
+    """Bind the source inputs to both programs, the notices and the startup helper."""
+    digests = (key, payload.program[0], payload.notices[0], payload.helper[0], payload.require_checker()[0])
     return hashlib.sha256(''.join(digests).encode('ascii')).hexdigest().encode('ascii')
 
 
@@ -96,14 +94,13 @@ class RelayReuse:
     payload: relay_payload.RelayPayload
     program: bytes
     notices: bytes
-    checker: bytes | None = None
+    checker: bytes
 
     def stage(self, folder):
         folder.mkdir()
         (folder / relay_payload.PROGRAM).write_bytes(self.program)
         (folder / relay_payload.NOTICES).write_bytes(self.notices)
-        if self.checker is not None:
-            (folder / relay_payload.CHECKER).write_bytes(self.checker)
+        (folder / relay_payload.CHECKER).write_bytes(self.checker)
 
 
 def _refresh_notices(tree: Path, notices: bytes) -> bytes | None:
@@ -140,6 +137,7 @@ def inherit_relay_receipt(original: Path, target: Path) -> None:
     expected = relay_payload.installed(*source)
     if expected is None:
         raise RuntimeError('the source runtime has no relay')
+    expected.require_checker()
     relay_payload.installed(*installed, expected=expected)
     atomic_write_bytes(target / 'relay-identity.sha256', receipt)
 

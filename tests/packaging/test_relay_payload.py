@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import os
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -243,6 +244,25 @@ def test_missing_record_and_program_cannot_make_a_new_app_look_old(tmp_path):
     reduced = record.replace(_line(relay_payload.CHECKER_PATH, b'checker'), '')
     with pytest.raises(RuntimeError, match='file checker'):
         relay_payload.installed(package, version, reduced)
-    legacy = _install(tmp_path / 'legacy', checker=None)
-    assert relay_payload.installed(*legacy).checker is None
-    assert relay_payload.file_checker(legacy[0]) is None
+    without_client = reduced.replace(_line('daecore/workspace/_checker.py', b'client'), '')
+    with pytest.raises(RuntimeError, match='file checker'):
+        relay_payload.installed(package, version, without_client)
+
+
+def test_rollback_can_read_an_old_relay_but_a_source_update_cannot_reuse_it(tmp_path):
+    root = tmp_path / 'previous'
+    evidence = _install(root / 'Lib/site-packages', checker=None)
+    package, version, record = evidence
+    payload = relay_payload.installed(*evidence)
+    assert payload.read(package) == (b'program', b'notices', b'helper')
+    with pytest.raises(RuntimeError, match='missing bundled file checker'):
+        relay_payload.file_checker(package)
+    key = 'a' * 64
+    previous = key + payload.program[0] + payload.notices[0] + payload.helper[0]
+    (root / 'relay-identity.sha256').write_bytes(hashlib.sha256(previous.encode()).hexdigest().encode())
+    assert source_build.reusable_relay(root, key) is None
+    archive = tmp_path / 'build.whl'
+    with zipfile.ZipFile(archive, 'w') as wheel:
+        wheel.writestr(f'daecore-{version}.dist-info/RECORD', record)
+    with pytest.raises(RuntimeError, match='missing bundled file checker'):
+        relay_payload.from_wheel(archive)
