@@ -1,4 +1,4 @@
-"""One import pass over connected sources: read each file, settle each folder, converge the mirror, record the receipt."""
+"""Import connected agent memory one file at a time and reconcile each source."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
@@ -42,58 +42,12 @@ def import_native_memory_sources(
     mutation_scope: MutationScope | None = None,
     file: Path | None = None,
 ) -> NativeImportReport:
-    """Import selected native-memory sources into the generated-memory store.
-
-    This path is fail-open per file: unreadable files are recorded in the
-    report and do not abort the install flow.
-
-    ``store``: reuse a caller-owned store instead of opening a fresh one. The
-    daemon passes its singleton to reuse its connections and lock. Projection
-    obligations commit in the canonical outbox and survive either store's close.
-
-    ``touch_unchanged=False`` preserves an existing successful scan receipt
-    byte-for-byte when every selected source is unchanged. Install uses that
-    mode so an already-ready rerun remains non-mutating; explicit sync keeps
-    the default timestamped scan receipt.
-
-    ``complete_source_set=False`` marks a watcher-sized refresh containing
-    only the changed physical directory. Its successful receipt merges that
-    route into the saved consent inventory instead of replacing unscanned
-    sibling directories. A pending source stays pending until a full-source
-    reconciliation completes. Full discovery and catch-up keep the default.
-
-    ``mutation_scope`` lets a daemon caller admit each source file as one
-    externally coordinated mutation unit. It is entered once per file and
-    once more with ``item=None`` for that logical source's reconciliation and receipt.
-    The default keeps direct import behavior unchanged.
-
-    A folder proved gone fails nothing: it waits in ``report.waiting_folders``
-    until it leaves. A source that loses its last folder lands in
-    ``report.gone_sources`` with nothing changed, for a caller that can
-    disconnect it; any other caller's report simply repeats at the next sync.
-
-    ``file`` narrows the pass to one changed file of the folders given, read
-    just now: the file is imported when they still list it, and only the
-    passages stored for it, or for files below it when it was a folder, are
-    judged present or missing, since a read of one file concludes nothing about
-    another. A deletion counts only as ``reconciliation`` names it. No folder
-    settles and no receipt changes; a passage left awaiting removal gets its
-    second look from its folders' next full pass.
-    """
+    """Import whole sources or one freshly observed file. Only a full pass settles folders and saves receipts."""
     owned_store = store is None
     store = store or MemoryStore(config)
     try:
         reconciliation = reconciliation or _new_reconciliation(config)
-        grouped_sources: dict[str, list[NativeMemorySource]] = {}
-        for source in sources:
-            grouped_sources.setdefault(source.consent_key, []).append(source)
-        wanted = None if file is None else _path_identity(file)
-        report = NativeImportReport(
-            sources_detected=len(grouped_sources),
-            sources_selected=len(grouped_sources),
-            files_seen=sum(wanted is None or _path_identity(item.path) == wanted
-                           for source in sources for item in source.files),
-        )
+        grouped_sources, report = _group_sources(sources, file)
         import_pass = _ImportPass(
             config, store, report, reconciliation,
             touch_unchanged=touch_unchanged, complete_source_set=complete_source_set, mutation_scope=mutation_scope,
@@ -111,14 +65,35 @@ def import_native_memory_sources(
             store.close()
 
 
+def _group_sources(sources, file):
+    grouped: dict[str, list[NativeMemorySource]] = {}
+    for source in sources:
+        grouped.setdefault(source.consent_key, []).append(source)
+    return grouped, NativeImportReport(
+        sources_detected=len(grouped),
+        sources_selected=len(grouped),
+        files_seen=sum(len(source.files) for source in sources) if file is None else 0,
+    )
+
+
 def native_file_event(sources: tuple[NativeMemorySource, ...], path: Path, *, gone: bool) -> bool:
-    """Whether a change at ``path`` concerns one file's passages alone: a file its freshly read folders list, or a
-    path below a folder root whose deletion was observed. A folder root, or anything else the read does not account
-    for, asks for its folders' full pass."""
+    """Only a listed file or a deletion below a source root can skip full reconciliation."""
     key = _path_identity(path)
     if any(_path_identity(source.path) == key for source in sources):
         return False
-    return gone or any(_path_identity(item.path) == key for source in sources for item in source.files)
+    # Try the listed spelling first. An event can also name a link to the same file.
+    return gone or _listed_path(sources, str(path)) or any(_matching_files(sources, key))
+
+
+def _listed_path(sources, path):
+    return any(str(item.path) == path for source in sources for item in source.files)
+
+
+def _matching_files(sources, key):
+    for source in sources:
+        for item in source.files:
+            if _path_identity(item.path) == key:
+                yield source, item
 
 
 @dataclass
@@ -136,6 +111,10 @@ class _SourceImport:
     # Each file read whole, by its path within the source: where it is now.
     read_files: dict[str, Path] = field(default_factory=dict)
     complete: bool = True
+
+
+def _still_connected(entry, source_id):
+    return bool(entry and entry.get('enabled') is True and entry['source_id'] == source_id)
 
 
 class _ImportPass:
@@ -175,30 +154,33 @@ class _ImportPass:
             if connected is None:
                 return
             state, consents = connected
-            self._read_files(source_group, state)
+            for source in source_group:
+                for item in source.files:
+                    self._read_file(source, item, state)
             with self._unit(source_group[0], None):
                 self._settle_and_record(source_group, consents, state)
 
     def refresh_file(self, consent_key: str, source_group: list[NativeMemorySource], path: Path) -> None:
         """Refresh one file of one source while nothing else may connect or disconnect it."""
         with self._connected(consent_key) as connected:
+            matches = _matching_files(source_group, _path_identity(path))
             if connected is None:
+                self.report.files_seen += sum(1 for _ in matches)
                 return
             state, _consents = connected
-            self._read_files(source_group, state, only=_path_identity(path))
+            for source, item in matches:
+                self.report.files_seen += 1
+                self._read_file(source, item, state)
             # A file the folder read could not judge stays unjudged here too.
             state.blocked_paths.update(Path(blocked) for route in source_group for blocked in route.blocked_files)
             with self._unit(source_group[0], None):
                 _reconcile_native_records(
-                    self.store, tuple(source_group), state.seen_record_ids, state.blocked_paths, self.report,
-                    reconciliation=self.reconciliation, source_id=state.source_id,
-                    reproject_unchanged=state.reproject_unchanged, read_files=state.read_files, paths=(path,),
+                    self.store, tuple(source_group), state, self.report, self.reconciliation, paths=(path,),
                 )
 
     @contextmanager
     def _connected(self, consent_key: str) -> Iterator[tuple[_SourceImport, dict[str, dict[str, Any]]] | None]:
-        """The source's import state and the consents read under its transition guard, held for the block; None,
-        with the error reported, when the source is not connected."""
+        """Hold the same enabled source identity throughout the import, or record its refusal."""
         selected = _consent.consent_state().get(consent_key)
         if not selected or selected.get('enabled') is not True:
             self.report.errors.append(f'{consent_key}: native source is not connected')
@@ -208,8 +190,7 @@ class _ImportPass:
         with _consent.source_transition_guard(source_id):
             consents = _consent.consent_state()
             current_consent = consents.get(consent_key)
-            if (not current_consent or current_consent.get('enabled') is not True
-                    or current_consent['source_id'] != source_id):
+            if not _still_connected(current_consent, source_id):
                 self.report.errors.append(
                     f'{consent_key}: native source is not connected'
                 )
@@ -225,41 +206,30 @@ class _ImportPass:
     def _unit(self, source: NativeMemorySource, item: NativeMemoryFile | None) -> AbstractContextManager[None]:
         return self.mutation_scope(source, item) if self.mutation_scope is not None else nullcontext()
 
-    def _read_files(self, source_group: list[NativeMemorySource], state: _SourceImport, *,
-                    only: str | None = None) -> None:
-        """Import every file, or the one ``only`` names, each as its own unit; a file that fails is kept for a
-        later pass."""
+    def _read_file(self, source: NativeMemorySource, item: NativeMemoryFile, state: _SourceImport) -> None:
+        # A tokenizer failure stops the pass. A failed file keeps its previous mirror.
+        geometry = self._passage_geometry()
         report = self.report
-        for source in source_group:
-            for item in source.files:
-                if only is not None and _path_identity(item.path) != only:
-                    continue
-                # Tokenizers that cannot load are the operation's failure, never a file's: it stops the pass.
-                geometry = self._passage_geometry()
-                with self._unit(source, item):
-                    try:
-                        skipped_before = len(report.skipped)
-                        imported, file_complete = _import_file(
-                            self.store, source, item, report, source_id=state.source_id,
-                            reproject_unchanged=state.reproject_unchanged,
-                            touch_unchanged=self.touch_unchanged,
-                            geometry=geometry,
-                        )
-                        state.seen_record_ids.update(imported)
-                        if file_complete:
-                            state.read_files[_source_relative_key(source, item)] = item.path
-                            report.file_outcomes[item.path] = None
-                        else:
-                            # Its earlier mirrors stay either way. Only a
-                            # failure that a retry could repair, not a skip,
-                            # keeps the source pending.
-                            state.blocked_paths.add(item.path)
-                            if len(report.skipped) == skipped_before:
-                                state.complete = False
-                    except Exception as exc:  # noqa: BLE001 - fail-open import surface
-                        report.file_error(item.path, exception_text.reason(exc))
-                        state.blocked_paths.add(item.path)
-                        state.complete = False
+        with self._unit(source, item):
+            try:
+                skipped_before = len(report.skipped)
+                imported, complete = _import_file(
+                    self.store, source, item, report, source_id=state.source_id,
+                    reproject_unchanged=state.reproject_unchanged,
+                    touch_unchanged=self.touch_unchanged, geometry=geometry,
+                )
+                state.seen_record_ids.update(imported)
+                if complete:
+                    state.read_files[_source_relative_key(source, item)] = item.path
+                    report.file_outcomes[item.path] = None
+                    return
+                state.blocked_paths.add(item.path)
+                if len(report.skipped) == skipped_before:
+                    state.complete = False
+            except Exception as exc:  # noqa: BLE001 - continue with the next file
+                report.file_error(item.path, exception_text.reason(exc))
+                state.blocked_paths.add(item.path)
+                state.complete = False
 
     def _settle_and_record(
         self,
@@ -270,42 +240,13 @@ class _ImportPass:
         """Settle what each folder's absence means, converge the mirror, and record the receipt it earned."""
         report = self.report
         source_group = settle_folders(source_group, consents)
-        expired = {
-            root_key(route.path) for route in source_group
-            if route.absence is not None and route.absence.expired
-        }
-        if expired and expired >= {
-            root_key(path) for path in (
-                *state.consent['source_paths'], *(route.path for route in source_group),
-            )
-        }:
+        expired = _expired_folders(source_group)
+        if expired and expired.issuperset(_known_folders(source_group, state.consent)):
             report.gone_sources.append(state.consent_key)
             return
-        report.waiting_folders.update({
-            route.path: route.absence.leaves_at for route in source_group
-            if route.absence is not None and not route.absence.expired
-        })
-        # Judged after the folders settle: a root proved gone is no
-        # longer a file that could not be read.
-        blocked_files = {Path(path) for route in source_group for path in route.blocked_files}
-        outside_links = {Path(path) for route in source_group for path in route.outside_links}
-        _report_blocked_files(blocked_files, report, outside_links=outside_links)
-        state.blocked_paths |= blocked_files
-        # A folder proved gone owes nothing more; an outage still does.
-        state.complete = state.complete and all(
-            route.absence is not None or (route.readable and route.scan_complete)
-            for route in source_group
-        )
+        _folder_evidence(source_group, state, report)
         imported_count = _reconcile_native_records(
-            self.store,
-            tuple(source_group),
-            state.seen_record_ids,
-            state.blocked_paths,
-            report,
-            reconciliation=self.reconciliation,
-            source_id=state.source_id,
-            reproject_unchanged=state.reproject_unchanged,
-            read_files=state.read_files,
+            self.store, tuple(source_group), state, report, self.reconciliation,
         )
         report.left_folders.extend(route.path for route in source_group
                                    if root_key(route.path) in expired)
@@ -328,6 +269,28 @@ class _ImportPass:
             or not prior_receipt.get('last_indexed_at')
             or type(prior_receipt.get('imported_count')) is not int
         )
+
+
+def _expired_folders(routes):
+    return {root_key(route.path) for route in routes if route.absence is not None and route.absence.expired}
+
+
+def _known_folders(routes, consent):
+    return {root_key(path) for path in consent['source_paths']} | {root_key(route.path) for route in routes}
+
+
+def _folder_evidence(routes, state, report):
+    # Settle first so a root proved absent no longer counts as a read failure.
+    for route in routes:
+        if route.absence is None:
+            if not route.readable or not route.scan_complete:
+                state.complete = False
+        elif not route.absence.expired:
+            report.waiting_folders[route.path] = route.absence.leaves_at
+    blocked = {Path(path) for route in routes for path in route.blocked_files}
+    outside = {Path(path) for route in routes for path in route.outside_links}
+    _report_blocked_files(blocked, report, outside_links=outside)
+    state.blocked_paths.update(blocked)
 
 
 def _report_blocked_files(paths: set[Path], report: NativeImportReport, *, outside_links: set[Path]) -> None:

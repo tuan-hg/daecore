@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,12 @@ from daecore.memory.native_import.contracts import (
     NativeMemorySource,
     NativeReconciliation,
 )
-from daecore.memory.records.origin_rights import SOURCE_RELATIVE_PATH_KEY
+from daecore.memory.records.origin_rights import (
+    SOURCE_CONSENT_KEY,
+    SOURCE_ID_KEY,
+    SOURCE_PATH_KEY,
+    SOURCE_RELATIVE_PATH_KEY,
+)
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
@@ -38,167 +44,181 @@ def _path_identity(path: str | Path) -> str:
 def _reconcile_native_records(
     store: MemoryStore,
     sources: tuple[NativeMemorySource, ...],
-    seen_record_ids: set[str],
-    blocked_source_paths: set[Path],
+    imported,
     report: NativeImportReport,
-    *,
     reconciliation: NativeReconciliation,
-    source_id: str,
-    reproject_unchanged: bool,
-    read_files: dict[str, Path],
+    *,
     paths: tuple[str | Path, ...] | None = None,
 ) -> int:
-    """Apply fail-open per-record mirror evidence in one store transaction.
-
-    A record whose removal is confirmed is deleted with everything stored for
-    it; the count returned is of the source's records that remain. ``paths``
-    limits the judgment to the records of those files, or of files below those
-    folders: a read of one file concludes nothing about another file's passages.
-    """
+    """Judge only the requested paths, then save all presence decisions in one transaction."""
     if not sources:
         return 0
     source = sources[0]
     if any(item.consent_key != source.consent_key for item in sources[1:]):
         raise ValueError('native reconciliation sources must share one consent key')
-    # A deletion counts only while it holds. A path back by the time the source is held is no evidence that it
-    # left, and the read that missed it is stale: nothing at or below it is judged on this look.
-    returned = [path for path in reconciliation.positive_removed_paths if file_probe.path_exists(path)]
-    positive_paths = {_path_identity(path) for path in reconciliation.positive_removed_paths} - {
-        _path_identity(path) for path in returned
-    }
-    # A failed file may never have produced a stored record. Its confirmed
-    # deletion still supersedes that file's read error.
-    for path in reconciliation.positive_removed_paths:
-        route = _route_for_record(str(path), sources)
-        if route and route.withdrawal_authoritative and _path_identity(path) in positive_paths:
-            report.file_outcomes.setdefault(path, None)
-    blocked_roots = tuple(
-        _path_identity(path).rstrip('/') for path in (*blocked_source_paths, *returned)
-    )
-    scope = None if paths is None else tuple(_path_identity(path) for path in paths)
     report.transient_unavailable_sources += sum(
         not item.withdrawal_authoritative and item.absence is None for item in sources
     )
-    withdrawn: set[str] = set()
-    state_updates: dict[str, Any | None] = {}
+    returned = _returned_paths(reconciliation)
     with store._locked():
         records = store._database.read_native_source_records(source.consent_key)
-        prior_states = store._database.read_mirror_presence_states()
-        for record in records.values():
-            if not _record_belongs_to_native_source(record, source):
-                continue
-            metadata = record.metadata or {}
-            if metadata.get('_daecore_source_id') != source_id:
-                raise ValueError('stored native records belong to a different source identity')
-            source_path = _current_path(metadata, sources, read_files)
-            source_identity = (
-                _path_identity(str(source_path)) if source_path else None
-            )
-            if scope is not None and not (source_identity and any(
-                source_identity == root or source_identity.startswith(root + '/') for root in scope
-            )):
-                continue
-            route = _route_for_record(source_path, sources)
-            if route is None:
-                continue
-            present = record.id in seen_record_ids
-            source_blocked = bool(
-                source_identity
-                and any(
-                    source_identity == root
-                    or source_identity.startswith(root + '/')
-                    for root in blocked_roots
-                )
-            )
-            readable = bool(
-                present
-                or (
-                    route.withdrawal_authoritative
-                    and source_identity
-                    and not source_blocked
-                )
-            )
-            positive_removal = bool(
-                readable
-                and not present
-                and source_identity
-                and (
-                    source_identity in positive_paths
-                    or (route.absence is not None and route.absence.expired)
-                )
-            )
-            state = observe_mirror_presence(
-                prior_states.get(record.id),
-                MirrorObservation(
-                    epoch_id=reconciliation.epoch_id,
-                    observed_at=reconciliation.observed_at,
-                    readable=readable,
-                    record_present=present if readable else None,
-                    positive_record_removal=positive_removal,
-                ),
-                minimum_epoch_separation=reconciliation.minimum_epoch_separation,
-            )
-            if state.disposition in {'withdraw_positive_removal', 'withdraw_confirmed_missing'}:
-                # The mirror goes whole, its absence evidence with it.
-                withdrawn.add(record.id)
-                continue
-            state_updates[record.id] = None if present else state
-            if state.disposition == 'retain_pending_confirmation' and not present:
-                report.records_pending_removal += 1
-                report.pending_removal_sources.add(route.path)
-                if reproject_unchanged:
-                    # Reconnect must also restore records retained by the
-                    # missing-file grace period, which parsing never visits.
-                    store._database.enqueue_projection(record.id)
-        if state_updates or withdrawn:
-            store._database.commit_mirror_reconciliation(withdrawn=withdrawn, states=state_updates)
-    report.records_withdrawn += len(withdrawn)
-    return sum(
-        record.id not in withdrawn and _record_belongs_to_native_source(record, source)
-        for record in records.values()
-    )
+        prior = store._database.read_mirror_presence_states()
+        routes = _Routes(sources, imported.read_files, paths)
+        evidence = _Evidence.read(reconciliation, returned, imported.blocked_paths)
+        evidence.clear_deleted_errors(routes, report)
+        changes = _Changes(report)
+        for record in _owned_records(records, source, imported.source_id):
+            changes.total += 1
+            location = routes.locate(record.metadata)
+            if location is not None:
+                present = record.id in imported.seen_record_ids
+                state = evidence.observe(location, present, prior.get(record.id))
+                changes.record(record.id, state, present, location.route)
+        if changes.withdrawn or changes.pending:
+            routes.check_roots(sources)
+        changes.save(store, imported.reproject_unchanged)
+    report.records_withdrawn += len(changes.withdrawn)
+    return changes.total - len(changes.withdrawn)
 
 
-def _current_path(metadata: dict, sources: tuple[NativeMemorySource, ...], read_files: dict[str, Path]) -> str | None:
-    """Where one mirrored record's file is now: the path it was stored with while a scanned root still holds it,
-    otherwise where this pass read that file, by its path within the source. A memory that left its file is not
-    written again, so after the folder moves it still names the old place; a file this pass did not read is not
-    judged by it."""
-    stored = metadata.get('_daecore_source_path')
-    if _route_for_record(stored, sources) is not None:
-        return stored
-    found = read_files.get(metadata.get(SOURCE_RELATIVE_PATH_KEY))
-    return str(found) if found is not None else stored
+def _owned_records(records, source, source_id):
+    for record in records.values():
+        if not _record_belongs_to_native_source(record, source):
+            continue
+        if record.metadata.get(SOURCE_ID_KEY) != source_id:
+            raise ValueError('stored native records belong to a different source identity')
+        yield record
 
 
-def _route_for_record(
-    source_path: object,
-    sources: tuple[NativeMemorySource, ...],
-) -> NativeMemorySource | None:
-    """Find the scanned physical root that owns one mirrored record."""
-    if not isinstance(source_path, str) or not source_path:
+def _below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + '/')
+
+
+def _returned_paths(reconciliation):
+    return {path for path in reconciliation.positive_removed_paths if file_probe.path_exists(path)}
+
+
+@dataclass(frozen=True, slots=True)
+class _Location:
+    path: str
+    route: NativeMemorySource
+
+
+class _Routes:
+    """Resolve the source roots once under the store lock. Prefer the deepest current root."""
+
+    def __init__(self, sources, read_files, paths):
+        self.read_files = read_files
+        self.scope = None if paths is None else tuple(_path_identity(p) for p in paths)
+        self.roots = self._resolve(sources)
+
+    @staticmethod
+    def _resolve(sources):
+        roots = []
+        for source in sources:
+            current = _path_identity(source.path)
+            old = source.absence.root if source.absence is not None else None
+            roots.append((current, _path_identity(old) if old else None, source))
+        return sorted(roots, key=lambda entry: len(entry[0]), reverse=True)
+
+    def check_roots(self, sources):
+        # A changed link invalidates absence evidence collected under its old target.
+        if self.roots != self._resolve(sources):
+            raise OSError('agent memory folder moved during synchronization')
+
+    def match(self, key):
+        for current, old, route in self.roots:
+            if _below(key, current):
+                return _Location(key, route)
+            if old and _below(key, old):
+                return _Location(key, route)
         return None
-    matches = [
-        source
-        for source in sources
-        if _path_within_or_equal(source_path, source.path)
-        or (source.absence is not None and source.absence.root
-            and _path_within_or_equal(source_path, source.absence.root))
-    ]
-    if not matches:
-        return None
-    return max(matches, key=lambda source: len(_path_identity(source.path)))
+
+    def locate(self, metadata):
+        stored = metadata.get(SOURCE_PATH_KEY)
+        location = self.match(_path_identity(stored)) if isinstance(stored, str) and stored else None
+        if location is None:
+            # After a folder move only a file actually read on this pass can relocate a passage.
+            read = self.read_files.get(metadata.get(SOURCE_RELATIVE_PATH_KEY))
+            if read is None:
+                return None
+            location = self.match(_path_identity(read))
+        if location is None or self.scope is None:
+            return location
+        return location if any(_below(location.path, root) for root in self.scope) else None
 
 
-def _record_belongs_to_native_source(
-    record: MemoryRecord,
-    source: NativeMemorySource,
-) -> bool:
-    metadata = record.metadata or {}
-    return metadata.get('_daecore_source_consent_key') == source.consent_key
+@dataclass(frozen=True)
+class _Evidence:
+    reconciliation: NativeReconciliation
+    removed: set[str]
+    blocked: tuple[str, ...]
+
+    @classmethod
+    def read(cls, reconciliation, returned, blocked):
+        # A return on either side of the lock invalidates the deletion, including any children.
+        returned.update(_returned_paths(reconciliation))
+        returned_keys = {_path_identity(path) for path in returned}
+        removed = {_path_identity(path) for path in reconciliation.positive_removed_paths} - returned_keys
+        blocked_roots = tuple(_path_identity(path).rstrip('/') for path in blocked) + tuple(returned_keys)
+        return cls(reconciliation, removed, blocked_roots)
+
+    def clear_deleted_errors(self, routes, report):
+        # A confirmed deletion can clear a failed read that never produced a record.
+        for path in self.reconciliation.positive_removed_paths:
+            key = _path_identity(path)
+            if key not in self.removed:
+                continue
+            location = routes.match(key)
+            if location and location.route.withdrawal_authoritative:
+                report.file_outcomes.setdefault(path, None)
+
+    def observe(self, location, present, prior):
+        route, path = location.route, location.path
+        readable = present or (route.withdrawal_authoritative and not any(_below(path, root) for root in self.blocked))
+        expired = route.absence is not None and route.absence.expired
+        observation = MirrorObservation(
+            epoch_id=self.reconciliation.epoch_id,
+            observed_at=self.reconciliation.observed_at,
+            readable=readable,
+            record_present=present if readable else None,
+            positive_record_removal=readable and not present and (path in self.removed or expired),
+        )
+        return observe_mirror_presence(
+            prior, observation, minimum_epoch_separation=self.reconciliation.minimum_epoch_separation,
+        )
+
+
+class _Changes:
+    def __init__(self, report):
+        self.report = report
+        self.total = 0
+        self.withdrawn: set[str] = set()
+        self.states: dict[str, Any] = {}
+        self.pending: list[str] = []
+
+    def record(self, record_id, state, present, route):
+        if state.disposition in {'withdraw_positive_removal', 'withdraw_confirmed_missing'}:
+            self.withdrawn.add(record_id)
+            return
+        self.states[record_id] = None if present else state
+        if state.disposition == 'retain_pending_confirmation' and not present:
+            self.pending.append(record_id)
+            self.report.records_pending_removal += 1
+            self.report.pending_removal_sources.add(route.path)
+
+    def save(self, store, reproject):
+        if reproject:
+            # A reconnect also restores the projection of files still in their grace period.
+            for record_id in self.pending:
+                store._database.enqueue_projection(record_id)
+        if self.states or self.withdrawn:
+            store._database.commit_mirror_reconciliation(withdrawn=self.withdrawn, states=self.states)
+
+
+def _record_belongs_to_native_source(record: MemoryRecord, source: NativeMemorySource) -> bool:
+    return (record.metadata or {}).get(SOURCE_CONSENT_KEY) == source.consent_key
 
 
 def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:
-    path_text = _path_identity(path)
-    root_text = _path_identity(root)
-    return path_text == root_text or path_text.startswith(root_text + '/')
+    return _below(_path_identity(path), _path_identity(root))
