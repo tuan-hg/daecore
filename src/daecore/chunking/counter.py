@@ -71,6 +71,34 @@ def _encode_one_at_a_time(encoder, texts: Sequence[str]):
         yield text, encoding
 
 
+def _supports_document_counts(encoder, tokenizer_type):
+    if type(encoder) is not tokenizer_type:
+        return False
+    if encoder.padding is not None or encoder.truncation is not None:
+        return False
+    if getattr(encoder, 'encode_special_tokens', None) is not False or getattr(encoder.model, 'dropout', None):
+        return False
+    return callable(getattr(encoder, 'encode_batch_fast', None))
+
+
+def _measure_encoding(encoding, padding):
+    size = len(encoding)
+    if not padding:
+        return size, 0
+    unpadded = sum(encoding.attention_mask)
+    if padding["length"] is None:
+        # Batch-longest padding depends on the neighbours. Match a batch of one.
+        multiple = padding["pad_to_multiple_of"] or 1
+        size = ((unpadded + multiple - 1) // multiple) * multiple
+    return size, len(encoding) - unpadded
+
+
+def _offsets(name, text, encoding, padding_tokens):
+    mask = encoding.special_tokens_mask
+    spans = tuple(span for span, special in zip(encoding.offsets, mask, strict=True) if not special)
+    return TokenOffsets(name, spans, len(text), sum(mask) - padding_tokens)
+
+
 class CompositeTotalTokenCounter:
     """Use the largest exact single-passage length across named tokenizers."""
 
@@ -92,9 +120,6 @@ class CompositeTotalTokenCounter:
         )
         material = json.dumps(
             {
-                # Consumer labels do not affect token counts. Deduplicating
-                # identical tokenizer bytes keeps a model-only reranker swap
-                # from invalidating unchanged stored-passage geometry.
                 "tokenizer_artifacts": sorted(set(self._artifact_sha256.values())),
             },
             separators=(",", ":"),
@@ -131,11 +156,7 @@ class CompositeTotalTokenCounter:
         from tokenizers import Tokenizer
 
         encoders = tuple({id(e): e for e in self._encoders.values()}.values())
-        if any(type(e) is not Tokenizer or e.padding is not None or e.truncation is not None
-               or getattr(e, 'encode_special_tokens', None) is not False or getattr(e.model, 'dropout', None)
-               or not callable(getattr(e, 'encode_batch_fast', None)) for e in encoders):
-            return ()
-        return encoders
+        return encoders if all(_supports_document_counts(e, Tokenizer) for e in encoders) else ()
 
     @property
     def artifact_sha256(self) -> dict[str, str]:
@@ -163,12 +184,7 @@ class CompositeTotalTokenCounter:
     def measure_batch(
         self, texts: Sequence[str], *, offset_tokenizer: str | None = None, parallel: bool = True,
     ) -> TokenBatch:
-        """Measure complete texts with every distinct encoder, including special tokens.
-
-        Pass the name of an active tokenizer to keep its offsets from that same encode.
-        Omitting the name only computes totals, as when verifying final rendered pieces.
-        Serial calls give the tokenizer one text per batch and use the same accounting.
-        """
+        """Count each complete text with its template, optionally retaining one encoder's source offsets."""
         if isinstance(texts, str):
             raise TypeError("measure_batch requires a sequence of texts")
         if offset_tokenizer is not None and offset_tokenizer not in self._encoders:
@@ -177,29 +193,18 @@ class CompositeTotalTokenCounter:
         offsets = [] if offset_tokenizer is not None else None
         texts = list(texts)
         totals = [0] * len(texts)
-        seen = set()
-        for encoder in self._encoders.values():
-            if not texts or id(encoder) in seen:
-                continue
-            seen.add(id(encoder))
+        encoders = {id(e): e for e in self._encoders.values()} if texts else {}
+        for encoder in encoders.values():
             padding = getattr(encoder, "padding", None)
             if parallel:
                 encodings = zip(texts, encoder.encode_batch(texts, add_special_tokens=True), strict=True)
             else:
                 encodings = _encode_one_at_a_time(encoder, texts)
             for i, (text, encoding) in enumerate(encodings):
-                size = len(encoding)
-                unpadded = sum(encoding.attention_mask) if padding else size
-                if padding and padding["length"] is None:
-                    # Batch-longest padding depends on the neighbours. Match a batch of one.
-                    multiple = padding["pad_to_multiple_of"] or 1
-                    size = ((unpadded + multiple - 1) // multiple) * multiple
+                size, padding_tokens = _measure_encoding(encoding, padding)
                 totals[i] = max(totals[i], size)
                 if encoder is offset_encoder:
-                    mask = encoding.special_tokens_mask
-                    spans = tuple(span for span, special in zip(encoding.offsets, mask, strict=True) if not special)
-                    padding_tokens = len(encoding) - unpadded
-                    offsets.append(TokenOffsets(offset_tokenizer, spans, len(text), sum(mask) - padding_tokens))
+                    offsets.append(_offsets(offset_tokenizer, text, encoding, padding_tokens))
         return TokenBatch(tuple(totals), None if offsets is None else tuple(offsets))
 
 
@@ -226,27 +231,33 @@ class DocumentCounter:
         self._size = 0
 
     def measure_batch(self, texts: Sequence[str], *, offset_tokenizer=None, parallel=True) -> TokenBatch:
-        if offset_tokenizer is not None or not parallel or isinstance(texts, str):
-            with self._turn():
-                return self._counter.measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=False)
+        if parallel and offset_tokenizer is None and not isinstance(texts, str):
+            return self._measure_totals(texts)
+        with self._turn():
+            return self._counter.measure_batch(texts, offset_tokenizer=offset_tokenizer, parallel=False)
+
+    def _measure_totals(self, texts):
         missing = list(dict.fromkeys(t for t in texts if t not in self._totals))
         counted = {}
         for start in range(0, len(missing), 64):
             group = missing[start:start + 64]
             with self._turn() as count:
                 counted.update(zip(group, count(group), strict=True))
-        # Resolve the entire batch before evicting an earlier hit that also appears in this request.
+        # Resolve every hit before new entries can evict it.
         totals = tuple(counted[t] if t in counted else self._totals[t] for t in texts)
         for text, total in counted.items():
-            size = sys.getsizeof(text) + self._ENTRY_BYTES
-            if size > self._LIMIT // 4:
-                continue
-            while self._size + size > self._LIMIT:
-                old, _ = self._totals.popitem(last=False)
-                self._size -= sys.getsizeof(old) + self._ENTRY_BYTES
-            self._totals[text] = total
-            self._size += size
+            self._remember(text, total)
         return TokenBatch(totals, None)
+
+    def _remember(self, text, total):
+        size = sys.getsizeof(text) + self._ENTRY_BYTES
+        if size > self._LIMIT // 4:
+            return
+        while self._size + size > self._LIMIT:
+            old, _ = self._totals.popitem(last=False)
+            self._size -= sys.getsizeof(old) + self._ENTRY_BYTES
+        self._totals[text] = total
+        self._size += size
 
 
 __all__ = ["CompositeTotalTokenCounter", "DocumentCounter", "TOKEN_COUNT_CACHE_SIZE", "TokenBatch", "TokenOffsets"]
