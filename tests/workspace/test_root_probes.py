@@ -45,6 +45,15 @@ class _SlowStartingProbe:
         return _load_probe, ()
 
 
+def test_closing_during_bootstrap_releases_both_pipe_ends():
+    entries = [WorkspaceEntry(f'ws-{i:08}', 'starting', 'healthy') for i in range(2)]
+    pool = RootProbePool(probe=_SlowStartingProbe())
+    try:
+        assert pool.poll(entries) == ()
+    finally:
+        pool.close()
+
+
 def test_helper_bootstrap_does_not_spend_the_filesystem_deadline():
     pool = RootProbePool(timeout=.2, workers=1, probe=_SlowStartingProbe())
     entry = WorkspaceEntry('ws-abcdefgh', 'healthy', 'healthy')
@@ -145,7 +154,8 @@ def test_preflight_has_a_deadline_even_if_no_slot_produces_a_result(monkeypatch)
     class StalledPool(RootProbePool):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
-            self._slots.append(SimpleNamespace(process=ExitingProcess(), pipe=SimpleNamespace(close=lambda: None)))
+            pipe = SimpleNamespace(close=lambda: None, stopped=lambda deadline: deadline == 4.)
+            self._slots.append(SimpleNamespace(process=ExitingProcess(), pipe=pipe))
 
         def poll(self, entries):
             return ()

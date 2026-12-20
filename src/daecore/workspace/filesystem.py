@@ -1,9 +1,4 @@
-"""Metadata-only root probes. Run behind the monitor's process deadline.
-
-Content, Git remotes and copied marker files are never move authority. A move
-needs the same volume, file id and creation time. Filesystems without a stable
-creation time can report availability but cannot prove a discovered move.
-"""
+"""Observe a directory by its metadata without reading any file contents."""
 from __future__ import annotations
 
 import json
@@ -32,19 +27,28 @@ def parse_root_identity(token: str) -> tuple[int, int, int, str]:
     if len(token) > 512:
         raise ValueError('workspace filesystem identity exceeds its bound')
     parts = json.loads(token)
-    if (not isinstance(parts, list) or len(parts) != 4
-            or any(type(value) is not int or value < 0 for value in parts[:3])
-            or parts[1] >= 1 << 128
-            or not isinstance(parts[3], str)):
+    if not isinstance(parts, list) or len(parts) != 4:
+        raise ValueError('invalid workspace filesystem identity')
+    if not _valid_numbers(parts) or not isinstance(parts[3], str):
         raise ValueError('invalid workspace filesystem identity')
     if parts[3]:
-        import uuid
-
-        prefix = '\\\\?\\Volume{'
-        if not parts[3].startswith(prefix) or not parts[3].endswith('}\\'):
-            raise ValueError('invalid workspace volume identity')
-        uuid.UUID(parts[3][len(prefix):-2])
+        _check_volume(parts[3])
     return tuple(parts)
+
+
+def _valid_numbers(parts):
+    if any(type(value) is not int or value < 0 for value in parts[:3]):
+        return False
+    return parts[1] < 1 << 128
+
+
+def _check_volume(volume):
+    import uuid
+
+    prefix = '\\\\?\\Volume{'
+    if not volume.startswith(prefix) or not volume.endswith('}\\'):
+        raise ValueError('invalid workspace volume identity')
+    uuid.UUID(volume[len(prefix):-2])
 
 
 def root_identity(path: Path) -> str:
@@ -64,6 +68,10 @@ def root_identity(path: Path) -> str:
 def _same_identity(left: str, right: str, *, moved: bool = False) -> bool:
     a, b = parse_root_identity(left), parse_root_identity(right)
     return a == b and (not moved or bool(a[1] and a[2]))
+
+
+def _retry_without_guid(volume_guid, error):
+    return volume_guid and error in {1, 3, 50, 87}
 
 
 def _windows_path(*, path: Path | None = None, identity: str = '', volume_guid: bool = False) -> str:
@@ -110,10 +118,8 @@ def _windows_path(*, path: Path | None = None, identity: str = '', volume_guid: 
             handle = found
         buffer = ctypes.create_unicode_buffer(32768)
         count = kernel.GetFinalPathNameByHandleW(handle, buffer, len(buffer), int(volume_guid))
-        if not count and volume_guid and ctypes.get_last_error() in {1, 3, 50, 87}:
-            # Network directories can have stable IDs without a local volume
-            # GUID. Fall back only after opening the actual directory handle;
-            # a missing path or access denial during open is still an error.
+        if not count and _retry_without_guid(volume_guid, ctypes.get_last_error()):
+            # Only a successful open allows a network path without a volume GUID.
             count = kernel.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
         if not count:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -134,29 +140,42 @@ def _find_move(root: Path, identity: str) -> Path | None:
     if not parts[1] or not parts[2]:
         return None
     if os.name == 'nt' and parts[3]:
-        try:
-            candidate = Path(_windows_path(identity=identity))
-            if _same_identity(root_identity(candidate), identity, moved=True):
-                return candidate
-        except OSError:
-            # Unsupported lookup or a denied destination is not proof of a
-            # move. Nearby discovery still uses the same identity check.
-            pass
+        candidate = _move_by_id(identity)
+        if candidate is not None:
+            return candidate
+    return _nearby(root, identity)
+
+
+def _move_by_id(identity):
+    try:
+        candidate = Path(_windows_path(identity=identity))
+        if _same_identity(root_identity(candidate), identity, moved=True):
+            return candidate
+    except OSError:
+        pass
+    return None
+
+
+def _nearby(root, identity):
     try:
         with os.scandir(root.parent) as siblings:
             for index, sibling in enumerate(siblings):
                 if index >= _MAX_SIBLINGS:
                     break
-                try:
-                    if sibling.is_dir(follow_symlinks=False):
-                        candidate = Path(sibling.path)
-                        if _same_identity(root_identity(candidate), identity, moved=True):
-                            return candidate
-                except OSError:
-                    continue
+                if _matches_sibling(sibling, identity):
+                    return Path(sibling.path)
     except OSError:
         pass
     return None
+
+
+def _matches_sibling(sibling, identity):
+    try:
+        return sibling.is_dir(follow_symlinks=False) and _same_identity(
+            root_identity(Path(sibling.path)), identity, moved=True,
+        )
+    except OSError:
+        return False
 
 
 def _original_storage_accessible(root: Path, identity: str) -> bool:
@@ -179,11 +198,7 @@ def _original_storage_accessible(root: Path, identity: str) -> bool:
 
 
 def _storage_still_here(root: Path) -> bool:
-    """The closest proof available for a folder with no recorded volume to compare.
-
-    A broken link on the way up means the folder's real home is out of reach, and
-    an empty directory may be a mount point with nothing mounted.
-    """
+    """Broken links and empty mount points cannot prove the storage is online."""
     parent = root.parent
     while True:
         try:
@@ -198,14 +213,21 @@ def _storage_still_here(root: Path) -> bool:
 
 
 def _present_observation(path: Path, identity: str) -> RootObservation:
-    # Attributes may be readable even when directory listing is denied. Check
-    # root access without walking children or opening their contents; failures
-    # inside an otherwise readable tree still belong to the source reader.
+    # A directory can expose attributes while denying a listing.
     if not os.access(path, os.R_OK | os.X_OK):
         raise PermissionError(f'workspace root cannot be read or traversed: {path}')
     with os.scandir(path) as entries:
         next(entries, None)
     return RootObservation('present', str(path.resolve(strict=True)), identity)
+
+
+def replacement(root: str, actual: str) -> RootObservation:
+    from daecore.workspace.scope import command_argument
+
+    return RootObservation('replaced', root, actual, detail=(
+        'a different directory occupies the registered path; '
+        f'run `daecore add {command_argument(root)}` to adopt it'
+    ))
 
 
 def inspect_root(root: str, identity: str = '') -> RootObservation:
@@ -232,12 +254,7 @@ def inspect_root(root: str, identity: str = '') -> RootObservation:
             except OSError as exc:
                 return RootObservation('inaccessible', root, detail=str(exc))
     if replaced:
-        from daecore.workspace.scope import command_argument
-
-        return RootObservation('replaced', root, actual, detail=(
-            'a different directory occupies the registered path; '
-            f'run `daecore add {command_argument(root)}` to adopt it'
-        ))
+        return replacement(root, actual)
     return _absence(root, lambda: _original_storage_accessible(path, identity))
 
 
@@ -251,13 +268,7 @@ def _absence(root: str, storage_accessible: Callable[[], bool]) -> RootObservati
 
 
 def inspect_folder(root: str, identity: str = '') -> RootObservation:
-    """``inspect_root`` for a folder an agent app owns, known by its path alone.
-
-    The app may recreate it, which is the same folder, and nothing follows it to
-    a new path, so moving it away counts as absence. A folder that vanished before
-    its identity was ever recorded still has to leave some day, so what is left
-    above it stands in for the volume comparison.
-    """
+    """A folder belongs to its consented path, even after the app recreates it."""
     path = Path(root)
     try:
         return _present_observation(path, root_identity(path))

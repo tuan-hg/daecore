@@ -44,6 +44,14 @@ Do not read production source text, count implementation statements or pin a
 private call sequence when an observable boundary exists. Mock external cost or
 nondeterminism, not the behavior being asserted.
 
+### Check workspace and agent folders
+
+Run `python -m pytest tests/relay/contract/test_file_checker.py tests/workspace/test_checker_faults.py`.
+The comparison builds the [file checker](../../filesystem/README.md)
+and checks its results against Python. The failure tests cover incomplete
+replies, timeouts and registration changes during a check. The platform
+wheel tests use the executable from the verified installation.
+
 ### Compare relay commands
 
 Run `python -m pytest tests/relay/contract` to build the Rust relay and

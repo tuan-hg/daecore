@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from daecore import exception_text
 from daecore.relay_support.processes import FILE_CHECK
 from daecore.subprocesses import windowless_spawn_context
-from daecore.workspace.filesystem import RootObservation, inspect_root
+from daecore.workspace import _checker
+from daecore.workspace.filesystem import RootObservation, inspect_folder, inspect_root
 
 _STARTUP_TIMEOUT = 10.0
 
@@ -47,15 +48,33 @@ class RootProbePool:
         self._timeout = timeout
         self._workers = workers
         self._probe = probe
-        self._context = windowless_spawn_context()
+        self._argv = _checker.command() if probe is inspect_root or probe is inspect_folder else None
         self._slots: list[_Slot] = []
         self._sampled: dict[str, tuple[float, object]] = {}
         self._closed = False
         self._lock = threading.Lock()
 
     def _start(self) -> _Slot:
-        parent, child = self._context.Pipe()
-        process = self._context.Process(target=_probe_worker, args=(child, self._probe), name=FILE_CHECK, daemon=True)
+        if self._argv:
+            process = _checker.Native(self._argv, folder=self._probe is inspect_folder)
+            transport = process
+        else:
+            process, transport = self._python()
+        try:
+            slot = _Slot(process, _checker.Mailbox(transport))
+        except BaseException:
+            process.terminate()
+            transport.disconnect()
+            process.join(timeout=1)
+            raise
+        self._slots.append(slot)
+        return slot
+
+    def _python(self):
+        context = windowless_spawn_context()
+        parent, child = context.Pipe()
+        args = (_checker.child_endpoint(child), self._probe)
+        process = context.Process(target=_probe_worker, args=args, name=FILE_CHECK, daemon=True)
         try:
             process.start()
         except BaseException:
@@ -64,9 +83,7 @@ class RootProbePool:
             process.close()
             raise
         child.close()
-        slot = _Slot(process, parent)
-        self._slots.append(slot)
-        return slot
+        return process, _checker.Python(parent)
 
     def poll(self, entries, *, interval: float = 1.0) -> tuple:
         """Return finished samples and admit due roots without waiting for I/O."""
@@ -82,14 +99,18 @@ class RootProbePool:
             return ()
         now = time.monotonic()
         completed = []
+        live = {entry.workspace_id: entry for entry in entries}
         for slot in tuple(self._slots):
+            if slot.entry is not None and live.get(slot.entry.workspace_id) != slot.entry:
+                self._stop(slot)
+                slot.entry = None
             result = self._receive(slot, now)
             if result is not None:
                 completed.append((slot.entry, result))
                 self._sampled[slot.entry.workspace_id] = (now, slot.entry)
                 slot.entry = None
-        for _, _, entry in self._due(entries, now, interval):
-            slot = self._available()
+        for _, _, entry in self._due(live, now, interval):
+            slot = self._available(len(live))
             if slot is None:
                 break
             try:
@@ -102,28 +123,34 @@ class RootProbePool:
 
     def _receive(self, slot, now):
         if slot.stopping or slot.entry is None:
-            if not slot.process.is_alive():
-                if not slot.stopping:
-                    slot.pipe.close()
-                slot.process.join(timeout=0)
-                slot.process.close()
-                self._slots.remove(slot)
+            self._retire(slot)
             return None
         try:
+            if not slot.process.is_alive():
+                raise OSError('filesystem helper exited')
             if slot.pipe.poll():
                 return self._message(slot)
-            if now < slot.deadline and slot.process.is_alive():
+            if now < slot.deadline:
                 return None
             raise TimeoutError('filesystem probe timed out' if slot.ready else 'filesystem helper startup timed out')
         except (EOFError, OSError) as exc:
             self._stop(slot)
             return RootObservation('inaccessible', slot.entry.root_path, detail=str(exc))
 
+    def _retire(self, slot):
+        if slot.process.is_alive():
+            return
+        if not slot.stopping:
+            slot.pipe.close()
+            slot.stopping = True
+        if slot.pipe.stopped(0):
+            slot.process.join(timeout=0)
+            slot.process.close()
+            self._slots.remove(slot)
+
     def _message(self, slot):
-        message = slot.pipe.recv()
+        message = slot.pipe.recv(slot.deadline)
         if not slot.ready:
-            if message is not None:
-                raise OSError('invalid filesystem helper readiness response')
             slot.ready = True
             self._assign(slot, slot.entry)
             return None
@@ -138,16 +165,13 @@ class RootProbePool:
         slot.entry = entry
         slot.deadline = time.monotonic() + (self._timeout if slot.ready else _STARTUP_TIMEOUT)
 
-    def _available(self):
-        for slot in self._slots:
-            if slot.entry is None and not slot.stopping:
-                return slot
-        if len(self._slots) < self._workers:
+    def _available(self, count):
+        # Staggered due times can otherwise leave the survivor alone after a stall.
+        if len(self._slots) < min(count, self._workers):
             return self._start()
-        return None
+        return next((slot for slot in self._slots if slot.entry is None and not slot.stopping), None)
 
-    def _due(self, entries, now, interval):
-        live = {entry.workspace_id: entry for entry in entries}
+    def _due(self, live, now, interval):
         self._sampled = {key: value for key, value in self._sampled.items() if key in live}
         pending = {slot.entry.workspace_id for slot in self._slots if slot.entry is not None}
         due = []
@@ -162,7 +186,8 @@ class RootProbePool:
     @staticmethod
     def _stop(slot: _Slot) -> None:
         if slot.process.is_alive():
-            slot.process.terminate()
+            # A suspended process cannot handle a pending termination signal.
+            slot.process.kill()
         slot.pipe.close()
         slot.stopping = True
 
@@ -182,17 +207,18 @@ class RootProbePool:
             slot.pipe.close()
             if slot.process.is_alive():
                 slot.process.terminate()
-        self._slots = [slot for slot in self._slots if not self._reap(slot.process, soft_deadline, deadline)]
+        self._slots = [slot for slot in self._slots if not self._reap(slot, soft_deadline, deadline)]
         if self._slots:
             raise TimeoutError(f'filesystem probe workers did not stop: {[slot.process.pid for slot in self._slots]}')
 
     @staticmethod
-    def _reap(process, soft_deadline, deadline):
+    def _reap(slot, soft_deadline, deadline):
+        process = slot.process
         process.join(timeout=max(0.0, soft_deadline - time.monotonic()))
         if process.is_alive():
             process.kill()
             process.join(timeout=max(0.0, deadline - time.monotonic()))
-        if process.is_alive():
+        if process.is_alive() or not slot.pipe.stopped(deadline):
             return False
         process.close()
         return True

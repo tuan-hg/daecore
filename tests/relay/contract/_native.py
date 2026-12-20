@@ -12,6 +12,16 @@ from tests.relay._support import RELAY_FILE, ROOT
 
 
 @cache
+def checker_program() -> Path:
+    from daecore import relay_payload
+
+    crate = ROOT / 'filesystem'
+    target = Path(os.environ.get('CARGO_TARGET_DIR') or crate / 'target').resolve()
+    subprocess.run(['cargo', 'build', '--locked', '--release', '--target-dir', target], cwd=crate, check=True)
+    return target / 'release' / relay_payload.CHECKER
+
+
+@cache
 def source_command() -> list[str]:
     """Use Cargo's dependency checks before launching a checkout build."""
     target = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'relay' / 'target').resolve()

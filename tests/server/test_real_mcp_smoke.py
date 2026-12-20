@@ -1,20 +1,4 @@
-"""Real-MCP integration smoke test — guards against MCPServer-stub blind spots.
-
-`tests/conftest.py` installs a fake `mcp.server.mcpserver` module for the
-whole pytest process so server registration assertions can introspect
-``_tools`` / ``_prompts`` / ``_resources`` lists. The fake covers most
-unit-test needs but masks any real-MCP regression — a broken settings
-contract, instructions handling, or `streamable_http_app` wrapper would
-ship undetected.
-
-These tests spawn fresh subprocesses (clean ``sys.modules``, no conftest
-stubs) and assert ``daecore.server`` imports under the real MCP
-package, that the registered ``mcp`` instance is the real MCPServer
-class, that the streamable HTTP app constructor returns a real ASGI
-callable, and that the stdio launcher can auto-start the daemon and
-complete ``initialize`` + ``list_tools`` + real tool calls through a
-real MCP client.
-"""
+"""Exercise real MCP imports, service startup and tool calls in fresh processes."""
 from __future__ import annotations
 
 import os
@@ -230,11 +214,7 @@ class RealMcpImportTests:
             "- PATTERN: Real MCP smoke lesson for brief.\n",
             encoding="utf-8",
         )
-        # The shared daemon owns one configuration authority under DAECORE_HOME.
-        # Put the fixture at that production-owned path so the smoke proves
-        # the real resolution contract instead of accidentally falling back
-        # to the production default model. (Corpus sources live in workspace
-        # stanzas; this transport smoke registers none.)
+        # Use the service's configuration path with no registered workspaces.
         config_path = home / "daecore.toml"
         config_path.write_text("schema_version = 2\n", encoding="utf-8")
 
@@ -374,21 +354,20 @@ def _managed_connection(home):
     import sysconfig
     import venv
 
+    from daecore import __version__, relay_payload
     from daecore.daemon import runtime
     from tests._helpers.relay_install import bundled_runtime
-    from tests._helpers.runtime_targets import entry_python, make_runtime_target, site_packages
-    from tests.relay.contract._native import source_command
+    from tests._helpers.runtime_targets import entry_python, site_packages
+    from tests.relay.contract._native import checker_program, source_command
 
     command = source_command()
-    target = make_runtime_target(home)
-    # POSIX venv leaves an existing bin/python alone. Remove only the
-    # structural fixture's empty placeholder before creating a real one.
-    stub = Path(entry_python(target))
-    assert stub.is_relative_to(home) and stub.stat().st_size == 0
-    stub.unlink()
+    target = home / 'runtime' / f'daecore-{__version__}'
     venv.EnvBuilder(with_pip=False).create(target)
+    # Runtime selection also requires both console entry points, unused by this MCP client.
+    for name in ('daecore', 'daecore-mcp'):
+        Path(entry_python(target)).with_name(name + ('.exe' if os.name == 'nt' else '')).touch()
     bundled_runtime(target, program=Path(command[0]).read_bytes(),
-                    helper=Path(command[-1]).read_bytes(), notices=b'test')
+                    helper=Path(command[-1]).read_bytes(), notices=b'test', checker=checker_program().read_bytes())
     site = site_packages(target)
     shutil.copytree(SRC / 'daecore', site / 'daecore', dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
@@ -398,6 +377,9 @@ def _managed_connection(home):
     (site / 'dependencies.pth').write_text(
         f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n", encoding='utf-8',
     )
+    assert relay_payload.file_checker(site / 'daecore') == site / relay_payload.CHECKER_PATH
+    runtime.enroll_runtime(target)
+    runtime.record_runtime_outcome(target, verified=True)
     runtime.publish_relay(target)
     runtime.flip_to(target)
     assert runtime.selected_native_relay().runtime == target

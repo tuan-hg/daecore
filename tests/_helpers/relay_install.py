@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from daecore import relay_payload
+from daecore import __version__, relay_payload
 from tests._helpers.runtime_targets import site_packages
 
 
@@ -27,12 +27,15 @@ def relay_interpreters(root: Path, active: Path | None = None) -> tuple[Path, Pa
     return active, image
 
 
-def bundled_runtime(target: Path, *, program: bytes, helper: bytes, notices: bytes) -> Path:
+def bundled_runtime(target: Path, *, program: bytes, helper: bytes, notices: bytes,
+                    checker: bytes | None = None) -> Path:
     site = site_packages(target)
     files = {
         relay_payload.PROGRAM_PATH: program, 'daecore/_relay/THIRD-PARTY.txt': notices,
         'daecore/relay.py': helper, 'daecore/__init__.py': b'',
     }
+    if checker is not None:
+        files[relay_payload.CHECKER_PATH] = checker
     lines = []
     for name, data in files.items():
         path = site / name
@@ -41,10 +44,14 @@ def bundled_runtime(target: Path, *, program: bytes, helper: bytes, notices: byt
         key = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
         lines.append(f'{name},sha256={key},{len(data)}\n')
     (site / relay_payload.PROGRAM_PATH).chmod(0o700)
-    info = site / 'daecore-1.0.0.dist-info'
+    version = '1.0.0'
+    if checker is not None:
+        (site / relay_payload.CHECKER_PATH).chmod(0o700)
+        version = __version__
+    info = site / f'daecore-{version}.dist-info'
     info.mkdir(exist_ok=True)
     (info / 'WHEEL').write_text('Root-Is-Purelib: false\n', encoding='utf-8')
-    (info / 'METADATA').write_text('Version: 1.0.0\n', encoding='utf-8')
+    (info / 'METADATA').write_text(f'Version: {version}\n', encoding='utf-8')
     (info / 'RECORD').write_text(''.join(lines), encoding='utf-8')
     base = Path(sys._base_executable).resolve().parent
     (target / 'pyvenv.cfg').write_text(f'home = {base}\nversion = {sys.version.split()[0]}\n', encoding='utf-8')
