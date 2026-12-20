@@ -143,7 +143,7 @@ def test_delete_offer_only_removes_the_authenticated_export(homes, choice, monke
 
 
 @pytest.mark.parametrize('damage', ['binding_only', 'unverified', 'missing_digest', 'invalid_count',
-                                    'wrong_total', 'wrong_index_count', 'invalid_version'])
+                                    'wrong_total', 'wrong_index_count', 'invalid_version', 'changed_digest'])
 def test_replay_requires_the_complete_historical_result(homes, damage):
     import json
 
@@ -154,31 +154,28 @@ def test_replay_requires_the_complete_historical_result(homes, damage):
     assert added.verified and not homes.pending_imports()
     original = added.path.read_bytes()
     receipt = json.loads(original)
+    identity = receipt['publication_identity']
+    mutations = {
+        'binding_only': lambda: receipt.pop('publication_identity'),
+        'unverified': lambda: receipt.update(verified=False),
+        'missing_digest': lambda: identity.pop('record_payloads_sha256'),
+        'invalid_count': lambda: receipt.update(already_here=False),
+        'changed_digest': lambda: identity.update(event_payloads_sha256='a' * 64),
+        'wrong_total': lambda: receipt.update(already_here=receipt['already_here'] + 1),
+        'invalid_version': lambda: identity.update(schema_version=float(identity['schema_version'])),
+        'wrong_index_count': lambda: receipt.update(index_chunk_count=receipt['index_chunk_count'] + 1),
+    }
+    mutations[damage]()
     if damage == 'binding_only':
         receipt = {key: receipt[key] for key in ('export_id', 'manifest_digest')}
-    elif damage == 'unverified':
-        receipt['verified'] = False
-    elif damage == 'missing_digest':
-        del receipt['publication_identity']['record_payloads_sha256']
-    elif damage == 'invalid_count':
-        receipt['already_here'] = False
-    elif damage == 'wrong_total':
-        receipt['already_here'] += 1
-    elif damage == 'invalid_version':
-        identity = receipt['publication_identity']
-        identity['schema_version'] = float(identity['schema_version'])
-    else:
-        receipt['index_chunk_count'] += 1
     damaged = json.dumps(receipt).encode()
     added.path.write_bytes(damaged)
     before = homes.store_sha256(homes.destination)
-    replay = homes.import_file(exported.path, code, offer_delete=lambda *_: pytest.fail('offered deletion'))
-    assert not replay.ok and not replay.verified
-    assert replay.refusal_code == 'import_binding_invalid'
-    assert 'Keep the export file' in replay.detail
-    assert added.path.read_bytes() == damaged and exported.path.is_file()
+    replay = homes.import_file(exported.path, code)
+    assert replay.ok and replay.verified and replay.report == 'repaired'
+    assert replay.application == 'already_applied' and replay.counts['records'] == 0
+    assert added.path.read_bytes() == original and exported.path.is_file()
     assert homes.store_sha256(homes.destination) == before
-    added.path.write_bytes(original)
     retried = homes.import_file(exported.path, code)
     assert retried.verified and retried.counts['records'] == 0
     assert homes.store_sha256(homes.destination) == before

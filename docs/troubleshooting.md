@@ -708,9 +708,15 @@ writes stay in place.
   recovery files are kept for investigation; check `daecore status -v`.
 - If the result could not be saved, run `daecore memory import FILE` again with
   the same file and code.
-- If Daecore reports an incomplete or invalid record for a previous import,
-  keep the export file and its code. Run `daecore doctor -v`. Daecore
-  leaves the existing memories in place.
+- If an import report is missing or damaged, open the same file with
+  `daecore memory import FILE` and enter its code. Daecore restores the report
+  from the encrypted result when available. Later edits stay in place.
+- An older import may have no protected result. If Daecore confirms that
+  the file was already imported, no retry is needed. The original counts
+  are unavailable. Keep the file and its code if you need that snapshot.
+- If the saved report belongs to a different export, keep both files.
+  Check that you selected the intended export. If the conflict persists,
+  report the export ID and error without sharing the file or its code.
 
 ### The old folder is still being removed after a move
 

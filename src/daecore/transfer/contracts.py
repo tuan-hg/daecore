@@ -278,3 +278,5 @@ class ImportOutcome(FileOutcome):
     index_chunk_count: int = 0
     file_disposition: str | None = None
     file_detail: str | None = None
+    application: str = 'not_applied'
+    report: str | None = None

@@ -17,7 +17,6 @@ from daecore.transfer.contracts import (
     TransferRefusal,
 )
 from daecore.transfer.members import REPAIR_DOCTOR
-from daecore.transfer.receipt import result_identity_sha256
 
 if TYPE_CHECKING:
     from daecore.transfer.import_job import ImportJob, VerifiedPublication
@@ -126,36 +125,38 @@ def _result_document(raw: bytes) -> dict:
     return result if isinstance(result, dict) else {}
 
 
-def require_replay_result(home: Path, state: ImportJob) -> None:
-    raw = _existing_result(result_path(home, state.manifest.export_id))
-    if raw is None:
-        raise TransferRefusal('completion_missing', 'the result of the previous import is missing', repair=REPAIR_DOCTOR)
-    try:
-        result_identity_sha256(_result_document(raw), state.manifest, state.manifest_digest)
-    except TransferRefusal as exc:
-        raise TransferRefusal('import_binding_invalid', 'the previous import record is incomplete or invalid. '
-                              'Keep the export file and its code.', repair=REPAIR_DOCTOR) from exc
-
-
 def check_result_binding(home: Path, export_id: str, digest: str, *, sealed: bool = False) -> bytes | None:
-    """A retained seal can repair a damaged result, but cannot replace a different export."""
+    """A damaged report can be rebuilt, but a conflicting identity must never be overwritten."""
     raw = _existing_result(result_path(home, export_id))
-    if raw is not None:
-        result = _result_document(raw)
-        try:
-            if result['export_id'] != export_id or result['manifest_digest'] != digest:
-                raise TransferRefusal('import_binding_invalid', 'the saved result belongs to a different export')
-        except KeyError as exc:
-            if not sealed:
-                raise TransferRefusal('import_binding_invalid', 'the saved import record is unreadable') from exc
+    if raw is None:
+        return None
+    result = _result_document(raw)
+    if result.get('export_id', export_id) != export_id or result.get('manifest_digest', digest) != digest:
+        raise TransferRefusal('import_binding_invalid', 'The existing report belongs to another export. '
+                              'Both files were kept. Check the export you selected.')
     return raw
+
+
+def save_report(home, state, result):
+    from daecore._atomic_file import publish_bytes
+    from daecore.transfer.contracts import canonical_json
+
+    path = result_path(home, state.manifest.export_id)
+    raw = check_result_binding(home, state.manifest.export_id, state.manifest_digest)
+    encoded = canonical_json(result) + b'\n'
+    if raw == encoded:
+        return 'intact'
+    publish_bytes(path, encoded, owner_home=home, overwrite=raw is not None,
+                  replaces=hashlib.sha256(raw).hexdigest() if raw is not None else None)
+    if _existing_result(path) != encoded:
+        raise TransferRefusal('result_unsealed', 'Memories were saved, but the report could not be verified. '
+                              'Retry the same file and code to finish the report.')
+    return 'repaired'
 
 
 def finish_job(home: Path, state: ImportJob, completion) -> None:
     """Persist the verified historical result before releasing the bound encrypted job."""
-    from daecore._atomic_file import publish_bytes
     from daecore.testing.crashpoints import crashpoint
-    from daecore.transfer.contracts import canonical_json
 
     sealed = state.verified_publication()
     if sealed is None:
@@ -164,13 +165,6 @@ def finish_job(home: Path, state: ImportJob, completion) -> None:
     else:
         _require_sealed_completion(home, sealed, completion)
         crashpoint('import-reopened-pre-result')
-        path = result_path(home, state.manifest.export_id)
-        raw = check_result_binding(home, state.manifest.export_id, state.manifest_digest, sealed=True)
-        encoded = canonical_json(sealed.result) + b'\n'
-        if raw != encoded:
-            publish_bytes(path, encoded, owner_home=home, overwrite=raw is not None,
-                          replaces=hashlib.sha256(raw).hexdigest() if raw is not None else None)
-        if _existing_result(path) != encoded:
-            raise TransferRefusal('result_unsealed', 'the verified import record could not be saved')
+        save_report(home, state, sealed.result)
         crashpoint('transfer-reopened-pre-consume')
     state.release(operation_id=completion.operation_id, journal_id=completion.operation_journal_id)

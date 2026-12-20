@@ -1,10 +1,4 @@
-"""Publish the validated contents of an export file into this device’s memory store.
-
-The import command yields its admission to the offline publication operation.
-That operation journals the store and index, validates the candidate, and
-restores the original state if publication fails before verification is recorded.
-The device's forget ledger stays under its existing owner.
-"""
+"""Publish one authenticated import under offline maintenance."""
 from __future__ import annotations
 
 import uuid
@@ -45,18 +39,11 @@ def publish_import(
     pairs=(),
     progress: Progress | None = None,
 ) -> dict[str, Any]:
-    """Publish the authenticated file's staged payload as one journaled offline operation.
-
-    Raises :class:`TransferRefusal` when this device refuses before any
-    canonical byte changes or after a clean rollback, and
-    :class:`TransferRecoveryRequired` when rollback itself failed and the
-    installation's recovery owner must finish the job.
-    """
+    """Publish the approved plan or restore the pinned pre-import state."""
     from daecore.daemon.fence import (
         MaintenanceFenceError,
         enter_offline_maintenance,
     )
-    from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.operations.contract import Initiator
     from daecore.operations.errors import OperationAuthorityError, OperationRefusedError
@@ -99,46 +86,14 @@ def publish_import(
                             approved_digest=approved_digest, pairs=pairs,
                         )
                     except BaseException as exc:
-                        if (
-                            fence.manifest.phase in {MaintenancePhase.FENCED, MaintenancePhase.ROLLBACK}
-                            and not isinstance(exc, TransferRecoveryRequired)
-                        ):
-                            rolled_back = fence.manifest.phase is MaintenancePhase.ROLLBACK
-                            reopen = (
-                                fence.verify_current_and_reopen
-                                if fence.manifest.phase is MaintenancePhase.FENCED
-                                else fence.verify_frozen_and_reopen
-                            )
-                            report('Resuming Daecore', None)
-                            reopen(
-                                evidence={
-                                    'schema_version': 1,
-                                    'operation_type': PUBLICATION_OPERATION_TYPE,
-                                    'journal_id': journal_id,
-                                    'outcome': (
-                                        'preflight-refused'
-                                        if fence.manifest.phase is MaintenancePhase.FENCED
-                                        else 'rolled-back'
-                                    ),
-                                    'error_type': exception_text.type_name(exc),
-                                },
-                            )
-                            if rolled_back:
-                                state.release(operation_id=fence.manifest.operation_id, journal_id=journal_id)
+                        _reopen_after_failure(fence, state, journal_id, exc, report)
                         raise
                     report('Resuming Daecore', None)
                     fence.verify_current_and_reopen(
                         evidence=sealed.evidence(),
                     )
     except BaseExceptionGroup as group:
-        # Under CLI dispatch the parent admission is yielded for publication
-        # and resumed afterwards. When publication left a maintenance barrier
-        # behind, that resumption is refused by design and the yield reports
-        # both failures together. The child's failure is the one the operator
-        # acts on: fence failures become the same typed refusals as below,
-        # and every other leaf (typed transfer failure, interrupt, crash)
-        # propagates as itself. The closed parent context ends with the
-        # command anyway; the remaining cleanup takes no operation authority.
+        # A failed parent re-admission must not mask the child’s original error.
         leaf = _first_leaf(group)
         if isinstance(leaf, fence_failures):
             raise _fence_refusal(state, leaf) from group
@@ -146,6 +101,37 @@ def publish_import(
     except fence_failures as exc:
         raise _fence_refusal(state, exc) from exc
     return sealed.result
+
+
+def _reopen_after_failure(fence, state, journal_id, exc, report):
+    from daecore.daemon.maintenance.records import MaintenancePhase
+
+    if (
+        fence.manifest.phase in {MaintenancePhase.FENCED, MaintenancePhase.ROLLBACK}
+        and not isinstance(exc, TransferRecoveryRequired)
+    ):
+        rolled_back = fence.manifest.phase is MaintenancePhase.ROLLBACK
+        reopen = (
+            fence.verify_current_and_reopen
+            if fence.manifest.phase is MaintenancePhase.FENCED
+            else fence.verify_frozen_and_reopen
+        )
+        report('Resuming Daecore', None)
+        reopen(
+            evidence={
+                'schema_version': 1,
+                'operation_type': PUBLICATION_OPERATION_TYPE,
+                'journal_id': journal_id,
+                'outcome': (
+                    'preflight-refused'
+                    if fence.manifest.phase is MaintenancePhase.FENCED
+                    else 'rolled-back'
+                ),
+                'error_type': exception_text.type_name(exc),
+            },
+        )
+        if rolled_back:
+            state.release(operation_id=fence.manifest.operation_id, journal_id=journal_id)
 
 
 def _first_leaf(group: BaseExceptionGroup) -> BaseException:
@@ -257,6 +243,9 @@ def _publish_fenced(
                     config, home=home, master_key=master_key,
                     prepared=prepared, report=report, undo=undo,
                 )
+                from daecore.transfer.history import ImportHistory, save_result
+
+                save_result(ImportHistory(config, master_key), state, receipt, approved_digest)
                 sealed = state.record_verified(
                     operation_id=fence.manifest.operation_id, journal_id=journal_id,
                     journal_sha256=journal.ROLLBACK_FAMILY.snapshot_sha256(rollback_dir), result=receipt,
@@ -296,8 +285,6 @@ def _publish_fenced(
             repair=REPAIR_STATUS,
         ) from exc
     except MemoryStoreLockError as exc:
-        # A lock fault before cutover lands here with nothing published; one
-        # after cutover is rolled back above and refused as publication_failed.
         raise TransferRefusal(
             'destination_not_ready',
             f'this device could not lock its memory store: {exc}',

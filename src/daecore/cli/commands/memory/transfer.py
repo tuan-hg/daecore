@@ -25,8 +25,7 @@ def _stream_is_console(stream) -> bool:
         return False
     if os.name != 'nt':
         return True
-    # On Windows ``isatty`` is true for every character device, including
-    # ``NUL``; only a handle the console subsystem recognizes can prompt.
+    # Windows character devices such as NUL can pass isatty without a console.
     import ctypes
     import msvcrt
 
@@ -62,8 +61,7 @@ def _ask(prompt, step, *, flow, stream, input_fn):
 
 
 def approve_export(preview, *, stream, input_fn=None, flow=None):
-    """The export plan as aligned rows, then one question that names what it writes and where. Returns the
-    approval decision, which is always true as an object: callers test ``.approved``."""
+    """Return the approval decision. Callers must check its approved field."""
     from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 
     counts = preview.manifest.counts
@@ -114,8 +112,7 @@ def enter_export_code(attempt, reason, *, stream, read=None):
 
 
 def approve_import(preview, *, stream, input_fn=None, show_time=term.format_when, flow=None):
-    """The import plan as aligned rows, then one question that names what it adds and from where. Returns the
-    approval decision, which is always true as an object: callers test ``.approved``."""
+    """Return the approval decision. Callers must check its approved field."""
     from daecore.transfer.capacity import space_detail
 
     manifest = preview.manifest
@@ -268,7 +265,14 @@ class FileScreen(ExitStack):
 
     def added(self, outcome):
         flow = self._open('import')
-        if not flow.finished:
+        if flow.finished:
+            return
+        if outcome.report == 'history_unavailable':
+            flow.finish('complete', title='Already imported', detail=outcome.detail)
+        elif outcome.report == 'repaired':
+            flow.finish('complete', title='Import report repaired',
+                        detail='The original report was restored. No memories were added again.')
+        else:
             amount = term.count(outcome.counts['records'], 'memory', 'memories')
             title = 'Memories added' if outcome.counts['records'] else 'Nothing new to add'
             if outcome.detail == 'Project links updated':
@@ -281,30 +285,36 @@ class FileScreen(ExitStack):
         self.added(outcome)
         return term.confirm(f'Delete the export file {path}?', stream=self.stream, input_fn=input_fn)
 
+    def _refused(self, outcome):
+        # A no to the plan, or to erasing what a forget request holds, stops the command and needs no fix.
+        unapproved = (self.flow is not None and not self.flow.finished and self.decision is not None
+                      and not self.decision.approved)
+        if isinstance(outcome, ImportOutcome) and outcome.refusal_code == 'insufficient_space' and not self.as_json:
+            self._open('import').finish('failed', detail=outcome.detail)
+        elif unapproved:
+            from daecore.approval import close_unapproved
+
+            close_unapproved(self.flow, self.decision, unchanged=_SCREENS[self.kind][2])
+        elif self.flow is not None and not self.flow.finished:
+            self.flow.finish('interrupted' if outcome.refusal_code == 'declined' else 'failed', detail=outcome.detail)
+        elif not self.as_json:
+            term.paragraph(outcome.detail, stream=sys.stderr)
+        if outcome.recovery_command and not self.as_json and not unapproved:
+            term.fix_hint(outcome.recovery_command, stream=sys.stderr)
+
+    def _show_code(self, outcome):
+        term.emit_line('', stream=self.stream)
+        term.paragraph('You need this code to import the file. Keep it somewhere safe, apart from the file.',
+                       indent=2, stream=self.stream)
+        term.paragraph('It is shown only once. Memories saved on this device from now on are not in this file.',
+                       indent=2, stream=self.stream)
+
     def finish(self, outcome):
         self._end_step()
         if not outcome.ok:
-            # A no to the plan, or to erasing what a forget request holds, stops the command and needs no fix.
-            unapproved = (self.flow is not None and not self.flow.finished and self.decision is not None
-                          and not self.decision.approved)
-            if isinstance(outcome, ImportOutcome) and outcome.refusal_code == 'insufficient_space' and not self.as_json:
-                self._open('import').finish('failed', detail=outcome.detail)
-            elif unapproved:
-                from daecore.approval import close_unapproved
-
-                close_unapproved(self.flow, self.decision, unchanged=_SCREENS[self.kind][2])
-            elif self.flow is not None and not self.flow.finished:
-                self.flow.finish('interrupted' if outcome.refusal_code == 'declined' else 'failed', detail=outcome.detail)
-            elif not self.as_json:
-                term.paragraph(outcome.detail, stream=sys.stderr)
-            if outcome.recovery_command and not self.as_json and not unapproved:
-                term.fix_hint(outcome.recovery_command, stream=sys.stderr)
+            self._refused(outcome)
         elif isinstance(outcome, ExportOutcome):
-            term.emit_line('', stream=self.stream)
-            term.paragraph('You need this code to import the file. Keep it somewhere safe, apart from the file.',
-                           indent=2, stream=self.stream)
-            term.paragraph('It is shown only once. Memories saved on this device from now on are not in this file.',
-                           indent=2, stream=self.stream)
+            self._show_code(outcome)
         else:
             self.added(outcome)
             if not self.as_json:

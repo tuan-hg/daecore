@@ -1,1 +1,1 @@
-Fixed `daecore memory import` reporting success and offering to delete the export file when the record of a previous import was incomplete.
+Fixed `daecore memory import` so it repairs damaged import reports from saved results and keeps the export file when it cannot verify an older import.
