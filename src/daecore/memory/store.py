@@ -803,15 +803,7 @@ class MemoryStore:
     @_canonical_store_mutation
     def publish_name_round(self, capture, projects, observations, *, started_at: float, authorities: dict,
                            set_aside=frozenset(), still_valid=lambda: True, cancelled=None, clock=time.time):
-        """Decide, stage, seal and publish one round in short transactions, so other writers pass between them.
-
-        ``projects`` holds a ``RoundProject`` for each enabled project, ``observations(target)`` its admitted
-        observation by checked project, and ``set_aside`` the targets no enabled project's root could hold.
-        Readers keep the previous result until the last step moves the published pointer, which happens only
-        when the round's staged results match the names it set out to check, in both directions, and
-        ``still_valid()`` confirms the authorities it captured. The returned ``RoundReport`` says whether it
-        published, and if not, whether it must simply run again or miscounted.
-        """
+        """Stage in short writer turns. Readers see the new round only after its names and authorities check out."""
         from dataclasses import replace
 
         from daecore.memory import name_state
@@ -887,14 +879,17 @@ class MemoryStore:
                     with self._name_turn(1, cancelled):
                         if not self._database.write_name_batch(*fence, batch):
                             return again
+            # Check outside the writer lease. The seal still verifies inherited evidence both ways.
             after, position = 0, 1
-            while True:
+            if before is not None:
+                with self._observation_snapshot() as reader:
+                    if not reader.name_needs_retained(round_id, before):
+                        after = None
+            while after is not None:
                 with self._name_turn(position, cancelled):
                     after = self._database.copy_name_retained(*fence, after, max(1, name_state.ROUND_BATCH_ROWS // 4))
                 if after is False:
                     return again
-                if after is None:
-                    break
                 position += 1
             with self._observation_snapshot() as reader:
                 if not reader.name_round_staging(*fence):

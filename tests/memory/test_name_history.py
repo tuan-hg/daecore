@@ -50,6 +50,65 @@ def seed_flag(store, record_id, *, at=START):
     assert 'old.py' in flags(store, record_id)
 
 
+def test_repeated_coverage_still_checks_each_row_and_rolls_back_a_bad_batch(store, monkeypatch):
+    from dataclasses import replace
+
+    from tests.memory.test_name_coverage import coverage
+
+    record = store.remember('Inspect `first.py` and `second.py`.', now=NOW).record
+    assert publish_round(store, START + 1, True).published
+    previous, original = published(store), rows(store, (record.id,))
+    scope = coverage()
+    write = store.database.write_name_batch
+
+    def conflict(round_id, before, removals, assertions):
+        names = assertions[0][3]
+        assert len(names) == 2
+        first, second = (item[1]['workspace'] for item in names)
+        assert first.history.coverage_hash == second.history.coverage_hash == scope.digest
+        bad = replace(second.history, coverage=coverage('other/'))
+        names[1][1]['workspace'] = replace(second, history=bad)
+        return write(round_id, before, removals, assertions)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store.database, 'write_name_batch', conflict)
+        with pytest.raises(ValueError, match='coverage does not match'):
+            publish_round(store, START + 2, True, coverage=scope, coverage_hash=scope.digest)
+    assert published(store) == previous and rows(store, (record.id,)) == original
+    conn = store.database._connection()
+    assert not conn.execute('SELECT 1 FROM name_coverage WHERE coverage_hash=?', (scope.digest,)).fetchone()
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        assert publish_round(store, START + 3, True, coverage=scope, coverage_hash=scope.digest).published
+    finally:
+        conn.set_trace_callback(None)
+    assert sum('INSERT OR IGNORE INTO name_coverage' in sql for sql in statements) == 1
+    assert len(rows(store, (record.id,))) == 2
+
+
+def test_recapturing_every_assertion_skips_copy_turns_but_an_older_version_survives(store, monkeypatch):
+    record = store.remember('Use `first.py` and `second.py`.', now=NOW).record
+    assert publish_round(store, START + 1, True).published
+    original = store.database.name_round_names(published(store), [record.id])
+    copy = store.database.copy_name_retained
+    calls = []
+
+    def counted(*args):
+        calls.append(args[3])
+        return copy(*args)
+
+    monkeypatch.setattr(store.database, 'copy_name_retained', counted)
+    assert publish_round(store, START + 2, True).published
+    assert calls == []
+    store.remember(record.content, now=NOW + timedelta(hours=1))
+    assert publish_round(store, START + 7200, True).published
+    assert calls and calls[0] == 0
+    current = store.database.name_round_names(published(store), [record.id])
+    assert original.keys() < current.keys()
+    assert all(current[key] == value for key, value in original.items())
+
+
 def test_checks_preserve_record_revisions_events_and_projection_work(store):
     record = store.remember('Use `old.py`.', now=NOW).record
     before = store.observe(record.id)

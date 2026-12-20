@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import zlib
@@ -244,6 +245,44 @@ def test_an_installation_with_nothing_to_check_finishes_its_rounds(tmp_path, mon
             if event['kind'].startswith('code_references.')] == [('code_references.round_checked', {})]
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file sharing')
+def test_hourly_check_keeps_the_last_sighting_during_a_sharing_violation(
+    installed_workspace, canonical_store_authority,
+):
+    import win32con
+    import win32file
+
+    from daecore.memory.name_state import UncheckedReason
+
+    config, _, entry = installed_workspace
+    path = Path(entry.root_path) / 'code.py'
+    with closing(MemoryStore(config)) as store:
+        record = store.remember('Check `code_only_name` here.').record
+
+    def check():
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+            assert name_observation.name_observation_task(config)() is None
+        with closing(MemoryStore(config, create=False)) as store:
+            published = store.database.name_published_round()
+            project = store.database.name_round_projects(published)[entry.workspace_id]
+            history = next(iter(histories(store, (record.id,)).values()))[entry.workspace_id]
+            assert not flags(store, record.id)
+            return published, project, history
+
+    first, checked, seen = check()
+    assert checked.unchecked is None and seen.state == 'present'
+    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
+    try:
+        second, refused, retained = check()
+        assert second > first and refused.unchecked == UncheckedReason.SCAN_INCOMPLETE
+        assert retained == seen
+    finally:
+        handle.Close()
+    third, recovered, current = check()
+    assert third > second and recovered.unchecked is None
+    assert current.state == 'present' and current.scan_id == recovered.scan_id != seen.scan_id
+
+
 def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_workspace):
     config, _, entry = installed_workspace
     identities = []
@@ -355,6 +394,49 @@ def test_streamed_listing_changes_never_reach_readers(installed_workspace, canon
         monkeypatch.setattr(name_history, 'inventory_path_pages',
                             lambda *_: pytest.fail('reread a complete, unchanged listing'))
         assert publish(scan()).published
+
+
+@pytest.mark.parametrize(('relative', 'actual'), [
+    ('docs/guide.md', 'docs/guide.md'),
+    ('docs//./guide.md', 'docs/guide.md'),
+    ('docs/guide.md', 'other/real.md'),
+    ('../docs/guide.md', '../docs/guide.md'),
+    ('docs/guide.md', None),
+])
+def test_inventory_paths_preserve_logical_matches_and_physical_witnesses(
+    installed_workspace, canonical_store_authority, relative, actual,
+):
+    from daecore.retrieval.name_history import reconcile_name_history
+    from daecore.storage.index.connections import open_db
+    from daecore.workspace.registry import load_registry
+
+    config, _, entry = installed_workspace
+    root = Path(entry.root_path).resolve()
+    physical = root / actual if actual else None
+    with closing(MemoryStore(config)) as store, operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER,
+    ):
+        record = store.remember('Read `docs/guide.md`.').record
+        scans = name_observation.observe_names(config, boot_id='spelling')
+        with closing(open_db(config.index_path)) as conn, conn:
+            signature = json.dumps(['recipe', str(physical) if physical else None, []])
+            assert conn.execute('UPDATE name_files SET path=?,signature=? WHERE path=?',
+                                (relative, signature, 'docs/guide.md')).rowcount == 1
+        unchecked = []
+        result = reconcile_name_history(store, config, scans, registry=load_registry(), boot_id='spelling',
+                                        unchecked=unchecked)
+        assert result.published
+        if physical is None or '..' in physical.parts:
+            assert unchecked == [(entry.workspace_id, 'inventory_unreadable', None)]
+            return
+        assert not unchecked
+        db = store.database
+        published = db.name_published_round()
+        project = db.name_round_projects(published)[entry.workspace_id]
+        assert dict(db.name_alias_pairs(project.alias_map))[relative] == physical.as_posix()
+        rows = db.name_round_rows(published, (record.id,), files=True)
+        row, = [group[entry.workspace_id] for group in rows.values() if group[entry.workspace_id].files]
+        assert row.files == (physical.as_posix(),) and row.history.witness_path == actual
 
 
 def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(

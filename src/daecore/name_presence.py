@@ -158,13 +158,11 @@ class NameMatcher:
         return frozenset(reference.value for reference in self.matching_references(path, tokens))
 
     def matching_references(self, path: str, tokens=()):
-        """Keep distinct interpretations of the same spelling across memories.
-
-        A filename-only mention must not inherit the proof of a code-only
-        mention elsewhere. Within one memory extraction already groups the
-        interpretations of each distinct spelling.
-        """
-        parts = PurePosixPath(path.replace('\\', '/')).parts
+        """A filename-only mention cannot inherit a code-only hit for the same spelling in another memory."""
+        normalized = path.replace('\\', '/')
+        parts = normalized.split('/')
+        if '' in parts or '.' in parts:
+            parts = PurePosixPath(normalized).parts
         found = {parts[-1]: {'filename'}} if parts and parts[-1] in self._filenames else {}
         node = self._paths
         for part in reversed(parts):

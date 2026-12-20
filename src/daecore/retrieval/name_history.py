@@ -42,11 +42,15 @@ from daecore.storage.index.name_inventory import (
 from daecore.storage.index.pointer import resolve_index_path
 
 
-def _physical(signature):
+def _stored_path(signature):
     fields = json.loads(signature)
     if not isinstance(fields, list) or len(fields) < 2 or not isinstance(fields[1], str):
         raise ValueError('invalid name inventory path')
-    return lexical_path(fields[1])
+    return fields[1]
+
+
+def _physical(signature):
+    return lexical_path(_stored_path(signature))
 
 
 def _listing_pages(index, scan, check_cancelled, size):
@@ -98,15 +102,28 @@ class _MoveDestinations:
 
 def _match_inventory(items, root, resolved_root, matcher, matched, file_matches, destinations, check_cancelled):
     """Match one ordered inventory as its logical and physical pairs feed the listing digest."""
+    prefix = str(resolved_root) + os.sep
+    logical_prefix = root.as_posix().removesuffix('/') + '/'
+    physical_prefix = resolved_root.as_posix() + '/'
     for item in items:
         check_cancelled()
-        physical = _physical(item.signature)
-        physical_path = physical.as_posix()
-        # A malformed cached identity outside the workspace cannot supply a witness.
-        actual = physical.relative_to(resolved_root).as_posix()
+        stored = _stored_path(item.signature)
+        relative = item.path
+        # Only identical, normalized spellings can bypass path resolution and the containment check.
+        if (relative and ':' not in relative and '\\' not in relative and '\x00' not in relative
+                and all(part not in ('', '.', '..') for part in relative.split('/'))
+                and stored == prefix + relative.replace('/', os.sep)
+                and os.path.abspath(stored) == stored):
+            actual = relative
+            physical_path = physical_prefix + relative
+            path = logical_prefix + relative
+        else:
+            physical = lexical_path(stored)
+            physical_path = physical.as_posix()
+            actual = physical.relative_to(resolved_root).as_posix()
+            path = (root / relative).as_posix()
         if destinations is not None:
             destinations.observe(item.path, actual)
-        path = (root / item.path).as_posix()
         path_matches = matcher.matching_references(path)
         for reference in path_matches:
             file_matches.setdefault(reference, set()).add(physical_path)
@@ -126,18 +143,7 @@ def _match_inventory(items, root, resolved_root, matcher, matched, file_matches,
 
 def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
                            unchecked: list | None = None, clock=time.time) -> RoundReport:
-    """Match one round's scans against the names memories hold, then publish the round.
-
-    No filesystem walk or store writer lock spans the matching work. The
-    registry captured before scanning still owns the source paths. A project
-    whose scan, registry entry, policy or root this round cannot vouch for, or
-    whose scan began before the latest check its rows record, is not checked:
-    its rows carry their earlier result. ``unchecked`` receives ``(workspace_id,
-    reason, detail)`` for each, for the caller to record. The round publishes
-    only if the registry, policies, roots and index it used still stand at its
-    last step. Without a store, no memory names anything: each project is
-    checked with no names and nothing is written.
-    """
+    """Match outside the writer lock and recheck authority before publishing. Unchecked projects keep prior results."""
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
 

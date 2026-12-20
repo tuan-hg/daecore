@@ -516,6 +516,9 @@ class RecordReads:
     def name_listing_identity(self, alias_map, change=None) -> str:
         return _name_history.listing_identity(self._connection(), alias_map, change)
 
+    def name_needs_retained(self, round_id, before) -> bool:
+        return _name_history.needs_retained(self._connection(), round_id, before)
+
     def name_round_staging(self, round_id, before, removals) -> bool:
         return _name_history.staging(self._connection(), round_id, before, removals)
 

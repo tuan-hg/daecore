@@ -188,21 +188,23 @@ def _match_set(conn, files) -> str | None:
     return identity
 
 
-def _coverage(conn, history: NameHistory) -> None:
+def _coverage(conn, history: NameHistory, stored: set[str]) -> None:
     if history.coverage is not None and history.coverage_hash is not None:
         if history.coverage.digest != history.coverage_hash:
             raise ValueError('name observation coverage does not match its identity')
-        conn.execute('INSERT OR IGNORE INTO name_coverage VALUES(?,?)', (history.coverage_hash, history.coverage.encode()))
+        if history.coverage_hash not in stored:
+            conn.execute('INSERT OR IGNORE INTO name_coverage VALUES(?,?)', (history.coverage_hash, history.coverage.encode()))
+            stored.add(history.coverage_hash)
 
 
 def write_names(conn, round_id: int, decided, assertions) -> None:
-    """Stage one batch: ``decided`` holds ``(target, rows, result)`` for each name, ``assertions`` each captured
-    ``(record, assertion)`` of the batch's memories whose header this batch writes."""
+    """Stage this batch's name decisions and newly captured assertion headers."""
     ids = _intern_targets(conn, [target for target, _rows, _result in decided])
+    stored: set[str] = set()
     for target, rows, result in decided:
         target_id = ids[target.record_id, target.assertion_id, target.key]
         for row in rows.values():
-            _coverage(conn, row.history)
+            _coverage(conn, row.history, stored)
             conn.execute(f"INSERT INTO name_rows(round_id,target_id,{','.join(_ROW_COLUMNS)}) "
                          f"VALUES(?,?,{','.join('?' for _ in _ROW_COLUMNS)})",
                          (round_id, target_id, *(getattr(row.history, column) for column in _HISTORY_COLUMNS),
@@ -236,11 +238,20 @@ def dropped_in(conn, round_id: int, record_id: str, assertion_id: str) -> bool:
                         (round_id, record_id, assertion_id)).fetchone() is not None
 
 
+_UNCAPTURED = ('NOT EXISTS (SELECT 1 FROM name_round_assertions a WHERE a.round_id=? '
+               'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id)')
+
+
+def needs_retained(conn, round_id: int, before: int) -> bool:
+    """Whether any earlier result lacks a complete assertion in the staged round."""
+    return conn.execute(
+        'SELECT 1 FROM name_results p JOIN name_targets t ON t.target_id=p.target_id '
+        f'WHERE p.round_id=? AND {_UNCAPTURED} LIMIT 1',
+        (before, round_id)).fetchone() is not None
+
+
 def copy_retained(conn, round_id: int, before: int | None, after: int, limit: int) -> int | None:
-    """Carry up to ``limit`` names' rows and results from the predecessor, past target ``after``, for the earlier
-    assertions an undo can restore, one the round dropped included, so an established disappearance keeps its
-    date. A name of an assertion the round captured whole is never carried: one the extraction rules no longer
-    find leaves with its history. The last target looked at, or None when none is left."""
+    """Preserve earlier assertions for undo. Names no longer extracted from recaptured text leave with their history."""
     if before is None:
         return None
     # Every name the predecessor decided has a result, a name no project could hold included; not every name has
@@ -254,8 +265,7 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
     carried = ','.join("'retained'" if column == 'outcome' else '0' if column == 'unstable_run' else f'p.{column}'
                        for column in _ROW_COLUMNS)
     uncaptured = ('JOIN name_targets t ON t.target_id=p.target_id WHERE p.round_id=? AND p.target_id>? '
-                  'AND p.target_id<=? AND NOT EXISTS (SELECT 1 FROM name_round_assertions a WHERE a.round_id=? '
-                  'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id)')
+                  f'AND p.target_id<=? AND {_UNCAPTURED}')
     conn.execute(f'INSERT INTO name_rows(round_id,target_id,{columns}) SELECT ?,p.target_id,{carried} '
                  f'FROM name_rows p {uncaptured}', (round_id, before, after, upto, round_id))
     conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_release) '
