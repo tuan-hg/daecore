@@ -1,10 +1,4 @@
-"""Bounded, killable filesystem probes shared by monitoring and refresh.
-
-A Future timeout cannot interrupt a blocked network filesystem call. Small
-spawned helpers own that I/O instead; a timed-out helper is terminated before
-its slot is reused. Healthy roots continue through the other slot. No models,
-index handles or key material are passed to a child.
-"""
+"""Schedule bounded filesystem checks for monitoring and refresh."""
 from __future__ import annotations
 
 import threading
@@ -89,72 +83,81 @@ class RootProbePool:
         now = time.monotonic()
         completed = []
         for slot in tuple(self._slots):
-            if slot.stopping:
-                if not slot.process.is_alive():
-                    slot.process.join(timeout=0)
-                    slot.process.close()
-                    self._slots.remove(slot)
-                continue
-            if slot.entry is None:
-                if not slot.process.is_alive():
-                    slot.pipe.close()
-                    slot.process.join(timeout=0)
-                    slot.process.close()
-                    self._slots.remove(slot)
-                continue
-            result = None
-            if slot.pipe.poll():
-                try:
-                    message = slot.pipe.recv()
-                    if not slot.ready:
-                        if message is not None:
-                            raise OSError('invalid filesystem helper readiness response')
-                        slot.ready = True
-                        slot.pipe.send((slot.entry.root_path, slot.entry.root_identity))
-                        slot.deadline = time.monotonic() + self._timeout
-                    else:
-                        result, error = message
-                        if error:
-                            result = RootObservation('inaccessible', slot.entry.root_path, detail=error)
-                except (EOFError, OSError) as exc:
-                    result = RootObservation('inaccessible', slot.entry.root_path, detail=str(exc))
-                    self._stop(slot)
-            elif now >= slot.deadline or not slot.process.is_alive():
-                detail = 'filesystem probe timed out' if slot.ready else 'filesystem helper startup timed out'
-                result = RootObservation('inaccessible', slot.entry.root_path, detail=detail)
-                self._stop(slot)
+            result = self._receive(slot, now)
             if result is not None:
-                sampled = slot.entry
-                completed.append((sampled, result))
-                self._sampled[sampled.workspace_id] = (now, sampled)
+                completed.append((slot.entry, result))
+                self._sampled[slot.entry.workspace_id] = (now, slot.entry)
                 slot.entry = None
-        live_entries = {entry.workspace_id: entry for entry in entries}
-        self._sampled = {key: value for key, value in self._sampled.items() if key in live_entries}
-        pending = {slot.entry.workspace_id for slot in self._slots if slot.entry is not None}
-        due = []
-        for entry in live_entries.values():
-            if entry.workspace_id in pending:
-                continue
-            stamp, old = self._sampled.get(entry.workspace_id, (0.0, None))
-            if old != entry or now - stamp >= interval:
-                due.append((stamp, entry.workspace_id, entry))
-        for _stamp, _key, entry in sorted(due):
-            slot = next((item for item in self._slots if item.entry is None and not item.stopping), None)
+        for _, _, entry in self._due(entries, now, interval):
+            slot = self._available()
             if slot is None:
-                if len(self._slots) >= self._workers:
-                    break
-                slot = self._start()
+                break
             try:
-                if slot.ready:
-                    slot.pipe.send((entry.root_path, entry.root_identity))
-            except (BrokenPipeError, OSError) as exc:
+                self._assign(slot, entry)
+            except OSError as exc:
                 self._stop(slot)
                 completed.append((entry, RootObservation('inaccessible', entry.root_path, detail=str(exc))))
                 self._sampled[entry.workspace_id] = (now, entry)
-                continue
-            slot.entry = entry
-            slot.deadline = time.monotonic() + (self._timeout if slot.ready else _STARTUP_TIMEOUT)
         return tuple(completed)
+
+    def _receive(self, slot, now):
+        if slot.stopping or slot.entry is None:
+            if not slot.process.is_alive():
+                if not slot.stopping:
+                    slot.pipe.close()
+                slot.process.join(timeout=0)
+                slot.process.close()
+                self._slots.remove(slot)
+            return None
+        try:
+            if slot.pipe.poll():
+                return self._message(slot)
+            if now < slot.deadline and slot.process.is_alive():
+                return None
+            raise TimeoutError('filesystem probe timed out' if slot.ready else 'filesystem helper startup timed out')
+        except (EOFError, OSError) as exc:
+            self._stop(slot)
+            return RootObservation('inaccessible', slot.entry.root_path, detail=str(exc))
+
+    def _message(self, slot):
+        message = slot.pipe.recv()
+        if not slot.ready:
+            if message is not None:
+                raise OSError('invalid filesystem helper readiness response')
+            slot.ready = True
+            self._assign(slot, slot.entry)
+            return None
+        result, error = message
+        if error:
+            return RootObservation('inaccessible', slot.entry.root_path, detail=error)
+        return result
+
+    def _assign(self, slot, entry):
+        if slot.ready:
+            slot.pipe.send((entry.root_path, entry.root_identity))
+        slot.entry = entry
+        slot.deadline = time.monotonic() + (self._timeout if slot.ready else _STARTUP_TIMEOUT)
+
+    def _available(self):
+        for slot in self._slots:
+            if slot.entry is None and not slot.stopping:
+                return slot
+        if len(self._slots) < self._workers:
+            return self._start()
+        return None
+
+    def _due(self, entries, now, interval):
+        live = {entry.workspace_id: entry for entry in entries}
+        self._sampled = {key: value for key, value in self._sampled.items() if key in live}
+        pending = {slot.entry.workspace_id for slot in self._slots if slot.entry is not None}
+        due = []
+        for key, entry in live.items():
+            if key in pending:
+                continue
+            stamp, old = self._sampled.get(key, (0.0, None))
+            if old != entry or now - stamp >= interval:
+                due.append((stamp, key, entry))
+        return sorted(due)
 
     @staticmethod
     def _stop(slot: _Slot) -> None:
@@ -179,21 +182,20 @@ class RootProbePool:
             slot.pipe.close()
             if slot.process.is_alive():
                 slot.process.terminate()
-        failures = []
-        remaining = []
-        for slot in self._slots:
-            slot.process.join(timeout=max(0.0, soft_deadline - time.monotonic()))
-            if slot.process.is_alive():
-                slot.process.kill()
-                slot.process.join(timeout=max(0.0, deadline - time.monotonic()))
-            if slot.process.is_alive():
-                failures.append(slot.process.pid)
-                remaining.append(slot)
-            else:
-                slot.process.close()
-        self._slots = remaining
-        if failures:
-            raise TimeoutError(f'filesystem probe workers did not stop: {failures}')
+        self._slots = [slot for slot in self._slots if not self._reap(slot.process, soft_deadline, deadline)]
+        if self._slots:
+            raise TimeoutError(f'filesystem probe workers did not stop: {[slot.process.pid for slot in self._slots]}')
+
+    @staticmethod
+    def _reap(process, soft_deadline, deadline):
+        process.join(timeout=max(0.0, soft_deadline - time.monotonic()))
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=max(0.0, deadline - time.monotonic()))
+        if process.is_alive():
+            return False
+        process.close()
+        return True
 
 
 def probe_workspaces(entries, *, timeout: float = 2.0, probe=inspect_root) -> dict:
@@ -216,7 +218,6 @@ def probe_workspaces(entries, *, timeout: float = 2.0, probe=inspect_root) -> di
                     break
                 time.sleep(0.01)
     finally:
-        # Retain the existing two-second cleanup reserve even after scan expiry,
-        # and make unused scan time available to reaping instead of discarding it.
+        # Reaping can also use the unspent scan budget.
         pool.close(timeout=max(0.0, cleanup_deadline - time.monotonic()))
     return observations
