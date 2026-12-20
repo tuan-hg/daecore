@@ -45,6 +45,10 @@ explains which counts the destination keeps.
 4. Daecore writes `daecore-memories-YYYY-MM-DD.daecore` and shows a six-word code once. Write the code down and
    keep it apart from the file.
 
+Some drives cannot save the file in a way that protects existing files from
+being overwritten. If Daecore reports this, export to a local folder first.
+Then copy the encrypted file to the drive under an unused name.
+
 > [!IMPORTANT]
 > Anyone with both the file and the code can read your memories, so keep them in
 > separate places.

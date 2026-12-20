@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import disk_capacity, file_probe, term
 from daecore._exclusive_lock import LockHeldError
-from daecore.operation_files import WorkArea, WorkError
+from daecore.operation_files import PublicationUnsupportedError, WorkArea, WorkError
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
     ExportOutcome,
@@ -158,6 +158,10 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                     report('Finishing the export', None)
     except TransferRefusal as exc:
         return ExportOutcome(False, exc.reason, refusal_code=exc.code, recovery_command=exc.repair)
+    except PublicationUnsupportedError:
+        return ExportOutcome(False, 'Daecore could not save a new file here without risking an overwrite. '
+                             'Export to a local folder, then copy the encrypted file to this destination.',
+                             refusal_code='export_failed')
     except (OSError, WorkError) as exc:
         return ExportOutcome(False, f'Cannot write the export file ({term.error_kind(exc)})',
                              refusal_code='export_failed', path=path)

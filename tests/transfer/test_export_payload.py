@@ -1,4 +1,5 @@
 """Export files carry complete, authenticated member sequences."""
+import errno
 import json
 import sqlite3
 from contextlib import closing, contextmanager
@@ -236,6 +237,35 @@ def test_stream_publication_reuses_complete_file_on_collisions(tmp_path):
         staged.handle.write(b'ciphertext')
         assert staged.publish_new(iter(names)) == names[2]
     assert [name.read_bytes() for name in names] == [b'first', b'second', b'complete ciphertext']
+
+
+@pytest.mark.parametrize('error', [errno.EOPNOTSUPP, errno.ENOSPC])
+def test_only_unsupported_publication_suggests_copying_the_export(homes, monkeypatch, error):
+    import os
+    from pathlib import Path
+
+    homes.seed_source(owned=1, imported=False)
+    first, _ = homes.export()
+    original = first.path.read_bytes()
+    operation = 'rename' if os.name == 'nt' else 'link'
+    publish = getattr(os, operation)
+
+    def unsupported(source, destination, **options):
+        if Path(destination).suffix == '.daecore' and Path(source).name.startswith('atomic-file-'):
+            raise OSError(error, 'publication failed')
+        return publish(source, destination, **options)
+
+    monkeypatch.setattr(os, operation, unsupported)
+    failed, code = homes.export()
+    assert not failed.ok and failed.refusal_code == 'export_failed'
+    assert failed.path is None and code is None
+    if error == errno.EOPNOTSUPP:
+        assert 'Export to a local folder, then copy the encrypted file' in failed.detail
+    else:
+        assert 'copy the encrypted file' not in failed.detail
+    assert list(homes.exchange.glob('*.daecore')) == [first.path]
+    assert first.path.read_bytes() == original
+    assert not list(homes.exchange.rglob('atomic-file-*.tmp'))
 
 
 def test_failure_mid_export_leaves_no_final_file(tmp_path):

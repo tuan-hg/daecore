@@ -166,6 +166,10 @@ class WorkGroup:
                               entries_removed=budget.entries_removed - before_entries)
 
 
+class PublicationUnsupportedError(OSError):
+    """The filesystem refused to publish a new name without overwriting."""
+
+
 class _PublicationFile:
     """A leased byte stream whose final move stays protected from collection."""
 
@@ -201,9 +205,11 @@ class _PublicationFile:
                             except FileExistsError:
                                 continue
                             except OSError as exc:
-                                if os.name != 'nt' and exc.errno in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS}:
-                                    raise OSError(
-                                        exc.errno, 'filesystem supports neither hard-link publication nor an atomic no-replace rename',
+                                # POSIX filesystems without hard links can also return EPERM.
+                                if (exc.errno in {errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS}
+                                        or (os.name != 'nt' and exc.errno == errno.EPERM)):
+                                    raise PublicationUnsupportedError(
+                                        exc.errno, 'the filesystem refused publication without overwriting',
                                     ) from exc
                                 raise
                             # FAT can assign a different file index at the published name.
