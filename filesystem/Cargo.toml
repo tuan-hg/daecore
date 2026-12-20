@@ -1,0 +1,25 @@
+[package]
+name = "daecore-file-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata.daecore]
+build-inputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "src/"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+  "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+] }
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "abort"
