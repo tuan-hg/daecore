@@ -1,11 +1,4 @@
-"""Executable inventory of Daecore's versioned contracts.
-
-The production constant remains the runtime authority.  This registry records
-what kind of promise that constant represents, how incompatible state is
-handled, where its behavior is tested, and which product domain owns any later
-deepening or retirement.  It deliberately does not duplicate the token's
-numeric value.
-"""
+"""Inventory of versioned contracts. Production constants own the actual versions."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -446,7 +439,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'retrieval.response',
             'src/daecore/memory/_inspection_contract.py:_CURSOR_VERSION':
                 'memory.inspection-cursor',
-            'src/daecore/observability/semconv.py:QUERY_RESULT_SCHEMA_VERSION':
+            'src/daecore/observability/semconv/schemas.py:QUERY_RESULT_SCHEMA_VERSION':
                 'observability.query-result',
         },
     ),
@@ -576,7 +569,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/storage/index/search_atoms.py:_LENDING_CONTRACTS': 'subset of the search schema read for vector reuse',
     'src/daecore/storage/index/document_schema.py:_CONTRACTS': 'schema object registry',
-    'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
+    'src/daecore/observability/semconv/schemas.py:LOG_SCHEMAS': 'schema registry',
     'src/daecore/observability/usage.py:_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_BUILD_HANDOFF_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',
