@@ -743,15 +743,22 @@ class MemoryStore:
         return self._locked()
 
     def _retire_name_rounds(self, cancelled) -> None:
-        """Delete, in short steps, what retired rounds left."""
+        """Give waiting saves a turn between cleanup batches."""
         from daecore.memory import name_state
 
         position = 0
-        while True:
-            with self._name_turn(position, cancelled):
-                if not self._database.retire_name_rounds(name_state.ROUND_BATCH_ROWS):
-                    return
+
+        def take_turn():
+            nonlocal position
+            turn = self._name_turn(position, cancelled)
             position += 1
+            return turn
+
+        while True:
+            if cancelled is not None and cancelled():
+                raise InterruptedError('name history publication cancelled')
+            if not self._database.retire_name_rounds(name_state.ROUND_BATCH_ROWS, take_turn=take_turn):
+                return
 
     def _return_empty_space(self) -> None:
         """Give the disk what deleted rows left empty, in short steps, until only room for growth is left."""

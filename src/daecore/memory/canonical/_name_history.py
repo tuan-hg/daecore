@@ -1,10 +1,4 @@
-"""Code name check rounds inside the canonical database's owned snapshots.
-
-A round is staged under its own id in short transactions, sealed against the
-names it set out to check, and published by moving one pointer; the round it
-replaces is retired at once and its rows deleted in short batches. Readers
-read the published round only. Acknowledgments are live, outside every round.
-"""
+"""Stage, publish and retire code name checks in the canonical database."""
 from __future__ import annotations
 
 import json
@@ -370,52 +364,78 @@ def publish(conn, round_id: int, before: int | None, removals: int, *, published
     return True
 
 
-def _retire_aliases(conn, limit: int) -> int:
-    """Seek past an entire live map, including a partially staged one.
+def _listing_used(conn, listing: str) -> bool:
+    return conn.execute('SELECT 1 FROM name_round_projects WHERE alias_map=? LIMIT 1', (listing,)).fetchone() is not None
 
-    The project check and deletes share the caller's immediate transaction.
-    The primary key orders all paths of one map together.
-    """
-    removed = 0
-    after = ''  # Every map identity is a nonempty digest.
-    while removed < limit:
+
+def _unused_listings(conn, limit: int):
+    """Seek past each live map as a whole, including partially staged listings."""
+    after = ''
+    while limit:
         row = conn.execute('SELECT alias_map FROM name_alias_maps WHERE alias_map>? '
                            'ORDER BY alias_map LIMIT 1', (after,)).fetchone()
         if row is None:
-            break
+            return
         after = row[0]
-        if conn.execute('SELECT 1 FROM name_round_projects WHERE alias_map=? LIMIT 1', (after,)).fetchone():
-            continue
-        removed += conn.execute(
-            'DELETE FROM name_alias_maps WHERE alias_map=? AND logical IN '
-            '(SELECT logical FROM name_alias_maps WHERE alias_map=? ORDER BY logical LIMIT ?)',
-            (after, after, limit - removed)).rowcount
-    return removed
+        if not _listing_used(conn, after):
+            count = conn.execute('SELECT count(*) FROM (SELECT 1 FROM name_alias_maps WHERE alias_map=? LIMIT ?)',
+                                 (after, limit)).fetchone()[0]
+            yield after, count
+            limit -= count
 
 
-def retire_step(conn, limit: int) -> int:
-    """Delete up to ``limit`` rows of retired rounds, then what no kept round refers to; how many went."""
+# Use the same reference checks to find candidates on a reader and to delete them under BEGIN IMMEDIATE.
+_SHARED_ROWS = (
+    ('name_match_sets', ('match_set', 'path'),
+     'NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.match_set=name_match_sets.match_set)'),
+    ('name_coverage', ('coverage_hash',),
+     'NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.coverage_hash=name_coverage.coverage_hash)'),
+    ('name_targets', ('target_id',),
+     'NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.target_id=name_targets.target_id) '
+     'AND NOT EXISTS (SELECT 1 FROM name_results n WHERE n.target_id=name_targets.target_id)'),
+)
+
+
+class _Retirement(NamedTuple):
+    round_id: int | None
+    listings: tuple[tuple[str, int], ...] = ()
+    rows: tuple = ()
+
+
+def retirement_batch(conn, limit: int) -> _Retirement | None:
+    """Find at most one batch per shared table without holding up saves on a mostly live store."""
     row = conn.execute("SELECT round_id FROM name_rounds WHERE state='retired' ORDER BY round_id LIMIT 1").fetchone()
     if row is not None:
-        round_id = row[0]
+        return _Retirement(row[0])
+    listings = tuple(_unused_listings(conn, limit))
+    rows = tuple(conn.execute(f"SELECT {','.join(keys)} FROM {table} WHERE {unused} LIMIT ?", (limit,)).fetchall()
+                 for table, keys, unused in _SHARED_ROWS)
+    return _Retirement(None, listings, rows) if listings or any(rows) else None
+
+
+def retire_step(conn, batch: _Retirement, limit: int) -> int:
+    """Only remove rows still unused at the time of deletion."""
+    round_id = batch.round_id
+    if round_id is not None:
+        if not conn.execute("SELECT 1 FROM name_rounds WHERE round_id=? AND state='retired'", (round_id,)).fetchone():
+            return 0
         for table, keys in _ROUND_TABLE_KEYS.items():
             if deleted := _delete_round_rows(conn, table, keys, round_id, limit):
                 return deleted
         conn.execute('DELETE FROM name_rounds WHERE round_id=?', (round_id,))
         return 1
-    # Each step deletes at most ``limit`` rows of a set or map nothing refers to, however large it is.
-    removed = conn.execute(
-        'DELETE FROM name_match_sets WHERE (match_set,path) IN (SELECT m.match_set,m.path FROM name_match_sets m '
-        'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.match_set=m.match_set) LIMIT ?)', (limit,)).rowcount
-    removed += _retire_aliases(conn, limit)
-    removed += conn.execute(
-        'DELETE FROM name_coverage WHERE coverage_hash IN (SELECT c.coverage_hash FROM name_coverage c '
-        'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.coverage_hash=c.coverage_hash) LIMIT ?)',
-        (limit,)).rowcount
-    removed += conn.execute(
-        'DELETE FROM name_targets WHERE target_id IN (SELECT t.target_id FROM name_targets t '
-        'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.target_id=t.target_id) '
-        'AND NOT EXISTS (SELECT 1 FROM name_results n WHERE n.target_id=t.target_id) LIMIT ?)', (limit,)).rowcount
+    removed = 0
+    for listing, count in batch.listings:
+        if _listing_used(conn, listing):
+            continue
+        removed += conn.execute(
+            'DELETE FROM name_alias_maps WHERE alias_map=? AND logical IN '
+            '(SELECT logical FROM name_alias_maps WHERE alias_map=? ORDER BY logical LIMIT ?)',
+            (listing, listing, count)).rowcount
+    for (table, keys, unused), victims in zip(_SHARED_ROWS, batch.rows, strict=True):
+        if victims:
+            where = ' AND '.join(f'{key}=?' for key in keys)
+            removed += conn.executemany(f'DELETE FROM {table} WHERE {where} AND {unused}', victims).rowcount
     return removed
 
 

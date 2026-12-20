@@ -1,35 +1,4 @@
-"""The encrypted database that holds canonical memory.
-
-This module completes write transactions. Everything else has its own owner and
-works through the same connection: admission and read snapshots in
-``connections``, and record and history queries in ``_record_reads`` and
-``_history_reads``, all of which the class inherits; holds in ``record_holds``;
-the reference index in ``reference_index``; and each feature's rows in its
-private module.
-
-``commit_record_events(records, events)`` is the one ordinary memory
-mutation: records, their typed events and projection obligations in a single
-transaction. The specialized atomic transactions (remember, correction, delivery
-return recording, mirror reconciliation, native-mirror removal, permanent
-erasure, continuity-transfer publication) each touch additional tables or carry
-their own idempotency and recovery contract.
-
-There is no general whole-table record or event writer: a semantic
-record change commits its history event in the same transaction.
-
-The database serializes every record, event, and edge as its canonical
-``to_dict()`` JSON form. Explicit current-schema columns support indexed
-queries without parsing the payload; ``from_dict`` remains the single
-rehydration boundary.
-
-Lock semantics: the SQLCipher database has its own SQLite WAL coordinator,
-but the operator-facing ``MemoryStoreLockTimeout`` / ``MemoryStoreWriteError``
-exceptions remain authoritative — :class:`MemoryStore._locked` is the
-mutex callers acquire around multi-write transactions (erasure execution,
-multi-record activation). The database does not duplicate that lock; it
-delegates to the store-level lock and lets SQLite WAL handle low-level
-serialization.
-"""
+"""Canonical memory transactions under the store's writer lock."""
 from __future__ import annotations
 
 import json
@@ -839,10 +808,21 @@ class CanonicalDatabase(StoreConnections):
                                          listing_changes=listing_changes)
 
     @_requires_store_effect(Effect.MUTATE)
-    def retire_name_rounds(self, limit: int) -> int:
-        """Delete one short batch of what retired rounds left; 0 when nothing is left."""
-        with self._worker_transaction() as conn:
-            return _name_history.retire_step(conn, limit)
+    def retire_name_rounds(self, limit: int, *, take_turn=None) -> int:
+        """Find unused evidence on a reader, then recheck and remove one batch under the writer."""
+        if limit < 1:
+            raise ValueError('name cleanup needs a positive batch size')
+        turn = self._writer_lock if take_turn is None else take_turn
+        while True:
+            with self.query_snapshot(frozen=True) as reader:
+                batch = _name_history.retirement_batch(reader._connection(), limit)
+            if batch is None:
+                return 0
+            with turn(), self._worker_transaction() as conn:
+                removed = _name_history.retire_step(conn, batch, limit)
+            # Another writer may have reused this entire page. Check again for other candidates.
+            if removed:
+                return removed
 
     # ------------------------------------------------------------------
     # The word index exact-word reads search
