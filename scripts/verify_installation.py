@@ -1,34 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a built Daecore artifact as an installed system.
-
-    python scripts/verify_installation.py --profile quick
-    python scripts/verify_installation.py --profile update --baseline-manifest PATH
-    python scripts/verify_installation.py --profile release --keep-sandbox
-
-The run installs the exact wheel named by a custody manifest into an isolated
-pipx home, proves the installed package is what imports, compares the source
-tree, wheel, source archive and installed payload member-for-member, exercises
-the operator-facing lifecycle, measures what it costs, and writes one
-``daecore.installation-verification.v1`` receipt.
-
-Nothing here builds an artifact. ``scripts/build_release.py`` is the only
-builder, and this verifier consumes the bytes that builder attested to. An
-operation this run could not perform is recorded as an open claim with its
-reason rather than omitted, because a receipt that is silent about a scenario
-reads exactly like one that passed it.
-
-The run never touches the operator's Daecore home, daemon, model cache, host
-configuration, or keychain. The update profile moves the baseline into a managed runtime through its own
-update, as installed, then forces a rollback at every switch boundary before
-the update's decision and requires that runtime to be selected again and to
-serve unchanged state. Its child environments are built from an allow-list
-rather than inherited, its state lives under one sentinel-marked root, and it
-blocks the operator's OS keychain. The explicit ``--macos-keychain`` lane is
-restricted to a disposable GitHub-hosted Mac and restores its sandbox preferences
-after using an owned keychain. The hosted Linux release run uses a private
-D-Bus session and an isolated GNOME keyring. Quick and update may use the explicit
-weak development fallback; release requires strong-key readback.
-"""
+"""Verify a built Daecore installation in an isolated home and record the release evidence."""
 from __future__ import annotations
 
 import argparse
@@ -52,6 +23,7 @@ from installation_verifier import (  # noqa: E402
     lifecycle,
     measurements,
     memory_readback,
+    memory_transfer,
     profiles,
     published_update,
     removal,
@@ -95,12 +67,7 @@ def _exception_summary(exc: BaseException) -> str:
 
 
 def _say(message: str) -> None:
-    """Print a summary line that a legacy console encoding cannot kill.
-
-    Daecore's own output carries box-drawing and status glyphs, and a Windows
-    console still defaults to cp1252. A verifier whose last act is to crash
-    while reporting its verdict would destroy the run it just completed.
-    """
+    """Keep unsupported glyphs from breaking the verdict on a legacy console."""
     encoding = getattr(sys.stdout, 'encoding', None) or 'ascii'
     safe = message.encode(encoding, 'replace').decode(encoding, 'replace')
     sys.stdout.write(safe + '\n')
@@ -122,13 +89,7 @@ def verifier_closure_sha256() -> str:
 
 
 def _bound_artifact(packages: Path, entry: dict, kind: str) -> Path:
-    """Resolve one manifest entry to a file whose bytes the manifest attests.
-
-    Named, then verified, then used. Globbing the directory would install
-    whatever file happened to sit beside a stale manifest while the receipt
-    recorded the manifest's digest for it — the verifier would then attest to
-    bytes it never ran.
-    """
+    """Verify the exact file named in the manifest so stale artifacts cannot substitute for it."""
     filename = entry.get('filename')
     if not filename:
         raise SystemExit(f'custody manifest names no {kind} filename')
@@ -166,13 +127,7 @@ def _tooling_root(path: Path | None) -> Path:
 
 
 def _resolve_artifacts(manifest_path: Path, *, baseline: bool = False) -> tuple[Path, Path, dict]:
-    """Read the custody manifest and bind the exact bytes it attests to.
-
-    A baseline skips this release's required runtime payload and build
-    inputs; both are held to custody, archive hygiene, version identity and
-    wheel/sdist parity. A candidate may still be waiting for its Relay tests:
-    a release compares its tested files with this run's receipt.
-    """
+    """Bind both archives to their manifest, checking current runtime inputs only for the candidate."""
     try:
         payload = json.loads(manifest_path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
@@ -563,9 +518,7 @@ def _first_party_wheels(args, candidate, baseline) -> list[Path]:
 
 
 def _record_abort(drive, box, args, exc: BaseException) -> None:
-    # The traceback goes to a console nobody keeps. Without this the
-    # receipt — the only durable record — would seal whatever verdict the
-    # steps completed so far implied, which for an early abort is `passed`.
+    # An early abort could otherwise seal the completed steps as a passing run.
     try:
         sandbox.retain(box)
         args.keep_sandbox = True
@@ -583,9 +536,7 @@ def _record_abort(drive, box, args, exc: BaseException) -> None:
 
 
 def _record_finish_failure(receipt, drive, box, args, exc: BaseException) -> None:
-    # Finalization itself is evidence. Preserve the original failure
-    # class, seal whatever was recorded, and retain any run root that
-    # still exists instead of losing the state needed to diagnose it.
+    # Keep the original failure and any remaining evidence if finalization itself fails.
     if box.root.exists():
         try:
             sandbox.retain(box)
@@ -651,9 +602,7 @@ def main(argv: list[str] | None = None) -> int:
             drive, receipt, args, profile, box, tooling_root, candidate, baseline,
         )
         if installed.status != STATUS_PASSED:
-            # Everything downstream needs the installed console script, so the
-            # remaining obligations are declared open rather than attempted and
-            # reported as unrelated failures.
+            # Without the console script all later claims remain open.
             receipt.open_claim(
                 name='installed_system_scenarios',
                 status=STATUS_NOT_RUN,
@@ -701,11 +650,7 @@ def main(argv: list[str] | None = None) -> int:
 
 @dataclasses.dataclass
 class _ExerciseResult:
-    """What a profile's exercise has established so far.
-
-    The exercise records each fact as soon as it is known, so finalization
-    still reads it when a later step raises.
-    """
+    """Facts finalization needs even when a later step raises."""
 
     #: Whether finalization may publish the run's models to the warm cache.
     cacheable: bool = False
@@ -716,12 +661,7 @@ class _ExerciseResult:
 def _remove_completely(
     drive: runner.Runner, args: argparse.Namespace, *, tooling_root: Path, passed: bool, reason: str,
 ) -> None:
-    """End a passed exercise as a user leaves: purge, then remove the package.
-
-    A failed exercise skips the removal and leaves its obligations open with
-    the reason, so a sandbox kept with ``--keep-sandbox`` still holds the
-    failed installation; the ordinary teardown removes it otherwise.
-    """
+    """Purge and remove only after success so a retained sandbox can explain failures."""
     if not passed:
         for name in profiles.FULL_REMOVAL_SCENARIOS:
             drive.receipt.open_claim(name=name, status=STATUS_NOT_RUN, reason=reason)
@@ -830,14 +770,13 @@ def _exercise_release(
         memory_readback.record_relevance_mapping(drive, mode=args.accelerator, token='zarvintel')
     # After the measurements, which describe the default installation.
     switched = classifier_switch.exercise_classifier_switch(drive, index_published=index_published)
-    adopted = switched and removal.exercise_removal(drive)
+    transferred = switched and memory_transfer.exercise(drive)
+    adopted = transferred and removal.exercise_removal(drive)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=adopted,
-                       reason='the release exercise did not prove the classifier switch or re-adopt its retained memory')
+                       reason='the release exercise did not complete the classifier switch, memory transfer and re-adoption')
 
 
-#: How each closed profile is driven. Each exercise records in its result
-#: whether the run may publish its models to the warm cache (a release run
-#: never does), then removes the installation completely if it passed.
+#: Only completed exercises can release the model cache and remove the installation.
 _EXERCISES = {
     profiles.QUICK: _exercise_quick,
     profiles.UPDATE: _exercise_update,
@@ -848,9 +787,7 @@ _EXERCISES = {
 
 def _stop_sandbox_daemon(drive, box) -> bool:
     """Stop the daemon; returns whether anything still listens on the run port."""
-    # `install` readiness can start a daemon. Stop it through the installed
-    # public lifecycle command, whose sandboxed home/control roots identify the
-    # owned process. Never infer process ownership from the port and kill it.
+    # The installed command verifies ownership. A listening port alone cannot identify the daemon.
     if box.daecore_exe.is_file() and drive.active_runtime_python() is not None:
         stopped = drive.run('disable', timeout=300)
         drive.step(
@@ -859,9 +796,7 @@ def _stop_sandbox_daemon(drive, box) -> bool:
             proof='the public lifecycle stopped and fenced the sandbox daemon',
         )
 
-    # The independent read-back: even a successful lifecycle exit is not proof
-    # that the listener is gone. A survivor also makes removal partial on
-    # Windows, so it remains a hard failure.
+    # A surviving listener can prevent removal on Windows even after a successful stop command.
     listening = daemon_lifecycle.port_settles(box.port, expected=False)
     runner.check(
         drive, 'no_daemon_left_listening', not listening,
@@ -974,9 +909,7 @@ def _write_failure_transcript(drive, box, args, tooling_root: Path | None) -> tu
             # under this run's name.
             transcript.unlink(missing_ok=True)
     except BaseException as exc:  # noqa: BLE001 - the failed aid is recorded; the receipt still seals
-        # A local troubleshooting aid may fail, but it must never prevent the
-        # durable receipt from sealing. The failed diagnostic is itself part
-        # of the verdict.
+        # A failed diagnostic affects the verdict but must never prevent sealing.
         drive.record(
             'failure_transcript',
             status=STATUS_FAILED,
@@ -1015,9 +948,7 @@ def _finish(
     publish_model_cache: bool = False,
     model_blobs: Path | None = None,
 ) -> int:
-    # Closed here rather than at the end of the measurement phase, because the
-    # phase is skipped entirely when the install fails or a step raises — the
-    # two runs whose obligations most need naming.
+    # Installation failure and exceptions can skip measurement entirely.
     measurements.close_profile_measurements(drive, args)
     listening = _stop_sandbox_daemon(drive, box)
     _restore_macos_keychain(drive, box, args)
@@ -1026,14 +957,10 @@ def _finish(
     _remove_or_retain_sandbox(drive, box, args)
     transcript, digest = _write_failure_transcript(drive, box, args, tooling_root)
 
-    # Sealed last, so teardown — the phase that can strand a live daemon or
-    # leave debris on the operator's machine — is inside the verdict rather
-    # than after it.
+    # Include teardown failures in the verdict.
     verdict = receipt.finish(finished_at=runner.utc_stamp())
     _report_verdict(receipt, verdict, transcript=transcript, digest=digest)
-    # Only a clean run exits zero. A degraded run is one where something the
-    # profile drives did not work, and an exit status that cannot express that
-    # is the same silent-success problem the receipt exists to prevent.
+    # Degraded runs must also fail CI.
     return 0 if verdict == STATUS_PASSED else 1
 
 

@@ -1,11 +1,4 @@
-"""Closed installed-runtime verification profiles.
-
-Profiles are product contracts, not receipt labels.  Each one names the
-scenarios it must drive, the options it accepts, whether it may reuse the
-verifier-owned model blob cache, and which performance measurements it owes.
-Keeping this closed stops an arbitrary ``--profile`` string from producing a
-receipt that looks governed while silently running the release scenario.
-"""
+"""Required scenarios, options and measurements for each installed verification profile."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,6 +26,7 @@ RELEVANCE_MAPPING_SCENARIO = "qualified_relevance_mapping"
 ISOLATED_UPDATE_SCENARIO = "isolated_update_preserves_runtime_and_memory"
 #: The selected candidate must have a working sandbox, even when setup allows a paused reader.
 READER_SCENARIO = "installed_document_sandbox"
+TRANSFER_SCENARIO = "installed_memory_export_import"
 #: Owed by an update run whose models serve from a GPU worker: the
 #: promoted service recovers full results after losing its model workers.
 WORKER_RECOVERY_SCENARIO = "candidate_worker_recovery"
@@ -57,17 +51,7 @@ def measurement_limit(name: str) -> tuple[float | None, str]:
 
 @dataclass(frozen=True)
 class Profile:
-    """One complete verifier obligation set.
-
-    ``requires_baseline`` installs a predecessor and updates it to the
-    candidate, so only such a profile takes the baseline options.
-    ``keeps_daemon_running`` keeps the sandbox daemon resident across the run.
-    ``accepts_crash_boundary`` and ``accepts_accelerator`` admit
-    ``--update-crash-at`` and a non-CPU ``--accelerator``. A Metal run also owes
-    ``metal_scenarios``. With ``relevance_mapping``, every run owes the relevance
-    mapping of the memory the profile's exercise seeded. With
-    ``worker_recovery``, a CUDA or Vulkan run owes the worker-loss recovery.
-    """
+    """One complete verifier obligation set."""
 
     name: str
     scenarios: tuple[str, ...]
@@ -215,6 +199,7 @@ _PROFILES = {
             "classifier_opt_in",
             "classifier_removal",
             "classifier_removal_keeps_memory",
+            TRANSFER_SCENARIO,
             "uninstall_retains_memory_bundle",
             "setup_adopts_retained_memory",
             *FULL_REMOVAL_SCENARIOS,

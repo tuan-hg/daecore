@@ -368,6 +368,26 @@ Normal and interrupted restore drills wait for the daemon to exit when idle
 before approving a plan. A new write between approval and replacement still
 invalidates the plan, and the verifier does not bypass that refusal.
 
+### Moving memories between devices
+
+After the timing measurements and classifier checks, the release profile
+moves memories between two encrypted homes on the same machine. Import pauses
+the service and updates the search index, so this check runs on its own
+before uninstall.
+
+Both installed commands must refuse to run without a terminal. The verifier
+then calls the installed export and import functions with answers for the
+synthetic data. A separate process exports two memories and sends the code
+through a private pipe. The receiving home already has one of the memories.
+
+The verifier tries a wrong code before the right one and checks the preview,
+the saved import result and the identities of both memories. It imports the
+same file again, checks that no second arrival or duplicate event was
+written and approves deletion of the file. A fully ranked search must find
+the imported memory by its marker and ID. Inspection must return both exact texts.
+This check leaves interactive code entry and moves between different
+operating systems untested.
+
 ### Uninstall and setting up again
 
 Public `uninstall` must leave the encrypted memory bundle and unrelated host

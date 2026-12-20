@@ -30,13 +30,7 @@ def poll_until(
     clock=time.monotonic,
     sleep=time.sleep,
 ) -> tuple[runner.Outcome, dict[str, object]]:
-    """Repeat ``run()`` until ``found(outcome)`` holds or the deadline passes.
-
-    Returns the last outcome with ``{attempts, waited_ms}``; the caller
-    decides the step from that outcome, so a marker that never appears still
-    fails with the last output retained. Only a delivered item proves
-    search visibility. The response also echoes the question.
-    """
+    """Return the last outcome and wait statistics, including on timeout."""
     started = clock()
     attempts = 0
     while True:
@@ -86,10 +80,19 @@ def published_index_chunks(outcome: runner.Outcome, *, predecessor: bool = False
     return None
 
 
-def _names_memory(outcome: runner.Outcome, token: str) -> bool:
+def _names_memory(outcome: runner.Outcome, token: str, ranked_reference: str | None = None) -> bool:
     """Whether a delivered memory item of the answer carries the marker."""
     payload = runner.json_object(outcome)
     items = payload.get("items") if payload is not None else None
+    if ranked_reference is not None:
+        from installation_verifier.worker_recovery import FULLY_RANKED, search_result
+
+        channels = payload.get('channels') if payload else None
+        memory = channels.get('memory') if isinstance(channels, dict) else None
+        rank, _, _ = search_result(payload)
+        if (not isinstance(memory, dict) or memory.get('attempted') is not True
+                or memory.get('degraded') is not False or rank not in FULLY_RANKED):
+            return False
     return bool(
         outcome.accepted
         and payload is not None
@@ -97,6 +100,7 @@ def _names_memory(outcome: runner.Outcome, token: str) -> bool:
         and isinstance(items, list)
         and any(
             item.get("channel") == "memory"
+            and (ranked_reference is None or item.get('reference') == ranked_reference)
             and token.casefold() in str(item.get("excerpt") or "").casefold()
             for item in items
             if isinstance(item, dict)
@@ -104,9 +108,7 @@ def _names_memory(outcome: runner.Outcome, token: str) -> bool:
     )
 
 
-# Temporary answers from a daemon that is starting: models still warming, or a
-# daemon that could not prove itself in time, as when warm-up delays its health
-# answer past the client's two-second check.
+# A daemon still loading models may miss the client's health deadline.
 _TRANSIENT_SEARCH_CODES = frozenset({'models_warming', 'daemon_unavailable'})
 
 
@@ -126,21 +128,18 @@ def memory_search_readback(
     drive: runner.Runner,
     *,
     token: str,
+    ranked_reference: str | None = None,
     deadline_sec: float = PROJECTION_POLL_DEADLINE_SEC,
     interval_sec: float = PROJECTION_POLL_INTERVAL_SEC,
     clock=time.monotonic,
     sleep=time.sleep,
 ) -> tuple[runner.Outcome, bool, dict[str, object]]:
-    """Read one exact memory body through the retained public search surface.
-
-    Allow for startup and the time between saving and publication. Poll
-    until a ranked memory contains the marker or the deadline passes.
-    """
+    """Wait for a delivered marker, optionally requiring a fully ranked match by ID."""
     outcome, waited = poll_until(
         lambda: drive.run(
             "search", token, "--type", "memory", "--json", timeout=120,
         ),
-        lambda answer: _names_memory(answer, token),
+        lambda answer: _names_memory(answer, token, ranked_reference),
         retryable=_search_is_transient,
         deadline_sec=deadline_sec,
         interval_sec=interval_sec,
@@ -149,7 +148,7 @@ def memory_search_readback(
     )
     payload = runner.json_object(outcome)
     items = payload.get("items") if payload is not None else None
-    return outcome, _names_memory(outcome, token), {
+    return outcome, _names_memory(outcome, token, ranked_reference), {
         **outcome.receipt_evidence(operation="search"),
         "response_ok": payload.get("ok") if payload is not None else None,
         "returned_items": len(items) if isinstance(items, list) else None,
