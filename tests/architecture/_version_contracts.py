@@ -488,12 +488,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'setup.uninstall-journal',
         },
     ),
-    # Continuity transfer: the public receive file and the authenticated wire
-    # are exchanged between two installations and are read only at exactly
-    # their own version; the private request state never leaves the
-    # destination; the typed result is the command's machine output.
-    # The export file carries memory between installations by hand. Before
-    # launch only its current version is read; a newer one is refused.
+    # Transfer and export formats require an exact version. Request state stays local.
     **_group(
         kind='transfer-schema', compatibility='exact', disposition='current',
         test_owner='tests/transfer/test_export_file.py', rows={
@@ -705,7 +700,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
-        'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
+        'src/daecore/backup/checkpoint/manifest.py:reader:version=1': 1,
         'src/daecore/daemon/relocation/coordinator.py:writer:schema_version=1': 3,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,

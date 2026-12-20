@@ -41,10 +41,10 @@
   "backup/core.py"
  ],
  "backup->retrieval": [
-  "backup/checkpoint/restore.py"
+  "backup/checkpoint/restore_index.py"
  ],
  "backup->workspace": [
-  "backup/checkpoint/restore.py"
+  "backup/checkpoint/restore_index.py"
  ],
  "classifier->inference": [
   "classifier/labels.py"

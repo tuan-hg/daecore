@@ -1,13 +1,4 @@
-"""`daecore memory backup` and `daecore memory restore`.
-
-Two halves of one custody contract. A backup is an immutable, installation-
-bound encrypted checkpoint written to a destination the operator names; a
-restore replaces this installation's complete checkpointed state from one such
-checkpoint, and nothing less.
-
-Both render from one typed result, so the polished human view and the stable
-``--json`` object can never disagree about what happened.
-"""
+"""Back up and restore installation-bound memory checkpoints."""
 from __future__ import annotations
 
 import sys
@@ -237,17 +228,12 @@ def _finish_backup(outcome: BackupOutcome, *, flow) -> int:
 # --- restore -----------------------------------------------------------------
 
 
-def _restore_review(plan) -> tuple[list[tuple[str, str]], list[str]]:
-    """The exact replacement a person is being asked to approve: aligned rows, then each paragraph that
-    needs attention.
+def _restore_review(plan, *, config=None) -> tuple[list[tuple[str, str]], list[str]]:
+    """Show the exact replacement before approval, including empty or damaged stores."""
+    from daecore.backup.checkpoint.restore_index import index_rebuild_required
 
-    The checkpoint's own signed manifest is read here, before the prompt, so
-    the approval is informed by what the checkpoint actually holds. An empty
-    or near-empty checkpoint is the one case where "replace everything" is
-    indistinguishable from "erase everything", and the person approving it
-    must be able to see that from the plan rather than from the result.
-    """
-    # The flow's title names the checkpoint's folder, on one line for copying.
+    then = ('rebuilds the search index and checks it' if index_rebuild_required(config, plan.record_count)
+            else 'no search index rebuild is needed')
     rows = [
         ('Taken', term.format_when(plan.created_at)),
         ('Holds', _held(plan.record_count, plan.meta_included)),
@@ -256,7 +242,7 @@ def _restore_review(plan) -> tuple[list[tuple[str, str]], list[str]]:
         # Without a store's own erasure record, only the record of erasures keeps erased memory erased.
         ('Erased memory', 'stays erased only if the record of erasures still lists it'
          if _erasure_floor_unknown(plan) else 'stays erased'),
-        ('Then', 'rebuilds the search index and checks it; the checkpoint is not changed'),
+        ('Then', f'{then}; the checkpoint is not changed'),
     ]
     attention = ['This checkpoint holds no memory: restoring it leaves this installation empty.'
                  ] if not plan.record_count else []
@@ -345,31 +331,9 @@ def restore_listing(detail: str, *, artifacts=(), issues=(), selectable=()) -> d
 _EXCLUDED = {'incompatible': 'made by another Daecore version: ', 'unsupported': ''}
 
 
-def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
-    """Offer authenticated current-format entries; disclose everything else."""
-    from daecore.backup.checkpoint.inventory import recovery_candidates
+def _show_exclusions(excluded, issues) -> None:
     from daecore.resources.artifacts import compatibility_label
-    from daecore.time_utils import parse_time
 
-    try:
-        engine = _checkpoint_engine(config)
-        census = engine.artifact_census(max_entries=MAX_ARTIFACT_OBSERVATIONS)
-        artifacts = census.artifacts
-        entries = {str(entry.path.absolute()): entry for entry in recovery_candidates(census.entries)}
-        issues = (*census.issues, *(f'{item.path.name}: {item.reason}' for item in census.outcomes
-                                   if item.status in {'failed', 'deferred'}))
-    except (BackupRestoreError, CheckpointError, OSError) as exc:
-        artifacts, entries, issues = (), {}, (shown_error(exc, machine=as_json),)
-    selectable = [item for item in artifacts if item.path in entries]
-    excluded = [item for item in artifacts if item not in selectable]
-    failed = not selectable and bool(issues or excluded)
-    if as_json:
-        data.emit_json(restore_listing(
-            'no checkpoint can be selected from this observation' if failed else
-            'name a checkpoint or backup folder to restore', artifacts=artifacts, issues=issues,
-            selectable=[Path(item.path).name for item in selectable],
-        ))
-        return exit_codes.FAILED if failed else exit_codes.USAGE
     if excluded:
         # Each row says why: another version's format, or a folder whose ownership is not established.
         term.panel('Not offered for restore', [
@@ -378,14 +342,11 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
             for item in excluded], stream=sys.stderr)
     if issues:
         term.step('warn', 'Checkpoint observation is incomplete', detail='; '.join(issues), stream=sys.stderr)
-    if failed:
-        term.step('fail', 'No selectable checkpoint',
-                  fix='daecore memory restore <backup folder>', stream=sys.stderr)
-        return exit_codes.FAILED
-    if not selectable:
-        term.step('warn', 'No checkpoints yet', path=str(engine.managed_root),
-                  fix='daecore memory restore <backup folder>', stream=sys.stderr)
-        return exit_codes.USAGE
+
+
+def _choose_checkpoint(engine, selectable) -> Path | int:
+    from daecore.time_utils import parse_time
+
     # Each offered checkpoint is in a format this version restores, so its row says when and why it was taken.
     rows = [(Path(item.path).name,
              f'{term.format_when(parse_time(item.created_at))} {term.glyph("·", sys.stdout)} '
@@ -400,9 +361,86 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
     return engine.managed_root / name
 
 
+def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
+    """Offer authenticated current-format entries; disclose everything else."""
+    from daecore.backup.checkpoint.inventory import recovery_candidates
+
+    try:
+        engine = _checkpoint_engine(config)
+        census = engine.artifact_census(max_entries=MAX_ARTIFACT_OBSERVATIONS)
+        artifacts = census.artifacts
+        entries = {str(entry.path.absolute()): entry for entry in recovery_candidates(census.entries)}
+        issues = (*census.issues, *(f'{item.path.name}: {item.reason}' for item in census.outcomes
+                                   if item.status in {'failed', 'deferred'}))
+    except (BackupRestoreError, CheckpointError, OSError) as exc:
+        artifacts, entries, issues = (), {}, (shown_error(exc, machine=as_json),)
+    selectable = [item for item in artifacts if item.path in entries]
+    excluded = [item for item in artifacts if item.path not in entries]
+    failed = not selectable and bool(issues or excluded)
+    if as_json:
+        data.emit_json(restore_listing(
+            'no checkpoint can be selected from this observation' if failed else
+            'name a checkpoint or backup folder to restore', artifacts=artifacts, issues=issues,
+            selectable=[Path(item.path).name for item in selectable],
+        ))
+        return exit_codes.FAILED if failed else exit_codes.USAGE
+    _show_exclusions(excluded, issues)
+    if failed:
+        term.step('fail', 'No selectable checkpoint',
+                  fix='daecore memory restore <backup folder>', stream=sys.stderr)
+        return exit_codes.FAILED
+    if not selectable:
+        term.step('warn', 'No checkpoints yet', path=str(engine.managed_root),
+                  fix='daecore memory restore <backup folder>', stream=sys.stderr)
+        return exit_codes.USAGE
+    return _choose_checkpoint(engine, selectable)
+
+
+def _preview_payload(plan, config):
+    from daecore.backup.checkpoint.restore_index import index_rebuild_required
+    from daecore.time_utils import calendar, shown_times
+
+    return shown_times({
+        'ok': True, 'action': 'preview',
+        'approved': False, 'checkpoint': str(plan.path), 'checkpoint_id': plan.checkpoint_id,
+        'manifest_digest': plan.manifest_digest, 'captured_at': plan.created_at,
+        'destination_home': str(plan.destination_home),
+        'contains': {'canonical_meta': plan.meta_included, 'canonical_stores': plan.project_count,
+                     'records': plan.record_count, 'key_envelopes': plan.key_envelope_count},
+        'damaged_live_stores': [{'path': store.path, 'reason': store.reason,
+                                 'erasure_floor_unknown': store.erasure_floor_unknown}
+                                for store in plan.damaged_live_stores],
+        # Unconditional only while every store discloses its erasure floor.
+        'permanent_erasure_preserved': not _erasure_floor_unknown(plan),
+        'index_rebuild_required': index_rebuild_required(config, plan.record_count),
+    }, (('captured_at',),), calendar())
+
+
+def _preview_restore(config, checkpoint, *, as_json: bool) -> int:
+    _engine, plan = _plan_restore(config, checkpoint)
+    if as_json:
+        data.emit_json(_preview_payload(plan, config))
+    else:
+        with term.lifecycle(f'Previewing restore from {checkpoint}', stream=sys.stdout) as flow:
+            term.review(*_restore_review(plan, config=config), stream=sys.stdout)
+            flow.finish('complete', title='Preview only', detail=_UNCHANGED)
+    return exit_codes.OK
+
+
+def _restore_usage_error(checkpoint, *, as_json: bool) -> int:
+    detail = '--dry-run cannot approve a restore; omit --yes'
+    if as_json:
+        data.emit_json(restore_listing(detail) if checkpoint is None
+                       else RestoreOutcome(False, checkpoint, detail).to_dict())
+    else:
+        from daecore.term.verb_help import render_usage_error
+
+        render_usage_error('daecore memory restore', detail)
+    return exit_codes.USAGE
+
+
 def cmd_restore(args) -> int:
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
-    from daecore.time_utils import calendar, shown_times
 
     config = load_config()
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
@@ -413,15 +451,7 @@ def cmd_restore(args) -> int:
     dry_run = bool(getattr(args, 'dry_run', False))
 
     if dry_run and assume_yes:
-        detail = '--dry-run cannot approve a restore; omit --yes'
-        if as_json:
-            data.emit_json(restore_listing(detail) if checkpoint is None
-                           else RestoreOutcome(False, checkpoint, detail).to_dict())
-        else:
-            from daecore.term.verb_help import render_usage_error
-
-            render_usage_error('daecore memory restore', detail)
-        return exit_codes.USAGE
+        return _restore_usage_error(checkpoint, as_json=as_json)
     if name is None:
         picked = _pick_checkpoint(config, as_json=as_json)
         if isinstance(picked, int):
@@ -440,6 +470,10 @@ def cmd_restore(args) -> int:
         )
         return exit_codes.USAGE
 
+    return _open_restore(config, name, checkpoint, as_json=as_json, dry_run=dry_run, assume_yes=assume_yes)
+
+
+def _open_restore(config, name, checkpoint, *, as_json, dry_run, assume_yes):
     from daecore.backup.checkpoint.verify import checkpoint_access
 
     try:
@@ -447,27 +481,7 @@ def cmd_restore(args) -> int:
             checkpoint = _resolve_checkpoint(config, name)
         with checkpoint_access(checkpoint):
             if dry_run:
-                _engine, plan = _plan_restore(config, checkpoint)
-                if as_json:
-                    data.emit_json(shown_times({
-                        'ok': True, 'action': 'preview',
-                        'approved': False, 'checkpoint': str(plan.path), 'checkpoint_id': plan.checkpoint_id,
-                        'manifest_digest': plan.manifest_digest, 'captured_at': plan.created_at,
-                        'destination_home': str(plan.destination_home),
-                        'contains': {'canonical_meta': plan.meta_included, 'canonical_stores': plan.project_count,
-                                     'records': plan.record_count, 'key_envelopes': plan.key_envelope_count},
-                        'damaged_live_stores': [{'path': store.path, 'reason': store.reason,
-                                                 'erasure_floor_unknown': store.erasure_floor_unknown}
-                                                for store in plan.damaged_live_stores],
-                        # Unconditional only while every store discloses its erasure floor.
-                        'permanent_erasure_preserved': not _erasure_floor_unknown(plan),
-                        'index_rebuild_required': True,
-                    }, (('captured_at',),), calendar()))
-                else:
-                    with term.lifecycle(f'Previewing restore from {checkpoint}', stream=sys.stdout) as flow:
-                        term.review(*_restore_review(plan), stream=sys.stdout)
-                        flow.finish('complete', title='Preview only', detail=_UNCHANGED)
-                return exit_codes.OK
+                return _preview_restore(config, checkpoint, as_json=as_json)
             return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         if lock_fault(exc) is not None:
@@ -504,7 +518,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         flow.stage('resolved', 'Reading the checkpoint', detail=str(checkpoint))
         try:
             engine, plan = _plan_restore(config, checkpoint)
-            review = _restore_review(plan)
+            review = _restore_review(plan, config=config)
         except (BackupRestoreError, CheckpointError, OSError) as exc:
             # Inside the flow, its failure is one of its rows.
             term.step('fail', 'Checkpoint unreadable', detail=shown_error(exc), stream=sys.stdout)
