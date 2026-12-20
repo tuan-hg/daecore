@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
 
 from daecore.term.capabilities import _resolve, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
@@ -23,14 +22,11 @@ from daecore.term.safety import safe_text
 
 from .events import _OBSERVER, _OUTPUT, ProgressEvent, _is_tty, _notify
 
-if TYPE_CHECKING:
-    from . import Progress
-
 
 class _Task:
     """A transient loader for one blocking step with a single settled result."""
 
-    def __init__(self, label: str, *, stream=None) -> None:
+    def __init__(self, label: str, *, bar_factory, stream=None) -> None:
         self.label = safe_text(label)
         self._s = _OUTPUT.get() or _resolve(stream)
         self._t0 = 0.0
@@ -40,7 +36,8 @@ class _Task:
         self._flow = None
         self._hold = None
         self._note = ''
-        self._bar: Progress | None = None
+        self._bar_factory = bar_factory
+        self._bar = None
         self._observer = _OBSERVER.get()
 
     def __enter__(self) -> _Task:
@@ -130,8 +127,6 @@ class _Task:
 
     def measure(self, done: int, total: int, *, unit: str | None = None) -> None:
         """A lifecycle row can loan its place to a bar while a known amount of work remains."""
-        from . import Progress
-
         if self._done:
             return
         if total <= 0 or done >= total:
@@ -141,7 +136,7 @@ class _Task:
             self.set_note(measured(done, total, unit=unit))
             return
         if self._bar is None:
-            self._bar = Progress(self.label, total, stream=self._s, unit=unit, started=self._t0)
+            self._bar = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0)
             self._bar.__enter__()
         self._bar.update(done)
 
@@ -179,8 +174,3 @@ class _Task:
         except Exception:  # noqa: BLE001 - closing output must preserve an existing work failure
             if exc_type is None:
                 raise
-
-
-def task(label: str, *, stream=None) -> _Task:
-    """Show a transient loader for a blocking step and settle its result once."""
-    return _Task(label, stream=stream)

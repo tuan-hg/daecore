@@ -38,9 +38,14 @@ from .events import (
     progress_output,
 )
 from .rows import _bar_row, _count_row, _start_rich_bar
-from .tasks import task
+from .tasks import _Task
 
 __all__ = ['Progress', 'ProgressEvent', 'observe_progress', 'progress_output', 'task']
+
+
+def task(label: str, *, stream=None) -> _Task:
+    """Show a transient loader for a blocking step and settle its result once."""
+    return _Task(label, stream=stream, bar_factory=Progress)
 
 
 class Progress:
