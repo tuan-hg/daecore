@@ -27,7 +27,7 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time
 
-from .correction_proof import StoredOperation, stored_time
+from .proof import StoredOperation, stored_time
 
 
 class _RowStep:

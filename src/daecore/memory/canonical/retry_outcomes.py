@@ -1,25 +1,4 @@
-"""Memory mutations as recognized requests: reserved, committed in one transaction, replayed when repeated.
-
-An identical call (same tool, arguments, agent and workspace) within one hour
-of the first attempt is a retry: it returns that attempt's committed outcome
-instead of writing again. After the hour an identical call is a new action, and
-an attempt still running when the hour ends commits nothing. Acknowledging
-code references, or withdrawing that, is never recognized: it changes no memory
-revision, so a retry looks like a repeat after the opposite change. Each sets
-the named state, so it simply runs again.
-
-A short reservation binds the request. Preparation and inference run without
-the canonical writer lock. The first domain write opens one private transaction
-and retains the writer lock until the validated outcome is saved. Staged
-corrections therefore commit with their outcome or roll back together; other
-readers cannot observe their uncommitted rows through a shared connection.
-
-A retry that finds its bounded retry slot held -- usually by the attempt it
-repeats, still writing -- waits up to five seconds for it, within the request's
-own deadline less the time the write itself may need, and then replays that
-attempt's committed outcome. A slot still held after the wait is refused as
-retryable.
-"""
+"""Reserve retries for one hour and commit each mutation with its replayable outcome."""
 from __future__ import annotations
 
 import hashlib
@@ -164,7 +143,7 @@ def mutation_writer(database, *, expected_revisions=None):
 def mutation_transaction(database, records, events, *, expected_revisions=None, decision_participants=None):
     """Ordinary mutations retain the same transaction and attribution boundary."""
     with mutation_writer(database, expected_revisions=expected_revisions) as writer:
-        from daecore.memory.canonical.correction_integrity import verified_retirement_write
+        from daecore.memory.canonical.correction.integrity import verified_retirement_write
 
         identities = {record.id for record in records}
         identities.update(event.record_id for event in events if event.record_id is not None)

@@ -7,7 +7,7 @@ from contextlib import ExitStack
 
 from daecore import file_probe
 from daecore.documents.excerpts import bounded_prefix, unframed_text
-from daecore.memory.canonical.correction_reads import closing_entry_rowid_sql, entry_decision_reason
+from daecore.memory.canonical.correction.reads import closing_entry_rowid_sql, entry_decision_reason
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason

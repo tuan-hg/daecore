@@ -16,9 +16,9 @@ from daecore.memory.records.correction_history.derivation import (
 from daecore.memory.records.correction_history.operations import UNKNOWN
 from daecore.memory.records.schema import MemoryRecord
 
-from . import correction_rows
-from .correction_references import reference_rows
-from .correction_row_data import all_operations
+from . import rows as correction_rows
+from .references import reference_rows
+from .row_data import all_operations
 
 _REPAIR_COUNT = 'retirement_repairs'
 

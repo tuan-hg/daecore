@@ -8,7 +8,7 @@ from contextlib import closing, nullcontext
 from typing import Any
 
 from daecore.classifier.labels import strong_facets
-from daecore.memory.canonical.correction_reads import contribution_metadata_sql
+from daecore.memory.canonical.correction.reads import contribution_metadata_sql
 from daecore.memory.filter_sql import (
     EVENT_TYPE_ACTION,
     NOTE_ACTION,

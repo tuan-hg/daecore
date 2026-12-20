@@ -1,18 +1,4 @@
-"""The links of one record at a time, as rows, under paired admitted snapshots.
-
-Every reader of links in ``browse`` and ``fetch_stats`` takes the same rows:
-the links filter asks whether any row matches, and the counts fold the rows.
-Canonical assertion ownership, citation conditions, written-link resolution
-and correction history each retain one owner. A memory's written links come
-from the index where it holds the memory's text at its current revision, and
-from the saved text otherwise: a retired memory, or text saved since the index
-last caught up. The links such text of a current memory writes are found on
-the items they land on as well, parsed once a read. A current memory's
-document citations read the index's last judgment, pending until it has one;
-a retired memory's, which the index keeps no judgment for, are judged as they
-are read. Hidden or absent targets are unresolved; a moved citation has its
-own exclusive condition.
-"""
+"""Read link rows for browse and counts, using saved text when the index lacks the current revision."""
 
 from __future__ import annotations
 
@@ -77,7 +63,7 @@ def citation_condition(entry, view, record_for, *, holder_current: bool) -> str:
 def may_replace_sql(*, database: str, query: str, record: str) -> str:
     """Whether a memory can be in a replacement: retired, replaced by another, or a correction's winner.
     ``query`` and ``record`` name its query row and its record."""
-    from daecore.memory.canonical.correction_reads import named_as_winner_sql
+    from daecore.memory.canonical.correction.reads import named_as_winner_sql
 
     prefix = f'{database}.' if database else ''
     return (f'({query}.invalid_at IS NOT NULL OR EXISTS ('

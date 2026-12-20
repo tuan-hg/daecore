@@ -1,9 +1,4 @@
-"""Index memory references held in correction, undo and readoption rows.
-
-Forgetting finds decisions through the reverse index even after a timeline entry is gone. Reopening saves
-which references already exist, attributed to their holders. Undo hashes those paths and values again to
-distinguish earlier dependencies from later work.
-"""
+"""Index references held by corrections, readoptions and undos so forgetting can find them after event erasure."""
 from __future__ import annotations
 
 import json
@@ -11,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.memory.canonical._rows import replace_reference_index
 from daecore.memory.canonical.reference_cleanup import (
     indexed_reference_rows,
     structural_reference_signatures,
@@ -29,8 +25,7 @@ from daecore.memory.records.correction_history.naming import (
     unexplained_names,
 )
 
-from ._rows import replace_reference_index
-from .correction_row_data import OperationRows, read_rows_by_key
+from .row_data import OperationRows, read_rows_by_key
 
 
 @dataclass(frozen=True)

@@ -1,23 +1,4 @@
-"""One package names the fields of the history a correction keeps.
-
-Correction and undo entries locate their participants in the decision tables. The reference view uses stable field
-paths for the dependency evidence a reopening saves. A production consumer must
-never recover a retirement by decoding the old event metadata.
-
-The census reads every source file outside the correction history package and counts:
-- a string literal equal to a field only correction history uses;
-- such a field passed as a keyword to ``update`` or ``dict``, or to a name bound to either;
-- a JSON path into entry metadata, quoted or not, that names any correction field;
-- a read or write of a correction field shared by name with unrelated data, such as ``description`` or
-  ``correction_id``, through ``.metadata`` or a variable named ``metadata``;
-- any use of the package's key constants.
-
-Generic attribution and session handles are ordinary event data. A citation change also
-retains the correction ID used to calculate its citation revision. Assertions and citation edits are bound
-to the decision that owns them by rows in the effects table.
-A path whose field name is filled in at run time is beyond a static census; today's templates fill in record
-metadata and event attribution fields.
-"""
+"""Keep correction history fields inside their owner, including metadata reads and SQL JSON paths."""
 from __future__ import annotations
 
 import ast
@@ -136,7 +117,7 @@ def test_only_the_correction_history_owners_name_its_fields() -> None:
 def test_the_census_sees_each_way_of_naming_a_field(tmp_path, monkeypatch) -> None:
     planted = tmp_path / 'daecore' / 'memory' / 'planted.py'
     owner = tmp_path / 'daecore' / 'memory' / 'records' / 'correction_history' / 'planted.py'
-    sql_reader = tmp_path / 'daecore' / 'memory' / 'canonical' / 'correction_reads.py'
+    sql_reader = tmp_path / 'daecore' / 'memory' / 'canonical' / 'correction' / 'reads.py'
     owner.parent.mkdir(parents=True)
     sql_reader.parent.mkdir(parents=True)
     planted.write_text(

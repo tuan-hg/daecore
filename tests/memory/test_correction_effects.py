@@ -52,7 +52,7 @@ def test_undo_recomputes_carried_dates_through_repeated_content_identities(store
 @pytest.mark.parametrize('check_drift', [False, True], ids=['undo', 'health'])
 def test_forgetting_a_reopened_winners_old_route_keeps_its_targets_date_evidence(store, forget_executor_authority,
                                                                                  check_drift):
-    from daecore.memory.canonical.correction_rows import carried_date_drift
+    from daecore.memory.canonical.correction.rows import carried_date_drift
     from daecore.memory.correction import CorrectionDependencyError
     from daecore.memory.forget import execute_due_forgets, plan_forget, schedule_forget
     from daecore.time_utils import format_time
@@ -366,8 +366,8 @@ def _transfer_evidence(store):
 
 
 def test_transfer_refuses_a_changed_carried_date_that_the_target_still_proves(store):
-    from daecore.memory.canonical.correction_rows import carried_date_drift
-    from daecore.memory.canonical.correction_transfer import verify_corrections
+    from daecore.memory.canonical.correction.rows import carried_date_drift
+    from daecore.memory.canonical.correction.transfer import verify_corrections
     from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
     from daecore.time_utils import format_time
 
@@ -386,7 +386,7 @@ def test_transfer_refuses_a_changed_carried_date_that_the_target_still_proves(st
 
 
 def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
-    from daecore.memory.canonical.correction_transfer import verify_corrections
+    from daecore.memory.canonical.correction.transfer import verify_corrections
     from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
     target = store.remember('A retained original claim.', now=NOW).record

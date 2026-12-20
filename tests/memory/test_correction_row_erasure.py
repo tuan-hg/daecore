@@ -5,9 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.correction_erasure import erase
-from daecore.memory.canonical.correction_references import index_names
-from daecore.memory.canonical.correction_row_data import carried_dates, read_rows
+from daecore.memory.canonical.correction.erasure import erase
+from daecore.memory.canonical.correction.references import index_names
+from daecore.memory.canonical.correction.row_data import carried_dates, read_rows
 from daecore.memory.canonical.reference_cleanup import ERASED_REFERENCE_TEXT
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement

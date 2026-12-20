@@ -21,9 +21,9 @@ from daecore.memory.records.correction_history.operations import (
 )
 from daecore.time_utils import format_time, parse_time
 
-from .correction_proof import Position, StoredCancellation, StoredOperation, prove, stored_time
-from .correction_references import index_names
-from .correction_row_data import (
+from .proof import Position, StoredCancellation, StoredOperation, prove, stored_time
+from .references import index_names
+from .row_data import (
     OperationRows,
     all_operations,
     carried_dates,
@@ -31,7 +31,7 @@ from .correction_row_data import (
     read_rows,
     read_rows_by_key,
 )
-from .correction_timeline import Timeline, operation_steps, prove_timeline
+from .timeline import Timeline, operation_steps, prove_timeline
 
 
 def _document(value: Any) -> str | None:

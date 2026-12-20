@@ -4,19 +4,19 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
 
+from daecore.memory.canonical.reference_cleanup import (
+    scrub_captured_references,
+    scrub_incoming_evidence,
+    scrub_reference_value,
+)
 from daecore.memory.records.correction_history.erasure import (
     redact_stored_route,
     redact_stored_state,
 )
 from daecore.memory.records.succession import SuccessionEndpoint
 
-from .correction_references import index_names
-from .correction_row_data import RouteEvidence, read_rows_by_key
-from .reference_cleanup import (
-    scrub_captured_references,
-    scrub_incoming_evidence,
-    scrub_reference_value,
-)
+from .references import index_names
+from .row_data import RouteEvidence, read_rows_by_key
 
 
 def _clear_effects(conn, key: int) -> None:

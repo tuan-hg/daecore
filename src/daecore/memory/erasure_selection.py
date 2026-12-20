@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from daecore.classifier.labels import LABEL_FILTER_KEYS
-from daecore.memory.canonical.correction_reads import contribution_metadata_sql
+from daecore.memory.canonical.correction.reads import contribution_metadata_sql
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filter_request import resolve_origin_workspace

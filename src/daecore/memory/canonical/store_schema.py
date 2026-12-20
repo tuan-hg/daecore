@@ -1,8 +1,4 @@
-"""Single source of truth for the current encrypted memory-store schema.
-
-Store open is deliberately non-migrating. A fresh database is provisioned at
-the current schema; any other schema is refused.
-"""
+"""Define the current encrypted store schema. Opening an older store never migrates it."""
 
 from __future__ import annotations
 
@@ -20,7 +16,7 @@ from daecore.evidence_identity import (
 )
 from daecore.memory.canonical._returns import DISTINCT_RANK_MAX
 from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
-from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
+from daecore.memory.canonical.correction.schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.canonical.imported_file_schema import IMPORTED_FILE_TABLES
 from daecore.memory.canonical.name_schema import NAME_HISTORY_INDEXES, NAME_HISTORY_TABLES
 from daecore.memory.canonical.query_projection import (

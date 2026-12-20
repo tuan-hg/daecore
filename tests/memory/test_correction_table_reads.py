@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.canonical import correction_reads as by_rows
-from daecore.memory.canonical.correction_row_data import read_rows
-from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
+import daecore.memory.canonical.correction.reads as by_rows
+from daecore.memory.canonical.correction.row_data import read_rows
+from daecore.memory.canonical.correction.schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
@@ -742,9 +742,9 @@ def test_a_read_of_one_memory_s_history_costs_the_same_however_much_other_histor
 
 
 def test_transfer_proves_an_outright_retirement_without_a_public_correction_id():
-    from daecore.memory.canonical.correction_row_data import RouteEvidence
-    from daecore.memory.canonical.correction_rows import Position, read_history
-    from daecore.memory.canonical.correction_transfer import (
+    from daecore.memory.canonical.correction.row_data import RouteEvidence
+    from daecore.memory.canonical.correction.rows import Position, read_history
+    from daecore.memory.canonical.correction.transfer import (
         admit_correction,
         correction_members,
         verify_corrections,

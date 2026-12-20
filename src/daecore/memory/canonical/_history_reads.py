@@ -1,11 +1,11 @@
-"""Every read of retained events; correction history is read through ``correction_reads``."""
+"""Read retained events and correction history on the canonical connection."""
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable
 from typing import Any
 
-from daecore.memory.canonical import correction_reads
+from daecore.memory.canonical.correction import reads
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.operations import Transition
@@ -33,25 +33,25 @@ class HistoryReads:
 
     def matching_correction_ids(self, prefix: str, *, limit: int) -> list[str]:
         """Correction ids matching a prefix among visible owned history."""
-        return correction_reads.matching_correction_ids(self._connection(), prefix, limit=limit)
+        return reads.matching_correction_ids(self._connection(), prefix, limit=limit)
 
     def undone_effects(self, memory_ids):
-        return correction_reads.undone_effects(self._connection(), memory_ids)
+        return reads.undone_effects(self._connection(), memory_ids)
 
     def undone_effects_for_record(self, record_id):
         return self.undone_effects((record_id,))[record_id]
 
     def correction_events(self, correction_id: str) -> list[MemoryEvent]:
         """The operation's applied, canceled and undo facts, in append order."""
-        return correction_reads.correction_events(self._connection(), correction_id)
+        return reads.correction_events(self._connection(), correction_id)
 
-    def correction_history(self, correction_id: str) -> correction_reads.CorrectionRecord:
+    def correction_history(self, correction_id: str) -> reads.CorrectionRecord:
         """One correction's retained history, for typed questions about it."""
-        return correction_reads.correction_history(self._connection(), correction_id)
+        return reads.correction_history(self._connection(), correction_id)
 
     def readoption(self, event_id):
         """The decision recorded by this readoption entry, including its assertion and its reviewed path."""
-        from daecore.memory.canonical.correction_rows import read_operation
+        from daecore.memory.canonical.correction.rows import read_operation
         from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
         stored = read_operation(self._connection(), event_id)
@@ -62,28 +62,28 @@ class HistoryReads:
     def corrections_named_by(self, events):
         """The corrections the supplied entries belong to, in encounter order."""
         ids = [event.event_id for event in events]
-        held = correction_reads.held_entries(self._connection(), ids)
+        held = reads.held_entries(self._connection(), ids)
         return [held[identity] for identity in ids if identity in held]
 
     def timeline_participants(self, events):
-        return correction_reads.timeline_participants(self._connection(), events)
+        return reads.timeline_participants(self._connection(), events)
 
     def retirement_conflicts(self, memory_ids):
         """Compare the retained correction component with the memories it governs in this snapshot."""
-        from daecore.memory.canonical.correction_integrity import check_retirements
+        from daecore.memory.canonical.correction.integrity import check_retirements
 
         check = check_retirements(self._connection(), memory_ids)
         return check.conflicts | check.drift.keys()
 
     def correction_dependents(self, correction_id: str, winner_id: str) -> list[str]:
         """Active later corrections that retire or reuse this correction's winner, by id."""
-        return correction_reads.correction_dependents(self._connection(), correction_id, winner_id)
+        return reads.correction_dependents(self._connection(), correction_id, winner_id)
 
     def subject_events_after_correction(
         self, record_id: str, correction_id: str, *, applied_only: bool = False,
     ) -> list[MemoryEvent]:
         """Later work in append order, including equal-clock writes."""
-        return correction_reads.subject_events_after_correction(
+        return reads.subject_events_after_correction(
             self._connection(), record_id, correction_id, applied_only=applied_only)
 
     def reference_candidates(self, target_id: str):
@@ -96,9 +96,9 @@ class HistoryReads:
         a dependency even after the entry that first described it has been forgotten.
         """
         from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
-        from daecore.memory.canonical.correction_references import named_by
-        from daecore.memory.canonical.correction_row_data import read_rows_by_key
-        from daecore.memory.canonical.correction_winners import replacements_of
+        from daecore.memory.canonical.correction.references import named_by
+        from daecore.memory.canonical.correction.row_data import read_rows_by_key
+        from daecore.memory.canonical.correction.winners import replacements_of
         from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 
         conn = self._connection()
@@ -142,38 +142,38 @@ class HistoryReads:
 
     def canceled_correction_ids(self) -> list[str]:
         """Every correction that was undone, the only ones whose effects an undo proof passes over."""
-        return correction_reads.canceled_correction_ids(self._connection())
+        return reads.canceled_correction_ids(self._connection())
 
     def closing_transition(self, record_id: str, correction_id: str) -> Transition | None:
         """The unique indexed step that retired this memory; missing or ambiguous history proves none."""
-        return correction_reads.closing_transition(self._connection(), record_id, correction_id)
+        return reads.closing_transition(self._connection(), record_id, correction_id)
 
     def correction_relationships(self, record_id: str, **page):
         """Visible, uncanceled correction descriptors and exact snapshot counts."""
-        return correction_reads.correction_rows(self._connection(), record_id, **page)
+        return reads.correction_rows(self._connection(), record_id, **page)
 
     def forgotten_predecessors(self, record_id: str, *, component: bool = False):
-        return correction_reads.forgotten_predecessors(self._connection(), record_id, component=component)
+        return reads.forgotten_predecessors(self._connection(), record_id, component=component)
 
     def replaced_memories(self, record_id: str) -> tuple[str, ...]:
         """The memories this one replaced, so a reader can tell what lies further back."""
-        return correction_reads.replaced_memories(self._connection(), record_id)
+        return reads.replaced_memories(self._connection(), record_id)
 
     def replacement_relationship(self, record_id: str):
         """The closing relationship, without a presentation page's truncation."""
-        return correction_reads.replacement_relationship(self._connection(), record_id)
+        return reads.replacement_relationship(self._connection(), record_id)
 
     def replacement_component(self, record_id: str) -> tuple[str, ...]:
         """The visible graph component, without connecting hidden merge winners."""
-        return correction_reads.replacement_component(self._connection(), record_id)
+        return reads.replacement_component(self._connection(), record_id)
 
     def correction_chain(self, record_id: str) -> tuple[str, ...]:
         """The other memories in this one's correction history, earlier or later."""
-        return correction_reads.correction_chain(self._connection(), record_id)
+        return reads.correction_chain(self._connection(), record_id)
 
     def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> Transition | None:
         """Last correction, inverse or adoption touching a record, by append order, with its position."""
-        return correction_reads.latest_transition(self._connection(), record_id, after=after)
+        return reads.latest_transition(self._connection(), record_id, after=after)
 
     def subject_events_for_records(
         self, record_ids: Iterable[str], *, event_types=None,

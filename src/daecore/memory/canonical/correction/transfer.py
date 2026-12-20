@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from daecore.memory.canonical.store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.correction_history.derivation import (
     compare,
@@ -16,17 +17,16 @@ from daecore.memory.records.correction_history.derivation import (
     needs_closing_witness,
 )
 
-from .correction_references import index_names
-from .correction_row_data import read_rows_by_key
-from .correction_rows import (
+from .references import index_names
+from .row_data import read_rows_by_key
+from .rows import (
     carried_date_drift,
     prove,
     prove_timeline,
     read_history,
     unowned_entry_memories,
 )
-from .correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
-from .store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
+from .schema import CORRECTION_INDEXES, CORRECTION_TABLES
 
 _OPERATION = ('public_id', 'kind', 'description', 'inventory', 'decision_at', 'reason', 'attribution',
               'disposition', 'anchor_event_id', 'incoming_before', 'assertion', 'carried_date')

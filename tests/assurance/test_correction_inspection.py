@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.assurance_provider import inspect_memory_connection
-from daecore.memory.canonical.correction_row_data import all_operations, read_rows_by_key
+from daecore.memory.canonical.correction.row_data import all_operations, read_rows_by_key
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.store import MemoryStore

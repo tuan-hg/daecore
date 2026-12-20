@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 
-from daecore.memory.canonical.correction_rows import carried_onward, recomputed_dates
 from daecore.memory.policy import canonical_selection_sql
+
+from .rows import carried_onward, recomputed_dates
 
 _STANDING = 'NOT EXISTS (SELECT 1 FROM correction_cancellations fact_undo WHERE fact_undo.operation_key=fact_slot.operation_key)'
 

@@ -68,7 +68,7 @@ def inspect_memory_connection(
     """Validate the store's records, events and references on an already read-only connection."""
     from daecore.memory import _inspection
     from daecore.memory.canonical import word_index
-    from daecore.memory.canonical.correction_integrity import inspect_corrections, repair_count
+    from daecore.memory.canonical.correction.integrity import inspect_corrections, repair_count
 
     records, undecoded, holds, raw_payloads, payload_faults = _inspection.read_records(connection)
     parsed_events, event_faults = _inspection.read_events(connection, raw_payloads)
@@ -119,7 +119,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         return MemoryInspection(present=False)
 
     from daecore.memory.canonical import word_index
-    from daecore.memory.canonical.correction_integrity import repair_count
+    from daecore.memory.canonical.correction.integrity import repair_count
     from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
 

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.canonical.correction_rows import read_history
+from daecore.memory.canonical.correction.rows import read_history
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.correction_history.derivation import (

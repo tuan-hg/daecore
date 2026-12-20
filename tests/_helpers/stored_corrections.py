@@ -1,9 +1,4 @@
-"""Stored decisions in shapes today's writers never produce, admitted the way a transfer admits them.
-
-A store converted from an earlier layout holds decisions known only by their outcome: no description, no captured
-states, sometimes no public id. A test of how such a decision reads builds it here as a transferred correction and
-passes it through the admission and proof every received decision passes.
-"""
+"""Admit historical decisions through the same proof used for incoming transfers."""
 from __future__ import annotations
 
 import json
@@ -13,10 +8,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from daecore.memory.canonical.correction_row_data import RouteEvidence
-from daecore.memory.canonical.correction_rows import Position, store_carried_dates
-from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
-from daecore.memory.canonical.correction_transfer import TransferredCorrection, admit_correction
+from daecore.memory.canonical.correction.row_data import RouteEvidence
+from daecore.memory.canonical.correction.rows import Position, store_carried_dates
+from daecore.memory.canonical.correction.schema import CORRECTION_INDEXES, CORRECTION_TABLES
+from daecore.memory.canonical.correction.transfer import TransferredCorrection, admit_correction
 from daecore.memory.canonical.store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import WinnerDisposition

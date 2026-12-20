@@ -25,7 +25,7 @@ from daecore.memory.records.correction_history.validation import (
 from daecore.memory.records.retirement import RETIREMENT_FIELDS
 from daecore.time_utils import parse_time
 
-from .correction_row_data import (
+from .row_data import (
     OperationRows,
     RouteEvidence,
 )

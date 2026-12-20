@@ -50,14 +50,14 @@ from daecore.memory.canonical import (
     _returns,
     _rows,
     _transfer,
-    correction_winners,
     word_index,
 )
 from daecore.memory.canonical._erasure import ErasureCommitCounts
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.connections import StoreConnections
-from daecore.memory.canonical.correction_integrity import verified_retirement_write
-from daecore.memory.canonical.correction_rows import (
+from daecore.memory.canonical.correction import winners as correction_winners
+from daecore.memory.canonical.correction.integrity import verified_retirement_write
+from daecore.memory.canonical.correction.rows import (
     Position,
     bind_closing_operations,
     write_operation,
@@ -433,7 +433,7 @@ class CanonicalDatabase(StoreConnections):
         The caller pins source evidence and holds store/publication coordination.
         """
         from daecore.evidence_identity import EvidenceKind
-        from daecore.memory.canonical.correction_erasure import erase_undo_intermediates
+        from daecore.memory.canonical.correction.erasure import erase_undo_intermediates
         from daecore.memory.records.cancellation import ordered_cancellations
         from daecore.memory.records.correction_history.contracts import WinnerDisposition
         from daecore.memory.records.exclusion_identity import instance_commitment

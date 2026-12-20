@@ -6,10 +6,6 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.canonical.correction_row_data import read_rows
-from daecore.memory.canonical.correction_rows import (
-    stored_time,
-)
 from daecore.memory.policy import canonical_selection_sql
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
@@ -19,7 +15,11 @@ from daecore.memory.records.correction_history.operations import (
 from daecore.memory.records.correction_history.undone_effects import UndoneCorrection, UndoneEffects
 from daecore.memory.records.schema import MemoryEvent
 
-from .correction_record import CorrectionRecord
+from .record import CorrectionRecord
+from .row_data import read_rows
+from .rows import (
+    stored_time,
+)
 
 
 @dataclass(frozen=True)

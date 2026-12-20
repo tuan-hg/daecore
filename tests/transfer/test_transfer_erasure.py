@@ -1,8 +1,4 @@
-"""The destination's permanent erasure authority outranks transferred history.
-
-Publication applies that authority to the incoming copy and only reads the
-destination's forget ledger, so a failed publication always rolls back.
-"""
+"""Verify that incoming history respects the destination's permanent erasure ledger."""
 from __future__ import annotations
 
 import pytest
@@ -82,8 +78,8 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
     from datetime import timedelta
 
     from daecore.config import load_config
-    from daecore.memory.canonical.correction_row_data import RouteEvidence
-    from daecore.memory.canonical.correction_rows import read_operation
+    from daecore.memory.canonical.correction.row_data import RouteEvidence
+    from daecore.memory.canonical.correction.rows import read_operation
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.correction_history.operations import Absent
@@ -143,7 +139,7 @@ def test_a_replacement_from_another_device_keeps_its_first_recorded_date_whateve
     from datetime import timedelta
 
     from daecore.config import load_config
-    from daecore.memory.canonical.correction_rows import carried_date_drift
+    from daecore.memory.canonical.correction.rows import carried_date_drift
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.succession import TERMINAL_SUCCESSION
     from daecore.memory.store import MemoryStore

@@ -1,5 +1,4 @@
-"""The SQL of a compiled selection over the canonical memory tables: which records it holds, and the
-contributions, sizes and labels it reads to decide."""
+"""Compile memory selection rules into SQL over canonical records and contributions."""
 from __future__ import annotations
 
 import json
@@ -10,7 +9,7 @@ from typing import Any
 
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
-from daecore.memory.canonical.correction_reads import (
+from daecore.memory.canonical.correction.reads import (
     RETIREMENT_KINDS,
     contribution_metadata_sql,
     retirement_sql,

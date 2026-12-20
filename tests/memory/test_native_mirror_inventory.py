@@ -132,7 +132,7 @@ def test_inventory_keeps_retained_and_classifiable_held_rows(mirror):
     assert store.get(retained.id).invalid_at == retained.invalid_at
     assert not store.database.retirement_conflicts({retained.id})
 
-    from daecore.memory.canonical.correction_transfer import correction_proof, verify_corrections
+    from daecore.memory.canonical.correction.transfer import correction_proof, verify_corrections
     from daecore.memory.records.succession import SuccessionNode
 
     nodes = {retained.id: SuccessionNode.from_record(retained)}

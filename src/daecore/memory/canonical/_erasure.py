@@ -9,9 +9,8 @@ from daecore.memory.canonical import (
     _name_history,
     _returns,
     _rows,
-    correction_erasure,
-    correction_rows,
 )
+from daecore.memory.canonical.correction import erasure, rows
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
@@ -67,7 +66,7 @@ class PreparedErasure:
 
 
 def _abandon_staging(conn, identity, incarnation, created_at):
-    closing = correction_rows.write_abandonment(conn, identity, incarnation, created_at)
+    closing = rows.write_abandonment(conn, identity, incarnation, created_at)
     conn.execute('UPDATE records SET closing_operation_key=? WHERE id=?', (closing, identity))
 
 
@@ -81,11 +80,11 @@ def scrub_references(
     memories made to the leaving identities, and saved results that name
     them, stay as written.
     """
-    from daecore.memory.canonical import correction_winners
+    from daecore.memory.canonical.correction import winners
 
-    owners = correction_winners.replacements_of(conn, erased)
+    owners = winners.replacements_of(conn, erased)
     # Erasure freezes established dates and must also work on damaged date evidence.
-    previous_winners = correction_winners.capture(conn, owners, include_dates=False)
+    previous_winners = winners.capture(conn, owners, include_dates=False)
     if not keep_citations:
         redact_invocation_results(conn, erased)
     # Text naming a leaving memory is never rewritten, so its written rows find no survivor to scrub.
@@ -216,10 +215,10 @@ def scrub_references(
             elif route_changed and record.invalid_at is not None:
                 route_changes[record.id] = (format_time(record.invalid_at), record.closed_by, record.succession)
 
-    changed_decisions = correction_erasure.erase(
-        conn, erased, excluded, closing_routes=correction_rows.surviving_routes(conn, route_changes))
+    changed_decisions = erasure.erase(
+        conn, erased, excluded, closing_routes=rows.surviving_routes(conn, route_changes))
     refresh_retirement_activity(conn, changed_decisions)
-    correction_winners.publish(conn, previous_winners, include_dates=False)
+    winners.publish(conn, previous_winners, include_dates=False)
     for event_id in sorted(affected_events):
         row = conn.execute(
             'SELECT rowid, record_id, payload FROM events WHERE event_id = ?',

@@ -1,14 +1,4 @@
-"""The stored record of every correction, readoption and undo: one row per operation, one per memory involved.
-
-These tables state each decision once. A memory's retirement fields and the correction entries in its timeline
-are what the decisions produce; the tables are what those outputs are derived from. A value the history never
-established is stored as such (an ``unknown`` state, an unestablished ordinal), never as a NULL that could also
-mean "does not apply".
-
-Order follows the store's one append order: an operation or undo sits at its first entry's ``events`` rowid with
-step 0; one that wrote no entry sits after the last rowid ever allocated at its point of writing, with a step
-counting within that rowid. Positions are compared as pairs and stay numeric when their entry is erased.
-"""
+"""Correction tables use rowid and step to order decisions even after their events are erased."""
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 
 _EVENT = EvidenceKind.EVENT

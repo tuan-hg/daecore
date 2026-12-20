@@ -4,12 +4,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from daecore.memory.canonical.correction_row_data import OperationRows
-from daecore.memory.canonical.correction_rows import (
-    prove,
-    prove_timeline,
-    stored_time,
-)
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.correction_history.operations import (
@@ -20,6 +14,13 @@ from daecore.memory.records.correction_history.operations import (
     Transition,
 )
 from daecore.memory.records.schema import MemoryEvent
+
+from .row_data import OperationRows
+from .rows import (
+    prove,
+    prove_timeline,
+    stored_time,
+)
 
 _EFFECT_KINDS = (MemoryEventType.REAFFIRMED, MemoryEventType.CITATIONS_CHANGED)
 _MISMATCH = 'the retained undo disagrees with its sealed restoration'

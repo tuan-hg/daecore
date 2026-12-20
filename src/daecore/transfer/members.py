@@ -473,7 +473,7 @@ class MemberValidator:
             self.record_latest_at[item.record_id] = max(self.record_latest_at[item.record_id], item.created_at)
             self.timeline[item.event_id] = (self.event_count, item.record_id, item.event_type.value, data['created_at'])
         else:
-            from daecore.memory.canonical.correction_transfer import (
+            from daecore.memory.canonical.correction.transfer import (
                 TransferredCorrection,
                 admit_correction,
                 correction_proof,
@@ -686,7 +686,7 @@ class MemberValidator:
     # -- closure -------------------------------------------------------------
 
     def finish(self) -> None:
-        from daecore.memory.canonical.correction_transfer import verify_corrections
+        from daecore.memory.canonical.correction.transfer import verify_corrections
 
         try:
             verify_corrections(self._proof, self.timeline, self.succession_nodes)

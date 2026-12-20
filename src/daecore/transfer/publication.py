@@ -170,7 +170,7 @@ def _arrival_event(record: Any, arrival: _Arrival, detail: str | None = None) ->
 
 
 def _raw_members(state):
-    from daecore.memory.canonical.correction_transfer import TransferredCorrection
+    from daecore.memory.canonical.correction.transfer import TransferredCorrection
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
     factories = {MEMBER_RECORD: MemoryRecord, MEMBER_EVENT: MemoryEvent, MEMBER_CORRECTION: TransferredCorrection}

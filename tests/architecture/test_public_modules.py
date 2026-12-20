@@ -1,50 +1,4 @@
-"""Code outside a package imports only the modules that package publishes.
-
-A package switches its list on when its interface is settled. Config is one
-deep module: its interface lives in ``__init__`` and every other module in it
-is private. Retrieval publishes the modules other packages use; its tests and
-the eval harness may also reach the internals ``TEST_INTERNALS`` names, a list
-that only shrinks, since an entry nothing there reaches any more must leave it.
-Its file turns are one deep module listed the same way as memory's below.
-Memory publishes the modules other packages use and grants its tests nothing
-more. Its native import is listed on its own, one deep module whose interface
-lives in its ``__init__``: a package listed inside another keeps its parts
-private from the rest of that package too. Storage publishes the modules other
-packages use, and its database is one deep module listed the same way. A few
-storage internals are reached only by named implementation tests that fake
-conditions no test machine produces; ``FAULT_TEST_INTERNALS`` names each test
-with the failure it fakes, and it only shrinks. Inference publishes the modules
-other packages use, and its execution profile is one deep module listed the
-same way; the same list names the implementation tests that may reach an
-inference internal, each with the hardware or failure it fakes. Daemon
-publishes the modules other packages use, and its runtime custody is one deep
-module listed the same way; the same list names the implementation tests that
-may reach a daemon internal, each with the failure it fakes.
-The check reads source, every test (the package's own included), scripts, and
-eval code. It follows imports at any depth, relative imports, names bound to
-the package and the attributes read through them, calls of ``getattr``,
-``import_module`` and ``__import__``, import statements inside code strings
-(nested ones included), and dotted string targets such as patch paths.
-
-A call counts when it names one of those functions as an attribute
-(``importlib.import_module``), through ``getattr``, or by a name that means the
-function in that file: the builtin while the file never rebinds it, a star
-import's own name, or a name the file binds exactly once to the function (by
-import, assignment including literal unpacking with nested or starred targets,
-annotated assignment or assignment expression), chains included. Its arguments
-bind as Python binds them: literal ``*`` and ``**`` unpacking expands, a
-fromlist's included, with later keys winning; signed integer levels fold; and
-relative names resolve as Python resolves them, ``__import__``'s against a
-literal globals mapping when the call passes one. A code string runs with the
-file's globals, so its relative imports resolve against the file. A dotted
-string counts unless a later key of the same literal mapping replaces it.
-Values computed at run time, names bound more than once, and anything else
-that needs evaluation are beyond a static check.
-
-Each package's ``assurance`` and ``assurance_provider`` modules are plug-ins
-the built-in assurance assembly loads by name, so they stay public to that
-assembly and the assurance tests only.
-"""
+"""Check imports, patch targets and resolvable dynamic references against each package's published interface."""
 from __future__ import annotations
 
 import ast
@@ -219,8 +173,8 @@ PUBLIC_MODULES = {
         'daecore.memory.action_preflight',
         'daecore.memory.canonical',
         'daecore.memory.canonical.access_lock',
-        'daecore.memory.canonical.correction_reads',
-        'daecore.memory.canonical.correction_transfer',
+        'daecore.memory.canonical.correction.reads',
+        'daecore.memory.canonical.correction.transfer',
         'daecore.memory.canonical.database',
         'daecore.memory.canonical.erasure_ledger',
         'daecore.memory.canonical.connections',
@@ -391,11 +345,11 @@ PUBLIC_MODULES = {
 # Package -> the internals its tests and the eval harness may also reach.
 TEST_INTERNALS = {
     'daecore.memory': frozenset({
-        'daecore.memory.canonical.correction_erasure',
-        'daecore.memory.canonical.correction_references',
-        'daecore.memory.canonical.correction_row_data',
-        'daecore.memory.canonical.correction_rows',
-        'daecore.memory.canonical.correction_schema',
+        'daecore.memory.canonical.correction.erasure',
+        'daecore.memory.canonical.correction.references',
+        'daecore.memory.canonical.correction.row_data',
+        'daecore.memory.canonical.correction.rows',
+        'daecore.memory.canonical.correction.schema',
         'daecore.memory.records.correction_history.derivation',
         'daecore.memory.records.correction_history.operations',
         'daecore.memory.records.correction_history.recording',
@@ -1016,7 +970,7 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
 @pytest.mark.parametrize(
     ('rel', 'source'),
     [
-        ('src/daecore/cli/example.py', 'from daecore.memory.canonical.correction_rows import read_operation\n'),
+        ('src/daecore/cli/example.py', 'from daecore.memory.canonical.correction.rows import read_operation\n'),
         ('src/daecore/cli/example.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/cli/example.py', 'def f():\n    from daecore.config import loader\n'),
         ('src/daecore/cli/example.py', 'from ..config.schema import Config\n'),
@@ -1170,7 +1124,7 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('tests/storage/test_shared_objects.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
         ('src/daecore/retrieval/example.py', 'from daecore.inference.profile import note_failure\n'),
         ('src/daecore/inference/profile/example.py', 'from daecore.inference.profile.circuit import note_failure\n'),
-        ('tests/memory/test_example.py', 'from daecore.memory.canonical.correction_rows import read_operation\n'),
+        ('tests/memory/test_example.py', 'from daecore.memory.canonical.correction.rows import read_operation\n'),
         ('tests/inference/test_example.py', 'from daecore.inference.model.registry import RealizationGeometry\n'),
         ('src/daecore/inference/roles/example.py', 'from daecore.inference.batch_geometry import plan_batches\n'),
         ('tests/inference/test_vulkan.py', 'from daecore.inference import vulkan\n'),

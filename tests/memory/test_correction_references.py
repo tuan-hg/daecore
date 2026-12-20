@@ -1,8 +1,4 @@
-"""The memories a stored decision names, by its rows, are the ones its timeline entries name.
-
-These cover entries as forgetting leaves them, names only the rows hold, and a retirement no recorded decision
-explains.
-"""
+"""Check references retained by decisions after their timeline entries or participants disappear."""
 import json
 import sqlite3
 from dataclasses import replace
@@ -11,10 +7,10 @@ from hashlib import sha256
 
 import pytest
 
-from daecore.memory.canonical import correction_references
-from daecore.memory.canonical.correction_erasure import erase
-from daecore.memory.canonical.correction_references import index_names, named_by, reference_rows
-from daecore.memory.canonical.correction_row_data import OperationRows, RouteEvidence, read_rows
+import daecore.memory.canonical.correction.references as references
+from daecore.memory.canonical.correction.erasure import erase
+from daecore.memory.canonical.correction.references import index_names, named_by, reference_rows
+from daecore.memory.canonical.correction.row_data import OperationRows, RouteEvidence, read_rows
 from daecore.memory.correction import (
     CorrectionDependencyError,
     merge_records,
@@ -163,13 +159,13 @@ def test_saved_dependency_fingerprints_pin_the_decision_field_paths(monkeypatch)
     missing_target, separate_route, missing_description = named_by(replace(rows, entries={}))
     unknown, *_ = named_by(replace(rows, operation={**row, 'kind': 'unknown'}))
     raw_views = []
-    index_view = correction_references.indexed_reference_rows
+    index_view = references.indexed_reference_rows
 
     def observe(payload, *, event):
         raw_views.append(payload)
         return index_view(payload, event=event)
 
-    monkeypatch.setattr(correction_references, 'indexed_reference_rows', observe)
+    monkeypatch.setattr(references, 'indexed_reference_rows', observe)
     reference_rows(rows)
 
     def paths(value, path):

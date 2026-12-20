@@ -16,10 +16,10 @@ from daecore.memory.canonical import (
     _projection,
     _returns,
     _rows,
-    correction_winners,
 )
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical._revisions import require_write_time
+from daecore.memory.canonical.correction import winners as correction_winners
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.canonical.record_holds import decode_or_hold, decode_record

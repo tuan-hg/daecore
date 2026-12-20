@@ -1,23 +1,4 @@
-"""One module writes a memory's retirement state.
-
-A memory's ``invalid_at``, ``closed_by``, ``superseded_by`` and ``succession``
-change only through ``memory/records/retirement.py``; the record type itself
-may decode and normalize them, and only the record-row module may write their
-columns in SQL. Erasure, repair and replay also bind the closing decision's local key.
-Anything else that sets them is a second writer, which is how
-the stored copies of a correction drift apart.
-
-The census reads every source file. It counts attribute assignment, ``setattr``
-and ``__setattr__`` with a literal name, a name bound by a loop over literal
-names, or a module constant; writes into ``__dict__`` or ``vars()``; and
-``replace`` or ``MemoryRecord`` calls under any imported or assigned alias, with
-literal keywords or a literal ``**`` mapping that is never changed after it is
-built. A dynamic name or mapping it cannot resolve counts in the packages that
-hold records (memory and transfer). Other
-types whose fields share a name are allowed by the exact object they rebuild.
-Stored preimages inside correction history are dictionaries owned by that
-history and are out of scope.
-"""
+"""Guard the owners of retirement fields and the SQL writes that bind closing decisions."""
 from __future__ import annotations
 
 import ast
@@ -31,8 +12,8 @@ OWNERS = frozenset({'memory/records/retirement.py', 'memory/records/schema.py'})
 SQL_OWNER = 'memory/canonical/_rows.py'
 CLOSING_KEY_WRITERS = {
     'memory/canonical/_erasure.py': '_abandon_staging',
-    'memory/canonical/correction_integrity.py': '_apply_repairs',
-    'memory/canonical/correction_rows.py': 'bind_derived_closings',
+    'memory/canonical/correction/integrity.py': '_apply_repairs',
+    'memory/canonical/correction/rows.py': 'bind_derived_closings',
 }
 RECORD_PACKAGES = ('memory/', 'transfer/')
 CONSTRUCTORS = frozenset({'replace', 'MemoryRecord'})

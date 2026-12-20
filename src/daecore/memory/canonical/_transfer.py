@@ -11,8 +11,8 @@ from typing import Any
 from daecore.memory.canonical import (
     _rows,
 )
-from daecore.memory.canonical.correction_rows import bind_closing_operations
-from daecore.memory.canonical.correction_transfer import admit_correction, correction_members
+from daecore.memory.canonical.correction.rows import bind_closing_operations
+from daecore.memory.canonical.correction.transfer import admit_correction, correction_members
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
@@ -217,7 +217,7 @@ def already_applied(conn, export_id, digest):
 
 def publish(conn, members, *, erasure_generation, binding=None, duplicates=(), write=None, project_change=None):
     """Insert accepted history, audit kept instances and bind the file in the caller's transaction."""
-    from daecore.memory.canonical.correction_rows import next_history_position
+    from daecore.memory.canonical.correction.rows import next_history_position
     from daecore.memory.records.validation import validate_record
 
     counts = {'records': 0, 'events': 0, 'corrections': 0}

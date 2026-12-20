@@ -7,7 +7,7 @@ from typing import Any
 
 from daecore.memory.canonical import _rows
 from daecore.memory.canonical.citation_index import write_record_citations
-from daecore.memory.canonical.correction_references import index_names
+from daecore.memory.canonical.correction.references import index_names
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryStoreWriteError
 from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord

@@ -1,5 +1,4 @@
-"""What the stored rows of corrections, readoptions and undos hold, prove and refuse, and what the derivation
-reads from them."""
+"""Check the stored evidence for corrections, readoptions and undos."""
 import json
 import sqlite3
 from dataclasses import replace
@@ -7,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.correction_erasure import erase
-from daecore.memory.canonical.correction_row_data import RouteEvidence
-from daecore.memory.canonical.correction_rows import (
+from daecore.memory.canonical.correction.erasure import erase
+from daecore.memory.canonical.correction.row_data import RouteEvidence
+from daecore.memory.canonical.correction.rows import (
     Position,
     read_history,
     read_operation,
