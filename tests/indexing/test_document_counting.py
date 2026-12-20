@@ -9,9 +9,10 @@ from types import SimpleNamespace
 import pytest
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
+from tokenizers.pre_tokenizers import Sequence, Split, Whitespace, WhitespaceSplit
 from tokenizers.processors import TemplateProcessing
 
+from daecore.chunking import counter as counters
 from daecore.chunking.counter import CompositeTotalTokenCounter, DocumentCounter
 from daecore.chunking.packer import pack_text
 from daecore.chunking.record_packer import pack_records
@@ -285,3 +286,78 @@ def test_parallel_files_share_capacity_and_recover_from_a_failed_helper(readers,
     monkeypatch.setattr(workers._limit, 'current', lambda: 1)
     assert count(0) == expected
     assert not helper.is_alive()
+
+
+@pytest.fixture
+def additive_readers(tmp_path, monkeypatch):
+    """Two line-local readers whose longer token count changes between lines."""
+    if not hasattr(Tokenizer, 'encode_batch_fast'):
+        pytest.skip('this binding uses complete encodes only')
+    paths = {}
+    for key in ('a', 'b'):
+        encoder = Tokenizer(WordLevel(vocab={'?': 0, '[A]': 1, '[B]': 2}, unk_token='?'))
+        encoder.pre_tokenizer = Sequence([Split('\n', 'isolated'), Split(key, 'isolated')])
+        encoder.post_processor = TemplateProcessing(single='[A] $A [B]', special_tokens=[('[A]', 1), ('[B]', 2)])
+        paths[key] = tmp_path / (key + '.json')
+        encoder.save(str(paths[key]))
+    counter = CompositeTotalTokenCounter.from_files(paths)
+    hashes = frozenset(counter.artifact_sha256.values())
+    monkeypatch.setattr(counting, 'document_tokenizer_digests', lambda: hashes)
+    calls = []
+    encode = Tokenizer.encode_batch_fast
+
+    def observed(self, texts, **kwargs):
+        calls.extend(texts)
+        return encode(self, texts, **kwargs)
+
+    monkeypatch.setattr(Tokenizer, 'encode_batch_fast', observed)
+    return counter, hashes, calls
+
+
+@pytest.mark.parametrize('ending', ['', '\n'])
+def test_growing_lines_keep_separate_template_counts_and_whole_offsets(additive_readers, monkeypatch, ending):
+    counter, hashes, calls = additive_readers
+    monkeypatch.setattr(counters, '_LINE_TOKENIZERS', hashes)
+    first = 'aaaaaaaa' + ending
+    second = first + '\nbbbbbbbbbbb'
+    third = second + '\naaa'
+    with counting.DocumentWorkers().for_file(counter) as scoped:
+        for text in (first, second, third):
+            assert scoped.measure_batch([text]) == counter.measure_batch([text])
+        assert calls == [first] * 2 + [ending + '\nbbbbbbbbbbb'] * 2 + ['\naaa'] * 2
+        for name in counter.artifact_sha256:
+            assert scoped.measure_batch([third], offset_tokenizer=name) == counter.measure_batch([third], offset_tokenizer=name)
+        assert scoped.measure_batch([third], parallel=False) == counter.measure_batch([third], parallel=False)
+        assert scoped.measure_batch([second, first, third, first]) == counter.measure_batch([second, first, third, first])
+    assert not scoped._totals
+
+
+@pytest.mark.parametrize('previous, following', [
+    ('abc', 'abcdef'), ('abc ', 'abc \ndef'), ('abc\t', 'abc\t\ndef'), ('a\r', 'a\r\nb'),
+    ('a\n\n', 'a\n\nb'), ('é', 'é\nb'), ('a\n', 'b\nc'), ('', '\nabc'),
+])
+def test_ambiguous_joins_count_both_complete_inputs(additive_readers, monkeypatch, previous, following):
+    counter, hashes, calls = additive_readers
+    monkeypatch.setattr(counters, '_LINE_TOKENIZERS', hashes)
+    with counting.DocumentWorkers().for_file(counter) as scoped:
+        scoped.measure_batch([previous])
+        assert scoped.measure_batch([following]) == counter.measure_batch([following])
+    assert calls == [previous] * 2 + [following] * 2
+
+
+def test_newly_registered_files_need_separate_boundary_qualification(additive_readers):
+    counter, _, calls = additive_readers
+    with counting.DocumentWorkers().for_file(counter) as scoped:
+        scoped.measure_batch(['a'])
+        assert scoped.measure_batch(['a\nb']) == counter.measure_batch(['a\nb'])
+    assert calls == ['a', 'a', 'a\nb', 'a\nb']
+
+
+def test_changed_template_disables_line_reuse(additive_readers, monkeypatch):
+    counter, hashes, calls = additive_readers
+    monkeypatch.setattr(counters, '_LINE_TOKENIZERS', hashes)
+    counter._encoders['a'].post_processor = TemplateProcessing(single='[A] $A', special_tokens=[('[A]', 1)])
+    with counting.DocumentWorkers().for_file(counter) as scoped:
+        scoped.measure_batch(['aaaaaa'])
+        assert scoped.measure_batch(['aaaaaa\nb']) == counter.measure_batch(['aaaaaa\nb'])
+    assert calls == ['aaaaaa', 'aaaaaa', 'aaaaaa\nb', 'aaaaaa\nb']

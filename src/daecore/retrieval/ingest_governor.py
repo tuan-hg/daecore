@@ -174,11 +174,11 @@ def _count(encoders, rows):
     results = []
     for index, text in rows:
         # The batch calls release the GIL. Keeping just one encoding at a time bounds temporary storage.
-        total = 0
+        lengths = []
         for encode in encoders:
             item, = encode([text], add_special_tokens=True)
-            total = max(total, len(item))
-        results.append((index, total))
+            lengths.append(len(item))
+        results.append((index, lengths[0] if len(lengths) == 1 else tuple(lengths)))
     return results
 
 
@@ -226,7 +226,7 @@ class DocumentWorkers:
 
     def _combine(self, encoders, parts, length):
         pending = [self._pool.submit(_count, encoders, part) for part in parts[1:]]
-        totals = [0] * length
+        totals = [None] * length
         for i, value in _count(encoders, parts[0]):
             totals[i] = value
         for future in pending:

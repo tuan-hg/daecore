@@ -208,22 +208,48 @@ class CompositeTotalTokenCounter:
         return TokenBatch(tuple(totals), None if offsets is None else tuple(offsets))
 
 
-_CountGroup = Callable[[list[str]], list[int]]
+# Only these two audited pipelines isolate a line feed after non-space printable ASCII.
+_LINE_TOKENIZERS = frozenset({
+    '216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503',
+    '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30',
+})
+_Counts = tuple[int, ...]
+_CountGroup = Callable[[list[str]], Sequence[int | _Counts]]
+
+
+def _line_boundary(previous: str, text: str) -> int:
+    """Return a reusable prefix length, keeping the whole whitespace run with the new text."""
+    if len(previous) >= len(text) or not text.startswith(previous):
+        return 0
+    end = len(previous) - int(previous.endswith('\n'))
+    if not end or text[end] != '\n':
+        return 0
+    return end if '!' <= text[end - 1] <= '~' else 0
 
 
 class DocumentCounter:
     """Reuse exact totals only while packing one file. The packer can request a map separately for a cut."""
 
     _LIMIT = 8 << 20
-    _ENTRY_BYTES = 160  # Allow for the entry, links and integer as well as the string.
+    _ENTRY_BYTES = 160  # Allow for the entry and links in addition to keys and values.
 
     def __init__(self, counter: CompositeTotalTokenCounter,
                  turn: Callable[[], AbstractContextManager[_CountGroup]]):
         self.offset_tokenizer = counter.offset_tokenizer
         self._counter = counter
         self._turn = turn
-        self._totals: OrderedDict[str, int] = OrderedDict()
+        self._totals: OrderedDict[str, _Counts] = OrderedDict()
+        self._lines = self._can_reuse_lines(counter)
         self._size = 0
+
+    @staticmethod
+    def _can_reuse_lines(counter):
+        if type(counter) is not CompositeTotalTokenCounter:
+            return False
+        if frozenset(counter.artifact_sha256.values()) != _LINE_TOKENIZERS:
+            return False
+        encoders = counter.document_encoders(_LINE_TOKENIZERS)
+        return len(encoders) == 2 and all(e.num_special_tokens_to_add(False) == 2 for e in encoders)
 
     def clear(self) -> None:
         # Packing callbacks can form a reference cycle. Never wait for GC to release the text.
@@ -242,22 +268,39 @@ class DocumentCounter:
         for start in range(0, len(missing), 64):
             group = missing[start:start + 64]
             with self._turn() as count:
-                counted.update(zip(group, count(group), strict=True))
+                lengths = self._count_group(count, group)
+            for text, values in zip(group, lengths, strict=True):
+                counted[text] = (values,) if isinstance(values, int) else values
         # Resolve every hit before new entries can evict it.
-        totals = tuple(counted[t] if t in counted else self._totals[t] for t in texts)
-        for text, total in counted.items():
-            self._remember(text, total)
+        totals = tuple(max(counted[t] if t in counted else self._totals[t]) for t in texts)
+        for text, lengths in counted.items():
+            self._remember(text, lengths)
         return TokenBatch(totals, None)
 
-    def _remember(self, text, total):
-        size = sys.getsizeof(text) + self._ENTRY_BYTES
+    def _count_group(self, count, group):
+        if not self._lines or len(group) != 1:
+            return count(group)
+        text = group[0]
+        previous = next(reversed(self._totals), '')
+        end = _line_boundary(previous, text)
+        if not end or len(self._totals[previous]) != 2:
+            return count(group)
+        tail, = count([text[end:]])
+        # Both templates add two tokens. A single trailing LF counted as one and is now in the tail.
+        overlap = 2 + len(previous) - end
+        return [tuple(a + b - overlap for a, b in zip(self._totals[previous], tail, strict=True))]
+
+    def _remember(self, text, lengths):
+        size = self._entry_size(text, lengths)
         if size > self._LIMIT // 4:
             return
         while self._size + size > self._LIMIT:
-            old, _ = self._totals.popitem(last=False)
-            self._size -= sys.getsizeof(old) + self._ENTRY_BYTES
-        self._totals[text] = total
+            self._size -= self._entry_size(*self._totals.popitem(last=False))
+        self._totals[text] = lengths
         self._size += size
+
+    def _entry_size(self, text, lengths):
+        return self._ENTRY_BYTES + sys.getsizeof(text) + sys.getsizeof(lengths) + sum(map(sys.getsizeof, lengths))
 
 
 __all__ = ["CompositeTotalTokenCounter", "DocumentCounter", "TOKEN_COUNT_CACHE_SIZE", "TokenBatch", "TokenOffsets"]
