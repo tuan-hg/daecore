@@ -42,14 +42,59 @@ def test_linux_keyring_refuses_storage_outside_the_run(tmp_path, linux_session):
         keychain.start_linux_keyring(tmp_path, environment={'HOME': str(tmp_path), 'XDG_DATA_HOME': str(tmp_path.parent)})
 
 
-def test_only_the_opted_in_linux_children_use_the_private_bus(tmp_path, linux_session, monkeypatch):
+@pytest.fixture
+def daemon(monkeypatch):
+    import io
+    import subprocess
+
+    class PrivatePipe(io.BytesIO):
+        def close(self):
+            self.password = self.getvalue()
+            super().close()
+
+    class Process:
+        pid = 42
+        code = None
+        stdin = PrivatePipe()
+
+        def __init__(self, command, **options):
+            self.command = command
+            self.options = options
+
+        def poll(self):
+            return self.code
+
+        def wait(self, timeout):
+            if self.code is None:
+                raise subprocess.TimeoutExpired(self.command, timeout)
+            return self.code
+
+        def terminate(self):
+            self.code = -15
+
+    children = []
+
+    def launch(*args, **options):
+        process = Process(*args, **options)
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(keychain.subprocess, 'Popen', launch)
+    return children
+
+
+def test_only_the_opted_in_linux_children_use_the_private_bus(tmp_path, linux_session, monkeypatch, daemon):
     monkeypatch.setattr(sandbox, 'SANDBOX_BASE', tmp_path / 'runs')
     box = sandbox.create()
     try:
         calls = []
         with monkeypatch.context() as linux:
             linux.setattr(sandbox, 'os', SimpleNamespace(name='posix', environ=os.environ, pathsep=':'))
-            linux.setattr(keychain.subprocess, 'run', lambda command, **kw: calls.append((command, kw)))
+            def bus(command, **options):
+                calls.append(command)
+                return SimpleNamespace(returncode=int(len(calls) == 1), stdout='uint32 42')
+
+            linux.setattr(keychain.subprocess, 'run', bus)
             drive = runner.Runner(box, SimpleNamespace(), allow_weak_encryption=False)
             default = drive.child_environment()
             assert 'DBUS_SESSION_BUS_ADDRESS' not in default
@@ -59,15 +104,29 @@ def test_only_the_opted_in_linux_children_use_the_private_bus(tmp_path, linux_se
             assert env['PYTHON_KEYRING_BACKEND'] == 'keyring.backends.SecretService.Keyring'
             assert Path(env['XDG_RUNTIME_DIR']).parent == box.root.resolve()
             assert 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK' not in env
-            (command, options), = calls
-            assert command == ['/usr/bin/gnome-keyring-daemon', '--unlock', '--components=secrets']
-            assert options['env'] == env and options['check'] is True
-            assert options['input'] and options['input'].decode() not in repr((env, command))
+            child, = daemon
+            assert child.command == ['/usr/bin/gnome-keyring-daemon', '--foreground', '--unlock', '--components=secrets']
+            assert child.options['env'] == env and child.options['start_new_session']
+            assert child.stdin.closed and child.options['stdin'] == keychain.subprocess.PIPE
+            assert child.stdin.password and child.stdin.password.decode() not in repr((env, child.command, calls))
+            assert len(calls) == 2 and all('string:org.freedesktop.secrets' in command for command in calls)
+            child.code = -9
+            with pytest.raises(RuntimeError, match='private Linux keyring exited .*status -9'):
+                drive.child_environment()
+            drive.linux_keyring.close()
             drive.allow_weak_encryption = True
             with pytest.raises(RuntimeError, match='cannot allow weak'):
                 drive.child_environment()
     finally:
         sandbox.remove(box)
+
+
+def test_an_unexpected_secret_service_cannot_replace_the_owned_process(tmp_path, linux_session, monkeypatch, daemon):
+    monkeypatch.setattr(keychain.subprocess, 'run', lambda *a, **kw: SimpleNamespace(returncode=0, stdout='uint32 99'))
+    with pytest.raises(RuntimeError, match='another process owns'):
+        keychain.start_linux_keyring(tmp_path, environment={'HOME': str(tmp_path), 'XDG_DATA_HOME': str(tmp_path)})
+    child, = daemon
+    assert child.code == -15
 
 
 @pytest.fixture

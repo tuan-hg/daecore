@@ -1,9 +1,4 @@
-"""Strong-key isolation on explicitly selected disposable GitHub runners.
-
-keyring's macOS backend ignores its keychain-path setting. Keychain preferences
-follow HOME, so security commands and installed children must use the same
-sandbox environment. Only that home's default and search list are changed.
-"""
+"""Isolate strong-key providers on disposable hosted runners."""
 from __future__ import annotations
 
 import os
@@ -13,17 +8,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+from installation_verifier.linux_keyring import LinuxKeyring
+
+
+def _hosted(system):
+    return (sys.platform == system and os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted')
+
 
 def require_linux_session() -> str:
     """The workflow starts a fresh bus with dbus-run-session for this verifier only."""
     address = os.environ.get('DBUS_SESSION_BUS_ADDRESS', '')
-    if (sys.platform != 'linux' or os.environ.get('GITHUB_ACTIONS') != 'true'
-            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or not address.startswith('unix:')):
+    if not _hosted('linux') or not address.startswith('unix:'):
         raise RuntimeError('--linux-keyring requires a private D-Bus session on a GitHub-hosted Linux runner')
     return address
 
 
-def start_linux_keyring(root: Path, *, environment: dict[str, str]) -> dict[str, str]:
+def start_linux_keyring(root: Path, *, environment: dict[str, str]) -> LinuxKeyring:
     """Unlock a fresh GNOME keyring. Its private session ends when the verifier exits."""
     address = require_linux_session()
     root = root.resolve(strict=True)
@@ -37,17 +38,11 @@ def start_linux_keyring(root: Path, *, environment: dict[str, str]) -> dict[str,
         'XDG_RUNTIME_DIR': str(runtime),
         'PYTHON_KEYRING_BACKEND': 'keyring.backends.SecretService.Keyring',
     }
-    subprocess.run(
-        ['/usr/bin/gnome-keyring-daemon', '--unlock', '--components=secrets'],
-        input=secrets.token_hex(32).encode(), env={**environment, **session},
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=True,
-    )
-    return session
+    return LinuxKeyring(environment, session)
 
 
 def require_disposable_mac() -> None:
-    if (sys.platform != 'darwin' or os.environ.get('GITHUB_ACTIONS') != 'true'
-            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
+    if not _hosted('darwin'):
         raise RuntimeError('--macos-keychain requires a disposable GitHub-hosted macOS runner')
 
 
@@ -85,8 +80,8 @@ class DisposableKeychain:
         self.path = root / 'qualification.keychain-db'
         if self.path.exists():
             raise RuntimeError('the qualification keychain already exists')
-        self.original_default = shlex.split(self._run('default-keychain', '-d', 'user'))
-        self.original_search = shlex.split(self._run('list-keychains', '-d', 'user'))
+        self.original_default = self._preference('default-keychain')
+        self.original_search = self._preference('list-keychains')
         self.closed = False
         self.created = False
         password = secrets.token_hex(32)
@@ -97,8 +92,7 @@ class DisposableKeychain:
             self._run('unlock-keychain', '-p', password, str(self.path))
             self._run('list-keychains', '-d', 'user', '-s', str(self.path))
             self._run('default-keychain', '-d', 'user', '-s', str(self.path))
-            if (shlex.split(self._run('default-keychain', '-d', 'user')) != [str(self.path)]
-                    or shlex.split(self._run('list-keychains', '-d', 'user')) != [str(self.path)]):
+            if any(self._preference(key) != [str(self.path)] for key in ('default-keychain', 'list-keychains')):
                 raise RuntimeError('the disposable keychain did not become the exclusive user keychain')
         except BaseException:
             self.close()
@@ -106,6 +100,9 @@ class DisposableKeychain:
 
     def _run(self, *arguments: str) -> str:
         return _security(*arguments, environment=self._environment)
+
+    def _preference(self, command):
+        return shlex.split(self._run(command, '-d', 'user'))
 
     def child_backend(self) -> str:
         if self.closed:
@@ -126,19 +123,25 @@ class DisposableKeychain:
                 failures.append(str(exc))
         if failures:
             raise RuntimeError('; '.join(failures))
+        self._remove_owned()
+        self._verify_restored(preferences)
+        self.closed = True
+
+    def _remove_owned(self):
         if self.created:
             self._run('delete-keychain', str(self.path))
             if self.path.exists():
                 raise RuntimeError('the disposable keychain was not removed')
             self.created = False
-        # Verify the completed transition. An unset preference can still
-        # resolve the owned keychain while that keychain remains available.
+
+    def _verify_restored(self, preferences):
+        # An unset preference may still select our keychain until it is gone.
+        failures = []
         for command, original in preferences:
-            observed = shlex.split(self._run(command, '-d', 'user'))
+            observed = self._preference(command)
             if observed != original:
                 failures.append(f'{command} restoration did not read back '
                                 f'(expected {len(original)}, observed {len(observed)}, '
                                 f'owned_keychain={str(self.path) in observed})')
         if failures:
             raise RuntimeError('; '.join(failures))
-        self.closed = True
