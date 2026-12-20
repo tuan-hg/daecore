@@ -8,6 +8,7 @@ import secrets
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
+from daecore.daemon.maintenance import recovery_evidence
 from daecore.daemon.maintenance.intent import MaintenanceIntent
 from daecore.daemon.maintenance.records import (
     MaintenanceManifest,
@@ -18,7 +19,6 @@ from daecore.daemon.maintenance.verification import installation_identity_sha256
 from daecore.operations.recovery_contracts import (
     OperationRecoveryPlan,
     OperationRecoveryRequest,
-    operation_evidence_sha256,
 )
 
 
@@ -54,11 +54,7 @@ class MaintenanceRecoveryDecision:
     expected_identity_sha256: str | None
     operation_verification_sha256: str | None
     reason: str
-    # The exact plan the sealed evidence hash was computed over. Carrying it
-    # lets adoption-time validation avoid re-deriving the plan from disk (a
-    # full snapshot digest for rollback-owning adapters); the disk itself is
-    # still re-derived at both mutation boundaries by
-    # `apply_operation_recovery` and `finalize_operation_recovery`.
+    # Reuse the sealed plan here. Apply and finalize inspect the actual files under exclusive control.
     operation_plan: OperationRecoveryPlan | None = field(
         repr=False, compare=False, default=None,
     )
@@ -74,6 +70,9 @@ class MaintenanceRecoveryDecision:
             raise MaintenanceRecoveryAdjudicationError(
                 "maintenance recovery decision integrity is invalid"
             )
+        self._validate_plan_binding()
+
+    def _validate_plan_binding(self) -> None:
         if self.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL:
             if (
                 self.operation_plan is None
@@ -253,11 +252,8 @@ def validate_recovery_decision(
 ) -> None:
     """Reject forged, stale, or lineage-mismatched decisions."""
     _validate_runtime_decision_integrity(decision)
-    if (
-        decision.operation_type != intent.operation
-        or decision.expected_intent_hash != intent.intent_hash
-        or decision.expected_correlation_id != intent.correlation_id
-    ):
+    expected = decision.operation_type, decision.expected_intent_hash, decision.expected_correlation_id
+    if expected != (intent.operation, intent.intent_hash, intent.correlation_id):
         raise MaintenanceRecoveryAdjudicationError(
             "maintenance recovery decision is stale or belongs to another intent"
         )
@@ -285,38 +281,43 @@ def _validate_runtime_decision_integrity(
         )
 
 
-def _validate_durable_recovery_decision(
-    decision: MaintenanceRecoveryDecision,
-    *,
-    intent: MaintenanceIntent,
-    manifest: MaintenanceManifest | None,
+def _has_recovery_target(decision: MaintenanceRecoveryDecision) -> bool:
+    return any(value is not None for value in (
+        decision.disposition, decision.resume_phase,
+        decision.expected_identity_sha256, decision.operation_verification_sha256,
+    ))
+
+
+def _validate_intent_cleanup(
+    decision: MaintenanceRecoveryDecision, intent: MaintenanceIntent, manifest: MaintenanceManifest | None,
 ) -> None:
-    if decision.kind is RecoveryDecisionKind.CLEAR_INTENT_ONLY:
-        if (
-            manifest is not None
-            or decision.expected_manifest_hash is not None
-            or decision.operation_journal_kind is not None
-            or decision.operation_journal_id is not None
-            or decision.disposition is not None
-            or decision.resume_phase is not None
-            or decision.expected_identity_sha256 is not None
-            or decision.operation_verification_sha256 is not None
-        ):
-            raise MaintenanceRecoveryAdjudicationError(
-                "intent-only recovery cannot clear an operation manifest"
-            )
-        expected_evidence = operation_evidence_sha256({
-            "schema_version": 1,
-            "operation_type": intent.operation,
-            "intent_correlation_id": intent.correlation_id,
-            "intent_hash": intent.intent_hash,
-            "disposition": "clear-intent-only",
-        })
-        if decision.evidence_sha256 != expected_evidence:
-            raise MaintenanceRecoveryAdjudicationError(
-                "intent-only recovery evidence no longer matches"
-            )
-        return
+    lineage = (manifest, decision.expected_manifest_hash, decision.operation_journal_kind, decision.operation_journal_id)
+    if any(value is not None for value in lineage) or _has_recovery_target(decision):
+        raise MaintenanceRecoveryAdjudicationError(
+            "intent-only recovery cannot clear an operation manifest"
+        )
+    if decision.evidence_sha256 != recovery_evidence.clear_intent(intent):
+        raise MaintenanceRecoveryAdjudicationError(
+            "intent-only recovery evidence no longer matches"
+        )
+
+
+def _validate_provisional_abort(
+    decision: MaintenanceRecoveryDecision, intent: MaintenanceIntent, manifest: MaintenanceManifest,
+) -> None:
+    if not recovery_evidence.is_provisional(manifest) or _has_recovery_target(decision):
+        raise MaintenanceRecoveryAdjudicationError(
+            "provisional-entry recovery no longer matches a pre-frozen state"
+        )
+    if decision.evidence_sha256 != recovery_evidence.abort_provisional(intent, manifest):
+        raise MaintenanceRecoveryAdjudicationError(
+            "provisional-entry recovery evidence no longer matches"
+        )
+
+
+def _validate_manifest(
+    decision: MaintenanceRecoveryDecision, manifest: MaintenanceManifest | None,
+) -> MaintenanceManifest:
     if manifest is None:
         raise MaintenanceRecoveryAdjudicationError(
             "identity recovery requires the operation manifest"
@@ -332,117 +333,69 @@ def _validate_durable_recovery_decision(
         raise MaintenanceRecoveryAdjudicationError(
             "maintenance recovery decision no longer matches the operation journal"
         )
-    if decision.kind is RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY:
-        if (
-            manifest.frozen_identity is not None
-            or manifest.selected_identity is not None
-            or manifest.reopen_verification_sha256 is not None
-            or manifest.recovery_lineage
-            or manifest.phase
-            not in {
-                MaintenancePhase.ENTERING,
-                MaintenancePhase.RECOVERY_REQUIRED,
-            }
-            or decision.disposition is not None
-            or decision.resume_phase is not None
-            or decision.expected_identity_sha256 is not None
-            or decision.operation_verification_sha256 is not None
-        ):
-            raise MaintenanceRecoveryAdjudicationError(
-                "provisional-entry recovery no longer matches a pre-frozen state"
-            )
-        expected_evidence = operation_evidence_sha256({
-            "schema_version": 1,
-            "operation_type": manifest.operation_type,
-            "intent_correlation_id": intent.correlation_id,
-            "manifest_hash": manifest.manifest_hash,
-            "operation_journal_kind": manifest.operation_journal_kind,
-            "operation_journal_id": manifest.operation_journal_id,
-            "disposition": "abort-provisional-entry",
-        })
-        if decision.evidence_sha256 != expected_evidence:
-            raise MaintenanceRecoveryAdjudicationError(
-                "provisional-entry recovery evidence no longer matches"
-            )
+    return manifest
+
+
+def _journal_target_matches(decision: MaintenanceRecoveryDecision) -> bool:
+    phases = {
+        RecoveryDisposition.ROLL_FORWARD: MaintenancePhase.CUTOVER,
+        RecoveryDisposition.ROLL_BACK: MaintenancePhase.ROLLBACK,
+    }
+    if decision.disposition not in phases or decision.resume_phase is not phases[decision.disposition]:
+        return False
+    plan = decision.operation_plan
+    if plan is None:
+        return False
+    target = decision.expected_identity_sha256, decision.operation_verification_sha256
+    if plan.verification_mode == "preselected":
+        return None not in target
+    return plan.verification_mode == "post_commit_reobservation" and target == (None, None)
+
+
+def _validate_rollback(decision: MaintenanceRecoveryDecision, manifest: MaintenanceManifest) -> None:
+    frozen = manifest.frozen_identity
+    if frozen is None:
         return
-    if decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL:
-        if (
-            decision.disposition
-            not in {
-                RecoveryDisposition.ROLL_FORWARD,
-                RecoveryDisposition.ROLL_BACK,
-            }
-            or decision.resume_phase
-            not in {MaintenancePhase.CUTOVER, MaintenancePhase.ROLLBACK}
-            or (
-                decision.disposition is RecoveryDisposition.ROLL_FORWARD
-                and decision.resume_phase is not MaintenancePhase.CUTOVER
-            )
-            or (
-                decision.disposition is RecoveryDisposition.ROLL_BACK
-                and decision.resume_phase is not MaintenancePhase.ROLLBACK
-            )
-            or (
-                decision.operation_plan is not None
-                and decision.operation_plan.verification_mode == "preselected"
-                and (
-                    decision.expected_identity_sha256 is None
-                    or decision.operation_verification_sha256 is None
-                )
-            )
-            or (
-                decision.operation_plan is not None
-                and decision.operation_plan.verification_mode
-                == "post_commit_reobservation"
-                and (
-                    decision.expected_identity_sha256 is not None
-                    or decision.operation_verification_sha256 is not None
-                )
-            )
-        ):
-            raise MaintenanceRecoveryAdjudicationError(
-                "operation-journal recovery has an invalid disposition or evidence"
-            )
-        if decision.disposition is RecoveryDisposition.ROLL_BACK and manifest.frozen_identity is not None:
-            frozen = manifest.frozen_identity
-            plan = decision.operation_plan
-            if plan is not None and plan.runtime_copy_fingerprint is not None:
-                # The registered relocation owner proves the copied runtime.
-                # Code location may differ; data, config, schemas and every
-                # other frozen field must still select the exact original.
-                frozen = replace(frozen, runtime_fingerprint=plan.runtime_copy_fingerprint)
-            if decision.expected_identity_sha256 != installation_identity_sha256(frozen):
-                raise MaintenanceRecoveryAdjudicationError(
-                    "operation-journal rollback does not select the frozen identity"
-                )
-        # The carried plan is validated against the sealed decision and the
-        # CURRENT durable manifest — no disk re-derivation here. The snapshot
-        # itself is re-inspected from disk at both mutation boundaries
-        # (`apply_operation_recovery`, `finalize_operation_recovery`) inside
-        # the exclusive recovery scope, which is where a changed artifact can
-        # actually do harm.
-        plan = decision.operation_plan
-        if (
-            plan is None
-            or plan.request != operation_recovery_request(manifest)
-            or plan.evidence_sha256 != decision.evidence_sha256
-            or plan.disposition != decision.disposition.value
-            or plan.resume_phase != decision.resume_phase.value
-            or plan.expected_identity_sha256 != decision.expected_identity_sha256
-            or (
-                plan.verification_mode == "preselected"
-                and operation_evidence_sha256(plan.verification_evidence())
-                != decision.operation_verification_sha256
-            )
-        ):
-            raise MaintenanceRecoveryAdjudicationError(
-                "operation-journal recovery evidence changed after adjudication"
-            )
-        return
-    if decision.kind is not RecoveryDecisionKind.SELECT_IDENTITY:
+    plan = decision.operation_plan
+    if plan is not None and plan.runtime_copy_fingerprint is not None:
+        # Relocation can change the runtime location alone.
+        frozen = replace(frozen, runtime_fingerprint=plan.runtime_copy_fingerprint)
+    if decision.expected_identity_sha256 != installation_identity_sha256(frozen):
         raise MaintenanceRecoveryAdjudicationError(
-            "maintenance recovery decision kind is invalid"
+            "operation-journal rollback does not select the frozen identity"
         )
+
+
+def _validate_journal(decision: MaintenanceRecoveryDecision, manifest: MaintenanceManifest) -> None:
+    if not _journal_target_matches(decision):
+        raise MaintenanceRecoveryAdjudicationError(
+            "operation-journal recovery has an invalid disposition or evidence"
+        )
+    if decision.disposition is RecoveryDisposition.ROLL_BACK:
+        _validate_rollback(decision, manifest)
+    # Compare the sealed plan with current durable state. Disk checks belong to apply and finalize.
+    plan = decision.operation_plan
+    if plan is None or plan.request != operation_recovery_request(manifest):
+        raise MaintenanceRecoveryAdjudicationError(
+            "operation-journal recovery evidence changed after adjudication"
+        )
+    expected = (
+        decision.evidence_sha256, decision.disposition.value, decision.resume_phase.value,
+        decision.expected_identity_sha256, decision.operation_verification_sha256,
+    )
+    actual = (
+        plan.evidence_sha256, plan.disposition, plan.resume_phase,
+        plan.expected_identity_sha256, recovery_evidence.journal_verification(plan),
+    )
+    if actual != expected:
+        raise MaintenanceRecoveryAdjudicationError(
+            "operation-journal recovery evidence changed after adjudication"
+        )
+
+
+def _validate_identity(
+    decision: MaintenanceRecoveryDecision, intent: MaintenanceIntent, manifest: MaintenanceManifest,
+) -> None:
     if (
         decision.resume_phase is not MaintenancePhase.VERIFYING
         or decision.disposition
@@ -454,11 +407,7 @@ def _validate_durable_recovery_decision(
         raise MaintenanceRecoveryAdjudicationError(
             "identity recovery has an invalid disposition or resume phase"
         )
-    selected_label = (
-        "selected"
-        if decision.disposition is RecoveryDisposition.ROLL_FORWARD
-        else "frozen"
-    )
+    selected_label = recovery_evidence.identity_label(decision.disposition)
     selected_identity = (
         manifest.selected_identity
         if selected_label == "selected"
@@ -469,23 +418,33 @@ def _validate_durable_recovery_decision(
             f"identity recovery has no sealed {selected_label} identity"
         )
     selected_sha256 = installation_identity_sha256(selected_identity)
-    expected_evidence = operation_evidence_sha256({
-        "schema_version": 1,
-        "operation_type": manifest.operation_type,
-        "intent_correlation_id": intent.correlation_id,
-        "manifest_hash": manifest.manifest_hash,
-        "operation_journal_kind": manifest.operation_journal_kind,
-        "operation_journal_id": manifest.operation_journal_id,
-        "selected_identity": selected_label,
-        "selected_identity_sha256": selected_sha256,
-    })
-    if (
-        decision.expected_identity_sha256 != selected_sha256
-        or decision.evidence_sha256 != expected_evidence
-        or decision.operation_verification_sha256 != expected_evidence
-    ):
+    expected_evidence = recovery_evidence.identity(intent, manifest, selected_label, selected_sha256)
+    sealed = decision.expected_identity_sha256, decision.evidence_sha256, decision.operation_verification_sha256
+    if sealed != (selected_sha256, expected_evidence, expected_evidence):
         raise MaintenanceRecoveryAdjudicationError(
             "identity recovery evidence no longer matches the sealed state"
+        )
+
+
+def _validate_durable_recovery_decision(
+    decision: MaintenanceRecoveryDecision,
+    *,
+    intent: MaintenanceIntent,
+    manifest: MaintenanceManifest | None,
+) -> None:
+    if decision.kind is RecoveryDecisionKind.CLEAR_INTENT_ONLY:
+        _validate_intent_cleanup(decision, intent, manifest)
+        return
+    manifest = _validate_manifest(decision, manifest)
+    if decision.kind is RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY:
+        _validate_provisional_abort(decision, intent, manifest)
+    elif decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL:
+        _validate_journal(decision, manifest)
+    elif decision.kind is RecoveryDecisionKind.SELECT_IDENTITY:
+        _validate_identity(decision, intent, manifest)
+    else:
+        raise MaintenanceRecoveryAdjudicationError(
+            "maintenance recovery decision kind is invalid"
         )
 
 

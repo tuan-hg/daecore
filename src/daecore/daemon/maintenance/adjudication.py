@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from daecore.daemon.maintenance import recovery_evidence
 from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryAdjudicationError,
     MaintenanceRecoveryDecision,
@@ -28,7 +29,6 @@ from daecore.operations.recovery import (
 from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryPlan,
-    operation_evidence_sha256,
 )
 from daecore.operations.registry import descriptor_for
 
@@ -39,15 +39,10 @@ def _validate_policy_binding(manifest: MaintenanceManifest) -> None:
         raise MaintenanceRecoveryAdjudicationError(
             "the owning maintenance operation is not registered in this runtime"
         )
-    # Bind at per-operation granularity: the recorded whole-registry
-    # generation is diagnostic lineage, not an admission gate — an unrelated
-    # registry change must not strand an in-flight recovery.
-    if (
-        manifest.descriptor_schema_version != descriptor.schema_version
-        or manifest.descriptor_hash != descriptor.descriptor_hash
-        or descriptor.minimum_posture is not Posture.OFFLINE
-        or descriptor.resource_claim.profile != manifest.resource_profile
-    ):
+    # A change to another operation's policy must not strand this recovery.
+    retained = manifest.descriptor_schema_version, manifest.descriptor_hash, manifest.resource_profile
+    current = descriptor.schema_version, descriptor.descriptor_hash, descriptor.resource_claim.profile
+    if descriptor.minimum_posture is not Posture.OFFLINE or current != retained:
         raise MaintenanceRecoveryAdjudicationError(
             "the installed runtime does not match the policy that opened "
             "maintenance; recover with the runtime version that opened it"
@@ -58,20 +53,11 @@ def _identity_decision(
     *,
     intent: MaintenanceIntent,
     manifest: MaintenanceManifest,
-    selected_label: str,
     selected_sha256: str,
     disposition: RecoveryDisposition,
 ) -> MaintenanceRecoveryDecision:
-    evidence = operation_evidence_sha256({
-        "schema_version": 1,
-        "operation_type": manifest.operation_type,
-        "intent_correlation_id": intent.correlation_id,
-        "manifest_hash": manifest.manifest_hash,
-        "operation_journal_kind": manifest.operation_journal_kind,
-        "operation_journal_id": manifest.operation_journal_id,
-        "selected_identity": selected_label,
-        "selected_identity_sha256": selected_sha256,
-    })
+    selected_label = recovery_evidence.identity_label(disposition)
+    evidence = recovery_evidence.identity(intent, manifest, selected_label, selected_sha256)
     return _mint_decision(
         kind=RecoveryDecisionKind.SELECT_IDENTITY,
         operation_type=manifest.operation_type,
@@ -105,11 +91,6 @@ def _operation_journal_decision(
     disposition = RecoveryDisposition(plan.disposition)
     resume_phase = MaintenancePhase(plan.resume_phase)
     preselected = plan.verification_mode == "preselected"
-    operation_verification_sha256 = (
-        operation_evidence_sha256(plan.verification_evidence())
-        if preselected
-        else None
-    )
     return _mint_decision(
         kind=RecoveryDecisionKind.APPLY_OPERATION_JOURNAL,
         operation_type=manifest.operation_type,
@@ -124,112 +105,60 @@ def _operation_journal_decision(
         expected_identity_sha256=(
             plan.expected_identity_sha256 if preselected else None
         ),
-        operation_verification_sha256=operation_verification_sha256,
+        operation_verification_sha256=recovery_evidence.journal_verification(plan),
         reason=plan.reason,
         operation_plan=plan,
     )
 
 
-def adjudicate_maintenance_recovery(
-    config: Any,
-    *,
-    intent: MaintenanceIntent,
-) -> MaintenanceRecoveryDecision:
-    """Derive one recovery action; ambiguity remains fenced."""
-    manifest = read_maintenance_manifest()
-    if manifest is None:
-        evidence = operation_evidence_sha256({
-            "schema_version": 1,
-            "operation_type": intent.operation,
-            "intent_correlation_id": intent.correlation_id,
-            "intent_hash": intent.intent_hash,
-            "disposition": "clear-intent-only",
-        })
-        return _mint_decision(
-            kind=RecoveryDecisionKind.CLEAR_INTENT_ONLY,
-            operation_type=intent.operation,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            expected_manifest_hash=None,
-            operation_journal_kind=None,
-            operation_journal_id=None,
-            disposition=None,
-            resume_phase=None,
-            evidence_sha256=evidence,
-            expected_identity_sha256=None,
-            operation_verification_sha256=None,
-            reason=(
-                "the operation manifest is absent; only the exact provisional "
-                "intent remains"
-            ),
-        )
-
-    if (
-        manifest.intent_hash != intent.intent_hash
-        or manifest.intent_correlation_id != intent.correlation_id
-        or manifest.operation != intent.operation
-        or manifest.operation_type != intent.operation
-    ):
-        raise MaintenanceRecoveryAdjudicationError(
-            "maintenance intent and operation manifest lineage do not match"
-        )
-    if manifest.frozen_identity is None:
-        if (
-            manifest.selected_identity is not None
-            or manifest.reopen_verification_sha256 is not None
-            or manifest.recovery_lineage
-            or manifest.phase
-            not in {
-                MaintenancePhase.ENTERING,
-                MaintenancePhase.RECOVERY_REQUIRED,
-            }
-        ):
-            raise MaintenanceRecoveryAdjudicationError(
-                "maintenance has no coherent frozen installation identity"
-            )
-        evidence = operation_evidence_sha256({
-            "schema_version": 1,
-            "operation_type": manifest.operation_type,
-            "intent_correlation_id": intent.correlation_id,
-            "manifest_hash": manifest.manifest_hash,
-            "operation_journal_kind": manifest.operation_journal_kind,
-            "operation_journal_id": manifest.operation_journal_id,
-            "disposition": "abort-provisional-entry",
-        })
-        return _mint_decision(
-            kind=RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY,
-            operation_type=manifest.operation_type,
-            expected_intent_hash=intent.intent_hash,
-            expected_correlation_id=intent.correlation_id,
-            expected_manifest_hash=manifest.manifest_hash,
-            operation_journal_kind=manifest.operation_journal_kind,
-            operation_journal_id=manifest.operation_journal_id,
-            disposition=None,
-            resume_phase=None,
-            evidence_sha256=evidence,
-            expected_identity_sha256=None,
-            operation_verification_sha256=None,
-            reason=(
-                "the operation never reached the frozen boundary; its exact "
-                "provisional manifest and intent can be removed"
-            ),
-        )
-
-    # Policy binding gates every decision that touches data (identity
-    # selection, roll forward/back, journal apply) — but NOT the
-    # abort-provisional branch above: an entry that never reached the frozen
-    # boundary is pure artifact cleanup, and requiring the original runtime
-    # version just to abort nothing would re-create the stranding this gate
-    # placement exists to avoid.
-    _validate_policy_binding(manifest)
-    current = capture_installation_identity(config)
-    current_sha256 = installation_identity_sha256(current)
-    request = operation_recovery_request(manifest)
-    selected_sha256 = (
-        installation_identity_sha256(manifest.selected_identity)
-        if manifest.selected_identity is not None else None
+def _intent_cleanup(intent: MaintenanceIntent) -> MaintenanceRecoveryDecision:
+    return _mint_decision(
+        kind=RecoveryDecisionKind.CLEAR_INTENT_ONLY,
+        operation_type=intent.operation,
+        expected_intent_hash=intent.intent_hash,
+        expected_correlation_id=intent.correlation_id,
+        expected_manifest_hash=None,
+        operation_journal_kind=None,
+        operation_journal_id=None,
+        disposition=None,
+        resume_phase=None,
+        evidence_sha256=recovery_evidence.clear_intent(intent),
+        expected_identity_sha256=None,
+        operation_verification_sha256=None,
+        reason=(
+            "the operation manifest is absent; only the exact provisional "
+            "intent remains"
+        ),
     )
-    requires_journal = operation_requires_journal_recovery(
+
+
+def _abort_provisional(intent: MaintenanceIntent, manifest: MaintenanceManifest) -> MaintenanceRecoveryDecision:
+    if not recovery_evidence.is_provisional(manifest):
+        raise MaintenanceRecoveryAdjudicationError(
+            "maintenance has no coherent frozen installation identity"
+        )
+    return _mint_decision(
+        kind=RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY,
+        operation_type=manifest.operation_type,
+        expected_intent_hash=intent.intent_hash,
+        expected_correlation_id=intent.correlation_id,
+        expected_manifest_hash=manifest.manifest_hash,
+        operation_journal_kind=manifest.operation_journal_kind,
+        operation_journal_id=manifest.operation_journal_id,
+        disposition=None,
+        resume_phase=None,
+        evidence_sha256=recovery_evidence.abort_provisional(intent, manifest),
+        expected_identity_sha256=None,
+        operation_verification_sha256=None,
+        reason=(
+            "the operation never reached the frozen boundary; its exact "
+            "provisional manifest and intent can be removed"
+        ),
+    )
+
+
+def _requires_journal(request, manifest, selected_sha256):
+    return operation_requires_journal_recovery(
         request, selected_identity_sha256=selected_sha256,
         recovery_started_fenced=any(
             adoption.prior_phase is MaintenancePhase.FENCED
@@ -240,12 +169,45 @@ def adjudicate_maintenance_recovery(
             for adoption in manifest.recovery_lineage
         ),
     )
+
+
+def adjudicate_maintenance_recovery(
+    config: Any,
+    *,
+    intent: MaintenanceIntent,
+) -> MaintenanceRecoveryDecision:
+    """Keep maintenance fenced unless the evidence proves one recovery action."""
+    manifest = read_maintenance_manifest()
+    if manifest is None:
+        return _intent_cleanup(intent)
+
+    lineage = manifest.intent_hash, manifest.intent_correlation_id, manifest.operation, manifest.operation_type
+    if lineage != (intent.intent_hash, intent.correlation_id, intent.operation, intent.operation):
+        raise MaintenanceRecoveryAdjudicationError(
+            "maintenance intent and operation manifest lineage do not match"
+        )
+    if manifest.frozen_identity is None:
+        return _abort_provisional(intent, manifest)
+
+    # Before freezing, cleanup can safely finish even if the original policy has changed.
+    _validate_policy_binding(manifest)
+    return _recover_frozen(config, intent, manifest)
+
+
+def _recover_frozen(config, intent: MaintenanceIntent, manifest: MaintenanceManifest) -> MaintenanceRecoveryDecision:
+    current = capture_installation_identity(config)
+    current_sha256 = installation_identity_sha256(current)
+    request = operation_recovery_request(manifest)
+    selected_sha256 = (
+        installation_identity_sha256(manifest.selected_identity)
+        if manifest.selected_identity is not None else None
+    )
+    requires_journal = _requires_journal(request, manifest, selected_sha256)
     if manifest.selected_identity is not None and not requires_journal:
         if current_sha256 == selected_sha256:
             return _identity_decision(
                 intent=intent,
                 manifest=manifest,
-                selected_label="selected",
                 selected_sha256=selected_sha256,
                 disposition=RecoveryDisposition.ROLL_FORWARD,
             )
@@ -261,7 +223,6 @@ def adjudicate_maintenance_recovery(
             return _identity_decision(
                 intent=intent,
                 manifest=manifest,
-                selected_label="frozen",
                 selected_sha256=frozen_sha256,
                 disposition=RecoveryDisposition.ROLL_BACK,
             )

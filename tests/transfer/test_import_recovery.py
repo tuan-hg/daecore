@@ -163,18 +163,34 @@ def test_sealed_recovery_verifies_once_before_reopen(homes, sealed_import):
         assert (result.read_bytes(), result.stat().st_mtime_ns) == saved
 
 
-@pytest.mark.parametrize('change', ['unbound', 'journal', 'seal'])
-def test_sealed_recovery_verifies_again_without_an_exact_binding(homes, sealed_import, change):
+def _change_result(homes, counter):
     from contextlib import closing
+
+    from daecore.paths import import_state_paths
+    from daecore.security.key_material import derive_transfer_key
+    from daecore.storage.database import open_encrypted_db
+
+    state, = import_state_paths(homes.destination)
+    with closing(open_encrypted_db(state, derive_transfer_key(homes.destination_master()))) as db:
+        result = json.loads(db.execute('SELECT result FROM job WHERE id=1').fetchone()[0])
+        result[counter] += 1
+        db.execute('UPDATE job SET result=? WHERE id=1', (json.dumps(result),))
+        db.commit()
+
+
+@pytest.mark.parametrize(('change', 'refusal', 'checks'), [
+    ('unbound', None, 2),
+    ('journal', 'journal differs', 1),
+    ('seal', 'evidence changed after adjudication', 2),
+    ('counts', 'saved import counts disagree with the export or index', 1),
+])
+def test_sealed_recovery_verifies_again_without_an_exact_binding(homes, sealed_import, change, refusal, checks):
     from dataclasses import fields
 
     from daecore.daemon.recovery import recover_offline_maintenance
     from daecore.operations.recovery import apply_operation_recovery
     from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryPlan
     from daecore.operations.runtime import recovery_operation_scope
-    from daecore.paths import import_state_paths
-    from daecore.security.key_material import derive_transfer_key
-    from daecore.storage.database import open_encrypted_db
     from daecore.transfer.journal import ROLLBACK_FAMILY
     from daecore.transfer.recovery import TRANSFER_PUBLICATION_RECOVERY_ADAPTER
 
@@ -192,17 +208,14 @@ def test_sealed_recovery_verifies_again_without_an_exact_binding(homes, sealed_i
                 journal = ROLLBACK_FAMILY.rollback_dir_path(homes.destination, plan.request.journal_id)
                 (journal / 'additional-evidence').write_bytes(b'changed after adjudication')
             else:
-                state, = import_state_paths(homes.destination)
-                with closing(open_encrypted_db(state, derive_transfer_key(homes.destination_master()))) as db:
-                    result = json.loads(db.execute('SELECT result FROM job WHERE id=1').fetchone()[0])
-                    result['index_chunk_count'] += 1
-                    db.execute('UPDATE job SET result=? WHERE id=1', (json.dumps(result),))
-                    db.commit()
+                # A valid summary change reaches re-verification. An impossible index count fails earlier.
+                _change_result(homes, 'removed_links' if change == 'seal' else 'index_chunk_count')
             with recovery_operation_scope(
                 decision.operation_type, expected_correlation_id=decision.expected_correlation_id,
-            ) as operation, pytest.raises(OperationRecoveryError, match='journal differs' if change == 'journal' else 'evidence changed after adjudication'):
+            ) as operation, pytest.raises(OperationRecoveryError, match=refusal):
                 apply_operation_recovery(config, plan, operation_context=operation, recovery_fence=None)
-        assert entries == [homes.destination] * (1 if change == 'journal' else 2)
+            assert homes.maintenance_status().active and homes.pending_imports()
+        assert entries == [homes.destination] * checks
         if change == 'journal':
             from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
             population = homes.read_store(homes.destination, DESTINATION_USER)
