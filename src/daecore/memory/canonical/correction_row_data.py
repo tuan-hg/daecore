@@ -14,12 +14,7 @@ from daecore.memory.records.succession import SUCCESSION_KEY, SuccessionEndpoint
 
 @dataclass(frozen=True, slots=True)
 class RouteEvidence:
-    """The route retained for a target's closed period. A retirement notice needs this evidence to establish a closing.
-
-    ``forgotten``: forgetting recorded it when the replacement was erased or rerouted, so an undo could no longer
-    restore everything. ``recorded``: the target's stored route named the replacement's instance, which the
-    operation itself never recorded.
-    """
+    """Recorded routes retain the replacement instance. Forgotten routes survive erasure or rerouting."""
 
     basis: Literal['forgotten', 'recorded']
     route: SuccessionEndpoint
@@ -40,12 +35,7 @@ class RouteEvidence:
 
 @dataclass(frozen=True, slots=True)
 class OperationRows:
-    """Everything the rows hold about one operation, as one read saw it.
-
-    Its row, its slots in slot order, its undo, and the effect entries the operation and its undo own, in owned
-    order. When asked for, ``entries`` gives each entry it holds that is on the timeline, by id: its place
-    (``rowid``), kind (``event_type``), memory (``record_id``) and recorded time (``created_at``).
-    """
+    """An operation, its ordered slots and effects, its undo and any requested timeline entries."""
 
     operation: Mapping[str, Any]
     slots: tuple[Mapping[str, Any], ...]
@@ -74,11 +64,7 @@ class OperationRows:
         return True
 
     def date_bases(self) -> tuple[DateBasis, ...]:
-        """A named replacement and its complete target inventory can prove a contribution.
-
-        The evaluator reads first-recorded captures from those targets. A redacted route or prior
-        state of the replacement can prevent undo without removing any of those inputs.
-        """
+        """First-recorded dates survive partial erasure if the replacement and all targets are named."""
         targets = [slot for slot in self.slots if slot['role'] == 'target']
         if (self.operation['inventory'] != 'known' or any(slot['memory_id'] is None for slot in targets)
                 or not any(slot['role'] == 'winner' and slot['memory_id'] is not None for slot in self.slots)):
@@ -95,53 +81,65 @@ def _object(alias: str, *columns: str) -> str:
 
 
 _ROWS_SQL = f"""WITH op AS (SELECT * FROM correction_operations WHERE {{where}})
-SELECT 'operation', {_object('op', 'operation_key', 'public_id', 'kind', 'description', 'inventory', 'decision_at',
+SELECT op.operation_key, 'operation', {_object('op', 'operation_key', 'public_id', 'kind', 'description', 'inventory', 'decision_at',
                              'reason', 'attribution', 'disposition', 'anchor_event_id', 'incoming_before', 'assertion',
                              'carried_date', 'anchor_rowid', 'anchor_step')} FROM op
-UNION ALL SELECT 'slot', {_object('slot', 'slot_key', 'role', 'ordinal', 'identity_state', 'memory_id',
+UNION ALL SELECT op.operation_key, 'slot', {_object('slot', 'slot_key', 'role', 'ordinal', 'identity_state', 'memory_id',
                                   'instance_state', 'incarnation_id', 'preimage', 'entry_id', 'undo_entry_id',
                                   'route_evidence')}
     FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-UNION ALL SELECT 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'attribution',
+UNION ALL SELECT op.operation_key, 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'attribution',
                                           'anchor_rowid', 'anchor_step')}
     FROM op JOIN correction_cancellations undone ON undone.operation_key=op.operation_key
-UNION ALL SELECT 'effect', {_object('effect', 'effect_id', 'ordinal')}
+UNION ALL SELECT op.operation_key, 'effect', {_object('effect', 'effect_id', 'ordinal')}
     FROM op JOIN correction_effects effect ON effect.operation_key=op.operation_key
-UNION ALL SELECT 'compensation', {_object('effect', 'effect_id', 'ordinal')}
+UNION ALL SELECT op.operation_key, 'compensation', {_object('effect', 'effect_id', 'ordinal')}
     FROM op JOIN correction_cancellations undone ON undone.operation_key=op.operation_key
     JOIN correction_effects effect ON effect.cancellation_key=undone.cancellation_key"""
 _ENTRIES_SQL = f"""
-UNION ALL SELECT 'entry', {_object('entry', 'event_id', 'rowid', 'event_type', 'record_id', 'created_at')}
-    FROM events entry WHERE entry.event_id IN (
-        SELECT slot.entry_id FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-        UNION SELECT slot.undo_entry_id FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-        UNION SELECT effect.effect_id FROM op JOIN correction_effects effect ON effect.operation_key=op.operation_key
-        UNION SELECT effect.effect_id FROM op JOIN correction_cancellations undone
+UNION ALL SELECT links.operation_key, 'entry', {_object('entry', 'event_id', 'rowid', 'event_type', 'record_id', 'created_at')}
+    FROM (
+        SELECT op.operation_key, slot.entry_id AS event_id FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
+        UNION SELECT op.operation_key, slot.undo_entry_id FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
+        UNION SELECT op.operation_key, effect.effect_id FROM op JOIN correction_effects effect ON effect.operation_key=op.operation_key
+        UNION SELECT op.operation_key, effect.effect_id FROM op JOIN correction_cancellations undone
             ON undone.operation_key=op.operation_key JOIN correction_effects effect
             ON effect.cancellation_key=undone.cancellation_key
-        UNION SELECT op.public_id FROM op WHERE op.kind='readopt'
-        UNION SELECT op.anchor_event_id FROM op WHERE op.anchor_event_id IS NOT NULL)"""
+        UNION SELECT op.operation_key, op.public_id FROM op WHERE op.kind='readopt'
+        UNION SELECT op.operation_key, op.anchor_event_id FROM op WHERE op.anchor_event_id IS NOT NULL) AS links
+    JOIN events entry ON entry.event_id=links.event_id"""
 
 
 def read_rows(conn, public_id: str, *, entries: bool = False) -> OperationRows | None:
-    """Everything the rows hold about the operation with this public id, read in one statement; None when no row
-    holds it. With ``entries``, the same statement also reads where the timeline holds each of its entries."""
-    return _rows(conn, 'public_id = ?', public_id, entries=entries)
+    """Read an operation and optionally its timeline in one statement."""
+    return next(_operations(conn, 'public_id = ?', public_id, entries), None)
 
 
 def read_rows_by_key(conn, operation_key: int, *, entries: bool = False) -> OperationRows | None:
-    """Everything the rows hold about the operation with this internal key, which every operation has, as
-    ``read_rows`` gives it; None when no row holds it."""
-    return _rows(conn, 'operation_key = ?', operation_key, entries=entries)
+    """Read by internal key, including operations that have lost their public id."""
+    return next(_operations(conn, 'operation_key = ?', operation_key, entries), None)
 
 
-def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRows | None:
-    found = {'operation': [], 'slot': [], 'cancellation': [], 'effect': [], 'compensation': [], 'entry': []}
-    for part, document in conn.execute(_ROWS_SQL.format(where=where) + (_ENTRIES_SQL if entries else ''), (value,)):
-        found[part].append(json.loads(document))
-    if not found['operation']:
-        return None
+def all_operations(conn, *, entries: bool):
+    """Read in key order without retaining a whole store of captures and timeline entries."""
+    keys = conn.execute('SELECT operation_key FROM correction_operations ORDER BY operation_key')
+    while batch := keys.fetchmany(64):
+        selection = json.dumps([key for (key,) in batch])
+        yield from _operations(conn, 'operation_key IN (SELECT value FROM json_each(?))', selection, entries)
 
+
+def _operations(conn, where, value, entries):
+    sql = _ROWS_SQL.format(where=where) + (_ENTRIES_SQL if entries else '')
+    groups = {}
+    for key, part, document in conn.execute(sql, (value,)):
+        if key not in groups:
+            groups[key] = {kind: [] for kind in ('operation', 'slot', 'cancellation', 'effect', 'compensation', 'entry')}
+        groups[key][part].append(json.loads(document))
+    for key in sorted(groups):
+        yield _assemble(groups.pop(key))
+
+
+def _assemble(found) -> OperationRows:
     def owned(part: str) -> tuple[str, ...]:
         return tuple(item['effect_id'] for item in sorted(found[part], key=lambda item: item['ordinal']))
 
@@ -151,12 +149,7 @@ def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRo
 
 
 def carried_dates(conn, *, canceled=(), recompute=frozenset()):
-    """An evaluator of the dates corrections carry onto their replacements, in this snapshot.
-
-    Every correction stores the date it carries. One named in ``recompute`` is worked out again from the dates
-    its targets captured, while it still holds that evidence; any other answers with its stored date, so the work
-    never follows a history further than the corrections being recomputed.
-    """
+    """Recompute selected corrections and use stored dates for earlier dependencies."""
     return date_evaluator(lambda identity: _date_history(conn, identity, recompute), canceled=canceled)
 
 
@@ -165,12 +158,16 @@ def _date_history(conn, identity: str, recompute) -> DateHistory | None:
     rows = read_rows(conn, identity)
     if rows is None:
         return None
+    return date_history(rows, recompute=identity in recompute)
+
+
+def date_history(rows: OperationRows, *, recompute: bool) -> DateHistory | None:
     if rows.cancellation is not None:
         return DateHistory(canceled=True)
-    if identity in recompute and (bases := rows.date_bases()):
+    if recompute and (bases := rows.date_bases()):
         return DateHistory(bases)
     instant = rows.operation['carried_date']
     return DateHistory(frozen_date=instant) if instant is not None else None
 
 
-__all__ = ['OperationRows', 'RouteEvidence', 'carried_dates', 'read_rows', 'read_rows_by_key']
+__all__ = ['OperationRows', 'RouteEvidence', 'all_operations', 'carried_dates', 'date_history', 'read_rows', 'read_rows_by_key']

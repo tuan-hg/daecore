@@ -14,7 +14,7 @@ _TABLE_OWNERS = {
     'memory/canonical/store_schema.py': {'', 'query_result_links_ddl', 'validate_encrypted_structure'},
     'memory/canonical/_returns.py': {'remove_links', 'record', '_distinct_returns', 'delivery_page',
                                      'query_occurrence_count_for_record', 'query_occurrence'},
-    'memory/assurance_provider.py': {'inspect_memory_connection'},
+    'memory/_inspection.py': {'query_faults'},
     'memory/assurance.py': {'assurance_declarations'},
     'assurance/census.py': {''},
 }

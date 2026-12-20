@@ -17,6 +17,8 @@ from daecore.memory.records.correction_history.operations import UNKNOWN
 from daecore.memory.records.schema import MemoryRecord
 
 from . import correction_rows
+from .correction_references import reference_rows
+from .correction_row_data import all_operations
 
 _REPAIR_COUNT = 'retirement_repairs'
 
@@ -43,68 +45,107 @@ def _retained_evidence(conn, selected):
 
 
 def check_retirements(conn, memory_ids=None, *, records=None):
-    """Observe the selected memories against the decisions that name them or, for a full health inspection,
-    the entire store. A selection reads no other decision, so its cost does not grow with the histories those
-    decisions belong to; a contradiction between other memories is the full inspection's to report."""
+    """Check only decisions that name the selection, or the entire history if no selection was given."""
     selected = None if memory_ids is None else set(memory_ids)
     return _compare_stored(conn, selected, _retained_evidence(conn, selected), records=records)
 
 
-def _compare_stored(conn, ids, evidence, *, records=None):
+def inspect_corrections(conn, records):
+    """Use one read of each decision for retirement proof, date drift and the reference index."""
+    dates = correction_rows.DateAudit()
+    references = set()
+    instances = {}
+
+    def decisions():
+        for rows in all_operations(conn, entries=True):
+            dates.observe(rows)
+            key = str(rows.operation['operation_key'])
+            references.update(('operation', key, *reference) for reference in reference_rows(rows))
+            yield rows
+
+    history = correction_rows.history_from_rows(decisions(), retained_instances=instances)
+    retirement = _compare_stored(conn, None, (derive(history), instances), records=records)
+    return retirement, dates.drift(), references
+
+
+def _check_witness(row, derived, instances, conflicts):
+    identity, _, public, retired_at, incarnation, origin = row[:6]
+    if instances.get(identity) and instances[identity] != {incarnation}:
+        conflicts.add(identity)
+    if identity not in derived.expected and needs_closing_witness(
+            owned=origin == Origin.AUTHORED, retired_at=retired_at, closed_by=public):
+        conflicts.add(identity)
+
+
+def _stored_records(conn, ids, evidence, records, conflicts):
     derived, instances = evidence
-    conflicts = set(derived.faults)
-    conflicts.update(correction_rows.unowned_entry_memories(conn, ids))
     where = '' if ids is None else ' WHERE id IN (SELECT value FROM json_each(?))'
     args = () if ids is None else (json.dumps(sorted(ids)),)
     keys = {}
     observed = {} if records is None else records
-    for row in conn.execute('SELECT id, closing_operation_key, closed_by, invalid_at, incarnation_id, origin'
-                            + (',document' if records is None else '') + ' FROM records' + where, args):
-        identity, closing, public, retired_at, incarnation, origin = row[:6]
-        keys[identity] = closing
-        if instances.get(identity) and instances[identity] != {incarnation}:
-            conflicts.add(identity)
-        if identity not in derived.expected and needs_closing_witness(
-                owned=origin == Origin.AUTHORED, retired_at=retired_at, closed_by=public):
-            conflicts.add(identity)
-        if records is None and (identity in derived.expected or public is not None or closing is not None):
-            try:
-                observed[identity] = MemoryRecord.from_dict(json.loads(row[6]))
-            except (TypeError, ValueError, KeyError):
-                conflicts.add(identity)
+    columns = 'id, closing_operation_key, closed_by, invalid_at, incarnation_id, origin'
+    if records is None:
+        columns += ', document'
+    for row in conn.execute(f'SELECT {columns} FROM records' + where, args):
+        keys[row[0]] = row[1]
+        _check_witness(row, derived, instances, conflicts)
+        if records is None:
+            _observe_record(row, derived, observed, conflicts)
     conflicts.update(instances.keys() - keys.keys())
-    differences = compare(derived, observed)
+    return keys, observed
+
+
+def _observe_record(row, derived, observed, conflicts):
+    identity, closing, public = row[:3]
+    if identity in derived.expected or public is not None or closing is not None:
+        try:
+            observed[identity] = MemoryRecord.from_dict(json.loads(row[6]))
+        except (TypeError, ValueError, KeyError):
+            conflicts.add(identity)
+
+
+def _closing_keys(conn, derived):
     public_keys = {state.state.period[0] for state in derived.expected.values() if isinstance(state.state.period[0], str)}
-    closing_keys = dict(conn.execute('SELECT public_id,operation_key FROM correction_operations'
+    return dict(conn.execute('SELECT public_id,operation_key FROM correction_operations'
                                      ' WHERE public_id IN (SELECT value FROM json_each(?))',
                                      (json.dumps(sorted(public_keys)),))) if public_keys else {}
+
+
+def _can_repair(expected, record, closing, key):
+    if record is None:
+        return False
+    if closing is not None and key is None:
+        return False
+    return expected.instance is UNKNOWN or expected.agrees_with_instance(record.incarnation_id)
+
+
+def _compare_stored(conn, ids, evidence, *, records=None):
+    derived, _ = evidence
+    conflicts = set(derived.faults)
+    conflicts.update(correction_rows.unowned_entry_memories(conn, ids))
+    keys, observed = _stored_records(conn, ids, evidence, records, conflicts)
+    differences = compare(derived, observed)
+    closing_keys = _closing_keys(conn, derived)
     repairs = {}
-    for identity in keys.keys() | derived.expected.keys():
-        expected = derived.expected.get(identity)
-        if expected is None:
-            if identity in differences or keys[identity] is not None:
-                conflicts.add(identity)
-            continue
+    unexpected = keys.keys() - derived.expected.keys()
+    conflicts.update(unexpected & differences)
+    conflicts.update(identity for identity in unexpected if keys[identity] is not None)
+    for identity, expected in derived.expected.items():
         closing = expected.state.period[0]
         key = closing_keys.get(closing) if isinstance(closing, str) else closing
         record = observed.get(identity)
-        if (record is None or closing is not None and key is None
-                or expected.instance is not UNKNOWN and not expected.agrees_with_instance(record.incarnation_id)):
+        if not _can_repair(expected, record, closing, key):
+            conflicts.add(identity)
+        elif identity in differences and not expected.state.route_known:
             conflicts.add(identity)
         elif identity in differences or keys[identity] != key:
-            if not expected.state.route_known and identity in differences:
-                conflicts.add(identity)
-            else:
-                repairs[identity] = (expected.state, key)
+            repairs[identity] = (expected.state, key)
     return RetirementCheck(conflicts, repairs, repairs.keys() & differences)
 
 
 @contextmanager
 def verified_retirement_write(conn, identities, *, invocation=None, rebind=False):
-    """Check the memories one change names, on both sides of it, before it can commit or seal an undo.
-
-    A memory whose stored retirement disagrees with its decisions is repaired in a transaction of its own and the
-    change is refused once, so the caller reviews the repaired memory before trying again."""
+    """Repair prior drift separately and refuse the stale edit. Recheck new writes before commit."""
     identities = set(identities)
     if not identities:
         yield

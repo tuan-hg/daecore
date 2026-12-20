@@ -1,7 +1,6 @@
 """Check the canonical memory store's records and indexes."""
 from __future__ import annotations
 
-import json
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -40,9 +39,7 @@ class MemoryInspection:
     retirement_drift: int = 0
     retirement_repairs: int = 0
     reference_index_faults: int = 0
-    # Records the word index does not list, and entries whose record is gone.
-    # Words changed behind the index are not seen here: that comparison needs a
-    # write transaction, which `daecore memory rebuild-word-index --check` holds.
+    # Only rebuild-word-index --check holds the writer transaction needed to detect changes behind the index.
     word_index_faults: int = 0
 
 
@@ -69,218 +66,19 @@ def inspect_memory_connection(
     search_update_backlog: int,
 ) -> MemoryInspection:
     """Validate the store's records, events and references on an already read-only connection."""
+    from daecore.memory import _inspection
     from daecore.memory.canonical import word_index
-    from daecore.memory.canonical.record_holds import decode_record, payload_sha256
-    from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import (
-        MemoryEvent,
-        format_time,
-    )
+    from daecore.memory.canonical.correction_integrity import inspect_corrections, repair_count
 
-    holds = {
-        str(row["record_id"]): row
-        for row in connection.execute("SELECT * FROM record_holds").fetchall()
-    }
-    record_rows = connection.execute("SELECT * FROM records ORDER BY id").fetchall()
-    records: dict[str, Any] = {}
-    undecoded: dict[str, Any] = {}
-    payload_faults = 0
-    for row in record_rows:
-        record_id = str(row["id"])
-        record, failure = decode_record(record_id, row["document"])
-        if failure is not None:
-            undecoded[record_id] = row["payload"]
-            hold = holds.get(record_id)
-            if (
-                hold is None
-                or str(hold["payload_sha256"]) != payload_sha256(row["payload"])
-            ):
-                payload_faults += 1
-            continue
-        assert record is not None
-        records[record_id] = record
-        if (
-            str(row["content"]) != record.content
-            or str(row["incarnation_id"]) != record.incarnation_id
-            or row["superseded_by"] != record.superseded_by
-            or row["pending_winner_for"] != record.pending_winner_for
-            or str(row["correction_revision_identity"])
-            != record.correction_revision_identity
-            or row["invalid_at"]
-            != (format_time(record.invalid_at) if record.invalid_at else None)
-        ):
-            payload_faults += 1
-
-    parsed_events: list[tuple[int, Any]] = []
-    event_faults = 0
-    for row in connection.execute("SELECT * FROM events ORDER BY rowid").fetchall():
-        try:
-            payload = json.loads(row["payload"])
-            if not isinstance(payload, dict):
-                raise ValueError("event payload is not an object")
-            event = MemoryEvent.from_dict(payload)
-            if (
-                event.event_id != str(row["event_id"])
-                or event.record_id != str(row["record_id"])
-                or event.event_type.value != str(row["event_type"])
-                or format_time(event.created_at) != str(row["created_at"])
-                or event.reason != row["reason"]
-                or event.schema_version != int(row["schema_version"])
-            ):
-                raise ValueError("event columns and payload differ")
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-            event_faults += 1
-            continue
-        parsed_events.append((int(row["rowid"]), event))
-
-    record_ids = {str(row["id"]) for row in record_rows}
-    for _rowid, event in parsed_events:
-        if event.record_id not in record_ids:
-            event_faults += 1
-
-    hold_faults = 0
-    hold_events: dict[str, list[tuple[int, Any]]] = {}
-    for rowid, event in parsed_events:
-        if event.event_type in {
-            MemoryEventType.HOLD_CREATED,
-            MemoryEventType.HOLD_RELEASED,
-            MemoryEventType.HOLD_REVALIDATION_FAILED,
-        }:
-            hold_events.setdefault(event.record_id, []).append((rowid, event))
-    raw_payloads = {str(row["id"]): row["payload"] for row in record_rows}
-    for record_id, hold in holds.items():
-        raw_payload = raw_payloads.get(record_id)
-        events = hold_events.get(record_id, [])
-        if (
-            raw_payload is None
-            or payload_sha256(raw_payload) != str(hold["payload_sha256"])
-            or not events
-            or events[-1][1].event_type is MemoryEventType.HOLD_RELEASED
-        ):
-            hold_faults += 1
-
-    projection_faults = 0
-    for row in connection.execute("SELECT record_id, op FROM projection_outbox"):
-        record_id = str(row["record_id"])
-        record = records.get(record_id)
-        held = record_id in holds
-        eligible = bool(record is not None and record.is_current and not held)
-        if row["op"] == "delete" and eligible:
-            projection_faults += 1
-        # Publication and link refresh read the latest canonical state; a
-        # retired or held record removes its index rows. Neither requires the
-        # record to remain searchable, but a missing identity leaves the
-        # obligation without its owner.
-        elif row["op"] in {"upsert", "links"} and record_id not in record_ids:
-            projection_faults += 1
-
-    correction_faults = 0
-    citation_events: dict[str, list[Any]] = {}
-    for _rowid, event in parsed_events:
-        if event.event_type is MemoryEventType.CITATIONS_CHANGED:
-            citation_events.setdefault(event.record_id, []).append(event)
-    from daecore.memory.canonical.correction_integrity import check_retirements, repair_count
-    from daecore.memory.canonical.correction_rows import carried_date_drift
-
-    retirement = check_retirements(connection, records=records)
-    # A stored carried date that its correction's evidence no longer gives is a fault of that correction.
-    correction_faults += len(retirement.conflicts | retirement.drift.keys() | carried_date_drift(connection))
-    from daecore.memory.records.citations import (
-        citations_match,
-        citations_revision_for,
-        reduce_citations,
-    )
-
-    for record in records.values():
-        if record.pending_winner_for is not None:
-            correction_faults += 1
-        # The materialized citation set must be exactly what its retained
-        # change events replay to; a divergence is an integrity fault.
-        replayed, replayed_revision, consistent = reduce_citations(
-            citation_events.get(record.id, []), incarnation_id=record.incarnation_id,
-        )
-        # The token the record should carry; an absent token is the initial
-        # one, never whatever the replay happens to produce.
-        expected_revision = citations_revision_for(record)
-        if (
-            not consistent
-            or not citations_match(replayed, record.citations)
-            or replayed_revision != expected_revision
-        ):
-            correction_faults += 1
-
-    # Each result link needs a query occurrence backed by a response write.
-    # A link counted as a distinct return also needs its memory.
-    dangling_result_links = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM query_result_links l "
-            "LEFT JOIN query_occurrences q ON q.occurrence_id=l.occurrence_id "
-            "LEFT JOIN records r ON r.id=l.memory_id "
-            "WHERE q.occurrence_id IS NULL "
-            "OR (l.counted=1 AND r.id IS NULL)"
-        ).fetchone()[0]
-    )
-    unrecorded_response_occurrences = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM query_occurrences q "
-            "LEFT JOIN response_writes d ON d.response_id=q.response_id "
-            "WHERE d.response_id IS NULL"
-        ).fetchone()[0]
-    )
-    missing_superseders = _missing_superseders(connection)
-    from daecore.memory.canonical.correction_references import reference_rows
-    from daecore.memory.canonical.correction_row_data import read_rows_by_key
-    from daecore.memory.canonical.reference_cleanup import (
-        indexed_reference_rows,
-    )
-    from daecore.memory.canonical.reference_index import stored_reference_rows
-
-    expected_reference_rows = {
-        ('record', record.id, owner, target_id, incarnation)
-        for record in records.values()
-        for owner, target_id, incarnation in indexed_reference_rows(record.to_dict())
-    }
-    # A record that no longer decodes, such as a held one, keeps the rows its stored text still gives.
-    expected_reference_rows.update({
-        ('record', record_id, owner, target_id, incarnation)
-        for record_id, raw in undecoded.items()
-        for owner, target_id, incarnation in stored_reference_rows(raw)
-    })
-    expected_reference_rows.update({
-        ('event', event.event_id, owner, target_id, incarnation)
-        for _rowid, event in parsed_events
-        for owner, target_id, incarnation in indexed_reference_rows(event.to_dict(), event=True)
-    })
-    for (key,) in connection.execute('SELECT operation_key FROM correction_operations'):
-        expected_reference_rows.update(('operation', str(key), *reference)
-                                       for reference in reference_rows(read_rows_by_key(connection, key)))
-    actual_reference_rows = {
-        (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']), str(row['target_incarnation_id']))
-        for row in connection.execute(
-            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id '
-            'FROM durable_reference_index'
-        )
-    }
-    reference_index_faults = len(
-        expected_reference_rows.symmetric_difference(actual_reference_rows)
-    )
-    from daecore.memory.canonical.citation_index import CITATION_COLUMNS, record_citation_rows
-
-    expected_citation_rows = {
-        row for record in records.values() for row in record_citation_rows(record.to_dict())
-    }
-    actual_citation_rows = {
-        tuple(row) for row in connection.execute('SELECT ' + ', '.join(CITATION_COLUMNS) + ' FROM canonical_citations')
-    }
-    reference_index_faults += len(expected_citation_rows.symmetric_difference(actual_citation_rows))
-    reference_faults = sum(
-        (
-            dangling_result_links,
-            unrecorded_response_occurrences,
-            missing_superseders,
-            reference_index_faults,
-        )
-    )
+    records, undecoded, holds, raw_payloads, payload_faults = _inspection.read_records(connection)
+    parsed_events, event_faults = _inspection.read_events(connection, raw_payloads)
+    hold_faults = _inspection.hold_faults(holds, parsed_events, raw_payloads)
+    projection_faults = _inspection.projection_faults(connection, records, holds, raw_payloads)
+    retirement, date_drift, references = inspect_corrections(connection, records)
+    correction_faults = len(retirement.conflicts | retirement.drift.keys() | date_drift)
+    correction_faults += _inspection.citation_faults(records, parsed_events)
+    reference_index_faults = _inspection.index_faults(connection, records, undecoded, parsed_events, references)
+    reference_faults = _inspection.query_faults(connection) + _missing_superseders(connection) + reference_index_faults
     total_faults = sum(
         (
             payload_faults,
@@ -315,11 +113,7 @@ def _store_path(home: Path | str) -> Path:
 
 
 def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
-    """Open canonical memory read-only and validate its logical references.
-
-    This runs every few minutes while the store changes. The hourly storage
-    check proves every row, which reads the whole file.
-    """
+    """Check logical references read-only. The full inspection separately verifies every row."""
     store = _store_path(home)
     if not file_probe.path_is_file(store):
         return MemoryInspection(present=False)
@@ -359,12 +153,7 @@ def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspec
 
 
 class _StoreInspection:
-    """One kind of inspection, reused while the store's files are unchanged.
-
-    Concurrent callers wait for one read. The result is kept under the
-    store's identity from before the read, so a store that changed during
-    the read is read again by the next caller; a failed read is not kept.
-    """
+    """Share a successful read under the pre-read file identity so concurrent changes invalidate it."""
 
     def __init__(self, store: Path, inspect: Callable[[], MemoryInspection]) -> None:
         self._store = store
@@ -381,12 +170,7 @@ class _StoreInspection:
 
 
 class MemoryReading:
-    """The memory store's inspection, shared by the checks that each judge one part of it.
-
-    Doctor's full scan and the background service's quick inspection stay
-    apart, because the quick one sees less; each is read once and reused
-    until the store changes.
-    """
+    """Cache separate quick and full inspections until the store changes."""
 
     def __init__(
         self,
