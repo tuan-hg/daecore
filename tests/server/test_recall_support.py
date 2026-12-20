@@ -244,10 +244,15 @@ def test_recall_names_incoming_id_mentions_without_marking_them_as_support(serve
     assert not any('support' in item for item in packet['items'])
 
 
-def test_a_save_summarizes_its_committed_mentions_before_projection(served):
+@pytest.mark.parametrize('open_read', [False, True])
+def test_a_save_summarizes_its_committed_mentions_before_projection(served, open_read):
+    from contextlib import nullcontext
+
     tools, _base, store = served
     target = store.remember('The installer target.').record
-    result = shown_packet(tools['remember'](content=f'Installer context refers to {target.id}.', model='test-model'))
+    earlier = closing(store.database._connection().execute('SELECT id FROM records')) if open_read else nullcontext()
+    with earlier:
+        result = shown_packet(tools['remember'](content=f'Installer context refers to {target.id}.', model='test-model'))
     assert result['ok'], result
     assert result['outgoing']['items'] == [
         {'kind': 'mentions', 'target_id': shown(target.id), 'owner': 'body', 'form': 'mention'},

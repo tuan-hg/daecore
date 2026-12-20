@@ -1,5 +1,4 @@
-"""What a remember reply adds once its save has committed: the memories to compare, looked up within their
-allowance, listed as they read now, and never at the cost of the save."""
+"""Verify similarity and support in replies after a memory commits."""
 from __future__ import annotations
 
 import json
@@ -146,6 +145,18 @@ def test_a_memory_retired_while_the_probe_ran_is_left_out(store):
     _result, packet = saved(store, Serving(found), 'New evidence after retirement.')
 
     assert 'neighbors' not in packet and not store.get(first.id).is_current
+
+
+def test_similarity_reads_the_save_even_while_an_earlier_query_is_open(store, tmp_path):
+    store.remember('An earlier observation.')
+    serving = Serving()
+    # An unfinished statement keeps the shared connection on its old snapshot.
+    with closing(store.database._connection().execute('SELECT id FROM records')) as earlier:
+        with closing(MemoryStore(store_config(tmp_path))) as writer:
+            result = writer.remember('New evidence during the read.')
+        completed(store, serving, result)
+        assert serving.probed == [(result.record.content, write_reply.RELATED_CANDIDATES)]
+        assert result.record.id not in {row[0] for row in earlier}
 
 
 def test_a_held_memory_is_neither_listed_nor_changed(store):
@@ -345,7 +356,7 @@ def test_a_failed_read_after_the_save_leaves_the_reply_saved_and_says_so(store, 
     def unreadable(_record_id):
         raise RuntimeError('the store could not be read')
 
-    monkeypatch.setattr(store, 'get', unreadable)
+    monkeypatch.setattr(store, 'observe', unreadable)
     packet = completed(store, Serving([]), result)
 
     assert result.disposition.value == outcome

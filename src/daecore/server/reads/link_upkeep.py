@@ -138,9 +138,10 @@ def _needs_summary(packet, store):
 def _has_links(identity, store):
     if not identity:
         return False
-    record = store.get(identity)
-    if record is None or not record.is_current:
+    observed = store.observe(identity)
+    if observed is None or not observed.record.is_current:
         return False
+    record = observed.record
     # A save without links needs no index.
     return bool(record_citations(record)) or any(links for _, _, links in memory_link_owners(record))
 

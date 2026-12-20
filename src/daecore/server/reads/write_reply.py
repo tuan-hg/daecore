@@ -1,16 +1,4 @@
-"""What a write's reply adds once its commit stands.
-
-A new memory is shown the memories closest to it, each with how its
-citations read, and the files it names without citing them; a memory that
-already held the text shows its notes and support flags. A correction shows
-the notes its retired memories keep, and a retirement whose reason names a
-current memory shows how to link the two. Every write shows the links its
-commit touched. None of it can fail the write: a step that cannot finish leaves the
-reply without it and says so, and only the call's own expiry reaches the tool
-boundary, whose reply says an identical retry is safe. A replayed call builds
-it all again from the store as it reads now, so the replay ledger keeps none
-of it.
-"""
+"""Complete memory replies after commit without putting the save at risk."""
 from __future__ import annotations
 
 import logging
@@ -24,13 +12,7 @@ from daecore.time_utils import parse_time
 
 logger = logging.getLogger(__name__)
 
-# A new memory's reply lists its closest current memories as candidates to
-# compare. Calibrated 2026-10-15 on 54 known pairs (a replacement or a fix note
-# beside the memory it updates): 49 ranked in the top three, and every one that
-# did scored at least 0.44, while unrelated memories scored 0.27 at the median.
-# The floor drops only clearly unrelated neighbors; a topically dense store
-# leaves near-topic ones, which the agent judges. On 2026-11-15, over 50 saves,
-# this list showed a related memory for 45 and recall's ranking for 26.
+# Keep calibrated near-topic candidates for the agent to judge.
 RELATED_SHOWN = 3
 RELATED_MIN_COSINE = 0.40
 # The probe returns more than it shows: the index can still hold memories that
@@ -60,14 +42,15 @@ def complete_write_reply(packet: dict, *, store, context, cwd, calendar, on_read
 
 
 def _remembered(packet: dict, *, store, context, cwd, calendar, on_ready) -> None:
-    """A new memory's closest memories and uncited files, or the notes and support of the memory that
-    already held the text."""
+    """Show neighbors for a new save and support for an existing one."""
     created = packet['outcome'] == 'created'
-    record = None
+    observed = None
     with _step(packet, 'related_memories_unavailable' if created else 'link_support_unavailable'):
-        record = store.get(packet['id'])
-    if record is None or not record.is_current:
+        # A cursor on the shared connection may still be reading a pre-save snapshot.
+        observed = store.observe(packet['id'])
+    if observed is None or not observed.record.is_current:
         return
+    record = observed.record
     if created:
         with _step(packet, 'related_memories_unavailable'):
             _related(packet, record, store=store, context=context, calendar=calendar, on_ready=on_ready)
@@ -84,8 +67,7 @@ def _remembered(packet: dict, *, store, context, cwd, calendar, on_ready) -> Non
 
 @contextmanager
 def _step(packet: dict, unavailable: str | None):
-    """One step after the commit: on failure, or when its read budget ends, the reply goes without it and
-    says so with the ``unavailable`` notice."""
+    """A failed optional read leaves the write intact."""
     try:
         yield
     except (ReadBudgetExceeded, Exception):
@@ -112,19 +94,27 @@ def _related(packet: dict, record, *, store, context, calendar, on_ready) -> Non
     with bounded_step(RELATED_SECONDS) as end:
         _await_query_encoder(context, end)
         found = context.probe_similar_memory(record.content, limit=RELATED_CANDIDATES, on_ready=on_ready)
-        shown = []
-        for memory_id, cosine in found:
-            if memory_id == record.id or cosine < RELATED_MIN_COSINE:
-                continue
-            # Read again now: a retired, held, erased or imported memory is never shown, and showing one is no
-            # recall return.
-            observation = store.observe(memory_id)
-            if observation is not None and observation.record.is_current and observation.record.is_owned:
-                shown.append((observation, cosine))
-            if len(shown) == RELATED_SHOWN:
-                break
+        shown = _closest(found, store, record.id)
     if listed := memory_neighbors(shown, near_duplicate_at=float(hints.similar_memory_threshold), calendar=calendar):
         packet['neighbors'] = listed
+
+
+def _current_owned(record):
+    return record is not None and record.is_current and record.is_owned
+
+
+def _closest(found, store, saved_id):
+    shown = []
+    for memory_id, cosine in found:
+        if memory_id == saved_id or cosine < RELATED_MIN_COSINE:
+            continue
+        # Recheck current ownership after looking up indexed candidates.
+        observation = store.observe(memory_id)
+        if observation is not None and _current_owned(observation.record):
+            shown.append((observation, cosine))
+        if len(shown) == RELATED_SHOWN:
+            break
+    return shown
 
 
 def _neighbor_citations(packet: dict, *, cwd) -> None:
@@ -176,13 +166,9 @@ def _notes_left(packet: dict, *, store, calendar) -> None:
             if 'items' in block else {})} for identity, block in left.items()}
 
 
-def _named_successor(packet: dict, *, store) -> None:
-    """A retirement has no replacement, so nothing links the retired memory to one that took its place.
-    When its reason names a current owned memory, that memory may be such a replacement: the reply says
-    how to link the two. The reason stays prose: reading it here creates no link, and a memory it names
-    only as evidence needs nothing."""
+def _successor_id(packet, store):
     from daecore.documents.links import written_links
-    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, abbreviate
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
     from daecore.memory.correction_state import review_retirement
     from daecore.memory.reference import resolve_record_reference
 
@@ -198,9 +184,15 @@ def _named_successor(packet: dict, *, store) -> None:
                                              operation='correction reason')
         except EvidenceIdentityError:
             continue
-        record = store.get(named)
-        if named == target or record is None or not (record.is_current and record.is_owned):
-            continue
+        if named != target and _current_owned(store.get(named)):
+            return named
+
+
+def _named_successor(packet: dict, *, store) -> None:
+    """Offer a correction when the retirement reason names a possible replacement."""
+    from daecore.evidence_identity import abbreviate
+
+    if named := _successor_id(packet, store):
         shown = abbreviate(named)
         packet['next'] = [{
             'tool': 'revert_correction',
@@ -210,7 +202,6 @@ def _named_successor(packet: dict, *, store) -> None:
                        f'{shown} as `replacement`, so the two are linked. If the reason names it only as '
                        'evidence, do nothing.'),
         }]
-        return
 
 
 def _held(packet: dict, record, *, cwd) -> None:
