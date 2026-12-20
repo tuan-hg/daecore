@@ -50,7 +50,7 @@ def test_withdrawal_proves_the_held_bytes_when_a_move_changes_the_file_index(tmp
         if not digest_matches:
             path.write_bytes(original.upper())
             os.utime(path, ns=(approved.st_atime_ns, approved.st_mtime_ns))
-        staged.withdraw_published(sha256=hashlib.sha256(original).hexdigest())
+        assert staged.withdraw_published(sha256=hashlib.sha256(original).hexdigest()) is digest_matches
     assert [entry.parent for entry in moved] == [tmp_path, area.root / '.withdrawn']
     if digest_matches:
         assert not path.exists()

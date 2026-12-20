@@ -145,10 +145,13 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - report no secret from a display fault
                         reason = f'The terminal could not show the code ({term.error_kind(exc)}).'
                         try:
-                            staged.withdraw_published(sha256=file_sha256)
+                            removed = staged.withdraw_published(sha256=file_sha256)
                         except (OSError, WorkError, LockHeldError) as removal:
                             return ExportOutcome(False, f'{reason} Check the export file at {path}. '
                                                  f'Cleanup could not finish ({term.error_kind(removal)}).',
+                                                 refusal_code='code_display_failed', path=path)
+                        if not removed:
+                            return ExportOutcome(False, f'{reason} The file changed or moved. Check {path} and export again.',
                                                  refusal_code='code_display_failed', path=path)
                         return ExportOutcome(False, f'{reason} No export file was saved.',
                                              refusal_code='code_display_failed')

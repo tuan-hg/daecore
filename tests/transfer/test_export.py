@@ -467,8 +467,11 @@ with area.atomic_file() as staged:
     assert exported.ok and exported.path.parent == homes.exchange
     assert not orphan.exists()
 
-@pytest.mark.parametrize('replaced', [False, True])
-def test_failed_code_display_withdraws_only_this_export(homes, replaced):
+
+@pytest.mark.parametrize('change', ['none', 'replacement', 'timestamp'])
+def test_failed_code_display_withdraws_only_this_export(homes, change):
+    import os
+
     from daecore.config import load_config
     from daecore.transfer.export import export_memories
     from daecore.transfer.export_file import KdfCost
@@ -482,21 +485,29 @@ def test_failed_code_display_withdraws_only_this_export(homes, replaced):
 
     def display(code, outcome):
         new, = set(homes.exchange.glob('*.daecore')) - {first.path}
-        visible.append(new)
-        if replaced:
+        visible.append((new, new.read_bytes()))
+        if change == 'replacement':
             replacement = homes.exchange / 'replacement'
             replacement.write_bytes(b'a different file')
             replacement.replace(new)
+        elif change == 'timestamp':
+            info = new.stat()
+            os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns + 10_000_000_000))
         raise BrokenPipeError(code.reveal())
 
     with homes.as_source(), cli_operation('memory export'):
         outcome = export_memories(load_config(), folder=homes.exchange, approve=lambda _: True,
                                   show_code=display, kdf_cost=KdfCost(64, 1, 1))
-    assert outcome.refusal_code == 'code_display_failed' and outcome.path is None
-    assert outcome.detail == 'The terminal could not show the code (connection lost). No export file was saved.'
+    assert outcome.refusal_code == 'code_display_failed' and not outcome.ok
+    reason = 'The terminal could not show the code (connection lost).'
     assert first.path.read_bytes() == original
-    if replaced:
-        assert visible[0].read_bytes() == b'a different file'
+    (path, encrypted), = visible
+    if change == 'none':
+        assert outcome.path is None
+        assert outcome.detail == f'{reason} No export file was saved.'
+        assert not path.exists()
     else:
-        assert not visible[0].exists()
+        assert outcome.path == path
+        assert outcome.detail == f'{reason} The file changed or moved. Check {path} and export again.'
+        assert path.read_bytes() == (b'a different file' if change == 'replacement' else encrypted)
     assert not list(homes.exchange.rglob('.withdrawn'))

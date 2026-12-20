@@ -693,10 +693,10 @@ device. Import never converts a file, so an old file is refused every time.
 ### The export code was not shown
 
 If the terminal closes before you see the export code, export again. Daecore
-removes the file when it detects that the code could not be shown. If the process
-or device stops immediately after the file is named, the file may remain and
-its code cannot be recovered. If Daecore reports a cleanup failure, check the
-path in the message.
+tries to remove the file when it detects that the code could not be shown.
+If the file changed or moved, Daecore leaves it alone. Check the path in
+the message. A file can also remain if the process or device stops just
+after saving it. You cannot recover the code from the file.
 
 ### An import was interrupted
 

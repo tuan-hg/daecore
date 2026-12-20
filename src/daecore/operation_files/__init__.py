@@ -1,12 +1,4 @@
-"""Leased, disposable operation files with bounded, restartable removal.
-
-Domain owners decide when a dependency ends. This module never interprets a
-journal, expires a recovery copy, or follows a recorded path outside a group.
-A permanent allocation guard prevents new group handles while a collector
-closes and removes the group's final lease file. Separate publication coordination
-keeps state writes independent of operation deletion and inventory. Fixed control
-files outlive the groups; there is no growing registry of detached lock files.
-"""
+"""Lease, publish and collect temporary operation files under trusted roots."""
 
 from __future__ import annotations
 
@@ -191,11 +183,7 @@ class _PublicationFile:
         os.fsync(self.handle.fileno())
 
     def publish_new(self, destinations: Iterable[Path]) -> Path | None:
-        """Fsync this stream and publish it under the first available name.
-
-        Each attempt uses the filesystem's no-replace operation. A collision
-        reuses the same complete staged file, even across competing writers.
-        """
+        """Flush once and reuse the staged bytes across collisions without overwriting any file."""
         self.handle.flush()
         os.fsync(self.handle.fileno())
         with self.publication() as path:
@@ -227,17 +215,12 @@ class _PublicationFile:
                 with contextlib.suppress(OSError):
                     path.unlink(missing_ok=True)
 
-    def withdraw_published(self, *, sha256: str) -> None:
-        """Withdraw this stream after a failed handoff, preserving a replacement at its name."""
-        self.area.withdraw_if_unchanged(*self.published, sha256=sha256)
+    def withdraw_published(self, *, sha256: str) -> bool:
+        """Report whether cleanup removed the exact file we published."""
+        return self.area.withdraw_if_unchanged(*self.published, sha256=sha256)
 
     def discard(self, *, timeout: float = 10.0) -> None:
-        """Remove this unpublished file now, for bytes that must not outlive their use.
-
-        Leaving the context does not promise that: its cleanup waits for no one, so
-        that writes stay independent, and leaves a busy file for collection. This
-        waits for its turn and raises if the file cannot be removed.
-        """
+        """Wait for removal when deferred cleanup would leave sensitive bytes behind."""
         started = time.monotonic()
         with self.publication(timeout=timeout) as path:
             remove_file(path, timeout=max(0.0, timeout - (time.monotonic() - started)))
@@ -261,12 +244,7 @@ class _PublicationFile:
 
 
 class WorkArea(_WorkRoot):
-    """Allocate common-lifetime groups directly below a trusted home/work root.
-
-    An explicit root is only for an owning producer's same-volume publication
-    boundary. Collectors must obtain that root from the owner, never from a
-    group record. Existing resumable operations retain their original paths.
-    """
+    """Manage work under a trusted home or an explicitly owned same-volume publication root."""
 
     _publication_name = staticmethod(publication_name)
 
@@ -396,11 +374,7 @@ class WorkArea(_WorkRoot):
         return tuple(areas)
 
     def require_relocation_ready(self) -> None:
-        """Read-only refusal unless this home has only idle work bookkeeping.
-
-        Relocation must recheck this after excluding operations and stopping
-        workers. Work records and nonempty external registries do not migrate.
-        """
+        """Check for idle work before relocation and again after excluding writers."""
         if self.root != self.home / 'work':
             raise WorkError('relocation must inspect the home work area')
         try:
@@ -486,13 +460,7 @@ class WorkArea(_WorkRoot):
 
     @contextlib.contextmanager
     def atomic_file(self, *, mode: int = 0o600, readers=()):
-        """Stage one leased file without scanning or allocating an operation.
-
-        Its generated name in the registered root is the complete control
-        record: always disposable once its exclusive writer lease is gone.
-        The caller owns publication, acknowledgement, and any remaining temp
-        after entering publication(). Collection can retry that exact file.
-        """
+        """Lease a disposable file until publication or cleanup under the same guard."""
         if self.root == self.home / 'work':
             self._ensure_root()
         path = self.root / f'atomic-file-{uuid.uuid4().hex}.tmp'
@@ -531,11 +499,7 @@ class WorkArea(_WorkRoot):
 
     def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600,
                       replaces: str | None = None, readers=()) -> bool:
-        """Publish one leased file independently of operation allocation.
-
-        ``replaces`` publishes only over a destination that still holds bytes
-        with that SHA-256 (see :func:`replace_file`).
-        """
+        """Publish one file, checking the prior digest when supplied."""
         if replaces is not None and not overwrite:
             raise ValueError('a publication that must not overwrite cannot replace an expected file')
         destination = Path(destination).absolute()
@@ -576,11 +540,7 @@ class WorkArea(_WorkRoot):
 
     def _entries(self, *, after: str = '', deadline: float | None = None,
                  publications: bool = True) -> list[str]:
-        """Select a bounded page without making excess inventory uncollectable.
-
-        The cursor orders the selection before truncation, so retained early
-        names cannot hide later groups on subsequent collection passes.
-        """
+        """Apply the cursor before truncation so retained names cannot hide later groups."""
         end = time.monotonic() + 2.0 if deadline is None else deadline
         with os.scandir(self.root) as children:
             def names():
@@ -753,9 +713,7 @@ class WorkArea(_WorkRoot):
             lease.__exit__(None, None, None)
             # The final reader can finish a release deferred by its writer.
             try:
-                # Readers of retained data cannot release it. Nested pins and
-                # other live readers also make removal futile; the collector
-                # rechecks exclusion if this cheap probe finds no reader.
+                # The collector rechecks for other readers before removal.
                 if (not witness and self.retention(path) == 'ready'
                         and not exclusive_lock_held(path / '.lease.lock')):
                     self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
@@ -847,12 +805,7 @@ class WorkArea(_WorkRoot):
         exclusive: bool = False,
         timeout: float = 10.0,
     ) -> Iterator[WorkGroup]:
-        """Allocate an existing unique operation id, or mint one work identity.
-
-        A publisher with an acknowledged durability phase may defer immediate
-        cleanup: the scheduler can remove ready work after its lease closes,
-        without a second unlink changing that publication's acknowledgement.
-        """
+        """Lease one work group, optionally deferring cleanup beyond the publication acknowledgement."""
         if self.root == self.home / 'work':
             self._ensure_root()
         identity = uuid.uuid4().hex if work_id is None else work_id.replace("-", "")
