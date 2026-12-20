@@ -1,8 +1,50 @@
-"""The Markdown inspection shows the exact related bodies the caller requested."""
-from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
+"""CLI inspection shows complete related bodies and consistent local times."""
+from datetime import UTC, datetime, timedelta, timezone
+
+from daecore.cli.commands.retrieval.inspection import render_inspection_markdown, shown_inspection
+from daecore.local_zone import tzinfo_zone
+from daecore.time_utils import LocalCalendar
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
+
+
+def test_a_retirement_and_its_timeline_show_the_same_local_day():
+    at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
+    stamp = '2026-10-22T02:52:00Z'
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    payload = {
+        'record': {'invalid_at': stamp, 'content': stamp},
+        'retirement': {'retired_at': stamp, 'adoption': {'at': stamp}},
+        'adoption': {'at': stamp},
+        'lineage': {'corrections_with_forgotten_predecessors': [{'at': stamp}]},
+        'events': {'rows': [{'created_at': stamp}]},
+    }
+    shown = shown_inspection(payload, local)
+    expected = local.show(at)
+    assert shown['retirement']['retired_at'] == shown['record']['invalid_at'] == expected
+    assert shown['retirement']['adoption']['at'] == shown['adoption']['at'] == expected
+    assert shown['lineage']['corrections_with_forgotten_predecessors'][0]['at'] == expected
+    assert shown['events']['rows'][0]['created_at'] == expected
+    assert shown['record']['content'] == payload['retirement']['retired_at'] == stamp
+
+
+def test_inspection_distinguishes_colliding_ids_and_keeps_unrecognized_labels():
+    record = make_record('Root')
+    left, right = ('corr_' + 'a' * 63 + tail for tail in '12')
+    decisions = [{'correction_id': ref, 'operation': 'replace', 'at': 'today', 'reason': 'revision'}
+                 for ref in (left, right, left)]
+    payload = {
+        'id': record.id, 'lane': 'owned_memory',
+        'record': {**record.to_dict(), 'current': True, 'revision_identity': record.correction_revision_identity,
+                   'governance': 'owned'},
+        'read_facts': {'correction': {'resolution': 'current'}},
+        'lineage': {'corrections_with_forgotten_predecessors': decisions},
+        'expanded_bodies': {'unknown-label': 'kept'},
+    }
+    text = render_inspection_markdown(payload)
+    assert text.count(left) == 2 and text.count(right) == 1
+    assert '### unknown-label' in text and 'kept' in text
 
 
 def test_inspection_explains_pending_and_unavailable_labels_without_inventing_a_type():

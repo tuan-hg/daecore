@@ -8,56 +8,12 @@ from typing import NamedTuple
 from daecore import exit_codes, term
 from daecore.cli import data
 from daecore.evidence_dates import date_label
-from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS
 
-# ``search --json`` shows the daemon's retrieval response with local times.
-# The times an inspection shows locally, a passage's dates included; a date known only to the day names no
-# offset and stays as written.
-INSPECTION_TIMES = (
-    *NAME_DETAILS_TIME_PATHS,
-    *(('read_facts', *path) for path in READ_FACT_TIME_PATHS),
-    ('lineage', 'events', '[]', 'at'),
-    ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
-    ('record', 'recorded_at'), ('occurrence', 'recorded_at'), ('document', 'recorded_at'),
-    ('body_dates', '*', 'recorded_at'),
-    ('context', 'siblings', '[]', 'recorded_at'),
-    ('record', 'invalid_at'), ('record', 'citations', '[]', 'at'),
-    ('record', 'continuity', 'first_seen_at'), ('record', 'continuity', 'last_seen_at'),
-    ('annotations', 'active', '[]', 'at'), ('annotations', 'active', '[]', 'citations', '[]', 'at'),
-    ('annotations', 'stale', '[]', 'at'), ('annotations', 'stale', '[]', 'citations', '[]', 'at'),
-    ('events', 'rows', '[]', 'created_at'),
-    ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
-    ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
-    ('delivered_queries', 'rows', '[]', 'created_at'),
-    ('recall_returns', 'last_returned_by_recall'),
-    ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
-    ('occurrence', 'corpus_date'),
-    # Stored metadata: the times Daecore wrote into it.
-    ('record', 'metadata', 'authors', '[]', 'at'), ('record', 'metadata', '_daecore_imported_at'),
-    ('record', 'metadata', '_daecore_source_written_at'),
-    ('record', 'metadata', 'continuity_provenance', 'first_seen_at'),
-    ('record', 'metadata', 'continuity_provenance', 'last_seen_at'),
-)
 _ITEM_TIMES = (
     *READ_FACT_TIME_PATHS,
     ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'),
 )
-
-
-def _shown_inspection(inspection: dict, local=None) -> dict:
-    """An inspection as the command line shows it in ``local``, the machine's calendar by default: a copy
-    with its times in local time, and its continuity sentence rebuilt from the sightings it names."""
-    from daecore.memory.records.continuity_provenance import describe_continuity_provenance
-    from daecore.time_utils import calendar, shown_times
-
-    local = local or calendar()
-    shown = shown_times(inspection, INSPECTION_TIMES, local)
-    continuity = (inspection.get('record') or {}).get('continuity')
-    if isinstance(continuity, dict) and continuity.get('summary'):
-        shown['record']['continuity']['summary'] = describe_continuity_provenance(
-            continuity, converted=bool(continuity.get('converted')), show=local.show)
-    return shown
 
 
 def _shown_payload(payload: dict) -> dict:
@@ -67,7 +23,9 @@ def _shown_payload(payload: dict) -> dict:
     local = calendar()
     shown = shown_times(payload, tuple(('items', '[]', *path) for path in _ITEM_TIMES), local)
     if isinstance(payload.get('inspection'), dict):
-        shown['inspection'] = _shown_inspection(payload['inspection'], local)
+        from .inspection import shown_inspection
+
+        shown['inspection'] = shown_inspection(payload['inspection'], local)
     shown.pop('schema_version')  # The daemon wire stamp is not the CLI contract.
     return shown
 
@@ -89,6 +47,24 @@ def _usage(message: str, *, machine_mode: bool, mode: str) -> int:
     return exit_codes.USAGE
 
 
+def _check_inspection_options(args):
+    forbidden = [
+        name
+        for name, value in (
+            ('--focus', getattr(args, 'focus', None)),
+            ('--workspace', getattr(args, 'workspace', None)),
+            ('--all', getattr(args, 'all_workspaces', False)),
+            ('--type', getattr(args, 'result_type', None)),
+            ('--verbose', getattr(args, 'verbose', False)),
+        )
+        if value is not None and value is not False
+    ]
+    if forbidden:
+        raise ValueError(
+            '--inspect does not accept ' + ', '.join(forbidden)
+        )
+
+
 def _request_from_args(args):
     from daecore.retrieval.contracts import RetrievalRequest
 
@@ -100,21 +76,7 @@ def _request_from_args(args):
         raise ValueError('provide a query or --inspect REF')
     cwd = str(Path.cwd().resolve())
     if reference:
-        forbidden = [
-            name
-            for name, value in (
-                ('--focus', getattr(args, 'focus', None)),
-                ('--workspace', getattr(args, 'workspace', None)),
-                ('--all', getattr(args, 'all_workspaces', False)),
-                ('--type', getattr(args, 'result_type', None)),
-                ('--verbose', getattr(args, 'verbose', False)),
-            )
-            if value is not None and value is not False
-        ]
-        if forbidden:
-            raise ValueError(
-                '--inspect does not accept ' + ', '.join(forbidden)
-            )
+        _check_inspection_options(args)
         return RetrievalRequest.inspect(
             reference,
             include_bodies=bool(getattr(args, 'include_bodies', False)),
@@ -138,8 +100,7 @@ _TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 
 def section_label(section_path: str) -> str:
-    """Where a passage sits in its file, as a search card shows it: the titles of the headings above it, as the
-    file writes them."""
+    """Show the headings above a passage in their original order."""
     return ' > '.join(part.strip() for part in section_path.split(' > ') if part.strip())
 
 
@@ -148,8 +109,7 @@ _PREFIX_KINDS = {'mem_': 'saved memory', 'imp_': 'agent memory', 'corp_': 'file 
 
 
 class _Row(NamedTuple):
-    """One notice as a person reads it: what happened and why, the fix where stored data needs a repair,
-    and whether the fault also cost the results their usefulness estimates."""
+    """A search notice with its remedy and impact on usefulness estimates."""
 
     text: str
     fix: str | None = None
@@ -234,8 +194,7 @@ def _notice_rows(response) -> dict[_Row, list[str]]:
 
 
 def _ranking_row(status: str | None, reranker_state: str | None, *, explained: bool) -> tuple[str, str] | None:
-    """How the results are ordered, when that is not the calibrated order: a row only where no notice
-    already gives the cause. Without results there is no order to tell."""
+    """Explain ranking changes that the notices leave unexplained."""
     if status is None:
         return None
     if status == 'low_confidence_best_available':
@@ -250,7 +209,12 @@ def _ranking_row(status: str | None, reranker_state: str | None, *, explained: b
     return 'warn', _NO_ESTIMATES
 
 
-def _render_card(head: str, label: str, detail: str, item: dict, dot: str) -> None:
+def _render_card(item, label, dot):
+    head = term.style(f"{int(item['rank'])}.", 'bold')
+    probability = item.get('usefulness_probability')
+    estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
+                else 'usefulness estimate unavailable')
+    detail = f"{_KINDS[item['kind']]} {dot} {estimate}"
     term.block('', stream=sys.stdout)
     # Keep operands on one emitted line; terminals may soft-wrap them.
     term.block('  ' + head + f' {label}', stream=sys.stdout, styled=True)
@@ -268,64 +232,75 @@ def _render_search(response, *, verbose: bool) -> None:
     from daecore.evidence_identity import abbreviate_many
 
     items = response.items
-    status = (response.selection or {}).get('status')
-    reranker_state = (response.ranking or {}).get('reranker_state')
     dot = term.glyph('·', sys.stdout)
     labels = abbreviate_many([str(entry['reference']) for entry in items])
     for item, label in zip(items, labels, strict=True):
-        probability = item.get('usefulness_probability')
-        estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
-                    else 'usefulness estimate unavailable')
-        _render_card(term.style(f"{int(item['rank'])}.", 'bold'), label,
-                     f"{_KINDS[item['kind']]} {dot} {estimate}", item, dot)
+        _render_card(item, label, dot)
+    attention = _render_notices(response, verbose=verbose)
+    if verbose:
+        _search_details(response)
+    summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}" if items else 'No matches'
+    term.summary(summary, ok=None if attention else True, stream=sys.stdout)
+
+
+def _render_notices(response, *, verbose: bool) -> bool:
+    items = response.items
+    status = (response.selection or {}).get('status')
+    reranker_state = (response.ranking or {}).get('reranker_state')
     notices = _notice_rows(response)
     ranking = _ranking_row(status if items else None, reranker_state,
                            explained=any(row.unestimated for row in notices))
-    # A failed reranker is the ranking row's to tell, when that row is shown: its model notices join it.
-    ranked = notices.pop(_MODEL_FAILED, []) if ranking and ranking[1] == _RERANK_FAILED else []
     if items and (ranking or notices):
         term.block('', stream=sys.stdout)
-    # -v names the codes each row tells; an unknown notice has only its code to tell.
     if ranking:
-        term.step(ranking[0], ranking[1], detail=', '.join(ranked) if verbose and ranked else None,
-                  stream=sys.stdout)
+        _show_ranking(ranking, notices, verbose=verbose)
     for row, codes in notices.items():
-        term.step('info' if row.informational else 'warn', row.text,
-                  detail=', '.join(codes) if verbose or row is _UNKNOWN else None, fix=row.fix,
-                  stream=sys.stderr)
-    if verbose:
-        request = response.request
-        prefixes = request.get('id_prefix') or tuple(_PREFIX_KINDS)
-        ranking_info = response.ranking or {}
-        pipeline, state = ranking_info.get('pipeline'), ranking_info.get('reranker_state')
-        ranking = _PIPELINES.get(pipeline, str(pipeline or 'unknown'))
-        if pipeline == 'lexical_fallback' and state in {'served', 'partial'}:
-            ranking = 'keywords, then reranked'
-        term.panel(
-            'Search details',
-            [
-                ('workspaces', ', '.join(request['workspaces']) if isinstance(request.get('workspaces'), list)
-                 else str(request.get('workspaces'))),
-                ('kinds', ', '.join(_PREFIX_KINDS.get(prefix, prefix) for prefix in prefixes)),
-                ('ranking', ranking),
-                ('reranker', _RERANKER_STATES.get(state, str(state or 'unknown'))),
-                ('index generation', str(ranking_info.get('generation') or 'none')),
-                ('ranking identity', str(ranking_info.get('identity') or 'unknown')),
-            ],
-            stream=sys.stdout,
-        )
-    summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}" if items else 'No matches'
-    attention = bool(any(not row.informational for row in notices)
-                     or (ranking and ranking[0] == 'warn'))
-    term.summary(summary, ok=None if attention else True, stream=sys.stdout)
+        _show_notice(row, codes, verbose=verbose)
+    return any(not row.informational for row in notices) or bool(ranking and ranking[0] == 'warn')
+
+
+def _show_ranking(ranking, notices, *, verbose):
+    # When ranking already explains a model failure, show its codes only there.
+    codes = notices.pop(_MODEL_FAILED, []) if ranking[1] == _RERANK_FAILED else []
+    term.step(*ranking, detail=', '.join(codes) if verbose and codes else None, stream=sys.stdout)
+
+
+def _show_notice(row, codes, *, verbose):
+    term.step('info' if row.informational else 'warn', row.text,
+              detail=', '.join(codes) if verbose or row is _UNKNOWN else None, fix=row.fix,
+              stream=sys.stderr)
+
+
+def _search_details(response):
+    request = response.request
+    prefixes = request.get('id_prefix') or tuple(_PREFIX_KINDS)
+    ranking_info = response.ranking or {}
+    pipeline, state = ranking_info.get('pipeline'), ranking_info.get('reranker_state')
+    ranking = _PIPELINES.get(pipeline, str(pipeline or 'unknown'))
+    if pipeline == 'lexical_fallback' and state in {'served', 'partial'}:
+        ranking = 'keywords, then reranked'
+    term.panel(
+        'Search details',
+        [
+            ('workspaces', ', '.join(request['workspaces']) if isinstance(request.get('workspaces'), list)
+             else str(request.get('workspaces'))),
+            ('kinds', ', '.join(_PREFIX_KINDS.get(prefix, prefix) for prefix in prefixes)),
+            ('ranking', ranking),
+            ('reranker', _RERANKER_STATES.get(state, str(state or 'unknown'))),
+            ('index generation', str(ranking_info.get('generation') or 'none')),
+            ('ranking identity', str(ranking_info.get('identity') or 'unknown')),
+        ],
+        stream=sys.stdout,
+    )
 
 
 def _render_inspection(response) -> None:
     from daecore.cli.commands.retrieval.inspection import (
         render_inspection_markdown,
+        shown_inspection,
     )
 
-    data.emit(render_inspection_markdown(_shown_inspection(response.inspection or {})), end='')
+    data.emit(render_inspection_markdown(shown_inspection(response.inspection or {})), end='')
 
 
 # Refusals of the request as written: its query, reference or cursor.
@@ -342,6 +317,13 @@ def cmd_search(args):
             machine_mode=machine_mode,
             mode='inspect' if getattr(args, 'inspect', None) else 'search',
         )
+    response = _execute(request, machine_mode=machine_mode)
+    if response is None:
+        return exit_codes.FAILED
+    return _show_response(response, machine_mode=machine_mode, verbose=bool(getattr(args, 'verbose', False)))
+
+
+def _execute(request, *, machine_mode):
     from daecore.daemon.retrieval_client import (
         DaemonRetrievalError,
         execute_daemon_retrieval,
@@ -376,7 +358,12 @@ def cmd_search(args):
             term.step('fail', f'{noun} failed' if exc.code == 'deadline_exceeded' else f'{noun} unavailable',
                       detail=str(exc), fix=None if exc.code == 'explicit_daemon_url_unsupported' else
                       'daecore doctor', stream=sys.stderr)
-        return exit_codes.FAILED
+        return None
+    return response
+
+
+def _show_response(response, *, machine_mode, verbose):
+    noun = 'Inspection' if response.mode == 'inspect' else 'Search'
     refused = not response.ok and response.code in _REFUSED_REQUESTS
     if machine_mode:
         data.emit_json(_shown_payload(response.to_payload()))
@@ -390,7 +377,7 @@ def cmd_search(args):
     elif response.mode == 'inspect':
         _render_inspection(response)
     else:
-        _render_search(response, verbose=bool(getattr(args, 'verbose', False)))
+        _render_search(response, verbose=verbose)
     if not response.ok:
         return exit_codes.USAGE if refused else exit_codes.FAILED
     return exit_codes.OK

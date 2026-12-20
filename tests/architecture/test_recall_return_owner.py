@@ -19,7 +19,7 @@ _TABLE_OWNERS = {
     'assurance/census.py': {''},
 }
 _HISTORY_OWNERS = {
-    'cli/commands/retrieval/inspection.py': {'render_inspection_markdown'},
+    'cli/commands/retrieval/inspection/memory.py': {'_deliveries'},
     'memory/canonical/_returns.py': {'delivery_page', 'query_occurrence'},
     'memory/store.py': {'delivered_query'},
     'memory/canonical/_record_reads.py': {'delivery_page', 'query_occurrence_count_for_record', 'query_occurrence'},
