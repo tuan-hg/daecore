@@ -259,10 +259,10 @@ def test_unexpected_dispatcher_exit_retires_emitters_and_clears_reported_coverag
 @pytest.mark.parametrize('failure', ['none', 'cleanup', 'start'])
 def test_a_stopped_corpus_observer_starts_again_without_a_restart(watched_corpus, monkeypatch, failure):
     from daecore.server import workspace_lifecycle
-    from daecore.workspace.filesystem import inspect_root
     from daecore.workspace.probes import RootProbePool
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import wait_for
+    from tests._helpers.workspace_registry import present_root
 
     harness = watched_corpus
     requests = []
@@ -280,7 +280,7 @@ def test_a_stopped_corpus_observer_starts_again_without_a_restart(watched_corpus
         return check
 
     monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
-        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+        (entry, present_root(entry)) for entry in entries])
     monkeypatch.setattr(workspace_lifecycle.WorkspaceLifecycle, 'queue_coverage', recorded)
     # The first ticks verify the workspace root and ask for coverage; after
     # them, only the observer's death can ask again.
@@ -321,10 +321,10 @@ def test_a_stopped_corpus_observer_starts_again_without_a_restart(watched_corpus
 
 def test_each_restarted_corpus_observer_is_supervised_again(watched_corpus, monkeypatch):
     from daecore.server import workspace_lifecycle
-    from daecore.workspace.filesystem import inspect_root
     from daecore.workspace.probes import RootProbePool
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import wait_for
+    from tests._helpers.workspace_registry import present_root
 
     harness = watched_corpus
     lifecycles = []
@@ -348,7 +348,7 @@ def test_each_restarted_corpus_observer_is_supervised_again(watched_corpus, monk
         return check
 
     monkeypatch.setattr(RootProbePool, 'poll', lambda _pool, entries, **_kwargs: [
-        (entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries])
+        (entry, present_root(entry)) for entry in entries])
     monkeypatch.setattr(workspace_lifecycle.WorkspaceLifecycle, 'queue_coverage', slow_to_return)
     wait_for(ticking(lambda: lifecycles and lifecycles[0].verified_for_watching(load_registry().get('ws-test'))))
     for death in (1, 2):

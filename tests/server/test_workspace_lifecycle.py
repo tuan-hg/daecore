@@ -199,20 +199,20 @@ def test_wake_keeps_actions_for_a_registration_added_during_observation(installa
 
 
 def test_shutdown_stops_helpers_even_while_registry_publication_is_blocked():
-    import multiprocessing
+    import psutil
 
     from daecore.workspace.probes import RootProbePool
     from daecore.workspace.registry import WorkspaceEntry
-    from tests.workspace.test_root_probes import _probe
 
     monitor = _monitor([1.])
-    monitor._pool = RootProbePool(timeout=20, workers=1, probe=_probe)
+    monitor._pool = RootProbePool(timeout=20, workers=1)
     monitor._pool.poll((WorkspaceEntry('ws-abcdefgh', 'blocked', 'blocked'),))
-    pid = monitor._pool._slots[0].process.pid
+    child = monitor._pool._slots[0].process.child
+    psutil.Process(child.pid).suspend()
     with monitor._poll_lock:
         with pytest.raises(TimeoutError, match='availability publication'):
             monitor.close(timeout=.5)
-    assert pid not in {child.pid for child in multiprocessing.active_children()}
+    assert child.returncode is not None
 
 
 def test_healthy_probe_does_not_clear_a_pending_removal_failure_or_drop_watch_proof(installation, monkeypatch):

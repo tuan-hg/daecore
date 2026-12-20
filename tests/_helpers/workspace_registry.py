@@ -12,6 +12,17 @@ from daecore.workspace import registry as storage
 from daecore.workspace.identity import normalize_root
 
 
+def present_root(entry):
+    """A ready observation for watcher tests that control when checks complete."""
+    from daecore.workspace.filesystem import RootObservation, parse_root_identity, root_identity
+
+    path = Path(entry.root_path).resolve(strict=True)
+    token = root_identity(path)
+    if entry.root_identity:
+        assert parse_root_identity(token) == parse_root_identity(entry.root_identity)
+    return RootObservation('present', str(path), token)
+
+
 @contextmanager
 def _registry_writer():
     with domain_authority_scope(

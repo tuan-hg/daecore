@@ -1,10 +1,4 @@
-"""Build-capture derivation and daemon watcher resource contracts.
-
-``derive_watch_specs`` owns the build's precise source and policy capture
-targets. The daemon uses one recursive workspace root instead, then applies
-the same admission policy at the event boundary; this keeps watchdog resource
-use proportional to workspaces rather than sources.
-"""
+"""Compare source capture with the daemon’s workspace watches."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -192,16 +186,17 @@ def test_new_watch_coverage_settles_files_already_present_and_retries_an_incompl
 
 def test_workspace_root_return_is_detected_without_an_existing_observer(watched_corpus, monkeypatch):
     from daecore.server.lifecycle import close_serving, get_context
-    from daecore.workspace.filesystem import RootObservation, inspect_root
+    from daecore.workspace.filesystem import RootObservation
     from daecore.workspace.probes import RootProbePool
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import wait_for
+    from tests._helpers.workspace_registry import present_root
 
     harness = watched_corpus
     close_serving()
     def probe(_pool, entries, **kwargs):
         # A disconnected volume cannot be followed to a drive-local rename.
-        return [(entry, inspect_root(entry.root_path, entry.root_identity) if harness.root.exists()
+        return [(entry, present_root(entry) if harness.root.exists()
                  else RootObservation('missing', entry.root_path)) for entry in entries]
 
     monkeypatch.setattr(RootProbePool, 'poll', probe)

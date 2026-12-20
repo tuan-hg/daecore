@@ -27,7 +27,7 @@ from daecore.operations.runtime import operation_scope
 from daecore.reconcile import RECONCILE_RULES, package_fingerprints
 from daecore.retrieval.build.source_selection import LEFT_OUT, describe_unread
 from daecore.storage.index import connections, metadata, pointer
-from daecore.workspace.filesystem import inspect_root, parse_root_identity
+from daecore.workspace.filesystem import parse_root_identity, root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry
 from daecore.workspace.scope import command_argument
 from tests._helpers.workspace_registry import register_workspace
@@ -125,7 +125,7 @@ def indexed(installation, monkeypatch, tmp_path):
     indexed = _Indexed(installation, tmp_path, monkeypatch)
     for name, folder in indexed.folders.items():
         _make_workspace(folder, doc_name=f'{name}.md', body=f'# {name}\n\nWhat the {name} workspace says.\n')
-        register_workspace(replace(_entry(f'ws-{name}', folder, name), root_identity=inspect_root(str(folder)).identity))
+        register_workspace(replace(_entry(f'ws-{name}', folder, name), root_identity=root_identity(folder)))
     _sync_stanzas()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
         rebuild.build_global_index(indexed.config, load_registry())

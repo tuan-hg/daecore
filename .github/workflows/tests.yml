@@ -358,10 +358,11 @@ jobs:
           PART: ${{ matrix.part }}
           SHARDS: ${{ matrix.os == 'macos-latest' && '3' || '4' }}
         run: |
+          (cd filesystem && cargo build --release --locked --target-dir target)
           phases=(--phases perf)
           if [[ "$PART" != perf ]]; then
             phases=(--phases main --shard "${PART#main }/$SHARDS")
-            # Resolve the pinned toolchain once before parallel workers need it.
+            # Fetch relay dependencies before parallel builds.
             (cd relay && cargo fetch --locked)
           fi
           python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers "$WORKERS" "${phases[@]}"

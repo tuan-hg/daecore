@@ -42,6 +42,24 @@ def due(tmp_path):
                           missing_since=1., availability='missing')
 
 
+def test_missing_checker_cannot_start_a_python_worker(tmp_path, monkeypatch, due):
+    from daecore import relay_payload
+
+    package = tmp_path / 'src' / 'daecore'
+    (package / 'workspace').mkdir(parents=True)
+    (tmp_path / 'pyproject.toml').touch()
+    (tmp_path / 'filesystem').mkdir()
+    (tmp_path / 'filesystem' / 'Cargo.toml').touch()
+    monkeypatch.setattr('daecore.workspace._checker.__file__', str(package / 'workspace' / '_checker.py'))
+    monkeypatch.setenv('PATH', str(tmp_path))
+    (tmp_path / relay_payload.CHECKER).touch()
+    with pytest.raises(FileNotFoundError, match='cargo build'):
+        probe_workspaces([due])
+    (tmp_path / 'pyproject.toml').unlink()
+    with pytest.raises(RuntimeError, match='missing bundled file checker'):
+        RootProbePool(folder=True)
+
+
 @pytest.mark.parametrize('code', [
     'sys.exit(1)',
     'send(b"DCF0\\tready")',
@@ -57,6 +75,21 @@ def test_failed_exchange_cannot_remove_a_workspace(monkeypatch, tmp_path, due, c
     _peer(monkeypatch, tmp_path, code)
     observed = probe_workspaces([due], timeout=.4)[due.workspace_id]
     assert observed.state == 'inaccessible' and observed.detail
+    assert not removal_due(due, observed, now=900000)
+
+
+@pytest.mark.parametrize('code', [0, 5 if sys.platform == 'win32' else 13])
+def test_permission_and_traversal_failures_are_not_absence(monkeypatch, tmp_path, due, code):
+    _peer(monkeypatch, tmp_path, rf"""
+send(b'DCF1\tready')
+parts = read().split(b'\t', 4)
+send(b'\t'.join([*parts[:3], b'error', b'{code}', parts[4]]))
+read()
+""")
+    observed = probe_workspaces([due])[due.workspace_id]
+    assert observed.state == 'inaccessible' and observed.detail
+    if not code:
+        assert 'traversed' in observed.detail
     assert not removal_due(due, observed, now=900000)
 
 

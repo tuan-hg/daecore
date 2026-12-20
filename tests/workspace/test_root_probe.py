@@ -4,7 +4,14 @@ import shutil
 
 import pytest
 
-from daecore.workspace.filesystem import inspect_folder, inspect_root, root_identity
+from daecore.workspace.filesystem import root_identity
+from daecore.workspace.probes import probe_workspaces
+from daecore.workspace.registry import WorkspaceEntry
+
+
+def _check(path, identity='', *, folder=False):
+    entry = WorkspaceEntry('ws-abcdefgh', 'root', str(path), root_identity=identity)
+    return probe_workspaces([entry], folder=folder)[entry.workspace_id]
 
 
 def test_a_folder_the_app_recreated_is_the_same_folder(tmp_path):
@@ -14,7 +21,7 @@ def test_a_folder_the_app_recreated_is_the_same_folder(tmp_path):
     folder.rmdir()
     folder.mkdir()
 
-    observed = inspect_folder(str(folder), identity)
+    observed = _check(folder, identity, folder=True)
 
     assert observed.state == 'present' and observed.identity == root_identity(folder)
 
@@ -25,11 +32,11 @@ def test_a_folder_moved_away_counts_as_absent(tmp_path):
     identity = root_identity(folder)
     folder.rename(tmp_path / 'elsewhere')
 
-    assert inspect_folder(str(folder), identity).state == 'missing'
+    assert _check(folder, identity, folder=True).state == 'missing'
 
 
 def test_a_folder_never_identified_is_unverified_under_an_empty_parent(tmp_path):
-    observed = inspect_folder(str(tmp_path / 'memory'))  # Perhaps a mount point with nothing mounted.
+    observed = _check(tmp_path / 'memory', folder=True)  # Perhaps a mount point with nothing mounted.
 
     assert observed.state == 'inaccessible' and 'unverified' in observed.detail
 
@@ -37,13 +44,13 @@ def test_a_folder_never_identified_is_unverified_under_an_empty_parent(tmp_path)
 def test_a_folder_never_identified_is_absent_when_its_parent_still_holds_something(tmp_path):
     (tmp_path / 'sibling').mkdir()
 
-    assert inspect_folder(str(tmp_path / 'memory')).state == 'missing'
+    assert _check(tmp_path / 'memory', folder=True).state == 'missing'
 
 
 def test_a_folder_never_identified_is_judged_by_the_nearest_surviving_parent(tmp_path):
     (tmp_path / 'sibling').mkdir()
 
-    assert inspect_folder(str(tmp_path / 'project' / 'memory')).state == 'missing'
+    assert _check(tmp_path / 'project' / 'memory', folder=True).state == 'missing'
 
 
 def test_a_folder_behind_a_broken_link_stays_unverified(tmp_path):
@@ -58,7 +65,7 @@ def test_a_folder_behind_a_broken_link_stays_unverified(tmp_path):
         link.symlink_to(drive, target_is_directory=True)
     drive.rmdir()
 
-    assert inspect_folder(str(link / 'memory')).state == 'inaccessible'
+    assert _check(link / 'memory', folder=True).state == 'inaccessible'
 
 
 def test_a_file_where_a_folder_stood_counts_as_absent(tmp_path):
@@ -68,7 +75,7 @@ def test_a_file_where_a_folder_stood_counts_as_absent(tmp_path):
     folder.rmdir()
     folder.write_text('not a folder', encoding='utf-8')
 
-    assert inspect_folder(str(folder), identity).state == 'missing'
+    assert _check(folder, identity, folder=True).state == 'missing'
 
 
 def test_original_alias_reports_the_canonical_moved_directory(tmp_path):
@@ -80,8 +87,12 @@ def test_original_alias_reports_the_canonical_moved_directory(tmp_path):
     try:
         root.symlink_to(moved, target_is_directory=True)
     except OSError as exc:
-        pytest.skip(f'directory symlink unavailable: {exc}')
-    observed = inspect_root(str(root), identity)
+        if os.name != 'nt' or exc.winerror != 1314:
+            raise
+        import _winapi
+
+        _winapi.CreateJunction(str(moved), str(root))
+    observed = _check(root, identity)
     assert observed.state == 'present' and observed.identity == identity
     assert os.path.normcase(observed.path) == os.path.normcase(str(moved.resolve()))
 
@@ -91,8 +102,8 @@ def test_real_missing_root_is_distinct_from_an_unverified_volume(tmp_path):
     root.mkdir()
     identity = root_identity(root)
     root.rmdir()
-    assert inspect_root(str(root), identity).state == 'missing'
-    assert inspect_root(str(root)).state == 'inaccessible'
+    assert _check(root, identity).state == 'missing'
+    assert _check(root).state == 'inaccessible'
 
 
 def test_real_rename_preserves_identity_but_copy_cannot_take_it(tmp_path):
@@ -104,7 +115,7 @@ def test_real_rename_preserves_identity_but_copy_cannot_take_it(tmp_path):
     shutil.copytree(root, copied)
     moved = tmp_path / 'renamed'
     root.rename(moved)
-    observed = inspect_root(str(root), identity)
+    observed = _check(root, identity)
     assert root_identity(copied) != identity
     if getattr(moved.stat(), 'st_birthtime_ns', 0):
         assert observed.state == 'present'
@@ -114,54 +125,21 @@ def test_real_rename_preserves_identity_but_copy_cannot_take_it(tmp_path):
         assert observed.state == 'missing'  # no incarnation proof on this filesystem
     shutil.rmtree(moved)
     copied.rename(root)
-    assert inspect_root(str(root), identity).state == 'replaced'
+    assert _check(root, identity).state == 'replaced'
 
 
-def test_permission_error_cannot_be_called_missing(tmp_path, monkeypatch):
-    from pathlib import Path
-
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX directory traversal')
+def test_root_without_traversal_permission_is_unavailable(tmp_path):
     root = tmp_path / 'root'
     root.mkdir()
     identity = root_identity(root)
-    original = Path.stat
-
-    def denied(path, *args, **kwargs):
-        if path == root:
-            raise PermissionError('volume denied')
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'stat', denied)
-    assert inspect_root(str(root), identity).state == 'inaccessible'
-
-
-def test_readable_attributes_do_not_hide_a_denied_root_listing(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    root = tmp_path / 'root'
-    root.mkdir()
-    identity = root_identity(root)
-    scan = os.scandir
-
-    def denied(path):
-        if Path(path) == root:
-            raise PermissionError('root listing denied')
-        return scan(path)
-
-    monkeypatch.setattr(os, 'scandir', denied)
-    observed = inspect_root(str(root), identity)
-    assert observed.state == 'inaccessible' and 'listing denied' in observed.detail
-
-
-def test_root_without_traversal_permission_is_unavailable(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    root = tmp_path / 'root'
-    root.mkdir()
-    identity = root_identity(root)
-    access = os.access
-    monkeypatch.setattr(os, 'access', lambda path, mode: False if Path(path) == root else access(path, mode))
-    observed = inspect_root(str(root), identity)
-    assert observed.state == 'inaccessible' and 'traversed' in observed.detail
+    root.chmod(0o400)
+    try:
+        assert not os.access(root, os.X_OK)
+        observed = _check(root, identity)
+        assert observed.state == 'inaccessible' and 'traversed' in observed.detail
+    finally:
+        root.chmod(0o700)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows file-id lookup')
@@ -174,5 +152,5 @@ def test_windows_identity_lookup_finds_a_move_outside_nearby_discovery(tmp_path)
     destination = tmp_path / 'elsewhere' / 'root'
     destination.parent.mkdir()
     root.rename(destination)
-    observed = inspect_root(str(root), identity)
+    observed = _check(root, identity)
     assert observed.state == 'present' and os.path.samefile(observed.path, destination)

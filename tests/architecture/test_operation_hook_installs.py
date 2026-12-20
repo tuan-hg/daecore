@@ -1,13 +1,4 @@
-"""Every process that can admit operations installs the daemon side's operation hooks when it starts.
-
-The hooks (``daecore.daemon.operation_hooks``) carry the barrier reader, the recovery adapters and the event
-log. An entry that forgets the installation fails closed: admission refuses its work that must respect
-maintenance, recovery refuses, and its operation events are dropped. This guard finds every way the source
-starts a Python process, a module run as ``__main__``, a ``-c`` script, a command built by
-``daecore.subprocesses`` and a ``multiprocessing`` spawn, and requires each to be listed here, either with the
-function that installs the hooks or with why that process never admits an operation. A new way to start a
-process fails until someone decides which.
-"""
+"""Account for Python process entry points and their operation hooks."""
 from __future__ import annotations
 
 import ast
@@ -71,7 +62,6 @@ BUILT_SCRIPTS = {
 # Files that start a multiprocessing spawn: what the child runs.
 SPAWNS = {
     'src/daecore/inference/sessions/_worker_transport.py': 'runs model sessions for its parent and admits nothing',
-    'src/daecore/workspace/probes.py': 'probes one filesystem path for its parent',
 }
 
 
@@ -139,12 +129,19 @@ def _census_of_starts() -> dict[str, set[str]]:
             found['code'].add(relative)
         if _starts_spawn(tree):
             found['spawn'].add(relative)
-        if relative != _BUILDER_HOME:
-            script, modules = _builder_starts(tree)
-            if script:
-                found['built'].add(relative)
-            found['modules'] |= {_module_file(module) for module in modules}
+        if relative == _BUILDER_HOME:
+            continue
+        script, modules = _builder_starts(tree)
+        if script:
+            found['built'].add(relative)
+        found['modules'] |= {_module_file(module) for module in modules}
     return found
+
+
+def _imports_hooks(statement):
+    if not isinstance(statement, ast.ImportFrom) or statement.module != 'daecore.daemon':
+        return False
+    return any(alias.name == 'operation_hooks' and alias.asname is None for alias in statement.names)
 
 
 def _installs(entry: Installs) -> bool:
@@ -159,8 +156,7 @@ def _installs(entry: Installs) -> bool:
     for statement in function.body:
         if isinstance(statement, ast.Return):
             return False
-        if (isinstance(statement, ast.ImportFrom) and statement.module == 'daecore.daemon'
-                and any(alias.name == 'operation_hooks' and alias.asname is None for alias in statement.names)):
+        if _imports_hooks(statement):
             imported = True
         elif imported and _is_install_call(statement):
             return True

@@ -1,12 +1,4 @@
-"""When a connected memory folder counts as gone, by the workspace rule.
-
-An agent app's memory folder can vanish for good, and that must not fail every
-sync, yet an unplugged drive must never cost anyone their memory. So a confirmed
-absence starts the workspace countdown, an outage neither starts nor clears it,
-and a folder leaves only when a fresh look still proves it absent after the
-wait. Losing this record only restarts a countdown, so a damaged one reads as
-empty instead of refusing.
-"""
+"""Track confirmed absences at approved agent memory folders."""
 from __future__ import annotations
 
 import json
@@ -113,19 +105,14 @@ def _seen(route: Any) -> Any:
 
 
 def settle_folders(routes: Sequence[Any], consents: dict[str, dict[str, Any]]) -> list[Any]:
-    """One source's folders, each carrying what its absence now means.
-
-    A folder that cannot be proved absent comes back untouched, so it stays an
-    ordinary outage. An expired one comes back readable and empty, which is the
-    fresh proof that lets reconciliation withdraw its records.
-    """
+    """Only confirmed, expired absences can make a source look empty."""
     from daecore.memory.consent import state_write_guard
     from daecore.workspace.availability import (
         MISSING_GRACE_SECONDS,
         absence_expired,
         next_missing_since,
     )
-    from daecore.workspace.filesystem import RootObservation, inspect_folder
+    from daecore.workspace.filesystem import RootObservation
     from daecore.workspace.probes import probe_workspaces
 
     known = read_folder_states()
@@ -134,7 +121,7 @@ def settle_folders(routes: Sequence[Any], consents: dict[str, dict[str, Any]]) -
         for route in routes if not route.readable
     ]
     try:
-        observed = probe_workspaces(unread, probe=inspect_folder) if unread else {}
+        observed = probe_workspaces(unread, folder=True) if unread else {}
     except Exception as exc:  # noqa: BLE001 - a failed probe is an outage, never absence
         observed = {
             probe.workspace_id: RootObservation('inaccessible', probe.root_path, detail=str(exc))

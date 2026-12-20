@@ -18,12 +18,24 @@ from daecore.workspace import _checker_wire
 def command():
     from daecore import relay_payload
 
-    program = relay_payload.file_checker(Path(__file__).parent.parent)
-    return [str(program)] if program else None
+    package = Path(__file__).absolute().parent.parent
+    program = relay_payload.file_checker(package)
+    if program is not None:
+        return [str(program)]
+    root = package.parent.parent
+    if package.parent.name != 'src' or not (root / 'pyproject.toml').is_file():
+        raise RuntimeError('missing bundled file checker')
+    crate = root / 'filesystem'
+    program = crate / 'target' / 'release' / relay_payload.CHECKER
+    if not (crate / 'Cargo.toml').is_file() or not program.is_file() or program.is_symlink():
+        raise FileNotFoundError(
+            'Build the Rust file checker in filesystem/ with cargo build --release --locked --target-dir target'
+        )
+    return [str(program)]
 
 
 class Native:
-    """Match the lifetime operations used by Python's spawned workers."""
+    """Own one Rust worker and its private pipes."""
 
     def __init__(self, argv, *, folder):
         self.folder = folder
@@ -59,46 +71,12 @@ class Native:
         _checker_wire.ready(self.child.stdout)
 
     def check(self, root, identity):
-        return _checker_wire.check(self.child, root, identity, folder=self.folder), None
+        return _checker_wire.check(self.child, root, identity, folder=self.folder)
 
     def disconnect(self):
         with suppress(OSError):
             self.child.stdin.close()
         self.child.stdout.close()
-
-
-class _WindowsEndpoint:
-    def __init__(self, pipe):
-        self.pipe = pipe
-
-    def __reduce__(self):
-        from multiprocessing.connection import PipeConnection
-        from multiprocessing.context import get_spawning_popen
-
-        # The usual Windows reducer leaves a duplicate in the parent until
-        # unpickling. A child killed during bootstrap can never collect it.
-        handle = get_spawning_popen().duplicate_for_child(self.pipe.fileno())
-        return PipeConnection, (handle,)
-
-
-def child_endpoint(pipe):
-    return _WindowsEndpoint(pipe) if os.name == 'nt' else pipe
-
-
-class Python:
-    def __init__(self, connection):
-        self.pipe = connection
-
-    def ready(self):
-        if self.pipe.recv() is not None:
-            raise OSError('invalid filesystem helper readiness response')
-
-    def check(self, root, identity):
-        self.pipe.send((root, identity))
-        return self.pipe.recv()
-
-    def disconnect(self):
-        self.pipe.close()
 
 
 class Mailbox:

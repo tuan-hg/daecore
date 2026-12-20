@@ -202,9 +202,13 @@ def test_each_role_runs_as_daecore_in_the_selected_environment(layout):
     check, env = runtime_check_command(script, python=str(python), require_base=True)
     assert env['__PYVENV_LAUNCHER__'] == str(python)
     assert Path(check[0]) == images.worker_image(base, images.RUNTIME_CHECK)
+    retired = base.parent / processes.FILE_CHECK
+    assert not retired.exists()
+    assert images.worker_image(service, processes.FILE_CHECK) == service
+    assert images.interpreter_aliases(base.parent)[retired / 'python314.dll'] == base.parent / 'python314.dll'
     for role, title in (
         (processes.CPU_WORKER, 'Daecore CPU Worker'), (processes.GPU_WORKER, 'Daecore GPU Worker'),
-        (processes.FILE_CHECK, 'Daecore File Check'), (images.RUNTIME_CHECK, 'Daecore Runtime Check'),
+        (images.RUNTIME_CHECK, 'Daecore Runtime Check'),
         (images.DOCUMENT_READER, 'Daecore Document Reader'),
     ):
         worker = images.worker_image(service, role)
@@ -237,9 +241,9 @@ def test_mismatched_executables_or_libraries_never_select_another_python(layout)
         library.unlink()
         shutil.copyfile(base.with_name(library.name), library)
         assert images.worker_image(service, processes.GPU_WORKER) == service
-        helper = images.worker_image(service, processes.FILE_CHECK)
+        helper = images.worker_image(service, images.RUNTIME_CHECK)
         helper.with_name('Daecore._pth').touch()
-        assert images.worker_image(service, processes.FILE_CHECK) == service
+        assert images.worker_image(service, images.RUNTIME_CHECK) == service
     original = base.read_bytes()
     data = service.read_bytes()
     service.unlink()

@@ -1,10 +1,4 @@
-"""Give a managed Windows service and its children a common image name.
-
-Task Manager groups a background process with same-named descendants. Each
-worker has its own file description, so it needs a separate directory. Keep
-the loader's libraries beside it, linked to the selected Python. Never rely
-on PATH or the working directory to find a missing DLL.
-"""
+"""Prepare named Python workers for the managed Windows service."""
 from __future__ import annotations
 
 import os
@@ -19,7 +13,6 @@ DOCUMENT_READER = 'daecore-reader'
 _WORKERS = {
     processes.CPU_WORKER: 'Daecore CPU Worker',
     processes.GPU_WORKER: 'Daecore GPU Worker',
-    processes.FILE_CHECK: 'Daecore File Check',
     RUNTIME_CHECK: 'Daecore Runtime Check',
     DOCUMENT_READER: 'Daecore Document Reader',
 }
@@ -32,7 +25,8 @@ def interpreter_aliases(base: Path) -> dict[Path, Path]:
     """Known enrolled hard links, including the previous release's Python connection."""
     aliases = {base / processes.HOST_IMAGE: base / 'python.exe',
                base / processes.RELAY_IMAGE: base / 'pythonw.exe'}
-    for role in _WORKERS:
+    # Older runtimes still have hard links for the retired Python checker.
+    for role in (*_WORKERS, processes.FILE_CHECK):
         aliases[base / role / processes.HOST_IMAGE] = base / 'python.exe'
         for name in _LIBRARIES:
             aliases[base / role / name] = base / name

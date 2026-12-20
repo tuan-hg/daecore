@@ -17,14 +17,16 @@ from tests._helpers.processes import kill_process_tree
 from tests.e2e._drill_harness import drill_env
 
 
-def _model_free_service(home):
-    return _source_service(home, models=None)
+def _model_free_service(home, *, site=None):
+    return _source_service(home, models=None, site=site)
 
 
 @contextmanager
-def _source_service(home, *, models):
+def _source_service(home, *, models, site=None):
     env = drill_env(home, starts_service=True)
-    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[3]) + os.pathsep + env['PYTHONPATH']
+    # The wheel comparison runs on a clean checkout without a source checker.
+    application = str(site) if site else env['PYTHONPATH']
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[3]) + os.pathsep + application
     port = env['DAECORE_DAEMON_PORT']
     command = [sys.executable, str(Path(__file__).with_name('_service.py'))]
     if models is not None:
@@ -59,13 +61,7 @@ def _source_service(home, *, models):
 
 
 def _print_logs(home):
-    """Show the service's and the relay's side of a failure: pytest reports it with the test.
-
-    The request and tool logs record calls that finished. The event log also
-    records each operation as it starts, so a call still running at the failure
-    shows there without its finish; its frequent outbox polls are left out.
-    Plain ASCII keeps a console that cannot print the box drawing from escaping it all.
-    """
+    """Include recent service and relay events on failure, omitting outbox polling."""
     for path in (home.parent / 'serve.log', home / 'relay.stderr', home / 'mcp_events.jsonl',
                  home / 'daemon_events.jsonl'):
         text = path.read_bytes().decode('utf-8', errors='replace') if path.exists() else '(missing)'
@@ -83,9 +79,10 @@ def _call(host, rid, name, **args):
 
 
 @pytest.mark.e2e
-def test_real_tool_inventory_and_durable_write_across_host_reconnect(relay):
+def test_real_tool_inventory_and_durable_write_across_host_reconnect(relay, pytestconfig, reference_command):
+    site = Path(reference_command[0]).parents[2] if pytestconfig.getoption('--relay-wheel') else None
     content = 'The sample label is café β. Preserve its spelling across a reconnect.'
-    with _model_free_service(relay.home) as url:
+    with _model_free_service(relay.home, site=site) as url:
         with relay.connect(url=url) as host:
             init = host.call('initialize', 1, clientInfo={'name': 'fixture', 'version': '1'})
             assert init['result']['instructions']

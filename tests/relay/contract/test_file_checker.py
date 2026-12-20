@@ -1,10 +1,11 @@
-"""Compare installed and source workers with Python's folder and workspace policies."""
+"""Compare fresh and persistent Rust checks against the folder and workspace contracts."""
 import json
 import os
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from itertools import count
 from pathlib import Path
 
 import psutil
@@ -13,7 +14,7 @@ import pytest
 from daecore import relay_payload
 from daecore.workspace import probes
 from daecore.workspace.availability import observed_entry, removal_due
-from daecore.workspace.filesystem import inspect_folder, inspect_root, root_identity
+from daecore.workspace.filesystem import RootObservation, replacement, root_identity
 from daecore.workspace.registry import WorkspaceEntry
 from tests.relay.contract._native import checker_program
 
@@ -31,68 +32,102 @@ def checker(request, pytestconfig):
 
 @pytest.fixture(params=['reference', 'candidate'])
 def worker(request, checker, monkeypatch):
-    if request.param == 'candidate':
-        monkeypatch.setattr(relay_payload, 'file_checker', lambda _: checker)
-        return [str(checker)]
-    monkeypatch.setattr(relay_payload, 'file_checker', lambda _: None)
-    return None
+    monkeypatch.setattr(relay_payload, 'file_checker', lambda _: checker)
+    return request.param
 
 
 def _entry(root, prior='', index=0):
     return WorkspaceEntry(f'ws-{index:08}', 'folder', str(root), root_identity=prior)
 
 
-def _compare(root, prior=''):
-    entry = _entry(root, prior)
-    for inspect in (inspect_root, inspect_folder):
-        expected = inspect(entry.root_path, prior)
-        result = probes.probe_workspaces([entry], probe=inspect)[entry.workspace_id]
-        assert result == expected
-        if inspect is inspect_root:
-            updated = observed_entry(entry, result, now=100)
-            assert updated == observed_entry(entry, expected, now=100)
-            assert removal_due(updated, result, now=900000) == (result.state == 'missing')
+def _expected(entry, state):
+    root = entry.root_path
+    if isinstance(state, Path):
+        return RootObservation('present', str(state.resolve(strict=True)), entry.root_identity)
+    if state == 'present':
+        path = Path(root)
+        return RootObservation('present', str(path.resolve(strict=True)), root_identity(path))
+    if state == 'replaced':
+        return replacement(root, root_identity(Path(root)))
+    if state == 'missing':
+        return RootObservation('missing', root)
+    return RootObservation('inaccessible', root, detail=state)
 
 
-def test_check_folder_identity_and_move_policy(worker, tmp_path):
+@pytest.fixture
+def compare(worker):
+    with ExitStack() as cleanup:
+        samples = count()
+        pools = {}
+        if worker == 'candidate':
+            for mode in (False, True):
+                pools[mode] = probes.RootProbePool(folder=mode)
+                cleanup.callback(pools[mode].close)
+
+        def check(root, workspace, folder, prior=''):
+            entry = _entry(root, prior, next(samples))
+            for mode, state in ((False, workspace), (True, folder)):
+                expected = _expected(entry, state)
+                if pools:
+                    result, = _collect(pools[mode], [entry])
+                else:
+                    result = probes.probe_workspaces([entry], folder=mode)[entry.workspace_id]
+                assert result == expected
+                if not mode:
+                    updated = observed_entry(entry, result, now=100)
+                    assert updated == observed_entry(entry, expected, now=100)
+                    assert removal_due(updated, result, now=900000) == (result.state == 'missing')
+
+        yield check
+
+
+def test_check_folder_identity_and_move_policy(compare, tmp_path):
     root = tmp_path / '試み 🦉'
     root.mkdir()
     prior = root_identity(root)
-    _compare(root)
-    _compare(root, prior)
-    _compare(root, json.dumps([1, 2**127 + 7, 23, '']))
+    compare(root, 'present', 'present')
+    compare(root, 'present', 'present', prior)
+    compare(root, 'replaced', 'present', json.dumps([1, 2**127 + 7, 23, '']))
     nearby = root.rename(tmp_path / 'moved')
-    _compare(root, prior)
-    _compare(root, json.dumps(json.loads(prior)))
+    can_follow = all(json.loads(prior)[1:3])
+    compare(root, nearby if can_follow else 'missing', 'missing', prior)
+    compare(root, nearby if can_follow else 'missing', 'missing', json.dumps(json.loads(prior)))
     root.mkdir()
-    _compare(root, prior)
+    compare(root, nearby if can_follow else 'replaced', 'present', prior)
     far = tmp_path / 'nested' / 'other'
     far.parent.mkdir()
     nearby.rename(far)
-    _compare(root, prior)
+    compare(root, far if os.name == 'nt' and can_follow else 'replaced', 'present', prior)
     far.rmdir()
-    _compare(root, prior)
+    compare(root, 'replaced', 'present', prior)
     root.rmdir()
-    _compare(root, prior)
+    compare(root, 'missing', 'missing', prior)
     root.touch()
-    _compare(root, prior)
+    compare(root, 'missing', 'missing', prior)
 
 
-def test_check_unverified_storage_and_native_path_bytes(worker, tmp_path):
-    _compare(tmp_path / 'empty' / 'child')
+def test_check_unverified_storage_and_native_path_bytes(compare, tmp_path):
+    unknown = 'original storage is unavailable or unverified'
+    compare(tmp_path / 'empty' / 'child', unknown, unknown)
     spelling = '\ud800' if os.name == 'nt' else os.fsdecode(b'\xff\tbytes\n')
     if sys.platform == 'darwin':
         # APFS may reject creation of a name with invalid UTF-8.
-        _compare(tmp_path / spelling)
+        invalid = tmp_path / spelling
+        with pytest.raises(OSError) as error:
+            invalid.stat()
+        detail = unknown if isinstance(error.value, FileNotFoundError) else str(error.value)
+        compare(invalid, detail, detail)
         spelling = 'bytes\tand\nlines'
     root = tmp_path / spelling
     root.mkdir()
-    _compare(root)
-    _compare(tmp_path / 'gone' / 'child')
-    _compare(tmp_path / 'gone', json.dumps([0, 0, 0, '']))
+    compare(root, 'present', 'present')
+    compare(tmp_path / 'gone' / 'child', unknown, 'missing')
+    compare(tmp_path / 'gone', unknown, unknown, json.dumps([0, 0, 0, '']))
     if os.name == 'nt':
         offline = '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\'
-        _compare(tmp_path / 'gone', json.dumps([123, 9, 55, offline]))
+        with pytest.raises(OSError) as error:
+            Path(offline).stat()
+        compare(tmp_path / 'gone', str(error.value), str(error.value), json.dumps([123, 9, 55, offline]))
     linked = tmp_path / 'link'
     target = tmp_path / 'target'
     target.mkdir()
@@ -102,9 +137,9 @@ def test_check_unverified_storage_and_native_path_bytes(worker, tmp_path):
         _winapi.CreateJunction(str(target), str(linked))
     else:
         linked.symlink_to(target, target_is_directory=True)
-    _compare(linked, root_identity(target))
+    compare(linked, 'present', 'present', root_identity(target))
     target.rmdir()
-    _compare(linked / 'child')
+    compare(linked / 'child', unknown, unknown)
 
 
 @contextmanager
@@ -129,16 +164,16 @@ def _deny_listing(folder):
             folder.chmod(0o700)
 
 
-def test_check_denied_folder(worker, tmp_path):
+def test_check_denied_folder(compare, tmp_path):
     folder = tmp_path / 'private'
     folder.mkdir()
     prior = root_identity(folder)
     with _deny_listing(folder):
         assert root_identity(folder) == prior
-        with pytest.raises(OSError):
+        with pytest.raises(OSError) as error:
             os.listdir(folder)
-        assert inspect_folder(str(folder), prior).state == 'inaccessible'
-        _compare(folder, prior)
+        detail = str(error.value) if os.name == 'nt' else f'workspace root cannot be read or traversed: {folder}'
+        compare(folder, detail, detail, prior)
 
 
 def _collect(pool, entries):
@@ -176,21 +211,17 @@ def _restore_staggered_pair(pool, entries, parent, existing):
     pytest.fail('the replacement worker did not finish')
 
 
-def test_check_worker_isolation_and_recovery(worker, tmp_path):
+def test_check_worker_isolation_and_recovery(worker, checker, tmp_path):
     parent = psutil.Process()
     existing = set(parent.children())
     threads = set(threading.enumerate())
-    pool = probes.RootProbePool(timeout=1)
+    pool = probes.RootProbePool(timeout=1, folder=worker == 'candidate')
     try:
         initial = [_entry(tmp_path, index=i) for i in range(2)]
         assert all(r.state == 'present' for r in _collect(pool, initial))
-        # Read command lines once while all children are alive. Count exits until reaped.
-        existing.update(p for p in _workers(parent, existing)
-                        if 'multiprocessing.resource_tracker' in ' '.join(p.cmdline()))
         children = _workers(parent, existing)
         assert len(children) == 2
-        if worker:
-            assert all(p.cmdline() == worker for p in children)
+        assert all(p.cmdline() == [str(checker)] for p in children)
         blocked = next(iter(children))
         blocked.suspend()
         entries = [_entry(tmp_path, index=i) for i in range(2, 4)]
@@ -205,4 +236,4 @@ def test_check_worker_isolation_and_recovery(worker, tmp_path):
         pool.close()
     assert not [t for t in threading.enumerate() if t not in threads and t.name == 'file-check-pipe']
     assert not _workers(parent, existing)
-    assert not any(p.is_running() for p in children)
+    assert not psutil.wait_procs(children, timeout=0)[1]

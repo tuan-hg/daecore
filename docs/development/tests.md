@@ -46,11 +46,19 @@ nondeterminism, not the behavior being asserted.
 
 ### Check workspace and agent folders
 
-Run `python -m pytest tests/relay/contract/test_file_checker.py tests/workspace/test_checker_faults.py`.
-The comparison builds the [file checker](../../filesystem/README.md)
-and checks its results against Python. The failure tests cover incomplete
-replies, timeouts and registration changes during a check. The platform
-wheel tests use the executable from the verified installation.
+Build the [Rust file checker](../../filesystem/README.md) before running
+tests from a checkout. Repeat the build when its source changes.
+
+```text
+cd filesystem
+cargo build --release --locked --target-dir target
+cd ..
+python -m pytest tests/relay/contract/test_file_checker.py tests/workspace/test_checker_faults.py
+```
+
+The tests compare fresh checks with repeated checks in long-running
+workers. They cover incomplete replies, timeouts and registration changes
+during a check. Platform wheel tests use the verified installed program.
 
 ### Compare relay commands
 

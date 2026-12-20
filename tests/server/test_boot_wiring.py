@@ -464,15 +464,15 @@ def test_partial_watch_scheduling_reports_actual_and_requested_coverage(monkeypa
 
 
 def test_watch_start_waits_for_root_proof_and_adds_each_verified_workspace(monkeypatch, tmp_path):
-    from daecore.workspace.filesystem import inspect_root
     from daecore.workspace.probes import RootProbePool
     from tests._helpers.watching import wait_for
+    from tests._helpers.workspace_registry import present_root
 
     _workspaces(tmp_path, ['checked', 'later'])
     ready = set()
 
     def poll(_pool, entries, **_kwargs):
-        return [(entry, inspect_root(entry.root_path, entry.root_identity))
+        return [(entry, present_root(entry))
                 for entry in entries if entry.workspace_id in ready]
 
     monkeypatch.setattr(RootProbePool, 'poll', poll)
@@ -582,8 +582,8 @@ def test_empty_watch_set_still_reports_failure_without_pending_roots(monkeypatch
 
 def test_root_verification_finishing_during_start_does_not_cache_an_empty_watch_set(monkeypatch, tmp_path):
     from daecore.server.workspace_lifecycle import WorkspaceLifecycle
-    from daecore.workspace.filesystem import inspect_root
     from daecore.workspace.probes import RootProbePool
+    from tests._helpers.workspace_registry import present_root
 
     _workspaces(tmp_path, ['checked'])
     automatic, ready = [False], [False]
@@ -591,7 +591,7 @@ def test_root_verification_finishing_during_start_does_not_cache_an_empty_watch_
     verified = WorkspaceLifecycle.verified_for_watching
 
     def poll(_pool, entries, **_kwargs):
-        return [(entry, inspect_root(entry.root_path, entry.root_identity)) for entry in entries] if ready[0] else []
+        return [(entry, present_root(entry)) for entry in entries] if ready[0] else []
 
     def finish_observation(owner, entry):
         result = verified(owner, entry)

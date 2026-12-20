@@ -132,27 +132,9 @@ def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypat
                 pass
 
 
-@pytest.mark.parametrize('cleanup_fault', ['none', 'pending', 'late', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
-def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
+def _cleanup_fault(monkeypatch, cleanup_fault, pidfile):
     import time
 
-    import psutil
-
-    pidfile = tmp_path / 'children.json'
-    script = ('import subprocess, sys, os, json, time\n'
-              'from pathlib import Path\n'
-              'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
-              'Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))\n'
-              'time.sleep(60)\n')
-    if cleanup_fault == 'late':
-        script = script.removesuffix('time.sleep(60)\n') + (
-            'while not Path(sys.argv[1] + ".spawn").exists(): time.sleep(.01)\n'
-            'late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
-            'staged = Path(sys.argv[1] + ".next")\n'
-            'staged.write_text(json.dumps([os.getpid(), child.pid, late.pid]))\n'
-            'staged.replace(sys.argv[1])\n'
-            'Path(sys.argv[1] + ".ready").touch()\n'
-            'time.sleep(60)\n')
     cleanup = None
     if cleanup_fault == 'pending':
         import threading
@@ -175,8 +157,6 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
         def fail_cleanup(command, **kwargs):
             assert command[0] == subprocesses.executable_path('taskkill')
             if cleanup_fault == 'late':
-                import time
-
                 Path(str(pidfile) + '.spawn').touch()
                 ready = Path(str(pidfile) + '.ready')
                 deadline = time.monotonic() + 5
@@ -190,26 +170,57 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
                 raise subprocess.TimeoutExpired(command, 10)
             raise subprocess.CalledProcessError(1, command)
         monkeypatch.setattr(subprocesses.subprocess, 'run', fail_cleanup)
+    return cleanup
+
+
+def _assert_tree_stopped(pidfile):
+    import time
+
+    import psutil
+
+    owned = []
+    for pid in json.loads(pidfile.read_text()):
+        try:
+            owned.append(psutil.Process(pid))
+        except psutil.NoSuchProcess:
+            pass
+    if os.name == 'nt':
+        # The helper waits for every descendant before it returns, so each handle reads the exit at once.
+        running = psutil.wait_procs(owned, timeout=0)[1]
+    else:
+        # POSIX kills the whole group and collects only the leader: a descendant can still be dying,
+        # or a zombie its new parent has not collected, a moment after the helper returns.
+        deadline = time.monotonic() + 10
+        while (running := [process for process in owned if _alive(process)]) and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert running == [], f'owned children still running: {[process.pid for process in running]}'
+
+
+@pytest.mark.parametrize('cleanup_fault', ['none', 'pending', 'late', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
+def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
+    import psutil
+
+    pidfile = tmp_path / 'children.json'
+    script = ('import subprocess, sys, os, json, time\n'
+              'from pathlib import Path\n'
+              'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+              'Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))\n'
+              'time.sleep(60)\n')
+    if cleanup_fault == 'late':
+        script = script.removesuffix('time.sleep(60)\n') + (
+            'while not Path(sys.argv[1] + ".spawn").exists(): time.sleep(.01)\n'
+            'late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+            'staged = Path(sys.argv[1] + ".next")\n'
+            'staged.write_text(json.dumps([os.getpid(), child.pid, late.pid]))\n'
+            'staged.replace(sys.argv[1])\n'
+            'Path(sys.argv[1] + ".ready").touch()\n'
+            'time.sleep(60)\n')
+    cleanup = _cleanup_fault(monkeypatch, cleanup_fault, pidfile)
     try:
         with pytest.raises(subprocess.TimeoutExpired) as failure:
             subprocesses.run_captured([sys.executable, '-c', script, str(pidfile)], timeout=2)
         assert failure.value.timeout == 2
-        owned = []
-        for pid in json.loads(pidfile.read_text()):
-            try:
-                owned.append(psutil.Process(pid))
-            except psutil.NoSuchProcess:
-                pass
-        if os.name == 'nt':
-            # The helper waits for every descendant before it returns, so each handle reads the exit at once.
-            running = psutil.wait_procs(owned, timeout=0)[1]
-        else:
-            # POSIX kills the whole group and collects only the leader: a descendant can still be dying,
-            # or a zombie its new parent has not collected, a moment after the helper returns.
-            deadline = time.monotonic() + 10
-            while (running := [process for process in owned if _alive(process)]) and time.monotonic() < deadline:
-                time.sleep(0.02)
-        assert running == [], f'owned children still running: {[process.pid for process in running]}'
+        _assert_tree_stopped(pidfile)
     finally:
         if cleanup is not None:
             cleanup.join(timeout=15)
@@ -293,23 +304,16 @@ def test_worker_context_preserves_global_spawn_configuration():
 def test_consoleless_parent_worker_uses_connection_without_stdio(tmp_path):
     script = tmp_path / 'worker_round_trip.py'
     script.write_text('''
-import _winapi, ctypes, json, subprocess, sys, time
+import _winapi, ctypes, json, subprocess, sys
 from pathlib import Path
 from daecore.subprocesses import windowless_spawn_context
-from daecore.workspace.filesystem import RootObservation
-from daecore.workspace.probes import RootProbePool
+from daecore.workspace.probes import probe_workspaces
 from daecore.workspace.registry import WorkspaceEntry
 
-def probe(root, identity):
-    # Windowless Python entrypoints may have missing streams. Neither normal
-    # replies nor error replies may depend on those streams being available.
+def report(pipe):
     sys.stdout = sys.stderr = None
-    if root == 'failure':
-        raise ValueError('reported through connection')
-    return RootObservation('present', root, detail=json.dumps({
-        'console': ctypes.windll.kernel32.GetConsoleWindow(),
-        'executable': Path(sys.executable).name,
-    }))
+    pipe.send({'console': ctypes.windll.kernel32.GetConsoleWindow(), 'executable': Path(sys.executable).name})
+    pipe.close()
 
 if __name__ == '__main__':
     assert ctypes.windll.kernel32.GetConsoleWindow() == 0
@@ -328,21 +332,31 @@ if __name__ == '__main__':
     finally:
         process.close()
         _winapi.CreateProcess = create_process
-    pool = RootProbePool(probe=probe, workers=1)
-    entries = (WorkspaceEntry('ws-success', 'success', 'success'),
-               WorkspaceEntry('ws-failure', 'failure', 'failure'))
-    results = {}
+    context = windowless_spawn_context()
+    parent, child = context.Pipe()
+    process = context.Process(target=report, args=(child,))
+    process.start()
+    child.close()
     try:
-        deadline = time.monotonic() + 15
-        while len(results) != 2 and time.monotonic() < deadline:
-            pending = tuple(entry for entry in entries if entry.workspace_id not in results)
-            for entry, result in pool.poll(pending):
-                results[entry.workspace_id] = {'state': result.state, 'detail': result.detail}
-            time.sleep(.01)
-        assert len(results) == 2, results
+        assert parent.poll(15)
+        result = parent.recv()
+        process.join(timeout=5)
+        assert process.exitcode == 0
     finally:
-        pool.close()
-    print(json.dumps(results), flush=True)
+        parent.close()
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=5)
+        process.close()
+    output = sys.stdout
+    sys.stdout = sys.stderr = None
+    root = Path(__file__).parent
+    entries = (WorkspaceEntry('ws-success', 'success', str(root)),
+               WorkspaceEntry('ws-failure', 'failure', str(root / 'unverified')))
+    checks = probe_workspaces(entries)
+    assert checks['ws-success'].state == 'present'
+    assert checks['ws-failure'].state == 'inaccessible' and checks['ws-failure'].detail
+    print(json.dumps(result), file=output, flush=True)
 ''', encoding='utf-8')
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / 'src'),
                PYTHONDONTWRITEBYTECODE='1')
@@ -353,6 +367,4 @@ if __name__ == '__main__':
     )
     assert result.returncode == 0, result.stderr
     response = json.loads(result.stdout)
-    assert response['ws-success']['state'] == 'present', response
-    assert json.loads(response['ws-success']['detail']) == {'console': 0, 'executable': Path(sys.executable).name}
-    assert response['ws-failure'] == {'state': 'inaccessible', 'detail': 'reported through connection'}
+    assert response == {'console': 0, 'executable': Path(sys.executable).name}

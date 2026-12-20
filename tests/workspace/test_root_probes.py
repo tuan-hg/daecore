@@ -2,6 +2,7 @@
 import os
 import time
 
+import psutil
 import pytest
 
 from daecore.workspace.filesystem import RootObservation
@@ -29,33 +30,30 @@ def test_probe_start_uses_windowless_spawn_policy(monkeypatch):
     assert events == [subprocess.CREATE_NO_WINDOW]
 
 
-def _probe(root, identity):
-    if root == 'blocked':
-        time.sleep(20)
-    return RootObservation('present', root, identity)
+@pytest.fixture
+def delayed_start(monkeypatch, tmp_path):
+    from tests.workspace.test_checker_faults import _peer
+
+    _peer(monkeypatch, tmp_path, r"""
+time.sleep(.5)
+send(b'DCF1\tready')
+parts = read().split(b'\t', 4)
+send(b'\t'.join([*parts[:3], b'present', b'1,2,3,', parts[4]]))
+read()
+""")
 
 
-def _load_probe():
-    time.sleep(.5)  # A helper importing its payload before its readiness reply.
-    return _probe
-
-
-class _SlowStartingProbe:
-    def __reduce__(self):
-        return _load_probe, ()
-
-
-def test_closing_during_bootstrap_releases_both_pipe_ends():
+def test_closing_during_bootstrap_releases_both_pipe_ends(delayed_start):
     entries = [WorkspaceEntry(f'ws-{i:08}', 'starting', 'healthy') for i in range(2)]
-    pool = RootProbePool(probe=_SlowStartingProbe())
+    pool = RootProbePool()
     try:
         assert pool.poll(entries) == ()
     finally:
         pool.close()
 
 
-def test_helper_bootstrap_does_not_spend_the_filesystem_deadline():
-    pool = RootProbePool(timeout=.2, workers=1, probe=_SlowStartingProbe())
+def test_helper_bootstrap_does_not_spend_the_filesystem_deadline(delayed_start):
+    pool = RootProbePool(timeout=.2, workers=1)
     entry = WorkspaceEntry('ws-abcdefgh', 'healthy', 'healthy')
     result = None
     deadline = time.monotonic() + 5
@@ -70,14 +68,23 @@ def test_helper_bootstrap_does_not_spend_the_filesystem_deadline():
     assert result is not None and result.state == 'present'
 
 
-def test_stuck_io_is_terminated_while_other_roots_complete():
-    entries = [WorkspaceEntry(f'ws-{name}', name, root)
-               for name, root in [('aaaa', 'blocked'), ('bbbb', 'healthy'), ('cccc', 'also-healthy')]]
-    pool = RootProbePool(timeout=1.0, probe=_probe)
+def test_stuck_io_is_terminated_while_other_roots_complete(tmp_path):
+    entries = [WorkspaceEntry(f'ws-{name}', name, str(tmp_path)) for name in ('aaaa', 'bbbb', 'cccc')]
+    pool = RootProbePool(timeout=1.0)
     results = {}
-    started = time.monotonic()
     longest_poll = 0.0
     try:
+        initial = [WorkspaceEntry(f'ws-init{i}', 'ready', str(tmp_path)) for i in range(2)]
+        deadline = time.monotonic() + 15
+        while initial:
+            if time.monotonic() >= deadline:
+                pytest.fail('worker startup timed out')
+            for entry, result in pool.poll(initial):
+                assert result.state == 'present'
+                initial.remove(entry)
+            time.sleep(.01)
+        psutil.Process(pool._slots[0].process.pid).suspend()
+        started = time.monotonic()
         while len(results) < 3 and time.monotonic() - started < 8:
             before = time.monotonic()
             finished = pool.poll([entry for entry in entries if entry.workspace_id not in results])
@@ -103,10 +110,10 @@ def test_refresh_preflight_uses_real_child_probes(tmp_path):
     assert result.state == 'present' and result.identity
 
 
-def test_dead_idle_worker_is_replaced_before_sampling_another_root():
-    pool = RootProbePool(timeout=1., workers=1, probe=_probe)
-    first = WorkspaceEntry('ws-abcdefgh', 'first', 'healthy')
-    second = WorkspaceEntry('ws-ijklmnop', 'second', 'also-healthy')
+def test_dead_idle_worker_is_replaced_before_sampling_another_root(tmp_path):
+    pool = RootProbePool(timeout=1., workers=1)
+    first = WorkspaceEntry('ws-abcdefgh', 'first', str(tmp_path))
+    second = WorkspaceEntry('ws-ijklmnop', 'second', str(tmp_path))
 
     def sample(entry):
         deadline = time.monotonic() + 5

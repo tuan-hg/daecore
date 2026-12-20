@@ -5,34 +5,16 @@ import threading
 import time
 from dataclasses import dataclass
 
-from daecore import exception_text
-from daecore.relay_support.processes import FILE_CHECK
-from daecore.subprocesses import windowless_spawn_context
 from daecore.workspace import _checker
-from daecore.workspace.filesystem import RootObservation, inspect_folder, inspect_root
+from daecore.workspace.filesystem import RootObservation
 
 _STARTUP_TIMEOUT = 10.0
 
 
-def _probe_worker(pipe, probe) -> None:
-    try:
-        pipe.send(None)  # Bootstrap is complete; no filesystem I/O has started.
-        while True:
-            root, identity = pipe.recv()
-            try:
-                pipe.send((probe(root, identity), None))
-            except Exception as exc:  # noqa: BLE001 - relay a failed probe, never absence
-                pipe.send((None, exception_text.reason(exc)))
-    except (EOFError, BrokenPipeError):
-        pass
-    finally:
-        pipe.close()
-
-
 @dataclass
 class _Slot:
-    process: object
-    pipe: object
+    process: _checker.Native
+    pipe: _checker.Mailbox
     entry: object | None = None
     deadline: float = 0.0
     stopping: bool = False
@@ -42,48 +24,29 @@ class _Slot:
 class RootProbePool:
     """One in-flight sample per root, with a fixed child and response bound."""
 
-    def __init__(self, *, timeout: float = 2.0, workers: int = 2, probe=inspect_root):
+    def __init__(self, *, timeout: float = 2.0, workers: int = 2, folder: bool = False):
         if timeout <= 0 or not 1 <= workers <= 4:
             raise ValueError('invalid workspace probe limits')
         self._timeout = timeout
         self._workers = workers
-        self._probe = probe
-        self._argv = _checker.command() if probe is inspect_root or probe is inspect_folder else None
+        self._folder = folder
+        self._argv = _checker.command()
         self._slots: list[_Slot] = []
         self._sampled: dict[str, tuple[float, object]] = {}
         self._closed = False
         self._lock = threading.Lock()
 
     def _start(self) -> _Slot:
-        if self._argv:
-            process = _checker.Native(self._argv, folder=self._probe is inspect_folder)
-            transport = process
-        else:
-            process, transport = self._python()
+        process = _checker.Native(self._argv, folder=self._folder)
         try:
-            slot = _Slot(process, _checker.Mailbox(transport))
+            slot = _Slot(process, _checker.Mailbox(process))
         except BaseException:
             process.terminate()
-            transport.disconnect()
+            process.disconnect()
             process.join(timeout=1)
             raise
         self._slots.append(slot)
         return slot
-
-    def _python(self):
-        context = windowless_spawn_context()
-        parent, child = context.Pipe()
-        args = (_checker.child_endpoint(child), self._probe)
-        process = context.Process(target=_probe_worker, args=args, name=FILE_CHECK, daemon=True)
-        try:
-            process.start()
-        except BaseException:
-            parent.close()
-            child.close()
-            process.close()
-            raise
-        child.close()
-        return process, _checker.Python(parent)
 
     def poll(self, entries, *, interval: float = 1.0) -> tuple:
         """Return finished samples and admit due roots without waiting for I/O."""
@@ -154,10 +117,7 @@ class RootProbePool:
             slot.ready = True
             self._assign(slot, slot.entry)
             return None
-        result, error = message
-        if error:
-            return RootObservation('inaccessible', slot.entry.root_path, detail=error)
-        return result
+        return message
 
     def _assign(self, slot, entry):
         if slot.ready:
@@ -224,11 +184,13 @@ class RootProbePool:
         return True
 
 
-def probe_workspaces(entries, *, timeout: float = 2.0, probe=inspect_root) -> dict:
+def probe_workspaces(entries, *, timeout: float = 2.0, folder: bool = False) -> dict:
     """Bound each root independently during an explicit refresh preflight."""
     remaining = {entry.workspace_id: entry for entry in entries}
+    if not remaining:
+        return {}
     observations = {}
-    pool = RootProbePool(timeout=timeout, probe=probe)
+    pool = RootProbePool(timeout=timeout, folder=folder)
     deadline = time.monotonic() + pool.batch_timeout(len(remaining))
     cleanup_deadline = deadline + 2.0
     try:

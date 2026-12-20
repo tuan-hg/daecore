@@ -21,17 +21,21 @@ From this directory, run the locked build with the pinned Rust toolchain.
 
 ```text
 cargo test --release --locked
-cargo build --release --locked
+cargo build --release --locked --target-dir target
 ```
 
-Windows builds need the Visual Studio C++ tools and Windows SDK. From
-the repository root, compare the program with Python on real folders.
+Windows builds need the Visual Studio C++ tools and Windows SDK.
+A checkout runs the release binary in `filesystem/target/release/`.
+Build it before you run Daecore from source. Repeat the build after
+changing the checker. Daecore cannot check folders without the program.
+
+From the repository root, test fresh and repeated checks on real folders.
 
 ```text
 python -m pytest tests/relay/contract/test_file_checker.py tests/workspace/test_checker_faults.py
 ```
 
-A checkout uses the Python workers. The [platform wheel build](../relay/README.md#build-and-compare)
+The [platform wheel build](../relay/README.md#build-and-compare)
 includes both the checker and the connection relay. Each has its own
 Cargo manifest, dependency lock and executable. An installed checker
 must match its wheel record. A source update can reuse both programs
