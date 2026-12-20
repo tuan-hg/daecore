@@ -11,6 +11,7 @@ from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 
 from daecore.document_extraction import frames, limits
+from daecore.document_extraction._inputs import InputGroup, input_lease
 from daecore.document_extraction.result import (
     DecoderCrashed,
     DecoderReplyRefused,
@@ -29,8 +30,6 @@ from daecore.input_budget import (
     document_input_limit,
     limit_size,
 )
-from daecore.operation_files import WorkArea
-from daecore.paths import home
 from daecore.stage_timings import stage
 from daecore.subprocesses import stop_process_tree
 
@@ -190,20 +189,28 @@ class _Resources:
         self.stack = ExitStack()
         if on_close is not None:
             self.stack.callback(on_close)
+        self.inputs = InputGroup()
+        self.stack.callback(self.inputs.close)
+        self.after_stop = ExitStack()
         self.worker = None
         # Only the active decoder owner retains a verified wire reply, bounded by limits.RESULT_BYTES.
         self.verified = None
         self.closing = False
 
+    def release_snapshot(self, path):
+        with _LOCK:
+            self.inputs.release(path)
+
     def retain_if_running(self, temporary):
         if self.worker is not None and self.worker.child is not None:
-            self.stack.callback(temporary.pop_all().close)
+            self.after_stop.callback(temporary.pop_all().close)
 
     def stop_worker(self):
         with _LOCK:
             self.verified = None
             if self.worker is not None:
                 self.worker.close()
+            self.after_stop.close()
             if self.closing:
                 self.stack.close()
 
@@ -226,13 +233,12 @@ class ExtractionSession:
         self._stop_owed = False
 
     @contextmanager
-    def source_snapshot(self):
+    def source_snapshot(self, *, shared=False):
         """Release a temporary input after decoding, or after a failed stop retries."""
         with ExitStack() as temporary:
-            work = temporary.enter_context(WorkArea(home()).allocate(
-                'parser-input', reason='parser input copy is no longer in use'))
+            path = self._snapshot_path(temporary, shared)
             try:
-                yield work.payload
+                yield path
                 # Retry a stop that ingestion handled as a file failure before admitting more work.
                 with _LOCK:
                     if self._stop_owed and not self._resources.closing:
@@ -241,6 +247,19 @@ class ExtractionSession:
                 with _LOCK:
                     if self._stop_owed or self._resources.closing:
                         self._resources.retain_if_running(temporary)
+
+    def _snapshot_path(self, temporary, shared):
+        if not shared:
+            return temporary.enter_context(input_lease()).payload
+        with _LOCK:
+            self._require_open()
+            path = self._resources.inputs.acquire()
+            temporary.callback(self._resources.release_snapshot, path)
+            return path
+
+    def _require_open(self):
+        if self._resources.closing or self._stop_owed:
+            raise DocumentExtractionError('document extraction session is closed')
 
     def _admit(self):
         """Check for a pause published by another process before each start and send."""
@@ -252,8 +271,7 @@ class ExtractionSession:
     def extract(self, path, *, suffix, sha256, reader_identity=None, validate=None):
         with _LOCK:
             self._admit()
-            if self._resources.closing or self._stop_owed:
-                raise DocumentExtractionError('document extraction session is closed')
+            self._require_open()
             suffix = suffix.lower()
             key = self._reply_key(suffix, sha256, reader_identity, validate)
             result, encoded = self._checked_read(path, suffix, sha256, key)

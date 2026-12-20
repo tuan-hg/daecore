@@ -1,9 +1,4 @@
-"""Decode native documents in a bounded child process, retaining original byte identity.
-
-The decoder returns a document in the native form of ``daecore.documents.native``: units, links, anchors and
-notes over literal text. The parent checks that form before any of it is used. Provider identity, omissions and
-original locations travel beside the text and cannot affect retrieval scores.
-"""
+"""Decode checked document copies in a bounded child process."""
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
@@ -36,7 +31,7 @@ def decoder_copy(session=None):
     owns_session = session is None
     if owns_session:
         session = ExtractionSession()
-    with session.source_snapshot() as copy, (session if owns_session else nullcontext()):
+    with session.source_snapshot(shared=not owns_session) as copy, (session if owns_session else nullcontext()):
         token = _SESSION.set(session)
         try:
             yield copy

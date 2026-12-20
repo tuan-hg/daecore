@@ -1,3 +1,4 @@
+"""Decoder sessions retain checked inputs only while their readers need them."""
 from __future__ import annotations
 
 import json
@@ -5,7 +6,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from daecore.document_extraction import DocumentExtractionError, extract_document
+from daecore.document_extraction import DocumentExtractionError, decoder_copy, extract_document
 from daecore.document_extraction import session as extraction
 from daecore.file_hash import sha256_file
 from daecore.input_budget import TimeLimitExceeded
@@ -196,8 +197,6 @@ def test_a_refused_reply_or_elapsed_deadline_on_a_used_stream_is_final(tmp_path,
 
 
 def test_a_copy_cleanup_failure_is_not_hidden_by_a_handled_exception(monkeypatch):
-    from daecore.document_extraction import decoder_copy
-
     close = extraction.ExtractionSession.close
 
     def refuse(self):
@@ -257,8 +256,10 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
             def refuse():
                 raise DocumentExtractionError('injected stop refusal')
             fault.setattr(worker, 'close', refuse)
-            with pytest.raises(DocumentExtractionError, match='stop refusal'):
+            with pytest.raises(DocumentExtractionError, match='stop refusal'), decoder_copy(session) as copy:
+                copy.write_bytes(path.read_bytes())
                 session._cleanup()
+            assert copy.read_bytes() == path.read_bytes()
             assert not session._cleanup.alive
             del session
             assert not released
@@ -270,6 +271,7 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
             next_session.extract(path, suffix='.html', sha256=sha256_file(path))
             assert child.poll() is not None
             assert released == [True]
+            assert not copy.parent.exists()
     finally:
         worker.close()
 
@@ -323,7 +325,8 @@ def test_a_checked_copy_is_kept_until_its_decoder_finishes(tmp_path, monkeypatch
     assert not copies[0].exists()
 
 
-def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp_path):
+@pytest.mark.parametrize('shared', [False, True])
+def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp_path, shared):
     import os
     import subprocess
     import sys
@@ -345,30 +348,159 @@ from daecore.document_extraction import decode, decoder_copy
 from daecore.document_extraction.session import ExtractionSession
 from daecore.source_capture import capture_source
 
-guide, ready = map(Path, sys.argv[1:])
+guide, ready = map(Path, sys.argv[1:3])
+session = ExtractionSession() if sys.argv[3] == 'True' else None
 extract = ExtractionSession.extract
 def reading(self, path, **kwargs):
     assert path.read_bytes() == guide.read_bytes()
     ready.touch()
     sys.stdin.buffer.read(1)
     return extract(self, path, **kwargs)
-with patch.object(ExtractionSession, 'extract', reading), decoder_copy() as copy:
+with patch.object(ExtractionSession, 'extract', reading), decoder_copy(session) as copy:
     with copy.open('xb') as target:
         capture = capture_source(guide, root=guide.parent, destination=target)
     decode(copy, suffix='.pdf', sha256=capture.sha256)
 """
-    with subprocess.Popen([sys.executable, '-c', script, str(guide), str(ready)],
+    with subprocess.Popen([sys.executable, '-c', script, str(guide), str(ready), str(shared)],
                           env={**os.environ, 'DAECORE_HOME': str(home)}, stdin=subprocess.PIPE) as child:
         try:
             wait_for(lambda: ready.exists() or child.poll() is not None)
             assert ready.exists() and child.poll() is None
             [group] = area.root.glob('parser-input-*')
-            assert (group / 'payload').read_bytes() == guide.read_bytes()
+            copy = group / 'payload'
+            if shared:
+                [copy] = copy.iterdir()
+            assert copy.read_bytes() == guide.read_bytes()
             assert {r.path: r.status for r in area.collect()}[group] == 'deferred'
         finally:
             # The interpreter that holds the lease is the launcher's child and outlives it for a moment.
             kill_process_tree(child)
 
-    assert (group / 'payload').is_file()
+    assert copy.is_file()
     assert {r.path: r.status for r in WorkArea(home).collect()}[group] == 'removed'
     assert not group.exists() and guide.is_file()
+
+
+def test_sessions_keep_separate_leases_across_worker_recycling(tmp_path, monkeypatch, isolated_daecore_home):
+    from daecore.operation_files import WorkArea
+    from daecore.paths import home
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    monkeypatch.setattr(extraction.limits, 'DOCUMENTS_PER_WORKER', 1)
+    area = WorkArea(home())
+    with extraction.ExtractionSession() as first, extraction.ExtractionSession() as second:
+        with decoder_copy(first) as copy:
+            copy.write_bytes(path.read_bytes())
+            result = first.extract(copy, suffix='.html', sha256=sha256_file(path))
+            assert result.document is not None and first._resources.worker.child is None
+        assert not copy.exists()
+        group = copy.parent.parent
+        assert {r.path: r.status for r in area.collect()}[group] == 'deferred'
+        with decoder_copy(first) as later, decoder_copy(second) as other:
+            assert copy.parent == later.parent != other.parent
+            assert copy != later and not later.exists()
+            later.write_bytes(path.read_bytes())
+            assert first.extract(later, suffix='.html', sha256=sha256_file(path)) == result
+        assert not later.exists() and not other.exists()
+    assert not group.exists() and not other.parent.parent.exists()
+
+
+def test_active_copy_survives_session_close_until_the_reader_exits(isolated_daecore_home):
+    with extraction.ExtractionSession() as session:
+        with decoder_copy(session) as copy:
+            copy.write_bytes(b'active')
+            session.close()
+            assert copy.read_bytes() == b'active'
+            with pytest.raises(DocumentExtractionError, match='closed'), decoder_copy(session):
+                pytest.fail('a closed session admitted another capture')
+        assert not copy.parent.parent.exists()
+
+
+def test_a_failed_unlink_retires_the_group_and_cleanup_can_retry(monkeypatch, isolated_daecore_home):
+    from pathlib import Path
+
+    from daecore.operation_files import WorkArea
+    from daecore.paths import home
+
+    unlink = Path.unlink
+    with extraction.ExtractionSession() as session:
+        with monkeypatch.context() as fault, decoder_copy(session) as copy:
+            copy.write_bytes(b'locked')
+
+            def locked(path, *args, **kwargs):
+                if path.name == copy.name:
+                    raise PermissionError('locked')
+                return unlink(path, *args, **kwargs)
+
+            fault.setattr(Path, 'unlink', locked)
+        assert copy.read_bytes() == b'locked'
+        with decoder_copy(session) as later:
+            assert later.parent != copy.parent
+            later.write_bytes(b'new')
+            WorkArea(home()).collect()
+            assert not copy.exists()
+            assert later.read_bytes() == b'new'
+
+
+def test_replaced_payload_cannot_supply_another_capture(tmp_path, isolated_daecore_home):
+    from daecore.operation_files import WorkError
+
+    with extraction.ExtractionSession() as session:
+        with decoder_copy(session) as copy:
+            copy.write_bytes(b'original')
+        copy.parent.rename(tmp_path / 'removed')
+        copy.parent.mkdir()
+        with pytest.raises(WorkError, match='identity changed'), decoder_copy(session):
+            pytest.fail('a replaced input directory was accepted')
+        with decoder_copy(session) as later:
+            assert later.parent != copy.parent
+
+
+def test_a_paused_decoder_releases_its_capture_and_does_not_replay_a_reply(tmp_path, monkeypatch, isolated_daecore_home):
+    from daecore.document_extraction import level
+    from daecore.file_read import ReadFailed
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    with extraction.ExtractionSession() as session:
+        with decoder_copy(session) as copy:
+            copy.write_bytes(path.read_bytes())
+            session.extract(copy, suffix='.html', sha256=sha256_file(path), reader_identity='test', validate=str)
+        monkeypatch.setattr(level, 'reading_paused', lambda: True)
+        with pytest.raises(ReadFailed, match='decoder_level'), decoder_copy(session) as next_copy:
+            next_copy.write_bytes(path.read_bytes())
+            session.extract(next_copy, suffix='.html', sha256=sha256_file(path), reader_identity='test', validate=str)
+        assert not next_copy.exists() and next_copy.parent == copy.parent
+
+
+def test_failed_stop_blocks_new_copies_until_a_successful_retry(tmp_path, monkeypatch, isolated_daecore_home):
+    path = fixtures.html(tmp_path / 'input.html')
+
+    def refuse():
+        raise DocumentExtractionError('stop refused')
+
+    with extraction.ExtractionSession() as session:
+        with monkeypatch.context() as fault:
+            with pytest.raises(DocumentExtractionError, match='stop refused'), decoder_copy(session) as copy:
+                copy.write_bytes(path.read_bytes())
+                session.extract(copy, suffix='.html', sha256=sha256_file(path))
+                fault.setattr(session._resources.worker, 'close', refuse)
+                session.stop_worker()
+            with pytest.raises(DocumentExtractionError, match='closed'), decoder_copy(session):
+                pytest.fail('decoder accepted a copy while its previous stop was pending')
+            assert copy.read_bytes() == path.read_bytes()
+        session.stop_worker()
+        assert not copy.exists()
+        with decoder_copy(session) as later:
+            assert later.parent == copy.parent and later != copy
+
+
+def test_interrupted_copy_does_not_follow_a_replacement_link(tmp_path, isolated_daecore_home):
+    outside = tmp_path / 'keep'
+    outside.write_bytes(b'untouched')
+    with extraction.ExtractionSession() as session:
+        with pytest.raises(KeyboardInterrupt), decoder_copy(session) as copy:
+            copy.hardlink_to(outside)
+            raise KeyboardInterrupt
+        assert not copy.exists() and outside.read_bytes() == b'untouched'
+        with decoder_copy(session) as later:
+            assert later.parent == copy.parent and later != copy

@@ -399,8 +399,6 @@ def _document_read(config, source, key, workspace_id, capture, copy, ignore_rule
 @contextmanager
 def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun | None, need_bytes, max_bytes=None):
     """Keep the checked copy for this read and any retry of a failed decoder stop."""
-    from daecore.document_extraction import decoder_copy
-
     if run is not None and run.workspace_id != workspace_id:
         raise ValueError('a file run belongs to a different workspace')
     if refusal := size_refusal(path, info):
@@ -409,25 +407,32 @@ def _captured(path: Path, root: Path, info, *, workspace_id: str, run: FileRun |
     if not need_bytes:
         yield None, None, None
         return
+    with _capture_attempts(path, root, run, max_bytes) as result:
+        yield result
+
+
+@contextmanager
+def _capture_attempts(path, root, run, max_bytes):
+    from daecore.document_extraction import decoder_copy
+
     shared = run is not None and path.suffix.lower() not in DOCUMENT_EXTRACTION_SUFFIXES
-    with nullcontext(run.text_copy()) if shared else decoder_copy(run.decoder if run else None) as copy:
-        yield _write_copy(copy, path, root, shared, max_bytes)
+    for attempt in range(2):
+        target = nullcontext(run.text_copy()) if shared else decoder_copy(run.decoder if run else None)
+        with target as copy:
+            capture, failure = _write_copy(copy, path, root, shared, max_bytes)
+            if attempt == 0 and isinstance(failure, FileChangedError):
+                continue
+            yield capture, copy, failure
+            return
 
 
 def _write_copy(copy, path, root, shared, max_bytes):
-    capture = failure = None
-    for mode in ('wb', 'wb') if shared else ('xb', 'wb'):
-        try:
-            with copy.open(mode) as target:
-                capture = capture_source(path, root=root, destination=target, max_bytes=max_bytes)
-            failure = None
-            break
-        except FileChangedError as exc:
-            failure = exc
-        except (SourceTooLarge, OSError) as exc:
-            failure = exc
-            break
-    return capture, copy, failure
+    try:
+        with copy.open('wb' if shared else 'xb') as target:
+            capture = capture_source(path, root=root, destination=target, max_bytes=max_bytes)
+        return capture, None
+    except (SourceTooLarge, OSError) as exc:
+        return None, exc
 
 
 def _no_vectors(chunks: list[dict]) -> dict[str, bytes]:

@@ -139,3 +139,36 @@ def test_a_capture_stamps_the_opened_file_even_over_its_limit(tmp_path, monkeypa
     opened = failure.value.info
     assert (opened.st_size, opened.st_mtime_ns, source_capture.file_identity(opened)) == (
         info.st_size, info.st_mtime_ns, source_capture.file_identity(info))
+
+
+@pytest.mark.parametrize('persistent', [False, True])
+def test_run_retries_changed_documents_with_fresh_exclusive_copies(tmp_path, monkeypatch, persistent):
+    from daecore.file_read import FileChangedError
+    from daecore.retrieval import file_ingest
+
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.html': ORIGINAL}})['ws-a']
+    (root / 'docs' / 'guide.html').write_bytes(REPLACEMENT)
+    capture = file_ingest.capture_source
+    attempts = []
+
+    def changing(path, *, destination, **kwargs):
+        assert 'x' in destination.mode
+        copy = Path(destination.name)
+        if attempts:
+            assert not attempts[0].exists()
+        attempts.append(copy)
+        if persistent or len(attempts) == 1:
+            destination.write(b'partial bytes')
+            raise FileChangedError('source changed')
+        return capture(path, destination=destination, **kwargs)
+
+    monkeypatch.setattr(file_ingest, 'capture_source', changing)
+    with file_ingest.FileRun('ws-a') as run:
+        result = _ingest(root, 'guide.html', run=run)
+        first, second = attempts
+        assert first.parent == second.parent and first != second
+        assert not second.exists() and list(first.parent.iterdir()) == []
+        assert (result.action, result.cause) == (('attempt', 'input_changed') if persistent else ('indexed', None))
+        expected = ORIGINAL if persistent else REPLACEMENT
+        assert result.row.stored_fingerprint == hashlib.sha256(expected).hexdigest()
+    assert not first.parent.parent.exists()
