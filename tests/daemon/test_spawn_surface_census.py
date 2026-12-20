@@ -1,3 +1,4 @@
+"""Account for process creation and the gates that protect daemon startup."""
 from __future__ import annotations
 
 import ast
@@ -27,11 +28,7 @@ class _CallSites(ast.NodeVisitor):
 
 
 def _qualified_call_sites(matches) -> set[str]:
-    """Every production call whose callee ``matches``, as ``path::scope``.
-
-    The census reads authored source; the generated relay repeats ``relay_support`` byte for byte (its freshness
-    check guarantees it), so classifying the source modules classifies the artifact.
-    """
+    """Count authored sites once. The relay freshness check covers the generated copy."""
     found: set[str] = set()
     for path in _census.source_python_files():
         tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
@@ -96,15 +93,13 @@ def _assert_guard_precedes_action(
 
 def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
-    # Every child process starts through the runtime-use owner, which holds its
-    # runtime through child startup and exit.
     assert _qualified_popen_sites() == {
         'src/daecore/runtime_use.py::runtime_popen',
-        # The handover runs on a launcher's Python before any runtime exists, so it cannot
-        # reach that owner; test_launcher_interrupts covers how it waits for its next stage.
+        # A launcher can run before there is a runtime to hold.
         'src/daecore/_handover.py::_wait_for_child',
     }
     assert _qualified_named_call_sites('runtime_popen') == {
+        'src/daecore/workspace/_checker.py::Native.__init__',
         'src/daecore/relay_support/spawn_tracking.py::tracked_daemon_popen',
         # The manual launcher waits for its verified relay. The relay holds
         # its own program folder independently of any replaceable runtime.
@@ -132,8 +127,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     )
     relay_spawn = _function_source(RELAY_STARTUP, '_spawn_elected_daemon')
     relay_turn = _function_source(RELAY_STARTUP, '_spawn_turn')
-    # Election owns every lifecycle refusal; the outer spawn surface may
-    # reach process creation only after that helper returns the leader token.
+    # Only the elected leader can spawn.
     assert '_native_maintenance_artifact_refusal()' in relay_turn
     assert relay_turn.index('_native_maintenance_artifact_refusal()') < relay_turn.index(
         '_native_lifecycle_spawn_refusal()',
@@ -142,9 +136,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     assert relay_spawn.index('_spawn_turn(') < relay_spawn.index(
         'spawn_daemon_process(',
     )
-    # The helper is not a new admission surface. Exactly those two guarded
-    # callers may reach it; the WMI broker only transfers their sealed argv
-    # and the spawned `serve` process repeats the full startup gate below.
+    # The WMI broker only transfers arguments. Serve repeats the checks.
     assert _qualified_named_call_sites('spawn_daemon_process') == {
         'src/daecore/daemon/spawning.py::spawn_detached',
         f'{RELAY_STARTUP}::_spawn_elected_daemon',

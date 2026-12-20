@@ -4,11 +4,13 @@ from __future__ import annotations
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 from contextlib import suppress
 from pathlib import Path
 
+from daecore import runtime_use
 from daecore.subprocesses import no_window_kwargs
 from daecore.workspace import _checker_wire
 
@@ -26,8 +28,11 @@ class Native:
     def __init__(self, argv, *, folder):
         self.folder = folder
         env = {'SYSTEMROOT': os.environ['SYSTEMROOT']} if os.name == 'nt' else {}
-        self.child = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        # The worker lives under site-packages, outside the launcher's bin directory.
+        runtime = Path(sys.prefix)
+        roots = (runtime,) if runtime_use.is_managed_runtime_location(runtime) else ()
+        self.child = runtime_use.runtime_popen(
+            argv, runtime_roots=roots, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             close_fds=True, env=env, **no_window_kwargs(),
         )
         self.pid = self.child.pid

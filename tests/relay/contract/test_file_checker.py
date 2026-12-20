@@ -1,7 +1,6 @@
 """Compare installed and source workers with Python's folder and workspace policies."""
 import json
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -111,12 +110,17 @@ def test_check_unverified_storage_and_native_path_bytes(worker, tmp_path):
 @contextmanager
 def _deny_listing(folder):
     if os.name == 'nt':
-        command = [Path(os.environ['SystemRoot']) / 'System32/icacls.exe', folder]
-        subprocess.run([*command, '/deny', '*S-1-1-0:(RD)'], check=True)
+        import ntsecuritycon
+        import win32con
+        import win32file
+
+        # A privileged runner can bypass an ACL. Exclude other directory readers.
+        handle = win32file.CreateFile(str(folder), ntsecuritycon.FILE_LIST_DIRECTORY, 0, None,
+                                      win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
         try:
             yield
         finally:
-            subprocess.run([*command, '/remove:d', '*S-1-1-0'], check=True)
+            handle.Close()
     else:
         folder.chmod(0)
         try:
@@ -130,6 +134,9 @@ def test_check_denied_folder(worker, tmp_path):
     folder.mkdir()
     prior = root_identity(folder)
     with _deny_listing(folder):
+        assert root_identity(folder) == prior
+        with pytest.raises(OSError):
+            os.listdir(folder)
         assert inspect_folder(str(folder), prior).state == 'inaccessible'
         _compare(folder, prior)
 
@@ -148,8 +155,7 @@ def _collect(pool, entries):
 
 
 def _workers(parent, existing):
-    return {p for p in set(parent.children()) - existing
-            if 'multiprocessing.resource_tracker' not in ' '.join(p.cmdline())}
+    return set(parent.children()) - existing
 
 
 def _restore_staggered_pair(pool, entries, parent, existing):
@@ -178,6 +184,9 @@ def test_check_worker_isolation_and_recovery(worker, tmp_path):
     try:
         initial = [_entry(tmp_path, index=i) for i in range(2)]
         assert all(r.state == 'present' for r in _collect(pool, initial))
+        # Read command lines once while all children are alive. Count exits until reaped.
+        existing.update(p for p in _workers(parent, existing)
+                        if 'multiprocessing.resource_tracker' in ' '.join(p.cmdline()))
         children = _workers(parent, existing)
         assert len(children) == 2
         if worker:

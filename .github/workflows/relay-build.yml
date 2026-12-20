@@ -54,7 +54,7 @@ jobs:
           export PATH="$RUNNER_TEMP/$tool:$PATH"
           cargo deny --locked check advisories licenses sources
           cd ../filesystem
-          cargo deny --locked check --config ../relay/deny.toml advisories licenses sources
+          cargo deny --locked --config ../relay/deny.toml check advisories licenses sources
       - name: The source tree holds no stale names or private paths
         run: python scripts/check_artifact_residue.py
       - name: Build one app source archive and a reference wheel

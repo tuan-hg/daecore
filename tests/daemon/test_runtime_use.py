@@ -57,6 +57,32 @@ def test_runtime_admission_and_retirement_exclude_each_other(managed_runtime):
         root.rename(root.with_name('detached'))
 
 
+def test_file_checker_holds_its_runtime_until_exit(managed_runtime, monkeypatch):
+    from daecore import relay_payload
+    from daecore.workspace.probes import RootProbePool
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests.relay.contract._native import checker_program
+
+    program = checker_program()
+    monkeypatch.setattr(relay_payload, 'file_checker', lambda _: program)
+    monkeypatch.setattr(sys, 'prefix', str(managed_runtime))
+    entry = WorkspaceEntry('ws-abcdefgh', 'runtime', str(managed_runtime))
+    pool = RootProbePool(workers=1)
+    try:
+        deadline = time.monotonic() + 20
+        while not (result := pool.poll([entry])):
+            if time.monotonic() >= deadline:
+                pytest.fail('checker did not start')
+            time.sleep(.01)
+        assert result[0][1].state == 'present'
+        with pytest.raises(OSError):
+            runtime_use.RuntimeUsePin(managed_runtime, exclusive=True)
+    finally:
+        pool.close()
+    with runtime_use.RuntimeUsePin(managed_runtime, exclusive=True):
+        pass
+
+
 def test_runtime_startup_pins_until_exit_including_late_imports(managed_runtime, tmp_path):
     root = managed_runtime
     (root / 'late_import.py').write_text('answer = 42\n')

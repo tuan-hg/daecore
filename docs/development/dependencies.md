@@ -88,7 +88,7 @@ is shared with the [file checker](../../filesystem/README.md), check both
 lockfiles. Use the cargo-deny version in `.github/workflows/relay-build.yml`.
 
 - In `relay/`, run `cargo deny --locked check advisories licenses sources`.
-- In `filesystem/`, run `cargo deny --locked check --config ../relay/deny.toml advisories licenses sources`.
+- In `filesystem/`, run `cargo deny --locked --config ../relay/deny.toml check advisories licenses sources`.
 
 Review new dependencies and their license texts, including bundled native
 libraries. Keep the Core lock unchanged for Relay-only updates.
