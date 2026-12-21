@@ -6,6 +6,20 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.11 · December 21, 2026
+
+### Improved
+
+- Improved automatic search near the relevance threshold. Replies can include two close matches and `recall` can offer three more on request without repeating the search. Fixed result counts stay unchanged.
+- Reduced CPU use on Windows during hourly checks for file and code references in large workspaces, including folders with more than 1,024 files.
+- Reduced peak memory use when Daecore checks an index before reading workspace files.
+- Reduced system RAM use on Windows with CUDA or Vulkan by releasing unused GPU worker memory once after the search models warm up.
+
+### Fixed
+
+- Fixed a delay in processing agent memory edits when another connected folder stopped responding.
+- Fixed delays in applying settings and checking for shutdown when an agent memory folder was slow to respond. Daecore now keeps existing watches during temporary access failures.
+
 ## 0.3.10 · December 20, 2026
 
 ### Improved

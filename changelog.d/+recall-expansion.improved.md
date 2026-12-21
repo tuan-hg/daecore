@@ -1,1 +1,0 @@
-Improved automatic search near the relevance threshold. Replies can include two close matches and `recall` can offer three more on request without repeating the search. Fixed result counts stay unchanged.
