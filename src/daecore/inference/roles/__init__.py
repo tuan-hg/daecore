@@ -1,1 +1,1 @@
-"""The two model roles: the embedder and the reranker."""
+"""The two models: the embedder and the reranker."""

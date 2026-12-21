@@ -285,7 +285,7 @@ class ModelInferenceProvider:
         config: Any,
         *,
         inventory_supplier: Callable[[], ModelInventory] | None = None,
-        execution_supplier: Callable[[ModelInventory], ModelExecutionReport] | None = None,
+        execution_supplier: Callable[[], ModelExecutionReport] | None = None,
         clock=utc_now,
     ) -> None:
         self._config = config
@@ -293,7 +293,7 @@ class ModelInferenceProvider:
             lambda: inspect_model_inventory(config)
         )
         self._execution_supplier = execution_supplier or (
-            lambda _inventory: inspect_model_execution(self._config)
+            lambda: inspect_model_execution(self._config)
         )
         self._clock = clock
 
@@ -308,7 +308,7 @@ class ModelInferenceProvider:
         base = self._result_for(inventory)
         if base.verdict is ObservationVerdict.FAIL:
             return base
-        execution = self._execution_supplier(inventory)
+        execution = self._execution_supplier()
         counts = {
             "artifact_ready_models": inventory.artifact_ready_models,
             "configured_models": inventory.configured_models,

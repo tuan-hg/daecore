@@ -1,4 +1,4 @@
-"""Shared managed-artifact authority for the three model roles.
+"""Shared managed-artifact authority for the two models.
 
 One layer owns how a managed model bundle is located, delivered, verified,
 and reported: immutable Hugging Face revisions, a complete per-file artifact

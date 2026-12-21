@@ -153,17 +153,17 @@ class TtyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
-            p = Progress('  classifying', 4, stream=out, min_interval=0.0)
+            p = Progress('  embedding', 4, stream=out, min_interval=0.0)
             p.update(2)
             p.close()
         text = out.getvalue()
         clean = _ANSI_RE.sub('', text).replace('\x1b[?25l', '').replace('\x1b[?25h', '')
         # The transient bar left a settled result line. B′: the two-space
-        # indent marks it (bar frames render '⠙ classifying' — one space);
+        # indent marks it (bar frames render '⠙ embedding' — one space);
         # no newline anchor, because Rich's non-SGR erase codes survive the
         # SGR-only strip and sit glued before the line.
-        self.assertIn('  classifying', clean)
-        self.assertNotIn('✓ classifying', clean)  # quiet success, no ok-glyph
+        self.assertIn('  embedding', clean)
+        self.assertNotIn('✓ embedding', clean)  # quiet success, no ok-glyph
         self.assertTrue(text.endswith('\n'))
 
     def test_determinate_bar_does_not_repaint_a_spinner_while_progress_is_static(self):
@@ -203,14 +203,14 @@ class TtyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
-            p = Progress('  classifying', 100, stream=out, min_interval=0.0)
+            p = Progress('  embedding', 100, stream=out, min_interval=0.0)
             try:
                 p.update(62)
                 self.assertIsNotNone(p._rich)
                 clean = _ANSI_RE.sub('', _render_live_row(p._rich[0]))
             finally:
                 p.close()
-        self.assertIn('classifying', clean)
+        self.assertIn('embedding', clean)
         self.assertIn('62%', clean)
         self.assertIn('62/100 · 62%', clean)  # one compact count, then the share
         self.assertNotIn('/s', clean)       # no rate
@@ -661,7 +661,7 @@ class EtaCoarseTests(unittest.TestCase):
             self.assertIsNotNone(p._eta_seconds)
             p.close()
 
-    def test_a_new_promise_waits_for_the_settling_window_after_a_rebaseline(self):
+    def test_a_new_promise_waits_for_the_settling_window_after_an_overrun(self):
         # The bound on re-lock churn: under sustained collapse every new lock
         # is also overrun, so the settling window is what keeps the ETA from
         # strobing on and off.
@@ -693,34 +693,6 @@ class EtaCoarseTests(unittest.TestCase):
             now[0] = 235.0  # 25s of epoch elapsed — past the 20s window
             p.update(410)
             self.assertIsNotNone(p._eta_seconds)
-            p.close()
-
-    def test_rebaseline_measures_the_new_regime_not_the_lifetime_average(self):
-        # The explicit boundary call (classify -> embed on one shared bar).
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'ingesting sources', 1000, stream=out, min_interval=0.0,
-                eta_min_elapsed=1.0, eta_min_updates=2,
-            )
-            # Segment one is fast: 500 units in 10s.
-            for elapsed, done in ((2.0, 100), (4.0, 200), (10.0, 500)):
-                now[0] = elapsed
-                p.update(done)
-            p.rebaseline_eta()
-            self.assertIsNone(p._eta_seconds)
-
-            # Segment two runs an order of magnitude slower: 5 units/s.
-            for elapsed, done in ((16.0, 530), (22.0, 560), (28.0, 590)):
-                now[0] = elapsed
-                p.update(done)
-            # 410 units left at 5/s is ~82s. The lifetime average would have
-            # promised ~19s and expired long before the work finished.
-            self.assertIsNotNone(p._eta_seconds)
-            self.assertGreater(p._eta_seconds, 60.0)
             p.close()
 
     def test_eta_can_be_disabled_for_non_uniform_work_units(self):

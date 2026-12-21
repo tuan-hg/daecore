@@ -124,10 +124,6 @@ class Progress:
     def _eta_epochs(self) -> int:
         return self._estimate.epochs
 
-    def rebaseline_eta(self) -> None:
-        """Discard earlier throughput when the work or its cost changes."""
-        self._estimate.restart(time.monotonic() - self._start, self._work_done)
-
     def _eta(self, elapsed: float) -> str:
         if not self.show_eta or self.tally is not None:
             return ''

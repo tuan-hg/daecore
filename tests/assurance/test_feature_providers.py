@@ -186,7 +186,7 @@ def test_model_campaign_provider_requires_functional_execution() -> None:
     provider = ModelInferenceProvider(
         object(),
         inventory_supplier=lambda: inventory,
-        execution_supplier=lambda _inventory: ModelExecutionReport(2, 1),
+        execution_supplier=lambda: ModelExecutionReport(2, 1),
     )
 
     result = provider.observe_campaign(_health(provider.provider_id), None)

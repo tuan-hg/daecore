@@ -6,7 +6,7 @@ import binascii
 import json
 from typing import Any
 
-_CURSOR_VERSION = 2
+_CURSOR_VERSION = 3
 
 
 class StaleEvidenceReference(LookupError):

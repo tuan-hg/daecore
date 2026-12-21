@@ -273,10 +273,12 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path, _index_c
             raw.encode('utf-8'),
         ).decode('ascii').rstrip('=')
 
-    with pytest.raises(InvalidContinuation, match='different pagination layout'):
-        inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
-            {'v': 99, 'reference': paged.id, 'events_offset': 10},
-        )))
+    # Version 2 counted its offsets over a longer event list, so reading one here would skip events.
+    for version in (2, 99):
+        with pytest.raises(InvalidContinuation, match='different pagination layout'):
+            inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
+                {'v': version, 'reference': paged.id, 'events_offset': 10},
+            )))
     with pytest.raises(InvalidContinuation, match='different pagination layout'):
         inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
             {'reference': paged.id, 'events_offset': 10},

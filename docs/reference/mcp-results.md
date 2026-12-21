@@ -245,8 +245,8 @@ query.
 
 - `include: []` asks for no explicit expansion, but still permits useful
   automatic detail.
-- Diagnostic hashes, raw scores and delivery logs need their `include` sections,
-  even in a small reply.
+- Diagnostic hashes and delivery logs need their `include` sections, even in a
+  small reply.
 - Inspecting any kept memory returns its own full body, including wording a
   correction replaced, without `include` or a continuation. For a saved memory
   the first page also shows its [recall returns](../architecture/memory.md#recall-returns).
