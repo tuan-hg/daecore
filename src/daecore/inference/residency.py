@@ -1,4 +1,4 @@
-"""Plan build residency and reclaim startup RAM from warm CUDA workers."""
+"""Plan build residency and reclaim startup RAM from warm GPU workers."""
 from __future__ import annotations
 
 import ctypes
@@ -8,8 +8,8 @@ from enum import Enum
 
 from daecore.inference.hardware import CUDA_PROVIDER
 from daecore.inference.memory_budget import Capacity
-from daecore.inference.profile import ModelRole
-from daecore.inference.role_health import ROLE_HEALTH
+from daecore.inference.profile import ModelRole, profile_for_mode
+from daecore.inference.role_health import ROLE_HEALTH, RoleSuccess
 
 
 class BuildClass(str, Enum):
@@ -134,24 +134,43 @@ def empty_working_set(handle: int) -> bool:
     return bool(trim(handle))
 
 
-def _cuda_generation(role: ModelRole) -> int | None:
+def _warm_session(role: ModelRole) -> RoleSuccess | None:
     evidence = ROLE_HEALTH.evidence(role)
     success = evidence.success
-    if success is None or success.provider != CUDA_PROVIDER:
+    if success is None or success.session is None:
         return None
-    if success.session is None or evidence.failure_on(CUDA_PROVIDER) is not None:
-        return None
-    return success.session[1]
+    return success if evidence.failure_on(success.provider) is None else None
 
 
-def trim_warmed_cuda_worker() -> bool:
-    """Only a worker that ran both search models can return its startup pages."""
+def _startup_mode(query: RoleSuccess, reranker: RoleSuccess) -> str | None:
+    if query.provider == reranker.provider == CUDA_PROVIDER:
+        return 'cuda' if query.session[1] == reranker.session[1] else None
+
+    vulkan = profile_for_mode('vulkan')
+    for role, success in ((ModelRole.QUERY_EMBEDDING, query), (ModelRole.RERANKING, reranker)):
+        placement = vulkan.placement(role)
+        if (success.provider, success.realization) != (placement.provider, placement.realization):
+            return None
+    return vulkan.mode
+
+
+def trim_warmed_gpu_worker() -> str | None:
+    """Return the trimmed backend only when both search roles proved their placement."""
     if sys.platform != 'win32':
-        return False
-    generation = _cuda_generation(ModelRole.QUERY_EMBEDDING)
-    if generation is None or generation != _cuda_generation(ModelRole.RERANKING):
-        return False
+        return None
+    query = _warm_session(ModelRole.QUERY_EMBEDDING)
+    reranker = _warm_session(ModelRole.RERANKING)
+    if query is None or reranker is None:
+        return None
+
+    mode = _startup_mode(query, reranker)
+    if mode is None:
+        return None
 
     from daecore.inference.sessions.startup_trim import trim_idle_worker
 
-    return trim_idle_worker(generation, empty_working_set)
+    # Vulkan queries use a separate CPU worker with its own generation counter.
+    cpu_generation = query.session[1] if mode == 'vulkan' else None
+    if trim_idle_worker(reranker.provider, reranker.session[1], empty_working_set, cpu_generation=cpu_generation):
+        return mode
+    return None

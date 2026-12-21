@@ -345,15 +345,16 @@ class ReadinessCoordinator:
     def _trim_idle_worker(self) -> None:
         try:
             from daecore.daemon.drain import get_controller
-            from daecore.inference.residency import trim_warmed_cuda_worker
+            from daecore.inference.residency import trim_warmed_gpu_worker
             from daecore.server import boot_profile
 
             drain = get_controller()
             if self._stopped or drain.active_request_count or not drain.is_accepting_requests():
                 return
             started = time.perf_counter()
-            if trim_warmed_cuda_worker():
-                boot_profile.stage('cuda_startup_trim', (time.perf_counter() - started) * 1000)
+            mode = trim_warmed_gpu_worker()
+            if mode:
+                boot_profile.stage(f'{mode}_startup_trim', (time.perf_counter() - started) * 1000)
         except Exception:  # noqa: BLE001 - optional reclamation cannot change a proven serving posture
             return
 
