@@ -27,15 +27,12 @@ PREFLIGHT_TOOLS = frozenset({'packaging', 'pytest', 'hatchling', 'ruff', 'uv', '
 # Hatchling builds the platform wheel in the release tool environment.
 # Use that environment's packaging pin, which can differ from the test runner's.
 RELAY_BUILD_TOOLS = ('hatchling', 'pathspec', 'pluggy', 'tomlkit', 'trove-classifiers')
-# The metadata checks the preflight job runs before any expensive job starts. They need
-# neither the compiled core nor the full dependency set; scripts/prepush.py runs
-# the same list. The release-structure modules are here so that a release rule a
-# commit breaks shows in the first minute, not after a full install on each system.
-# The list names paths because selecting by marker would import every packaging
-# test module, and most of those need the full dependency set.
+# Preflight and local checks share these tests. They must work without the compiled core.
 PREFLIGHT_TESTS = (
     'tests/packaging/test_ci_policy.py',
     'tests/packaging/test_ci_workflow_policy.py',
+    'tests/packaging/test_native_workflows.py',
+    'tests/packaging/test_publish_workflows.py',
     'tests/packaging/test_release_run.py',
     'tests/packaging/test_release_custody.py',
     'tests/packaging/test_build_release.py',
@@ -106,19 +103,27 @@ def version_updates(before: dict, after: dict) -> set[str] | None:
         return None
     changed = set()
     for group, previous in old.items():
-        current = new[group]
-        if previous.keys() != current.keys():
+        updates = _group_updates(group, previous, new[group])
+        if updates is None:
             return None
-        for name, left in previous.items():
-            right = current[name]
-            if (left.extras, left.marker, left.url) != (right.extras, right.marker, right.url):
-                return None
-            if left.specifier != right.specifier:
-                # The lightweight resolver checks runtime/dev on Linux 3.12.
-                # Another group or a conditional requirement could be ignored.
-                if group not in ('dependencies', 'group:runtime', 'group:dev') or right.marker is not None:
-                    return None
-                changed.add(name)
+        changed.update(updates)
+    return changed
+
+
+def _group_updates(group, previous, current):
+    if previous.keys() != current.keys():
+        return None
+    changed = set()
+    for name, left in previous.items():
+        right = current[name]
+        if (left.extras, left.marker, left.url) != (right.extras, right.marker, right.url):
+            return None
+        if left.specifier == right.specifier:
+            continue
+        # The lightweight resolver cannot prove changes hidden by other groups or markers.
+        if group not in ('dependencies', 'group:runtime', 'group:dev') or right.marker is not None:
+            return None
+        changed.add(name)
     return changed
 
 
@@ -133,31 +138,42 @@ def select_coverage(event_name: str, event: dict, root: Path) -> tuple[str, str]
     if event_name != 'pull_request':
         return 'full', 'Only routine Dependabot pull requests use lightweight checks.'
     try:
-        pr = event['pull_request']
-        if pr['user']['login'] != 'dependabot[bot]' or pr['user']['type'] != 'Bot':
-            return 'full', 'The pull request author is not Dependabot.'
-        repository = event['repository']['id']
-        if not isinstance(repository, int) or repository <= 0 or any(
-            pr[side]['repo']['id'] != repository for side in ('base', 'head')
-        ):
-            return 'full', 'The pull request is not from this repository.'
-        base, head = pr['base']['sha'], pr['head']['sha']
-        if not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head)):
-            return 'full', 'The pull request commit identities are unavailable.'
-        # The preflight job's full-history checkout supplies the merge commit and both
-        # parent trees. Compare the tested merge to its base, excluding base-only work.
-        if _git(root, 'show', '-s', '--format=%P', 'HEAD').split() != [base, head]:
-            return 'full', 'The checkout is not the expected pull request merge.'
-        if _git(root, 'diff', '--name-only', '-z', base, 'HEAD', '--').split('\0') != ['pyproject.toml', '']:
-            return 'full', 'The change includes files other than Python dependency metadata.'
-        before = tomllib.loads(_git(root, 'show', f'{base}:pyproject.toml'))
-        after = tomllib.loads(_git(root, 'show', 'HEAD:pyproject.toml'))
-        changed = version_updates(before, after)
-        if changed and changed <= ROUTINE_PACKAGES:
-            return 'light', 'Only version constraints for routine Python packages changed.'
-        return 'full', 'The dependency or metadata changes require full verification.'
+        return _pull_request_coverage(event, root)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return 'full', 'The pull request change could not be verified.'
+
+
+def _same_repository(pr, repository):
+    if not isinstance(repository, int) or repository <= 0:
+        return False
+    return all(pr[side]['repo']['id'] == repository for side in ('base', 'head'))
+
+
+def _pull_request_coverage(event, root):
+    pr = event['pull_request']
+    if pr['user']['login'] != 'dependabot[bot]' or pr['user']['type'] != 'Bot':
+        return 'full', 'The pull request author is not Dependabot.'
+    repository = event['repository']['id']
+    if not _same_repository(pr, repository):
+        return 'full', 'The pull request is not from this repository.'
+    base, head = pr['base']['sha'], pr['head']['sha']
+    if not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head)):
+        return 'full', 'The pull request commit identities are unavailable.'
+    # Compare the tested merge with its base to exclude unrelated changes.
+    if _git(root, 'show', '-s', '--format=%P', 'HEAD').split() != [base, head]:
+        return 'full', 'The checkout is not the expected pull request merge.'
+    if _git(root, 'diff', '--name-only', '-z', base, 'HEAD', '--').split('\0') != ['pyproject.toml', '']:
+        return 'full', 'The change includes files other than Python dependency metadata.'
+    return _metadata_coverage(root, base)
+
+
+def _metadata_coverage(root, base):
+    before = tomllib.loads(_git(root, 'show', f'{base}:pyproject.toml'))
+    after = tomllib.loads(_git(root, 'show', 'HEAD:pyproject.toml'))
+    changed = version_updates(before, after)
+    if changed and changed <= ROUTINE_PACKAGES:
+        return 'light', 'Only version constraints for routine Python packages changed.'
+    return 'full', 'The dependency or metadata changes require full verification.'
 
 
 def select_core(root: Path) -> tuple[str, str]:
@@ -186,15 +202,20 @@ def gate_errors(needs: dict, *, ref: str) -> list[str]:
     state = outputs.get('core_state')
     if not isinstance(state, str) or CORES.get(state) != core:
         return ['Preflight did not select the expected Core for the app.']
-    expected = dict.fromkeys(FULL_JOBS, 'skipped' if coverage == 'light' else 'success')
-    expected[COMPATIBILITY_JOB] = 'success' if coverage == 'full' and state == 'changed' else 'skipped'
-    expected[LOCKED_CORE_JOB] = 'success' if coverage == 'full' and core == 'locked' else 'skipped'
-    expected['release-profile'] = expected[LOCKED_CORE_JOB] if ref == 'refs/heads/main' else 'skipped'
+    expected = _expected_jobs(coverage, core, state, ref)
     return [
         f'{name} must report {result} for {coverage} coverage with the {core} core.'
         for name, result in sorted(expected.items())
         if not isinstance(needs[name], dict) or needs[name].get('result') != result
     ]
+
+
+def _expected_jobs(coverage, core, state, ref):
+    expected = dict.fromkeys(FULL_JOBS, 'skipped' if coverage == 'light' else 'success')
+    expected[COMPATIBILITY_JOB] = 'success' if coverage == 'full' and state == 'changed' else 'skipped'
+    expected[LOCKED_CORE_JOB] = 'success' if coverage == 'full' and core == 'locked' else 'skipped'
+    expected['release-profile'] = expected[LOCKED_CORE_JOB] if ref == 'refs/heads/main' else 'skipped'
+    return expected
 
 
 def main() -> int:
@@ -217,22 +238,31 @@ def main() -> int:
             output.write(f'coverage={coverage}\n')
         print(f'{coverage}: {reason}')
     elif args.command == 'core':
-        core, state = select_core(ROOT)
-        with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
-            output.write(f'core={core}\ncore_state={state}\n')
-        print(f'App Core: {core}')
-        if state == 'changed':
-            print('Core source differs from the app pin. Full CI tests the source build separately.')
-        elif state == 'pin-only':
-            print('::notice title=This commit cannot be released as Daecore::'
-                  'core.lock has no wheel hashes. Only the source build can be tested.')
+        _report_core()
     else:
-        errors = gate_errors(json.loads(os.environ['CI_NEEDS']), ref=os.environ['GITHUB_REF'])
-        for error in errors:
-            print(f'::error::{error}')
-        if errors:
-            return 1
-        print('All checks required by the selected coverage tier succeeded.')
+        return _gate()
+    return 0
+
+
+def _report_core():
+    core, state = select_core(ROOT)
+    with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+        output.write(f'core={core}\ncore_state={state}\n')
+    print(f'App Core: {core}')
+    if state == 'changed':
+        print('Core source differs from the app pin. Full CI tests the source build separately.')
+    elif state == 'pin-only':
+        print('::notice title=This commit cannot be released as Daecore::'
+              'core.lock has no wheel hashes. Only the source build can be tested.')
+
+
+def _gate():
+    errors = gate_errors(json.loads(os.environ['CI_NEEDS']), ref=os.environ['GITHUB_REF'])
+    for error in errors:
+        print(f'::error::{error}')
+    if errors:
+        return 1
+    print('All checks required by the selected coverage tier succeeded.')
     return 0
 
 
