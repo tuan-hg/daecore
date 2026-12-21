@@ -37,6 +37,7 @@ from daecore.ignore_policy import (
 )
 from daecore.name_coverage import NameCoverage
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
+from daecore.retrieval._name_directory import NameDirectory
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.storage.index.name_inventory import (
     EMPTY_TOKENS,
@@ -105,7 +106,9 @@ class NameScanWalk:
         self._prepare_walks()
 
     def _prepare_walks(self) -> None:
+        self.directory = None
         if self.discovery_enabled:
+            self.directory = NameDirectory.for_root(self.root, self.resolved_root)
             self.rules.append(WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS, preserve_aliases=True,
                                         cancelled=self._cancelled, directory_prune_reason=self._prune_directory,
                                         keep_file=self._keep_file))
@@ -168,22 +171,27 @@ class NameScanWalk:
         return None
 
     def _keep_file(self, relative: str) -> bool:
-        self._visit(self.root / relative)
+        self._visit(self.root / relative, discovered=relative)
         return False
 
-    def _visit(self, path: Path, *, declared=False) -> None:
+    def _visit(self, path: Path, *, discovered: str | None) -> None:
         """Retry a changed file once, then keep its possible names out of absence proofs."""
         self._check_cancelled()
+        declared = discovered is None
+        relative = discovered if discovered is not None else lexical_path(path).relative_to(self.root).as_posix()
+        current = self.directory.lookup(relative) if self.directory is not None and not declared else None
         try:
             try:
-                self._observe(path, declared=declared)
+                if current is not None:
+                    self._ordinary(path, relative, current)
+                else:
+                    self._observe(path, relative, declared=declared)
             except FileChangedError:
-                self._observe(path, declared=declared)
+                self._observe(path, relative, declared=declared)
         except FileNotFoundError:
             return
         except FileChangedError:
             # Both spellings can witness a name: the path as listed and the file it resolves to.
-            relative = lexical_path(path).relative_to(self.root).as_posix()
             self.excluded.add((relative, 'unstable'))
             try:
                 self.excluded.add((resolved_logical_path(path).relative_to(self.resolved_root).as_posix(),
@@ -192,8 +200,7 @@ class NameScanWalk:
                 # Where it leads is unknown, so it could hold any name.
                 self.excluded.add((relative, 'unresolved'))
 
-    def _observe(self, path: Path, *, declared: bool) -> None:
-        relative = lexical_path(path).relative_to(self.root).as_posix()
+    def _observe(self, path: Path, relative: str, *, declared: bool) -> None:
         resolved = resolved_logical_path(path)
         try:
             actual = resolved.relative_to(self.resolved_root).as_posix()
@@ -213,9 +220,18 @@ class NameScanWalk:
         if declared:
             self.hidden.discard((relative, actual, 'file'))
 
+    def _ordinary(self, path: Path, relative: str, current: os.stat_result) -> None:
+        if self._ignored(relative, relative, is_dir=False):
+            self._hidden_entry(relative, relative, is_dir=False)
+            return
+        signature = self._signature(path, regular_file_stamp(current))
+        self.writer.put(InventoryFile(relative, signature, 'not_code', None, EMPTY_TOKENS))
+
     def _record(self, item: InventoryFile, actual: str) -> None:
         relative = item.path
-        if item.code_state != 'tokens' and (code_file(relative) or code_file(actual)):
+        if item.code_state not in ('tokens', 'not_code'):
+            self.excluded.add((relative, item.code_state))
+        elif item.code_state == 'not_code' and actual != relative and code_file(relative):
             self.excluded.add((relative, item.code_state))
         self.writer.put(item)
         if actual != relative:
@@ -296,11 +312,13 @@ class NameScanWalk:
             raise self.failure
         if self.discovery_enabled:
             self._check_discovery(outcomes[0])
+        if self.directory is not None:
+            self.directory.finish()
         # Declared exceptions apply after discovery, in declaration order.
         for walk, index in self.declared:
             walk.finish(outcomes[index] if index is not None else None)
             for path in walk.members:
-                self._visit(path, declared=True)
+                self._visit(path, discovered=None)
         self._check_cancelled()
         self._verify_hidden()
         self._verify_authority()
@@ -326,6 +344,8 @@ class NameScanWalk:
                                    files_read=self.files_read)
                 raise InterruptedError('name scan cancelled') from exc
             error = exception_text.type_name(exc)
+        finally:
+            self.directory = None
         return self.writer.finish(finished_at=self.clock(),
                                   coverage_hash=None if coverage is None else coverage.digest,
                                   coverage=coverage, error=error, files_read=self.files_read)
