@@ -414,7 +414,7 @@ def test_native_observer_survives_independent_startup_failures(monkeypatch, tmp_
     monkeypatch.setattr(observers, 'Observer', PollingObserver)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
     monkeypatch.setattr(native_import, 'refresh_consented_native_memory_sources', refresh)
-    monkeypatch.setattr(native_import, 'consented_native_memory_routes', lambda: [route])
+    monkeypatch.setattr(native_import, 'consented_watch_routes', lambda: [route])
     monkeypatch.setattr(discovery, 'seconds_until_native_discovery', lambda: 3600)
     monkeypatch.setattr(threading.Thread, 'start', start)
     with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:

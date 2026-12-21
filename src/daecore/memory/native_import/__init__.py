@@ -1,33 +1,4 @@
-"""Import native Claude Code / Codex memory files into Daecore memory.
-
-This is the cross-runtime import path. It intentionally reads only
-the dedicated host memory directories:
-
-* ``projects/<encoded-project>/memory/`` under Claude Code's configuration
-  folder, and the folder ``autoMemoryDirectory`` names in its user settings
-* ``memories/`` and ``memories_v2/`` under ``$CODEX_HOME`` or ``~/.codex``
-
-It does not scan rule files, instructions, skills or arbitrary project docs.
-
-Imports land as Daecore generated-memory records. Import mode packs each file
-into token-bounded passages along its own headings, and each file's accepted
-version lists them in order, but they are not embedded into the canonical
-corpus SQLite index during import; recall consumes them through the
-generated-memory store.
-
-The implementation lives in this package's modules. `discovery` runs every
-provider's finder in one bounded pass; `claude` and `codex` find each host's
-folders, and `claude` also places them in workspaces. `store_rules` says which
-files in a store are memory, and `folder_scan` reads one folder as it is now.
-`consented_routes` turns the folders consent already names into sources.
-`import_pass` runs one import over them, or refreshes one file; `mapping` owns
-file parsing, identity matching and the write of each file with its version,
-including the move of a source's mirrors to another source identity, and
-`reconcile` owns mirror convergence.
-Consent lives in `daecore.memory.consent`.
-This initializer is the package's whole interface: code outside it, tests
-included, imports only this.
-"""
+"""Public interface for importing consented Claude Code and Codex memory files."""
 from __future__ import annotations
 
 from typing import Any
@@ -35,6 +6,7 @@ from typing import Any
 from daecore.memory import consent as _consent
 from daecore.memory.native_import.consented_routes import (
     consented_native_memory_routes,
+    consented_watch_routes,
     refresh_consented_native_memory_sources,
     select_consented_native_memory_sources,
 )
@@ -131,6 +103,7 @@ __all__ = [
     'NativeReconciliation',
     'SkippedItem',
     'consented_native_memory_routes',
+    'consented_watch_routes',
     'discover_native_memory_sources',
     'import_native_memory_sources',
     'is_importable_native_memory_file',

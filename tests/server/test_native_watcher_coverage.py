@@ -31,7 +31,7 @@ def native(tmp_path, monkeypatch):
 
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(native_import, 'consented_native_memory_routes', lambda: list(routes))
+    monkeypatch.setattr(native_import, 'consented_watch_routes', lambda: list(routes))
     with ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
         yield serving.watchers, routes, sources, observers
     assert all(not item.is_alive() and not item.emitters for item in observers)
@@ -158,14 +158,14 @@ def test_shutdown_while_native_roots_are_read_schedules_nothing_afterwards(nativ
     watchers, routes, sources, observers = native
     routes.append(sources[0])
     watchers.reconcile_native_coverage()
-    consented = native_import.consented_native_memory_routes
+    consented = native_import.consented_watch_routes
 
     def retired_meanwhile():
         # The tick already holds the observer; it is retired before the tick reaches its watches.
         watchers.close()
         return consented()
 
-    monkeypatch.setattr(native_import, 'consented_native_memory_routes', retired_meanwhile)
+    monkeypatch.setattr(native_import, 'consented_watch_routes', retired_meanwhile)
     watchers.reconcile_native_coverage()
     assert not observers[0].is_alive() and not observers[0].emitters
 

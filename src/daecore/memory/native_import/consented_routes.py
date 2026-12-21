@@ -1,4 +1,4 @@
-"""The folders consent already names, as sources: for event routing, for catch-up, and beside a fresh scan."""
+"""Select agent-memory folders from consent and refresh them for import."""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator
@@ -44,24 +44,8 @@ def select_consented_native_memory_sources(
         if not entry or entry.get('enabled') is not True:
             continue
         live_sources = by_key.get(consent_key, [])
-        if live_sources:
-            # Registry attribution is best-effort. A transient read failure (or
-            # an temporarily absent registration) must not turn a successfully
-            # resolved, consented source into unattributed data on the next
-            # automatic sync. Keep the last durable provenance until a newer
-            # non-null resolution supersedes it.
-            prior_workspace = entry.get('workspace_id')
-            for source in live_sources:
-                if source.workspace_id is None and prior_workspace:
-                    source = replace(
-                        source,
-                        workspace_id=str(prior_workspace),
-                    )
-                out.append(source)
-        live_path_keys = {
-            root_key(source.path)
-            for source in live_sources
-        }
+        out.extend(_attributed_sources(live_sources, entry.get('workspace_id')))
+        live_path_keys = {root_key(source.path) for source in live_sources}
         routes = _entry_routes(consent_key, entry, already_read=live_path_keys)
         if live_sources and not include_all_consent:
             continue
@@ -70,17 +54,21 @@ def select_consented_native_memory_sources(
     return out
 
 
+def _attributed_sources(sources, prior_workspace):
+    """Keep durable attribution through transient registry failures."""
+    for source in sources:
+        if source.workspace_id is None and prior_workspace:
+            source = replace(source, workspace_id=str(prior_workspace))
+        yield source
+
+
 def _entry_routes(
     consent_key: str,
     entry: dict[str, object],
     *,
     already_read: Collection[str] = (),
 ) -> Iterator[NativeMemorySource]:
-    """One connected entry's folders as sources not yet read, leaving out those ``already_read``.
-
-    The entry is checked at once. Each source is built only when it is asked
-    for, so a folder that is left out is never looked up.
-    """
+    """Build each unchecked route only when requested."""
     source_paths = entry.get('source_paths')
     source_segments = _consent.entry_segments(consent_key, entry)
     kind = str(entry.get('kind') or '')
@@ -105,11 +93,7 @@ def _entry_routes(
 
 
 def _consented_route(route: NativeMemorySource, live_segments: set[str]) -> NativeMemorySource:
-    """A consented folder discovery stopped naming: still a source if it is still there.
-
-    A folder whose segment a live one now holds stays unread, because both would
-    claim the same record identities.
-    """
+    """Do not let two paths claim the same record identities."""
     if route.segment_key in live_segments:
         return route
     try:
@@ -119,25 +103,25 @@ def _consented_route(route: NativeMemorySource, live_segments: set[str]) -> Nati
     return refresh_native_memory_source(route) if present else route
 
 
-def consented_native_memory_routes() -> list[NativeMemorySource]:
-    """Return enabled source roots from consent without source discovery.
+def consented_watch_routes() -> list[NativeMemorySource]:
+    """Read event destinations without probing any agent folder."""
+    return [
+        route
+        for key, entry in sorted(_consent.consent_state().items())
+        if entry.get('enabled') is True
+        for route in _entry_routes(key, entry)
+    ]
 
-    File-event routing needs only the consent unit's kind and root path. Full
-    discovery recursively scans every native source and consults the workspace
-    registry, so doing it for each filesystem notification is needlessly
-    expensive. These intentionally file-empty descriptors must be refreshed
-    immediately before import.
-    """
-    routes: list[NativeMemorySource] = []
-    for consent_key, entry in sorted(_consent.consent_state().items()):
-        if entry.get('enabled') is not True:
-            continue
-        for route in _entry_routes(consent_key, entry):
-            try:
-                readable = file_probe.path_is_dir(route.path)
-            except OSError:
-                readable = False
-            routes.append(replace(route, readable=readable))
+
+def consented_native_memory_routes() -> list[NativeMemorySource]:
+    """Check each connected directory without scanning its contents."""
+    routes = []
+    for route in consented_watch_routes():
+        try:
+            readable = file_probe.path_is_dir(route.path)
+        except OSError:
+            readable = False
+        routes.append(replace(route, readable=readable))
     return routes
 
 

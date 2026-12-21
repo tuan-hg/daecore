@@ -15,19 +15,13 @@ def _consent_path() -> Path:
 
 
 def _read_routes() -> list:
-    from daecore.memory.native_import import consented_native_memory_routes
+    from daecore.memory.native_import import consented_watch_routes
 
-    return list(consented_native_memory_routes())
+    return consented_watch_routes()
 
 
 class NativeSources:
-    """Cheap event-routing descriptors from consent, without tree scans.
-
-    They are consulted for every filesystem notification, while consent changes
-    only on explicit grants, so they are kept until the consent file changes.
-    Only the descriptors are cached; the import path still refreshes the source
-    immediately before use.
-    """
+    """Cache consent for routing. The importer checks each folder again before use."""
 
     def __init__(self) -> None:
         self._routes = FileMemo(_consent_path, _read_routes)
