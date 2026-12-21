@@ -108,7 +108,7 @@ class NameScanWalk:
     def _prepare_walks(self) -> None:
         self.directory = None
         if self.discovery_enabled:
-            self.directory = NameDirectory.for_root(self.root, self.resolved_root)
+            self.directory = NameDirectory.for_root(self.root, self.resolved_root, self._check_cancelled)
             self.rules.append(WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS, preserve_aliases=True,
                                         cancelled=self._cancelled, directory_prune_reason=self._prune_directory,
                                         keep_file=self._keep_file))
@@ -345,6 +345,8 @@ class NameScanWalk:
                 raise InterruptedError('name scan cancelled') from exc
             error = exception_text.type_name(exc)
         finally:
+            if self.directory is not None:
+                self.directory.close()
             self.directory = None
         return self.writer.finish(finished_at=self.clock(),
                                   coverage_hash=None if coverage is None else coverage.digest,

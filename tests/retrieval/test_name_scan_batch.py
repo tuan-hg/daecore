@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
 
 import pytest
 
 from daecore._walk_scratch import WINDOW
+from daecore._windows_directory import ordinary_files
 from daecore.config import SourceConfig
 from daecore.file_read import regular_file_stamp
+from daecore.filesystem_walk import physical_path
 from daecore.retrieval import name_scan
 from daecore.storage.index.name_inventory import read_scan
 from tests.core.test_rooted_file_read import _alias
@@ -31,7 +34,7 @@ def _resolved_files(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize('count', [0, 1, WINDOW - 1, WINDOW, WINDOW + 1])
+@pytest.mark.parametrize('count', [0, 1, WINDOW - 1, WINDOW, WINDOW + 1, WINDOW * 2 + 5])
 def test_exact_inventory_at_the_directory_limit(workspace, monkeypatch, count):
     root, _ = workspace
     folder = root / ('résumé-' + '段' * (202 if os.name == 'nt' else 60))
@@ -43,8 +46,11 @@ def test_exact_inventory_at_the_directory_limit(workspace, monkeypatch, count):
     assert scan.complete and scan.files_seen == count
     rows = files(workspace, scan)
     assert len(rows) == count
-    if os.name == 'nt' and count in (WINDOW - 1, WINDOW):
+    if os.name == 'nt' and count >= WINDOW - 1:
         assert len(seen) < count // 2
+        if count > WINDOW:
+            assert f'{count - 1:04}-λ.txt' not in seen
+            assert ordinary_files(str(physical_path(folder)), WINDOW) == {}
     else:
         assert len(seen) == count
     monkeypatch.setattr(name_scan.NameDirectory, 'list_files', lambda *_: {})
@@ -175,3 +181,49 @@ def test_a_denied_directory_hint_falls_back_to_individual_checks(workspace, monk
     scan = observe(workspace)
     assert scan.complete and files(workspace, scan) == expected
     assert seen == set(expected)
+
+
+@windows
+def test_late_listing_error_rechecks_remaining_paths(workspace, monkeypatch):
+    root, _ = workspace
+    for i in range(WINDOW + 5):
+        write(root, f'{i:04}.txt')
+    expected = files(workspace, observe(workspace))
+    original = name_scan.NameDirectory.list_pages
+    closed = []
+
+    def interrupted(directory):
+        with closing(original(directory)) as pages:
+            try:
+                yield next(pages)
+                raise PermissionError
+            finally:
+                closed.append(directory.folder)
+
+    monkeypatch.setattr(name_scan.NameDirectory, 'list_pages', interrupted)
+    seen = _resolved_files(monkeypatch)
+    scan = observe(workspace)
+    assert scan.complete and files(workspace, scan) == expected
+    assert closed == [''] and '0008.txt' not in seen
+    assert {f'{i:04}.txt' for i in range(WINDOW, WINDOW + 5)} <= seen
+
+
+@windows
+def test_parent_move_after_first_page_rejects_the_listing(workspace, monkeypatch):
+    root, _ = workspace
+    for i in range(WINDOW + 5):
+        write(root, f'parent/data/{i:04}.txt')
+    moved = root.parent / 'moved'
+    original = name_scan.NameDirectory.list_pages
+
+    def redirect(directory):
+        with closing(original(directory)) as pages:
+            yield next(pages)
+            (root / 'parent').rename(moved)
+            _alias(root / 'parent', moved)
+            yield from pages
+
+    monkeypatch.setattr(name_scan.NameDirectory, 'list_pages', redirect)
+    scan = observe(workspace)
+    assert moved.is_dir() and not scan.complete
+    assert scan.error == 'FileChangedError' and scan.coverage is None
