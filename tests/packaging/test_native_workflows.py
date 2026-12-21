@@ -14,15 +14,66 @@ from tests.packaging.test_ci_workflow_policy import (
     test_workflow as test_workflow,
 )
 
-RELAY_BUILD_WORKFLOW = WORKFLOWS / 'relay-build.yml'
+NATIVE_BUILD_WORKFLOW = WORKFLOWS / 'native-build.yml'
 
 
-def test_relay_wheels_are_built_from_one_app_archive(test_workflow):
-    call = test_workflow['jobs']['relay-build']
-    assert call['uses'] == './.github/workflows/relay-build.yml'
+def test_checker_has_its_own_required_platform_jobs(test_workflow):
+    call = test_workflow['jobs']['filesystem']
+    assert call['uses'] == './.github/workflows/filesystem.yml'
+    workflow = _load(WORKFLOWS / 'filesystem.yml')
+    assert call['name'] == workflow['name'] == 'filesystem'
+    assert call['with'] == {'core': '${{ needs.preflight.outputs.core }}'}
+    assert workflow['on']['workflow_call']['inputs'] == {'core': {'type': 'string', 'required': True}}
+    job = workflow['jobs']['checker']
+    assert job['runs-on'] == '${{ matrix.os }}'
+    assert job['strategy'] == {'fail-fast': False, 'matrix': {'os': SUITE_PLATFORMS}}
+    assert 'if' not in job
+    steps = job['steps']
+    rust = _index(steps, run='cargo fmt')
+    assert 'if' not in steps[rust] and steps[rust]['working-directory'] == 'filesystem'
+    assert steps[rust]['run'].splitlines() == [
+        'cargo fmt --all --check',
+        'cargo clippy --locked --release --all-targets -- -D warnings',
+        'cargo test --locked --release',
+        'cargo build --locked --release',
+    ]
+    assert rust < _index(steps, run='scripts/create_ci_venv.sh')
+    _check_checker_tests(steps)
+
+
+def _check_checker_tests(steps):
+    locked = steps[_index(steps, name='Download the locked core wheels')]
+    built = steps[_index(steps, name="Download this run's core wheels")]
+    assert locked['if'] == "inputs.core == 'locked'" and locked['with']['name'] == 'locked-core-wheels'
+    assert built['if'] == "inputs.core != 'locked'" and built['with']['name'] == 'core-${{ matrix.os }}'
+    install = _index(steps, run='scripts/install_ci_tests.py')
+    test = _index(steps, run='scripts/ci_pytest.py')
+    assert install < test and 'if' not in steps[test]
+    assert steps[install]['env']['CORE'] == steps[test]['env']['CI_TEST_CORE'] == '${{ inputs.core }}'
+    assert 'tests/filesystem tests/workspace/test_checker_faults.py' in steps[test]['run']
+    assert steps[-1]['if'] == 'failure()' and 'actions/upload-artifact@' in steps[-1]['uses']
+    assert steps[-1]['with']['name'] == 'pytest-filesystem-${{ matrix.os }}'
+
+
+def test_linux_build_runs_the_exact_packaged_checker_before_upload():
+    job = _load(NATIVE_BUILD_WORKFLOW)['jobs']['wheel']
+    steps = job['steps']
+    probe = _index(steps, run='tests/filesystem/linux_floor.py')
+    assert _index(steps, run='--relay-wheel') < probe < _index(steps, uses='upload-artifact')
+    assert steps[probe]['if'] == "runner.os == 'Linux'"
+    assert steps[probe]['env'] == {'BUILD': '${{ steps.package.outputs.linux }}'}
+    run = steps[probe]['run']
+    assert 'read -r sha _ <<< "$BUILD"' in run
+    assert '--network=none' in run and '$RUNNER_TEMP/package:/package:ro' in run
+    assert '"$RELAY_LINUX_IMAGE" python3.14 -I -S /probe.py /package "$sha"' in run
+
+
+def test_native_wheels_are_built_from_one_app_archive(test_workflow):
+    call = test_workflow['jobs']['native-build']
+    assert call['uses'] == './.github/workflows/native-build.yml'
     assert 'with' not in call, 'the wheels do not depend on which core the tests use'
-    workflow = _load(RELAY_BUILD_WORKFLOW)
-    assert call['name'] == workflow['name'] == 'relay build'
+    workflow = _load(NATIVE_BUILD_WORKFLOW)
+    assert call['name'] == workflow['name'] == 'native build'
     jobs = workflow['jobs']
     assert set(jobs) == {'source', 'wheel', 'candidate'}
     assert jobs['wheel']['needs'] == 'source'
@@ -42,6 +93,8 @@ def _check_source_archive(workflow):
         assert 'ci_policy.py relay-tools' in run
         assert '--require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"' in run
     assert 'cargo deny --locked check advisories licenses sources' in source
+    assert 'cd ../filesystem' in source
+    assert 'cargo deny --locked --config ../relay/deny.toml check advisories licenses sources' in source
     assert jobs['source']['outputs']['digest'] == '${{ steps.source.outputs.digest }}'
     upload, = [s for s in jobs['source']['steps'] if 'actions/upload-artifact' in s.get('uses', '')]
     assert upload['with']['path'] == '${{ runner.temp }}/control'
@@ -70,7 +123,7 @@ def _check_wheel_build(workflow):
     assert {steps[i]['if'] for i in builders} == {"runner.os == 'Linux'", "runner.os != 'Linux'"}
     assert all(unpack < i < compare for i in builders)
     assert all('$RUNNER_TEMP/source/scripts/relay_artifact.py' in steps[i]['run'] for i in builders)
-    assert _index(steps, run='relay_build.py check') < compare < package
+    assert _index(steps, run='relay_build.py check --relay-only') < compare < package
     assert re.fullmatch(r'quay.io/pypa/manylinux_2_28_x86_64@sha256:[0-9a-f]{64}',
                         jobs['wheel']['env']['RELAY_LINUX_IMAGE'])
     assert '--network=none' in _runs(workflow, 'wheel')
@@ -90,14 +143,14 @@ def _check_build_outputs(workflow):
         assert handed[key]['value'] == '${{ jobs.wheel.outputs.' + key + ' }}'
     assert jobs['wheel']['outputs']['linux-image'] == '${{ env.RELAY_LINUX_IMAGE }}'
     assert handed['linux-image']['value'] == '${{ jobs.wheel.outputs.linux-image }}'
-    assert steps[-1]['with']['name'] == 'relay-build-${{ matrix.os }}'
+    assert steps[-1]['with']['name'] == 'native-build-${{ matrix.os }}'
     assert steps[-1]['with']['path'] == '${{ runner.temp }}/package'
     assert steps[-1]['with']['retention-days'] == 1 and steps[-1]['with']['if-no-files-found'] == 'error'
 
 
 def test_only_the_installed_verifier_receives_the_untested_bundle():
     """The candidate exists before the relay tests finish, so no release step may take it."""
-    job = _load(RELAY_BUILD_WORKFLOW)['jobs']['candidate']
+    job = _load(NATIVE_BUILD_WORKFLOW)['jobs']['candidate']
     assert set(job['needs']) == {'source', 'wheel'} and 'if' not in job
     bundle = job['steps'][_index(job['steps'], run='relay_matrix.py candidate')]
     assert bundle['env'] == {
@@ -112,7 +165,7 @@ def test_only_the_installed_verifier_receives_the_untested_bundle():
     assert upload['with']['name'] == 'release-candidate'
     assert upload['with']['retention-days'] == 1 and upload['with']['if-no-files-found'] == 'error'
     named = {path.name for path in WORKFLOWS.glob('*.yml') if 'release-candidate' in path.read_text(encoding='utf-8')}
-    assert named == {RELAY_BUILD_WORKFLOW.name, RELEASE_PROFILE_WORKFLOW.name}
+    assert named == {NATIVE_BUILD_WORKFLOW.name, RELEASE_PROFILE_WORKFLOW.name}
 
 
 def test_relay_jobs_install_the_wheels_the_build_reported(test_workflow):
@@ -121,7 +174,7 @@ def test_relay_jobs_install_the_wheels_the_build_reported(test_workflow):
     reported = ('source', 'win32', 'linux', 'darwin', 'linux-image')
     assert call['with'] == {
         'core': '${{ needs.preflight.outputs.core }}',
-        **{key: '${{ needs.relay-build.outputs.' + key + ' }}' for key in reported},
+        **{key: '${{ needs.native-build.outputs.' + key + ' }}' for key in reported},
     }
     workflow = _load(RELAY_WORKFLOW)
     assert call['name'] == workflow['name'] == 'relay'
@@ -136,7 +189,7 @@ def test_relay_jobs_install_the_wheels_the_build_reported(test_workflow):
     assert verify['env'] == {'DIGEST': '${{ inputs.source }}', 'RELAY_LINUX_IMAGE': '${{ inputs.linux-image }}'}
     steps = verify['steps']
     downloads = {s['with']['name'] for s in steps if 'actions/download-artifact' in s.get('uses', '')}
-    assert downloads == {'relay-build-${{ matrix.os }}', 'locked-core-wheels', 'core-${{ matrix.os }}'}
+    assert downloads == {'native-build-${{ matrix.os }}', 'locked-core-wheels', 'core-${{ matrix.os }}'}
     assert 'relay_artifact.py' not in _runs(workflow, 'verify'), 'a rebuilt program is not the one that ships'
     check = _index(steps, run='release_run.py app-wheel')
     assert ' '.join(steps[check]['env']['BUILD'].split()) == (
@@ -183,7 +236,7 @@ def test_relay_assembly_requires_independent_receipts_and_the_selected_core():
     steps = assemble['steps']
     downloads = {step['with'].get('pattern', step['with'].get('name')): step for step in steps
                  if 'actions/download-artifact' in step.get('uses', '')}
-    assert set(downloads) == {'relay-source', 'relay-check-*', 'locked-core-wheels', 'core-*-latest'}
+    assert set(downloads) == {'native-source', 'relay-check-*', 'locked-core-wheels', 'core-*-latest'}
     assert not downloads['relay-check-*']['with'].get('merge-multiple')
     assert downloads['core-*-latest']['with']['merge-multiple'] is True
     for key, origin in (('core-*-latest', 'built'), ('locked-core-wheels', 'locked')):

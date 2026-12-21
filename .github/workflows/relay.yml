@@ -1,8 +1,6 @@
 name: relay
 
-# Test the wheels relay-build.yml made and assemble the release from them. Carry the
-# source, wheel and receipt digests separately from the files they identify. Nothing
-# here publishes packages.
+# Check installations and assemble the exact tested wheels from native-build.yml.
 on:
   workflow_call:
     inputs:
@@ -14,7 +12,7 @@ on:
         type: string
         required: true
       win32:
-        description: SHA-256 of the Windows wheel, then of its relay build
+        description: SHA-256 of the Windows wheel, then of its native build
         type: string
         required: true
       linux:
@@ -26,7 +24,7 @@ on:
         type: string
         required: true
       linux-image:
-        description: The glibc 2.28 image that built the Linux relay
+        description: The glibc 2.28 image that built the Linux programs
         type: string
         required: true
 
@@ -60,7 +58,7 @@ jobs:
       - name: Download this system's new wheel
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: relay-build-${{ matrix.os }}
+          name: native-build-${{ matrix.os }}
           path: ${{ runner.temp }}/package
       - name: Check the wheel against its build job
         env:
@@ -157,7 +155,7 @@ jobs:
       - name: Download the original source and reference
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: relay-source
+          name: native-source
           path: ${{ runner.temp }}/control
       - name: Download each tested wheel with its own receipt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2

@@ -80,12 +80,13 @@ def identity(root: Path) -> str:
     return digest.hexdigest()
 
 
-def check(root: Path) -> None:
+def check(root: Path, *, relay_only: bool = False) -> None:
     check_pins(root)
     relay_bundle.require_fresh(root)
     print(f'Relay inputs: {identity(root)}', flush=True)
-    for folder in ('relay', 'filesystem'):
-        _check_crate(root / folder, compiler(root))
+    _check_crate(root / 'relay', compiler(root))
+    if not relay_only:
+        _check_crate(root / 'filesystem', compiler(root))
 
 
 def _check_crate(crate, pin):
@@ -105,9 +106,12 @@ def _check_crate(crate, pin):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('check', 'identity', 'compiler'))
+    parser.add_argument('--relay-only', action='store_true', help='Run only relay Cargo checks in the shared build.')
     args = parser.parse_args()
+    if args.relay_only and args.command != 'check':
+        parser.error('--relay-only requires check')
     if args.command == 'check':
-        check(ROOT)
+        check(ROOT, relay_only=args.relay_only)
     elif args.command == 'compiler':
         print(compiler(ROOT))
     else:

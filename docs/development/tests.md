@@ -56,6 +56,8 @@ cd ..
 python -m pytest tests/filesystem/test_file_checker.py tests/workspace/test_checker_faults.py
 ```
 
+The [filesystem workflow](../../.github/workflows/filesystem.yml) runs
+these tests separately from the relay checks on all three platforms.
 The tests compare fresh checks with repeated checks in long-running
 workers. They cover incomplete replies, timeouts and registration changes
 during a check. Platform wheel tests use the verified installed program.
@@ -236,13 +238,16 @@ feedback on the paths their change affects.
   - lint of the source and the workflow files;
   - a scan of every commit for secrets;
   - the package build, with the hash-locked tools a release build uses.
-- The [three platform wheels](../../relay/README.md#verify-the-three-installations-together).
-  Windows x64, Linux x64 and macOS on Apple silicon each build a Daecore
-  wheel from the same verified source archive. A second job on each system
-  compares direct and managed launches of the Rust relay and tests repair
-  and rollback. Linux also runs Relay in the glibc 2.28 build image. CI checks
-  each result against the app and Core files it tested before assembling the
-  release.
+- The [standalone file checker](../../filesystem/README.md#continuous-integration).
+  Each platform runs the Rust checks, folder tests and worker recovery tests.
+- The [native build](../../.github/workflows/native-build.yml). Windows x64,
+  Linux x64 and macOS on Apple silicon each build one app wheel from the
+  same source archive. Linux runs the packaged checker and relay in the
+  glibc 2.28 image.
+- The [installed programs](../../relay/README.md#verify-the-three-installations-together).
+  Each platform checks the installed file checker, compares direct and
+  managed relay launches and tests repair and rollback. CI verifies the
+  results against the tested app and Core files before assembly.
 - The install checks of each platform wheel on Linux, Windows and macOS with
   Python 3.12, 3.13, 3.14 and 3.15. Each one installs the wheel with only its
   locked `uv` and checks the launcher with nothing set up. With Python 3.14
@@ -272,8 +277,8 @@ feedback on the paths their change affects.
   scripts from the checkout. They install the newest Daecore on PyPI. The wheel
   install checks above exercise the package built from this commit.
 
-**Which Core the jobs test.** The app suite, relay, wheel checks and
-installed verifier use the Core version and wheel hashes the app pins.
+**Which Core the jobs test.** The app suite, filesystem, relay, wheel
+checks and installed verifier use the Core version and wheel hashes the app pins.
 On `main`, the [installed verifier](installed-verification.md#full-release-lifecycle)
 must pass on all three platforms for an app release. Run
 `python scripts/lock_runtime.py --core-state` to compare the checkout

@@ -461,12 +461,12 @@ def candidate(args: argparse.Namespace, revision: str) -> Path:
     manifest = build_release.verified_relay_source(args.source, args.source_sha256, revision)
     version = manifest['package']['version']
     runners = release_run.PROFILE_RUNNERS
-    require_entries(args.builds, {f'relay-build-{runner}' for runner in runners})
+    require_entries(args.builds, {f'native-build-{runner}' for runner in runners})
     archive = manifest['artifacts']['sdist']
     artifacts = {args.source / build_release.PACKAGES_DIRNAME / archive['filename']: archive['sha256']}
     builds = {}
     for runner, (system, _) in runners.items():
-        path = args.builds / f'relay-build-{runner}' / wheel_name(version, TARGETS[system])
+        path = args.builds / f'native-build-{runner}' / wheel_name(version, TARGETS[system])
         require_entries(path.parent, {path.name})
         artifacts[path], builds[system] = getattr(args, TARGETS[system]).split()
     return _write_bundle(args.output, artifacts, CANDIDATE_FILENAME,

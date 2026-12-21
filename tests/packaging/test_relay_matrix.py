@@ -211,7 +211,7 @@ def _untested(trial, folder):
     for runner, (system, _) in release_run.PROFILE_RUNNERS.items():
         receipt = matrix.read_json(args.runs / f'relay-check-{runner}' / matrix.RECEIPT)
         wheel = receipt['comparison']['wheel']
-        build = args.builds / f'relay-build-{runner}'
+        build = args.builds / f'native-build-{runner}'
         build.mkdir(parents=True)
         shutil.copyfile(args.runs / f'relay-check-{runner}' / wheel, build / wheel)
         setattr(args, matrix.TARGETS[system], f"{receipt['comparison']['sha256']} {receipt['native_sha256']}")
@@ -260,7 +260,7 @@ def test_the_verifier_can_start_before_the_relay_tests_but_a_release_cannot(tria
 @pytest.mark.parametrize('defect', ['program', 'wheel', 'missing', 'swapped', 'extra', 'inventory', 'release', 'receipts'])
 def test_an_untested_bundle_still_proves_each_build(trial, tmp_path, defect):
     args = _untested(trial, tmp_path)
-    windows = args.builds / 'relay-build-windows-latest'
+    windows = args.builds / 'native-build-windows-latest'
     if defect == 'program':
         args.win32 = f"{args.win32.split()[0]} {'0' * 64}"
     elif defect == 'wheel':
@@ -270,7 +270,7 @@ def test_an_untested_bundle_still_proves_each_build(trial, tmp_path, defect):
         shutil.rmtree(windows)
     elif defect == 'swapped':
         shutil.rmtree(windows)
-        shutil.copytree(args.builds / 'relay-build-macos-latest', windows)
+        shutil.copytree(args.builds / 'native-build-macos-latest', windows)
     elif defect == 'extra':
         (windows / 'other.whl').touch()
     else:

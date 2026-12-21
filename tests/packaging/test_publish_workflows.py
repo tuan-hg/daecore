@@ -182,9 +182,9 @@ def test_the_wheel_and_its_uv_install_by_locked_hashes(release_checks_workflow) 
 def test_main_runs_the_release_profile_on_its_own_build(test_workflow) -> None:
     caller = test_workflow['jobs']['release-profile']
     assert caller['uses'] == './.github/workflows/release-profile.yml'
-    assert set(caller['needs']) == {'relay-build', 'locked-core'}
+    assert set(caller['needs']) == {'native-build', 'locked-core'}
     assert caller['if'] == ("${{ !cancelled() && github.ref == 'refs/heads/main' && "
-                            "needs.relay-build.result == 'success' && needs.locked-core.result == 'success' }}")
+                            "needs.native-build.result == 'success' && needs.locked-core.result == 'success' }}")
     workflow = _load(RELEASE_PROFILE_WORKFLOW)
     job = workflow['jobs']['release-profile']
     assert set(workflow['on']) == {'workflow_call'}

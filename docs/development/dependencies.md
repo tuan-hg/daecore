@@ -27,7 +27,7 @@ and fails when one is behind its release line
 | Ruff's range | A clean `ruff check src tests tools scripts core` under the new release |
 | `onnxruntime` | A qualification project, not a routine update ([below](#onnx-runtime)) |
 | Rust crates in `core/` | A rebuilt core and its checks ([below](#rust-crates)) |
-| Rust crates in `relay/` and `filesystem/` | A locked build, a dependency review and the [Relay checks](../../relay/README.md#build-and-compare) |
+| Rust crates in `relay/` and `filesystem/` | A locked build, a dependency review, the [file checker tests](../../filesystem/README.md#continuous-integration) and the [relay checks](../../relay/README.md#build-and-compare) |
 | SQLCipher, its driver or OpenSSL in `core/` | New pins, a rebuilt core and its checks ([below](#the-bundled-storage-engine)) |
 | pip, build and twine in the release workflows | A regenerated tools lock ([below](#tools-dependabot-does-not-update)) |
 | cibuildwheel in the core build | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
@@ -85,7 +85,7 @@ tests stop a bump that skips this:
 
 Update each project's `Cargo.lock` in its own directory. When a dependency
 is shared with the [file checker](../../filesystem/README.md), check both
-lockfiles. Use the cargo-deny version in `.github/workflows/relay-build.yml`.
+lockfiles. Use the cargo-deny version in `.github/workflows/native-build.yml`.
 
 - In `relay/`, run `cargo deny --locked check advisories licenses sources`.
 - In `filesystem/`, run `cargo deny --locked --config ../relay/deny.toml check advisories licenses sources`.
@@ -135,7 +135,7 @@ The change reaches an installation only with a core release.
   version and the Linux archive's SHA-256 from the release's checksums file.
   Then run the [before-push checks](tests.md#before-you-push) with the same
   releases.
-- **Relay tools.** In `.github/workflows/relay-build.yml`, update cargo-deny with
+- **Native build tools.** In `.github/workflows/native-build.yml`, update cargo-deny with
   the SHA-256 of its Linux x64 musl archive. Pin the manylinux 2.28 x64
   image by manifest digest. Recheck the dependency policy, imported glibc
   symbols and execution in the pinned image when either changes.

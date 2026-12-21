@@ -393,7 +393,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite(test_workflow) -> N
     jobs = test_workflow['jobs']
     assert set(jobs) == {
         'core-build', 'locked-core', 'preflight', 'suite', 'release-checks', 'install-script',
-        'release-profile', 'relay-build', 'relay', 'ci-gate', 'core-compatibility',
+        'release-profile', 'native-build', 'filesystem', 'relay', 'ci-gate', 'core-compatibility',
     }
     assert jobs['install-script']['strategy']['matrix']['os'] == SUITE_PLATFORMS
     # The README's Windows command eases no execution policy, and it can be
@@ -479,10 +479,11 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'core-compatibility': {'preflight', 'core-build'},
         'locked-core': {'preflight'},
         'suite': {'preflight', 'core-build', 'locked-core'},
-        'relay-build': {'preflight'},
-        'relay': {'preflight', 'relay-build', 'core-build', 'locked-core'},
+        'native-build': {'preflight'},
+        'filesystem': {'preflight', 'core-build', 'locked-core'},
+        'relay': {'preflight', 'native-build', 'core-build', 'locked-core'},
         'release-checks': {'preflight', 'relay', 'core-build', 'locked-core'},
-        'release-profile': {'relay-build', 'locked-core'},
+        'release-profile': {'native-build', 'locked-core'},
         'install-script': {'preflight'},
     }
     coupled = {
@@ -492,10 +493,10 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'"
-    for name in ('core-build', 'suite', 'relay-build', 'install-script'):
+    for name in ('core-build', 'suite', 'native-build', 'filesystem', 'install-script'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     assert test_workflow['jobs']['relay']['if'] == (
-        '${{ ' + selected + " && needs.relay-build.result == 'success' }}")
+        '${{ ' + selected + " && needs.native-build.result == 'success' }}")
     # Each condition holds a status function, so the job that gathers the locked
     # core may be skipped without skipping the jobs that name it.
     assert test_workflow['jobs']['release-checks']['if'] == (

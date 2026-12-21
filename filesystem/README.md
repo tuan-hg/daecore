@@ -35,8 +35,20 @@ From the repository root, test fresh and repeated checks on real folders.
 python -m pytest tests/filesystem/test_file_checker.py tests/workspace/test_checker_faults.py
 ```
 
-The [platform wheel build](../relay/README.md#build-and-compare)
-includes both the checker and the connection relay. Each has its own
-Cargo manifest, dependency lock and executable. An installed checker
-must match its wheel record. A source update can reuse both programs
-only when their inputs and installed files still match.
+## Continuous integration
+
+The [filesystem workflow](../.github/workflows/filesystem.yml) checks
+formatting, runs Clippy and tests the checker on Windows x64, Linux x64
+and Apple silicon. It also tests timeouts and worker replacement.
+The full CI gate requires these jobs to pass.
+
+The [native build](../.github/workflows/native-build.yml) packages the
+checker and the connection relay in one wheel per platform. On Linux,
+it runs the packaged checker in a glibc 2.28 image before uploading
+the wheel. The [installation tests](../relay/README.md#verify-the-three-installations-together)
+check the installed programs together.
+
+Each program has its own Cargo manifest, dependency lock and executable.
+An installed checker must match its wheel record. A source update can
+reuse both programs only when their inputs and installed files still
+match.

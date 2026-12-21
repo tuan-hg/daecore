@@ -1,60 +1,6 @@
 name: tests
 
-# The per-push tier runs on Linux, Windows and macOS. Routine Dependabot
-# Python PRs use only lint, dependency constraints and third-party resolution;
-# scripts/ci_policy.py selects that exception from the actual tested diff.
-#
-#   preflight   ruff over the source, tests, tools, scripts and core;
-#               actionlint over the workflow files, because six runs in
-#               August 2026 never started on an invalid one; the secret
-#               scan, the lock check, and the policy and release-structure
-#               tests; and
-#               the choice of coverage tier and Core builds. Nothing
-#               else starts until it passes.
-#   core-build  the compiled core's wheels, from core-build.yml, for each
-#               tested operating system.
-#   locked-core the app's pinned Core wheels, checked against core.lock.
-#   core-compatibility  when Core source has moved past that pin, exercise
-#               its wheels separately against Daecore's storage and search.
-#   relay-build build three platform wheels from one app source archive.
-#   relay       test each wheel's installation and assemble the release.
-#   suite       the whole test suite on Linux, Windows and macOS, on
-#               Python 3.14, the Python the runtime uses (operator rulings,
-#               2026-11-04 and 2026-12-09). On each system
-#               scripts/run_full_suite.py runs the main phase split by test
-#               file across four machines, three on macOS, and the
-#               timing-sensitive phase on one more.
-#   release-checks  the exact attested wheel installed on each platform and
-#               Python 3.12 to 3.15, from release-checks.yml: the launcher
-#               everywhere, and on the runtime's Python the locked list, the
-#               compiled core and the document decoders. A release candidate
-#               calls the same file.
-#   install-script  the one-line installers, install.sh on Linux and macOS and
-#               install.ps1 on Windows, run for a new account with no uv;
-#               install.ps1 in Windows PowerShell and PowerShell 7, under
-#               Windows 11's default execution policy. They install the newest
-#               Daecore on PyPI, as a user's run does.
-#
-# App jobs use the wheels the app will ship. Only an unhashed development
-# pin selects this run's Core build for those jobs and excludes publication.
-#
-# In the preflight and suite jobs a test that fails is run once more
-# alone, by scripts/ci_pytest.py. One that fails again fails the job. One that
-# passes alone is flaky and does not fail it: it shows as a warning on the run
-# and a line in the job's summary (operator ruling, 2026-12-03).
-#
-# On main, all three systems exercise the installed lifecycle with the
-# locked core. They start once the wheels are built, beside the relay tests;
-# ci-gate needs both. A release checks its files against this run's receipts.
-#
-# Core wheels are cached by their exact core build inputs, so an unchanged core
-# costs no build; a core change rebuilds all three, and macOS runners bill at a
-# multiple of the Linux rate (operator ruling, 2026-10-28).
-#
-# ci-gate is the only aggregator and the only name a branch rule should
-# require: matrix job names change with the supported set, and a required
-# check that renames itself silently stops being required.
-
+# Only routine dependency updates qualify for light coverage. ci-gate is the stable required check.
 on:
   push:
     branches: [main]
@@ -104,9 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # All history, for the secret scan. It includes the PR merge and both
-          # parent trees that the coverage policy compares, and the core's
-          # release tag, which the core state is read against.
+          # Preflight needs merge parents, the Core tag and the full history for secret scanning.
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -148,9 +92,7 @@ jobs:
       - name: The workflow files pass actionlint
         run: actionlint
       - name: No secrets in any commit
-        # Each merge is compared with its first parent, so text written while
-        # resolving a merge is scanned too; git log shows merges no diff by
-        # default. .gitleaks.toml and .gitleaksignore hold the reviewed exceptions.
+        # Compare merges with their first parent to include conflict resolutions.
         run: gitleaks git --redact --no-banner --log-opts="--full-history --all --diff-merges=first-parent --diff-filter=ACMRT" .
       - name: Runtime locks follow the declared dependencies
         run: python scripts/lock_runtime.py --check
@@ -158,17 +100,13 @@ jobs:
         env:
           PYTHONPATH: src
           DAECORE_HOME: ${{ runner.temp }}/dependency-policy-home
-        # Limit collection to these metadata checks, which include the tests of
-        # the release's own rules; the root conftest and runtime suites require
-        # the compiled core and the full dependency set.
+        # These metadata checks must run before the compiled Core is available.
         run: |
           python scripts/ci_policy.py preflight-tests > "$RUNNER_TEMP/preflight-tests.txt"
           python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/preflight" --confcutdir=tests/packaging "@$RUNNER_TEMP/preflight-tests.txt"
       - name: Third-party dependencies resolve on every supported Python
         if: steps.policy.outputs.coverage == 'light'
-        # The repository-built core is verified in the full tier. Resolve the
-        # remaining closure for each supported Python on Linux, so a
-        # dependency that drops a supported version fails here, not after merging.
+        # Resolve third-party dependencies on each supported Python.
         run: |
           python scripts/ci_policy.py requirements > "$RUNNER_TEMP/dependencies.in"
           for python in 3.12 3.13 3.14; do
@@ -188,10 +126,7 @@ jobs:
 
   locked-core:
     name: locked core wheels
-    # The compiled core core.lock names: from PyPI when it is published,
-    # otherwise from the rehearsed build of its core pre-release. Every wheel is
-    # checked against the lock's hashes. scripts/release_run.py asks for this
-    # job by name before a Daecore release.
+    # The release gate names this job when it checks the pinned Core wheels.
     needs: preflight
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full'
@@ -265,24 +200,32 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  relay-build:
-    name: relay build
+  native-build:
+    name: native build
     needs: preflight
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
-    uses: ./.github/workflows/relay-build.yml
+    uses: ./.github/workflows/native-build.yml
+
+  filesystem:
+    name: filesystem
+    needs: [preflight, core-build, locked-core]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
+    uses: ./.github/workflows/filesystem.yml
+    with:
+      core: ${{ needs.preflight.outputs.core }}
 
   relay:
     name: relay
-    needs: [preflight, relay-build, core-build, locked-core]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.relay-build.result == 'success' }}
+    needs: [preflight, native-build, core-build, locked-core]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.native-build.result == 'success' }}
     uses: ./.github/workflows/relay.yml
     with:
       core: ${{ needs.preflight.outputs.core }}
-      source: ${{ needs.relay-build.outputs.source }}
-      win32: ${{ needs.relay-build.outputs.win32 }}
-      linux: ${{ needs.relay-build.outputs.linux }}
-      darwin: ${{ needs.relay-build.outputs.darwin }}
-      linux-image: ${{ needs.relay-build.outputs.linux-image }}
+      source: ${{ needs.native-build.outputs.source }}
+      win32: ${{ needs.native-build.outputs.win32 }}
+      linux: ${{ needs.native-build.outputs.linux }}
+      darwin: ${{ needs.native-build.outputs.darwin }}
+      linux-image: ${{ needs.native-build.outputs.linux-image }}
 
   suite:
     needs: [preflight, core-build, locked-core]
@@ -296,7 +239,7 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
         part: [main 1, main 2, main 3, main 4, perf]
         # GitHub runs at most five macOS jobs at once. A fourth shard would
-        # keep the relay build, which other jobs wait for, in the queue.
+        # keep the native build, which other jobs wait for, in the queue.
         exclude:
           - os: macos-latest
             part: main 4
@@ -307,10 +250,7 @@ jobs:
         shell: bash
     steps:
       - name: Keep the antivirus scanner out of the test folders
-        # Tests open many files and directories under tight time limits. Log
-        # whether real-time scanning is on, then exclude this run's checkout,
-        # temporary folders and interpreters; a runner without the scanner's
-        # commands only logs that.
+        # File-intensive tests log scanner status and request exclusions on this disposable runner.
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -377,10 +317,7 @@ jobs:
 
   release-checks:
     name: release checks
-    # A genuine data dependency, not a serialization: these jobs exercise the
-    # exact artifact the platform jobs tested, with the core this run
-    # selected, rather than rebuilding an unbound substitute. A release
-    # candidate calls the same file on its tagged build.
+    # Verify the exact tested app files with the Core selected for this run.
     needs: [preflight, relay, core-build, locked-core]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' && needs.relay.result == 'success' }}
     uses: ./.github/workflows/release-checks.yml
@@ -392,16 +329,13 @@ jobs:
     name: installed release verifier
     # Started from the untested bundle, beside the relay tests. ci-gate needs
     # both, and a release compares these receipts with the tested files.
-    needs: [relay-build, locked-core]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.relay-build.result == 'success' && needs.locked-core.result == 'success' }}
+    needs: [native-build, locked-core]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.native-build.result == 'success' && needs.locked-core.result == 'success' }}
     uses: ./.github/workflows/release-profile.yml
 
   install-script:
     name: install script (${{ matrix.os }}${{ matrix.powershell == 'pwsh' && ', PowerShell 7' || '' }})
-    # The one-line installers the README gives, run as a new account runs them:
-    # no uv and no Daecore, so each installs both from the internet. GitHub
-    # serves the scripts from main, and they install the newest Daecore on PyPI,
-    # not this commit's build.
+    # The public installers fetch the latest published Daecore from PyPI.
     needs: preflight
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.coverage == 'full' }}
     strategy:
@@ -479,11 +413,9 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    # The one stable required check. `always()` so it still runs when an
-    # upstream job fails. Only jobs deliberately omitted by the selected tier
-    # or core may report skipped; every required job must succeed.
+    # The stable check runs even when a dependency fails or is skipped.
     if: always()
-    needs: [core-build, core-compatibility, locked-core, preflight, relay-build, relay, suite, release-checks, release-profile, install-script]
+    needs: [core-build, core-compatibility, locked-core, preflight, native-build, filesystem, relay, suite, release-checks, release-profile, install-script]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

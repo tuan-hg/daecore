@@ -297,7 +297,7 @@ clients that reuse a background process separately.
 
 ### Verify the three installations together
 
-CI [builds the three wheels](../.github/workflows/relay-build.yml), then
+CI [builds the three wheels](../.github/workflows/native-build.yml), then
 [runs this rehearsal](../.github/workflows/relay.yml) on Windows x64,
 Linux x64 and Apple silicon. For a combined run on one
 machine, pass `tests/filesystem/test_file_checker.py` and every

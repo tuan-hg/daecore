@@ -1,11 +1,6 @@
-name: relay build
+name: native build
 
-# Build one app release for all supported platforms. Carry each file's digest
-# separately from the file itself. Nothing here publishes packages.
-#
-# relay.yml tests these wheels and assembles the release from them. The installed
-# verifier starts from the candidate below, so it doesn't wait for those tests.
-# ci-gate needs both to pass, and a release compares the two sets of files.
+# Build the relay and file checker once per platform. Both verifiers consume the same wheels.
 on:
   workflow_call:
     outputs:
@@ -13,7 +8,7 @@ on:
         description: SHA-256 of the shared source manifest
         value: ${{ jobs.source.outputs.digest }}
       win32:
-        description: SHA-256 of the Windows wheel, then of its relay build
+        description: SHA-256 of the Windows wheel, then of its native build
         value: ${{ jobs.wheel.outputs.win32 }}
       linux:
         description: The same two digests for Linux
@@ -22,7 +17,7 @@ on:
         description: The same two digests for macOS
         value: ${{ jobs.wheel.outputs.darwin }}
       linux-image:
-        description: The glibc 2.28 image that built the Linux relay
+        description: The glibc 2.28 image that built the Linux programs
         value: ${{ jobs.wheel.outputs.linux-image }}
 
 permissions:
@@ -67,10 +62,10 @@ jobs:
           digest=$(awk '/Relay manifest SHA-256:/ {print $NF}' "$RUNNER_TEMP/control.log")
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Upload the verified Relay source archive
+      - name: Upload the verified app source archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: relay-source
+          name: native-source
           path: ${{ runner.temp }}/control
           if-no-files-found: error
           retention-days: 1
@@ -100,10 +95,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - name: Download the Relay source archive
+      - name: Download the app source archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: relay-source
+          name: native-source
           path: ${{ runner.temp }}/incoming
       - name: Check every member against this commit before unpacking
         run: |
@@ -118,9 +113,9 @@ jobs:
             echo "RELAY_CRATE=$crate"
             echo "CARGO_HOME=$RUNNER_TEMP/relay-cargo"
           } >> "$GITHUB_ENV"
-      - name: Check the checkout and the locked Rust project
+      - name: Check the relay and fetch locked dependencies for both programs
         run: |
-          python scripts/relay_build.py check
+          python scripts/relay_build.py check --relay-only
           cargo fetch --manifest-path "$RELAY_CRATE/Cargo.toml" --locked
           cargo fetch --manifest-path "$RELAY_CRATE/filesystem/Cargo.toml" --locked
           mkdir "$RUNNER_TEMP/native"
@@ -153,10 +148,20 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{64}$ && "$native" =~ ^[0-9a-f]{64}$ ]]
           target=$(python -c 'import sys; print(sys.platform)' | tr -d '\r')
           echo "$target=$sha $native" >> "$GITHUB_OUTPUT"
+      - name: Run the packaged file checker on glibc 2.28
+        if: runner.os == 'Linux'
+        env:
+          BUILD: ${{ steps.package.outputs.linux }}
+        run: |
+          read -r sha _ <<< "$BUILD"
+          docker run --rm --network=none --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/package:/package:ro" \
+            -v "$GITHUB_WORKSPACE/tests/filesystem/linux_floor.py:/probe.py:ro" \
+            "$RELAY_LINUX_IMAGE" python3.14 -I -S /probe.py /package "$sha"
       - name: Hand over the new wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: relay-build-${{ matrix.os }}
+          name: native-build-${{ matrix.os }}
           path: ${{ runner.temp }}/package
           if-no-files-found: error
           retention-days: 1
@@ -173,12 +178,12 @@ jobs:
       - name: Download the original source and reference
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: relay-source
+          name: native-source
           path: ${{ runner.temp }}/control
       - name: Download each new wheel
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: relay-build-*
+          pattern: native-build-*
           path: ${{ runner.temp }}/builds
       - name: Bundle the untested wheels for the installed verifier
         env:
