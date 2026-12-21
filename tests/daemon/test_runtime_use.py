@@ -61,7 +61,7 @@ def test_file_checker_holds_its_runtime_until_exit(managed_runtime, monkeypatch)
     from daecore import relay_payload
     from daecore.workspace.probes import RootProbePool
     from daecore.workspace.registry import WorkspaceEntry
-    from tests.relay.contract._native import checker_program
+    from tests.filesystem._native import checker_program
 
     program = checker_program()
     monkeypatch.setattr(relay_payload, 'file_checker', lambda _: program)

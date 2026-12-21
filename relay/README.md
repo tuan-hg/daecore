@@ -300,9 +300,10 @@ clients that reuse a background process separately.
 CI [builds the three wheels](../.github/workflows/relay-build.yml), then
 [runs this rehearsal](../.github/workflows/relay.yml) on Windows x64,
 Linux x64 and Apple silicon. For a combined run on one
-machine, pass every `tests/relay/contract/test_*.py` file plus
+machine, pass `tests/filesystem/test_file_checker.py` and every
+`tests/relay/contract/test_*.py` file in one pytest command. Include
 `installed.py`, `portable.py`, `managed.py` and `qualification.py` from
-the same folder in one pytest command. Add
+the relay contract folder. Add
 `--relay-evidence=FILE` to the wheel options above. Pytest records each
 case and checks the installed files again before writing the results.
 Selecting only some tests or skipping a case cannot produce a passing

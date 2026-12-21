@@ -29,13 +29,14 @@ REVISION = 'a' * 40
 def _cases(root):
     # Exercise the live collection, including the parametrized comparisons.
     paths = [*matrix.CONTRACT.glob('test_*.py'), *(matrix.CONTRACT / name for name in matrix.INSTALLATION_TESTS)]
+    paths.append(matrix.ROOT / 'tests/filesystem/test_file_checker.py')
     result = subprocess.run(
         [sys.executable, '-m', 'pytest', '-p', 'no:xdist', '--collect-only', '-q', f'--basetemp={root / "collect"}', *paths,
          '--relay-wheel=collect', '--relay-wheel-sha256=collect', '--relay-tools=collect'],
         cwd=matrix.ROOT, capture_output=True, text=True, timeout=90, check=True,
     )
     return {name: [['setup', 'passed'], ['call', 'passed'], ['teardown', 'passed']]
-            for name in result.stdout.splitlines() if name.startswith('tests/relay/contract/') and '::' in name}
+            for name in result.stdout.splitlines() if name.startswith(('tests/relay/contract/', 'tests/filesystem/')) and '::' in name}
 
 
 def _platform_wheel(path, control, version, target):
@@ -303,6 +304,7 @@ def test_an_older_platform_release_uses_its_own_sources_and_evidence(trial, tmp_
     checkout = tmp_path / 'other'
     tests = checkout / 'tests/relay/contract'
     shutil.copytree(matrix.CONTRACT, tests, ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(matrix.ROOT / 'tests/filesystem', checkout / 'tests/filesystem', ignore=shutil.ignore_patterns('__pycache__'))
     monkeypatch.setattr(matrix, 'ROOT', checkout)
     monkeypatch.setattr(matrix, 'CONTRACT', tests)
     (tests / 'test_added.py').write_text('def test_new_requirement(): pass\n', encoding='utf-8')
@@ -323,6 +325,19 @@ def test_an_older_platform_release_uses_its_own_sources_and_evidence(trial, tmp_
         else:
             bad['reference']['tests'].pop()
         assert matrix.build_release.verify_bundle(bad, packages, require_contents=False), defect
+
+
+def test_relay_results_alone_cannot_qualify_the_app(trial):
+    args, _ = trial
+    receipt = matrix.read_json(args.runs / 'relay-check-windows-latest' / matrix.RECEIPT)
+    result = receipt['comparison']
+    checker = {name for name in result['cases'] if name.startswith('tests/filesystem/')}
+    assert checker
+    for name in checker:
+        result['cases'].pop(name)
+        result['collected'].remove(name)
+    with pytest.raises(ValueError, match='expected all comparison'):
+        matrix.check_cases(result)
 
 
 def test_record_requires_the_installed_core_and_pins_the_matching_receipt(trial, tmp_path):

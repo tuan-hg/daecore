@@ -23,7 +23,7 @@ from tests._helpers.relay_install import bundled_runtime
 from tests._helpers.runtime_targets import site_packages
 from tests.daemon.test_process_names import _copy_windows_python
 from tests.daemon.test_update_transaction import installation as installation
-from tests.relay.contract._native import checker_program
+from tests.filesystem._native import checker_program
 from tests.setup.test_decoder_provision import installs as installs
 from tests.setup.test_decoder_provision import runtime as reader_runtime
 

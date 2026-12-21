@@ -49,7 +49,9 @@ def runtime_digest(members: dict[str, str]) -> str:
 def required_tests() -> list[str]:
     """Record the required functions independently of pytest's selected cases."""
     required = set()
-    for path in [*CONTRACT.glob('test_*.py'), *(CONTRACT / name for name in INSTALLATION_TESTS)]:
+    paths = [*CONTRACT.glob('test_*.py'), *(CONTRACT / name for name in INSTALLATION_TESTS)]
+    paths.append(ROOT / 'tests/filesystem/test_file_checker.py')
+    for path in paths:
         for node in ast.parse(path.read_bytes()).body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
                 required.add(f'{path.relative_to(ROOT).as_posix()}::{node.name}')

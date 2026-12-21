@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   verify:
-    name: installed app and connections (${{ matrix.os }})
+    name: installed app, file checker and connections (${{ matrix.os }})
     outputs:
       win32: ${{ steps.record.outputs.win32 }}
       linux: ${{ steps.record.outputs.linux }}
@@ -119,9 +119,9 @@ jobs:
           program="$RUNNER_TEMP/floor/daecore/_relay/daecore-relay"
           chmod +x "$program"
           python -m pytest tests/relay/contract/linux_floor.py --native-relay="$program"
-      - name: Test direct and managed connections, repair and rollback
+      - name: Test installed folder checks, connections, repair and rollback
         run: |
-          python -m pytest -p no:xdist tests/relay/contract/test_*.py \
+          python -m pytest -p no:xdist tests/relay/contract/test_*.py tests/filesystem/test_file_checker.py \
             tests/relay/contract/installed.py tests/relay/contract/portable.py \
             tests/relay/contract/managed.py tests/relay/contract/qualification.py \
             --relay-wheel="$RELAY_WHEEL" --relay-wheel-sha256="$WHEEL_SHA" \

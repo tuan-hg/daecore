@@ -32,7 +32,7 @@ changing the checker. Daecore cannot check folders without the program.
 From the repository root, test fresh and repeated checks on real folders.
 
 ```text
-python -m pytest tests/relay/contract/test_file_checker.py tests/workspace/test_checker_faults.py
+python -m pytest tests/filesystem/test_file_checker.py tests/workspace/test_checker_faults.py
 ```
 
 The [platform wheel build](../relay/README.md#build-and-compare)

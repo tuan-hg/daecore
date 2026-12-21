@@ -162,6 +162,7 @@ def test_relay_jobs_install_the_wheels_the_build_reported(test_workflow):
     for option in ('--relay-wheel="$RELAY_WHEEL"', '--relay-wheel-sha256="$WHEEL_SHA"',
                    '--relay-tools="$RUNNER_TEMP/tools"', '--relay-evidence="$RUNNER_TEMP/results.json"'):
         assert option in steps[run]['run']
+    assert 'tests/filesystem/test_file_checker.py' in steps[run]['run']
     assert '--native-relay' not in steps[run]['run']
 
 

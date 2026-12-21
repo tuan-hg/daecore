@@ -358,7 +358,8 @@ def _managed_connection(home):
     from daecore.daemon import runtime
     from tests._helpers.relay_install import bundled_runtime
     from tests._helpers.runtime_targets import entry_python, site_packages
-    from tests.relay.contract._native import checker_program, source_command
+    from tests.filesystem._native import checker_program
+    from tests.relay.contract._native import source_command
 
     command = source_command()
     target = home / 'runtime' / f'daecore-{__version__}'

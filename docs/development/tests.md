@@ -53,7 +53,7 @@ tests from a checkout. Repeat the build when its source changes.
 cd filesystem
 cargo build --release --locked --target-dir target
 cd ..
-python -m pytest tests/relay/contract/test_file_checker.py tests/workspace/test_checker_faults.py
+python -m pytest tests/filesystem/test_file_checker.py tests/workspace/test_checker_faults.py
 ```
 
 The tests compare fresh checks with repeated checks in long-running

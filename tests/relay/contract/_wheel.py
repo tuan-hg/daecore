@@ -50,3 +50,15 @@ class WheelInstall:
 
     def command(self):
         return native_command(*self.wheel.installed(self.python))
+
+
+def comparison_install(config, tmp_path_factory):
+    """Test both native programs in the same recorded installation, in either collection order."""
+    evidence = config.pluginmanager.get_plugin('relay-results')
+    if evidence is not None and evidence.installation is not None:
+        return evidence.installation
+    install = WheelInstall(config, tmp_path_factory.mktemp('wheel'))
+    install.install()
+    if evidence is not None:
+        evidence.installation = install
+    return install

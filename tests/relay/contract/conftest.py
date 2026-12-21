@@ -12,7 +12,7 @@ from tests.relay._support import RELAY_FILE
 from tests.relay.contract._evidence import InstalledResults
 from tests.relay.contract._native import native_command, source_command
 from tests.relay.contract._process import Relay
-from tests.relay.contract._wheel import WheelInstall
+from tests.relay.contract._wheel import WheelInstall, comparison_install
 
 
 def pytest_addoption(parser):
@@ -47,11 +47,15 @@ def _command(path: Path) -> list[str]:
     return [sys._base_executable, str(path)]
 
 
+def _compiled_program(path):
+    return path.is_absolute() and path.is_file() and path.suffix.lower() != '.py'
+
+
 def _direct(config):
     supplied = config.getoption('--native-relay')
     if supplied:
         binary = Path(supplied)
-        if not binary.is_absolute() or not binary.is_file() or binary.suffix.lower() == '.py':
+        if not _compiled_program(binary):
             raise pytest.UsageError('--native-relay requires an absolute compiled program path')
     else:
         return source_command()
@@ -69,7 +73,8 @@ def _using_wheel(config):
     options = [config.getoption(arg) for arg in ('--relay-wheel', '--relay-wheel-sha256', '--relay-tools')]
     if all(value is None for value in options):
         return False
-    if not all(options) or config.getoption('--native-relay') or config.getoption('--relay-executable'):
+    override = config.getoption('--native-relay') or config.getoption('--relay-executable')
+    if not all(options) or override:
         raise pytest.UsageError('use --relay-wheel, --relay-wheel-sha256 and --relay-tools with no other candidate')
     return True
 
@@ -81,24 +86,27 @@ def wheel_trial(pytestconfig, tmp_path):
     return WheelInstall(pytestconfig, tmp_path)
 
 
+def _checkout_commands(pytestconfig):
+    direct = _direct(pytestconfig)
+    baseline = pytestconfig.getoption('--relay-executable')
+    if not baseline:
+        return {'candidate': direct, 'reference': direct}
+    path = Path(baseline)
+    if not path.is_absolute() or not path.is_file() or path.samefile(RELAY_FILE) or path.samefile(direct[0]):
+        raise pytest.UsageError('--relay-executable requires a distinct, trusted absolute path')
+    return {'candidate': direct, 'reference': _command(path)}
+
+
 @pytest.fixture(scope='session')
 def comparison_commands(pytestconfig, tmp_path_factory):
     if not _using_wheel(pytestconfig):
-        direct = _direct(pytestconfig)
-        baseline = pytestconfig.getoption('--relay-executable')
-        if not baseline:
-            return {'candidate': direct, 'reference': direct}
-        path = Path(baseline)
-        if not path.is_absolute() or not path.is_file() or path.samefile(RELAY_FILE) or path.samefile(direct[0]):
-            raise pytest.UsageError('--relay-executable requires a distinct, trusted absolute path')
-        return {'candidate': direct, 'reference': _command(path)}
+        return _checkout_commands(pytestconfig)
 
     from daecore.daemon import runtime
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    install = WheelInstall(pytestconfig, tmp_path_factory.mktemp('wheel'))
-    install.install()
+    install = comparison_install(pytestconfig, tmp_path_factory)
     direct = install.command()
     with pytest.MonkeyPatch.context() as patch:
         for key in ('LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
@@ -108,10 +116,11 @@ def comparison_commands(pytestconfig, tmp_path_factory):
         with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
             program = runtime.publish_relay(install.python.parent.parent)
         assert program.samefile(command[0])
-    evidence = pytestconfig.pluginmanager.get_plugin('relay-results')
-    if evidence is not None:
-        evidence.installation = install
     return {'reference': direct, 'candidate': list(command)}
+
+
+def _previous_script(path):
+    return path.is_absolute() and path.is_file() and path.suffix == '.py' and not path.samefile(RELAY_FILE)
 
 
 @pytest.fixture
@@ -120,7 +129,7 @@ def quiet_inputs(pytestconfig):
     previous = Path(pytestconfig.getoption('--relay-previous') or '')
     if not models.is_absolute() or not models.is_dir():
         raise pytest.UsageError('The quiet drill requires --relay-models with an absolute models directory')
-    if not previous.is_absolute() or not previous.is_file() or previous.suffix != '.py' or previous.samefile(RELAY_FILE):
+    if not _previous_script(previous):
         raise pytest.UsageError('The quiet drill requires --relay-previous with a trusted older Python script')
     return models, _command(previous)
 

@@ -16,13 +16,16 @@ from daecore.workspace import probes
 from daecore.workspace.availability import observed_entry, removal_due
 from daecore.workspace.filesystem import RootObservation, replacement, root_identity
 from daecore.workspace.registry import WorkspaceEntry
-from tests.relay.contract._native import checker_program
+from tests.filesystem._native import checker_program
 
 
 @pytest.fixture(scope='session')
-def checker(request, pytestconfig):
-    if pytestconfig.getoption('--relay-wheel'):
-        direct = request.getfixturevalue('comparison_commands')['reference']
+def checker(pytestconfig, tmp_path_factory):
+    if pytestconfig.getoption('--relay-wheel', default=None):
+        from tests.relay.contract._wheel import comparison_install
+
+        installed = comparison_install(pytestconfig, tmp_path_factory)
+        direct = installed.command()
         package = Path(direct[0]).parent.parent
         program = relay_payload.file_checker(package)
         assert program and program.parent == Path(direct[0]).parent

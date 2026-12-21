@@ -1,31 +1,4 @@
-"""Test-portfolio hygiene ratchets.
-
-Size observation: test modules above 1,200 lines, or inherited large modules
-that grow past their recorded size, emit a review warning. They do not fail the
-suite or dictate how a cohesive behavioral test should be split. Refresh the
-recorded sizes with
-
-    python -m tests.architecture.test_hygiene_ratchets --write [--rename MAP]
-
-which never raises a recorded size; MAP (``tests/architecture/_renames.py``)
-carries moved test files, and a moved file keeps its recorded size.
-
-Placement: every ``tests/<name>/`` directory maps to a production source owner,
-the repository evaluation package, or an infrastructure-tier exemption.
-
-Scraper ban: tests must not read src implementation text (``inspect.getsource``
-/ source ``read_text``) — such tests fail on any refactor move regardless of
-behavior. Current offenders are allowlisted and shrink as owning slices
-repoint them; new offenders fail.
-
-Duplicate guards reject shadowed names and byte-for-byte equivalent behavioral
-proofs. A short deferral ledger assigns inherited duplicate bodies to the
-subsystem pass that already owns their surrounding behavior.
-
-Empty-package guard: a retired test surface cannot leave an import marker as a
-false promise that tests still live there. Empty directories cannot be stored
-in Git; local cache-only residue is not a repository surface.
-"""
+"""Check test ownership, size, isolation and duplication."""
 from __future__ import annotations
 
 import ast
@@ -80,6 +53,9 @@ def test_directory_placement():
         p.stem for p in _census.SRC.iterdir()
         if p.is_file() and p.suffix == '.py' and p.stem != '__init__'
     }
+    checker = _census.REPO / 'filesystem'
+    assert (checker / 'Cargo.toml').is_file() and (checker / 'src/main.rs').is_file()
+    src_surfaces.add(checker.name)
     unmapped = sorted(
         p.name for p in _census.test_surface_directories()
         if p.name != '__pycache__'
