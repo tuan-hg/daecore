@@ -6,6 +6,32 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.10 · December 20, 2026
+
+### Improved
+
+- Reduced memory use while Daecore monitors workspaces and shortened the checks before a refresh or when an agent memory folder becomes unreadable. Windows updates remove the old file checker from the managed Python installation. Source checkouts now require the Rust file checker.
+- Reduced the number of database queries Doctor makes when checking correction history, especially for stores with many corrections.
+- Reduced the time `daecore search --inspect --include-bodies` spends formatting long memory histories.
+- Reduced the time it takes to index batches of PDF, Word, PowerPoint and HTML files.
+- Reduced the time it takes to index files with many short paragraphs or records.
+- Reduced the time it takes to sync an edit in a large Claude Code or Codex memory folder.
+- Reduced the time saves can spend waiting while the hourly code reference check cleans up old results.
+- Reduced the time the hourly check spends matching code references in saved memories and recording the results for large workspaces.
+
+### Fixed
+
+- Fixed Doctor stopping its event log check when a query result held a list or object instead of a delivery status.
+- Fixed `daecore memory export` saying no file was saved when the code could not be shown and the file changed or moved before cleanup. It now reports the path to check.
+- Fixed `daecore memory export` showing a generic error when a drive cannot save a new file without risking an overwrite. It now explains how to export locally and copy the file.
+- Fixed `daecore memory import` so it repairs damaged import reports from saved results and keeps the export file when it cannot verify an older import.
+- Fixed `daecore search --inspect` showing a retirement in UTC and the same event in local time, sometimes on different days.
+- Fixed a race that could leave related memories and outgoing links out of a save reply while another request was reading older data.
+- Fixed agent memory sync removing a saved memory when its file returned while Daecore was reading the memory store.
+- Fixed checkpoint retries silently reusing a recovery copy with a different expiry. A conflicting retry now stops and preserves the original copy.
+- Fixed memory restore previews promising a search index rebuild when the checkpoint is empty and there are no enabled workspaces or existing index files.
+- Fixed setup progress notes waiting for the next count update and progress observers receiving notes after a task had finished.
+
 ## 0.3.9 · December 19, 2026
 
 ### New
