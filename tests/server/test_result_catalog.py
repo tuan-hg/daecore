@@ -11,7 +11,6 @@ from jsonschema import Draft202012Validator, ValidationError
 from mcp.client import Client
 
 from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
-from daecore.agent_use.features import AgentFeatures, bind_features
 from daecore.server.application import create_application
 from daecore.server.packets import envelope, reply_body
 from daecore.server.rendering import ReplyView
@@ -26,8 +25,7 @@ def test_document_reply_contracts_describe_workspace_counts_other_files_and_read
     from daecore.server.tools.inspect import inspect
     from daecore.server.tools.recall import recall
 
-    schemas = {fn.__name__: public_result_schema(fn.__name__, get_type_hints(fn)['return'],
-                                                 AgentFeatures(classifier_installed=False))
+    schemas = {fn.__name__: public_result_schema(fn.__name__, get_type_hints(fn)['return'])
                for fn in (health, recall, inspect)}
     definitions = schemas['health']['anyOf'][0]['$defs']
     # A workspace row names its workspace; each count appears only when it reports something.
@@ -49,11 +47,9 @@ def test_document_reply_contracts_describe_workspace_counts_other_files_and_read
     assert {'level', 'policy_revision', 'omission_notes'} <= definitions['NativeSource']['properties'].keys()
 
 
-@pytest.mark.parametrize('installed', [False, True])
 @pytest.mark.parametrize('mode', ['legacy', '2026-07-28'])
-def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(installed, mode):
-    features = AgentFeatures(classifier_installed=installed)
-    app = create_application(features)
+def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(mode):
+    app = create_application()
     functions = {tool.name: tool.fn for tool in app._tool_manager.list_tools()}
 
     async def read():
@@ -64,18 +60,18 @@ def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(installed, m
 
             capabilities = await resource('daecore://capabilities')
             catalog = await resource(capabilities['result_contracts']['uri'])
-            assert catalog == result_catalog(functions, features)
+            assert catalog == result_catalog(functions)
             assert 'tool_contract_version' not in catalog and 'tool_contract_version' not in capabilities
             assert set(catalog['tools']) == PUBLIC_MCP_TOOL_NAMES
             assert len(json.dumps(catalog).encode()) < 4096
             for name, entry in catalog['tools'].items():
                 schema = await resource(entry['uri'])
-                assert schema == public_result_schema(name, get_type_hints(functions[name])['return'], features)
+                assert schema == public_result_schema(name, get_type_hints(functions[name])['return'])
                 Draft202012Validator.check_schema(schema)
                 validator = Draft202012Validator(schema)
                 for outcome in ('refused', 'error'):
                     failure = json.loads(reply_body(envelope(name, outcome=outcome, ok=False,
-                        code='memory_changed', error='Recheck the saved state.', duration_ms=0), ReplyView(features=features)))
+                        code='memory_changed', error='Recheck the saved state.', duration_ms=0), ReplyView()))
                     validator.validate(failure)
                     broken = deepcopy(failure)
                     broken['error']['retryable'] = 'yes'
@@ -90,28 +86,25 @@ def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(installed, m
 def test_schemas_do_not_publish_internal_packet_fields_or_share_mutable_state():
     from daecore.server.packets import RecallPacket
 
-    features = AgentFeatures(classifier_installed=False)
-    schema = public_result_schema('recall', RecallPacket, features)
+    schema = public_result_schema('recall', RecallPacket)
     original = deepcopy(schema)
     text = json.dumps(schema)
-    for hidden in ('workspace_id', 'origin_workspace_ids', 'MemoryReadDetails', 'focus_strength'):
+    for hidden in ('workspace_id', 'origin_workspace_ids', 'MemoryReadDetails'):
         assert hidden not in text
     schema['anyOf'].clear()
-    assert public_result_schema('recall', RecallPacket, features) == original
+    assert public_result_schema('recall', RecallPacket) == original
     assert original['$id'].startswith(RESULT_CONTRACTS_URI)
 
 
 def test_catalog_refuses_an_incomplete_tool_inventory():
     with pytest.raises(ValueError, match='public inventory'):
-        result_catalog({}, AgentFeatures(classifier_installed=False))
+        result_catalog({})
 
 
-@pytest.mark.parametrize('installed', [False, True])
-def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unknowns(installed):
-    features = AgentFeatures(classifier_installed=installed)
-    app = create_application(features)
+def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unknowns():
+    app = create_application()
     functions = {tool.name: tool.fn for tool in app._tool_manager.list_tools()}
-    validators = {name: Draft202012Validator(public_result_schema(name, get_type_hints(fn)['return'], features))
+    validators = {name: Draft202012Validator(public_result_schema(name, get_type_hints(fn)['return']))
                   for name, fn in functions.items()}
     empty = {'duration_ms': 0, 'outcome': 'served'}
     for name in ('browse', 'inspect', 'explore_link', 'fetch_stats', 'recall', 'recent_context', 'health'):
@@ -141,8 +134,7 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
         assert not validators['inspect'].is_valid(broken), field
     memory = {**empty, 'id': 'mem_0123456789abcdef', 'content': 'Exact saved wording.',
               'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded',
-              'state': 'current', 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': revision_token('a'),
-              **({'labels': None} if installed else {})}
+              'state': 'current', 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': revision_token('a')}
     validators['inspect'].validate(memory)
     for field in ('state', 'created_at', 'memory_revision', 'recorded_at', 'time_basis'):
         assert not validators['inspect'].is_valid({key: value for key, value in memory.items() if key != field}), field
@@ -152,8 +144,7 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('installed', [False, True])
-def test_real_read_replies_match_the_selected_public_contract(served, installed):
+def test_real_read_replies_match_the_selected_public_contract(served):
     from contextlib import closing
 
     from daecore.storage.index import chunk_projection, connections
@@ -168,8 +159,7 @@ def test_real_read_replies_match_the_selected_public_contract(served, installed)
         rowid = chunk_projection.insert_chunk(writer, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
         passage = writer.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         writer.commit()
-    features = AgentFeatures(classifier_installed=installed)
-    app = create_application(features)
+    app = create_application()
     functions = {tool.name: tool.fn for tool in app._tool_manager.list_tools()}
     for name, arguments in (
         ('recall', {'query': 'installer', 'workspaces': 'all'}),
@@ -186,11 +176,7 @@ def test_real_read_replies_match_the_selected_public_contract(served, installed)
         ('inspect', {'id': passage}),
         ('inspect', {'id': GUIDE_ID}),
     ):
-        # Direct function calls supply the application choice that the real
-        # request middleware binds during SDK dispatch.
-        with bind_features(features):
-            result = functions[name](**arguments)
-        body = rendered(result)
+        body = rendered(functions[name](**arguments))
         assert body['outcome'] in {'served', 'empty', 'degraded'}, (name, arguments, body)
-        schema = public_result_schema(name, get_type_hints(functions[name])['return'], features)
+        schema = public_result_schema(name, get_type_hints(functions[name])['return'])
         Draft202012Validator(schema).validate(body)

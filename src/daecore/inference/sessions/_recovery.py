@@ -224,11 +224,6 @@ class WorkerRecovery:
         return next((episode for episode in (self._episodes.get(_WORKER), self._episodes.get(model))
                      if episode is not None and not episode.building and now < episode.retry_at), None)
 
-    def construction_due(self, model=None):
-        """Whether a new session of ``model`` would be admitted now; observes without waiting."""
-        with self._lock:
-            return self._waiting_locked(model) is None
-
     def admit_construction(self, model):
         with self._lock:
             if (waiting := self._waiting_locked(model)) is not None:

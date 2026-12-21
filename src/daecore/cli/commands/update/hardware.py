@@ -41,7 +41,7 @@ def inspect_execution(python: str, current: Path | None, *, replacing: bool = Fa
     from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
 
     record = profile.load_state().record
-    suspect = profile.effective_suspect(profile.active_profile()) is not None
+    suspect = profile.active_profile().suspect is not None
     unproven = not profile.activation_proven()
     target, requested_mode, requested_source = _recorded_choice(record, python)
     timing, hardware = None, None

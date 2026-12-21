@@ -86,10 +86,6 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ('unlisted_folders', 'folder Daecore cannot list', 'folders Daecore cannot list', False),
         ('overdue_folders', 'for more than 24 hours', 'for more than 24 hours', False),
     ),
-    "labeling_incomplete": (
-        ("labeling_inputs", "unlabeled text", "unlabeled texts", True),
-        ("labeling_retrying", "text waiting to retry", "texts waiting to retry", False),
-    ),
     "background_tasks_failed": (
         ("failed_tasks", "failed background task", "failed background tasks", False),
     ),
@@ -233,9 +229,6 @@ _REASON_MESSAGES = {
     "checkpoint_scratch_unavailable": (
         "Daecore had no temporary disk space to check its automatic backup, so this check has no result."
     ),
-    "classifier_model_unavailable": "The labeling model is not available.",
-    "labeling_incomplete": "Labeling failed or has texts waiting to try again.",
-    "labeling_not_installed": "The labeling model is not installed, so nothing is labeled.",
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "search_timeouts_repeating": "Searches keep running out of time, so agents and `daecore search` get no results.",

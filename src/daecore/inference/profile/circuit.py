@@ -1,7 +1,6 @@
 """Shared bounded retry / circuit-breaker policy for retrieval model sessions.
 
-Retrieval roles share this policy; classification keeps its provider-incident
-owner. A fault reported through a worker is paced by that worker's recovery
+Every role shares this policy. A fault reported through a worker is paced by that worker's recovery
 owner instead, so it neither counts here nor cools the role. Any other native
 failure retires the session and opens a cooldown; repeated consecutive failures latch the
 role as suspect — visible in health, Doctor, and responses. A latched role
@@ -27,8 +26,7 @@ from daecore.relay_support.diagnostics import stderr_note
 RETRY_COOLDOWN_SECONDS = 60.0
 CAPACITY_RETRY_COOLDOWN_SECONDS = 2.0
 LATCH_AFTER_CONSECUTIVE_FAILURES = 5
-# The classifier's provider-incident timings: first retry after 30 minutes,
-# then each failed retry doubles the wait, up to a day.
+# A latched role's first retry waits 30 minutes; each failed retry doubles the wait, up to a day.
 LATCHED_RETRY_SECONDS = 30 * 60.0
 LATCHED_RETRY_CAP_SECONDS = 24 * 3600.0
 

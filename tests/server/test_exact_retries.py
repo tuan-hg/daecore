@@ -14,12 +14,14 @@ from daecore.server.reads.exact import (
     read_exact_page,
 )
 from daecore.server.reads.pagination import PageError
-from tests._helpers.labels import OLD_CONTRACT
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage, words
 
 pytest_plugins = ('tests.server.test_exact_search',)
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+# A link condition joins the memory store to the index; every memory here cites nothing.
+_JOINED = {'links': [{'kind': 'cites', 'direction': 'out', 'absent': True}]}
 
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
@@ -54,17 +56,19 @@ def test_additions_preserve_counts_but_not_pages_or_mixed_attachments(exact_popu
                 write_once()
 
         monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', snapshot)
+    # A link condition selects no passage, so only the closing check reads both kinds.
+    where, passages = (_JOINED, []) if boundary == 'attachment' else (None, [corpus])
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)):
         if surface == 'page':
-            result = read_exact_page(Request(words(None), include=frozenset({'totals'})), **deps)
-            assert {match.id for match in result.matches} == {first.id, added.id, corpus}
-            assert result.totals == {'records': 3, 'mem_': 2, 'imp_': 0, 'corp_': 1}
+            result = read_exact_page(Request(words(where), include=frozenset({'totals'})), **deps)
+            assert {match.id for match in result.matches} == {first.id, added.id, *passages}
+            memories, totals = 2, result.totals
         else:
-            result = fetch_stats(Request(words(None)), **deps)
-            memories = 1 if boundary == 'close' else 2
-            assert result['complete'] and result['totals'] == {
-                'records': memories + 1, 'mem_': memories, 'imp_': 0, 'corp_': 1,
-            }
+            result = fetch_stats(Request(words(where)), **deps)
+            assert result['complete']
+            memories, totals = 1 if boundary == 'close' else 2, result['totals']
+    assert (totals['records'], totals['mem_']) == (memories + len(passages), memories)
+    assert totals.get('corp_', 0) == len(passages)
     assert writes == [added.id]
 
 
@@ -104,8 +108,7 @@ def test_access_changes_are_not_retried_with_an_old_selection(exact_population, 
 
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
-@pytest.mark.parametrize('changed', ['access', 'classifier'])
-def test_retries_do_not_adopt_changed_access_or_classifier(exact_population, monkeypatch, surface, changed):
+def test_retries_do_not_adopt_changed_access(exact_population, monkeypatch, surface):
     searcher, database, deps = exact_population
     commit_test_records(database, [make_record('first anchor')])
     add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
@@ -117,20 +120,17 @@ def test_retries_do_not_adopt_changed_access_or_classifier(exact_population, mon
             record = make_record('new anchor')
             commit_test_records(database, [record])
             writes.append(record.id)
-            if changed == 'access':
-                deps['policy_snapshot']()['consent']['imported:codex'] = {
-                    'enabled': True, 'source_id': source_id_fixture()}
-            else:
-                monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: OLD_CONTRACT)
+            deps['policy_snapshot']()['consent']['imported:codex'] = {
+                'enabled': True, 'source_id': source_id_fixture()}
         return original(reader, conn, **kwargs)
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         if surface == 'page':
-            read_exact_page(Request(words(None)), **deps)
+            read_exact_page(Request(words(_JOINED)), **deps)
         else:
-            fetch_stats(Request(words(None)), **deps)
-    assert error.value.code == 'cursor_stale'
+            fetch_stats(Request(words(_JOINED)), **deps)
+    assert error.value.code == 'cursor_stale' and len(writes) == 1
 
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
@@ -157,9 +157,9 @@ def test_retries_release_leases_and_observe_the_original_deadline(exact_populati
     deadline = CallerDeadline(time.perf_counter(), 5)
     with bind_deadline(deadline), pytest.raises(RequestDeadlineExceeded):
         if surface == 'page':
-            read_exact_page(Request(words(None)), **deps)
+            read_exact_page(Request(words(_JOINED)), **deps)
         else:
-            fetch_stats(Request(words(None)), **deps)
+            fetch_stats(Request(words(_JOINED)), **deps)
     assert len(writes) == 12
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', original)
     assert fetch_stats(Request(words(None)), **deps)['totals']['records'] == 14
@@ -181,7 +181,7 @@ def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeyp
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
-        fetch_stats(Request(words(None)), **deps, clock=lambda: now[0])
+        fetch_stats(Request(words(_JOINED)), **deps, clock=lambda: now[0])
     assert error.value.code == 'retrieval_changed'
     assert len(writes) == 5
 

@@ -6,8 +6,6 @@ import os
 import threading
 from pathlib import Path
 
-from daecore.agent_use.features import AgentFeatures
-from daecore.classifier.installation import installed
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE
 from daecore.server import boot as server_boot
@@ -63,12 +61,7 @@ def run_stdio() -> None:
 
     with serving_lifetime():
         server_boot.common_boot(start_lifecycle_services=False)
-        anyio.run(serve_stdio, agent_application())
-
-
-def agent_application():
-    """The MCP application for this installation's features."""
-    return create_application(AgentFeatures(classifier_installed=installed()))
+        anyio.run(serve_stdio, create_application())
 
 
 async def serve_http(mcp, host: str, port: int, listener_failed: threading.Event,
@@ -140,7 +133,7 @@ def run_http(
             import anyio
 
             with boot_profile.timed('application_build'):
-                application = agent_application()
+                application = create_application()
             anyio.run(serve_http, application, host, port, listener_failed, certificate, private_key)
         except BaseException as exc:
             failure = exc

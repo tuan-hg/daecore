@@ -111,7 +111,6 @@ CHUNK_COLUMNS = (
     "type",
     "title",
     "metadata",
-    "classifier_input_digest",
     "memory_id",
     "correction_revision_identity",
     "workspace_id",
@@ -179,9 +178,6 @@ CREATE TABLE {existence}{table} (
     type                         TEXT,
     title                        TEXT,
     metadata                     TEXT,
-    classifier_input_digest      BLOB NOT NULL CHECK (
-        typeof(classifier_input_digest) = 'blob' AND length(classifier_input_digest) = 32
-    ),
     memory_id                    TEXT CHECK (
         memory_id IS NULL OR ({_MEMORY_CHECK})
     ),

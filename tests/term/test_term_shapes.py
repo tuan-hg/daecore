@@ -400,7 +400,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             s = ColorTTY()
             with term.lifecycle('Update', stream=s) as flow:
                 flow.stage('apply', 'Preparing models')
-                with term.task('Preparing classifier', stream=s) as task:
+                with term.task('Preparing reranker', stream=s) as task:
                     task.measure(380 << 20, 500 << 20, unit='bytes')
                     measuring = '\n'.join(terminal_screen(s.getvalue()))
                     task.measure(500 << 20, 500 << 20, unit='bytes')
@@ -408,7 +408,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                     flow._rich[0].refresh()
                     checking = '\n'.join(terminal_screen(s.getvalue()))
                 flow.finish('complete')
-        self.assertIn('Preparing classifier... · ', measuring)
+        self.assertIn('Preparing reranker... · ', measuring)
         self.assertIn('380/500 MiB · 76%', measuring)
         self.assertNotIn('MiB', checking)
         self.assertIn('Checking files and running a model test', checking)

@@ -408,24 +408,3 @@ def test_health_observation_does_not_initialize_a_store(tmp_path, monkeypatch):
     assert not (home / 'meta.enc').exists()
     assert not (home / 'projects').exists()
     assert not (tmp_path / '.daecore').exists()
-
-
-@pytest.mark.parametrize('installed', [False, True])
-def test_preparing_memory_starts_only_an_installed_labeler_and_shutdown_stops_it(tmp_path, monkeypatch, installed):
-    from daecore.memory.projection_outbox import OutboxDrainer
-    from tests._helpers.classification import FakeClassifier, use_classifier
-
-    # Stage only a deterministic classifier; neither branch loads a model.
-    use_classifier(monkeypatch, FakeClassifier() if installed else None)
-    monkeypatch.setattr(OutboxDrainer, 'start', lambda _self: None)
-    serving = ServingContext(_config(tmp_path))
-    try:
-        serving.memory_store(prepare=True)
-        labelers = [thread for thread in threading.enumerate() if thread.name == 'daecore-facet-labeler']
-        assert len(labelers) == int(installed)
-        assert all(thread.is_alive() for thread in labelers)
-        serving.memory_store(prepare=True)
-        assert [thread for thread in threading.enumerate() if thread.name == 'daecore-facet-labeler'] == labelers
-    finally:
-        serving.close()
-    assert all(not thread.is_alive() for thread in labelers)

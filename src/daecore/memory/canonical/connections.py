@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from daecore import file_probe, read_posture
-from daecore.memory.canonical import _facet_labels, _rows
+from daecore.memory.canonical import _rows
 from daecore.memory.canonical._history_reads import HistoryReads
 from daecore.memory.canonical._record_reads import RecordReads
 from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
@@ -461,7 +461,7 @@ class StoreConnections(RecordReads, HistoryReads):
             raise MemoryQueryChanged('canonical memory changed during retrieval')
 
     def attach_query_snapshot(
-        self, connection: Any, *, link_scopes=None, include_metadata: bool = False, include_labels: bool = False,
+        self, connection: Any, *, link_scopes=None, include_metadata: bool = False,
         delivery_revision: tuple | None = None,
     ) -> None:
         """Expose this validated snapshot to an index reader's native SQL.
@@ -471,9 +471,7 @@ class StoreConnections(RecordReads, HistoryReads):
         connections must observe the same eligibility revision before ranking;
         their ordinary closing checks still detect a later canonical write.
         Metadata consumers also bind the full record revision so annotation
-        and attribution predicates cannot see newer data than hydration, and
-        label consumers bind the label revision so facet filters, counts and
-        displayed labels come from one set of labels.
+        and attribution predicates cannot see newer data than hydration.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged
 
@@ -487,8 +485,6 @@ class StoreConnections(RecordReads, HistoryReads):
         revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
         if include_metadata:
             revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))
-        if include_labels:
-            revisions.append((_facet_labels.LABEL_REVISION_KEY, self.label_revision()))
         for key, expected in revisions:
             if _attached_revision(connection, key) != expected:
                 raise MemoryQueryChanged('canonical memory changed before query attachment')

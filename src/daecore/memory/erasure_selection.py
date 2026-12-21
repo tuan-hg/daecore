@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from daecore.classifier.labels import LABEL_FILTER_KEYS
+from daecore import read_vocabulary as vocabulary
 from daecore.memory.canonical.correction.reads import contribution_metadata_sql
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
@@ -20,7 +20,6 @@ from daecore.memory.filter_sql import (
     memory_filter_sql,
     retained_origin_exists,
 )
-from daecore.memory.filtering import FIELDS
 from daecore.memory.records.schema import workspace_origins
 from daecore.time_utils import sortable_time
 
@@ -31,7 +30,7 @@ class ForgetError(RuntimeError):
 
 FILTER_INPUT_MAX_BYTES = 64 * 1024
 
-_READ_FIELDS = frozenset(row.name for row in FIELDS)
+_READ_FIELDS = frozenset(row.name for row in vocabulary.WHERE)
 # What a deliberate erasure may select by. A field the reads gain later is
 # refused here until it is named: erasure is permanent, so its selection
 # never widens by accident.
@@ -98,16 +97,7 @@ def decode_filter(text: str) -> dict:
         raise ForgetError('filter must be valid JSON with no duplicate fields') from exc
     if not isinstance(value, dict) or not value:
         raise ForgetError('filter must be a non-empty JSON object; use --all for all retained memory')
-    reject_classifier_selectors(value)
     return value
-
-
-def reject_classifier_selectors(raw) -> None:
-    """Classifier descriptions never decide permanent erasure membership."""
-    if isinstance(raw, dict) and (selectors := set(raw) & LABEL_FILTER_KEYS):
-        # Worded without naming the optional classifier, which nothing reveals unless installed.
-        raise ForgetError('forget does not support these selectors: ' + ', '.join(sorted(selectors))
-                          + '; find candidates with browse, then forget their exact mem_ references')
 
 
 def _payload(raw, record_id):
@@ -202,11 +192,10 @@ def _compile(connection, raw, *, projects=None):
 
     if not isinstance(raw, dict) or not raw:
         raise ForgetError('filter must be a non-empty JSON object; use --all for all retained memory')
-    reject_classifier_selectors(raw)
     # Null or blank words filter nothing, so they never stand in for a predicate.
     words = raw.get('contains')
     blank = words is None or (isinstance(words, str) and not words.strip())
-    if not set(raw) - {'strict', 'match', 'id_prefix'} - ({'contains'} if blank else set()):
+    if not set(raw) - {'match', 'id_prefix'} - ({'contains'} if blank else set()):
         raise ForgetError('filter needs a memory predicate; use state: all or --all for an unrestricted selection')
     unsupported = {key for key in raw if key in _READ_FIELDS and key not in _SELECTORS}
     if unsupported:
@@ -323,8 +312,6 @@ def _unknown_held_attribution(connection, filters, deadline, held_ids):
 def capture_forget_plan(connection, *, reference, workspace, filters, deadline):
     from daecore.memory.reference import resolve_erasure_reference
 
-    if filters is not None:
-        reject_classifier_selectors(filters)
     projects = _projects(connection)
     excluded = set()
     if reference is not None:

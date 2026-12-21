@@ -26,7 +26,6 @@ def validate_runtime_state_compatibility(config) -> None:
     checked here. The master key is resolved only when encrypted state exists,
     because resolving it can create key material.
     """
-    from daecore.classifier.installation import installation_path, read_installation
     from daecore.corpus_pause import inspect_pause_file, watcher_state_path
     from daecore.daemon.sync_policy import read_sync_policy, sync_policy_path
     from daecore.inference.profile import load_state_strict, state_path
@@ -54,7 +53,6 @@ def validate_runtime_state_compatibility(config) -> None:
         ('workspace registry', registry_path(), load_registry),
         ('native-memory consent', consent_path(), consent_state),
         ('sync policy', sync_policy_path(), read_sync_policy),
-        ('classifier installation', installation_path(), read_installation),
         ('execution profile', state_path(), load_state_strict),
         ('corpus pause state', pauses, lambda: inspect_pause_file(pauses)),
         ('setup record', record_path(), read_record),

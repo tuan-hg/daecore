@@ -111,7 +111,7 @@ def _run(scenario, expected: set[str]) -> None:
     used: set[str] = set()
 
     async def session():
-        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)), read_timeout_seconds=60,
+        async with Client(application.create_application(), read_timeout_seconds=60,
                           client_info=Implementation(name='Scenario Agent', version='1')) as client:
             listed = (await client.list_tools()).tools
             assert {tool.name for tool in listed} == set(PUBLIC_MCP_TOOL_NAMES)
@@ -415,7 +415,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
                 ready.wait(10)
                 assert release.wait(10)
 
-        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)),
+        async with Client(application.create_application(),
                           read_timeout_seconds=60,
                           client_info=Implementation(name='Concurrency Agent', version='1')) as client:
             async def call(name, args):

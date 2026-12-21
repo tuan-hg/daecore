@@ -120,7 +120,7 @@ class _PoolCollection:
                                      blockers=tuple(dict.fromkeys(self.blockers)), errors=tuple(self.errors))
 
 
-def _collect_pool_locked(*, now, grace, only_digests, record_removal):
+def _collect_pool_locked(*, now, grace, record_removal):
     from daecore.inference.model.blob_store import iter_blob_paths, iter_blob_residue_paths
 
     blockers: list[str] = []
@@ -144,10 +144,9 @@ def _collect_pool_locked(*, now, grace, only_digests, record_removal):
                 return CacheCollectionReport(blockers=tuple(blockers))
             for item in record.artifacts:
                 references.setdefault(item.sha256, []).append(record)
-        candidates = [('blob', path, path.name) for path in iter_blob_paths()
-                      if only_digests is None or path.name in only_digests]
+        candidates = [('blob', path, path.name) for path in iter_blob_paths()]
         candidates.extend(('residue', path, digest) for path, digest in iter_blob_residue_paths()
-                          if _old_enough(path, now, grace) and (only_digests is None or digest in only_digests))
+                          if _old_enough(path, now, grace))
     except (ModelCacheScanError, OSError) as exc:
         message = f'model blob store could not be read: {exc}'
         return CacheCollectionReport(blockers=(message,), errors=(message,))
@@ -160,8 +159,7 @@ def _collect_pool_locked(*, now, grace, only_digests, record_removal):
     return result.report()
 
 
-def _collect_pool(*, now: float, grace: float, only_digests: set[str] | None,
-                  record_removal: RemovalRecorder) -> CacheCollectionReport:
+def _collect_pool(*, now: float, grace: float, record_removal: RemovalRecorder) -> CacheCollectionReport:
     """Release reproducible optional copies outside all preparation lifetimes."""
     from daecore._exclusive_lock import LockHeldError
     from daecore.inference.model.blob_store import pool_guard
@@ -173,4 +171,4 @@ def _collect_pool(*, now: float, grace: float, only_digests: set[str] | None,
             return CacheCollectionReport(skipped=1, blockers=('model preparation is using the download cache',))
         except OSError as exc:
             return CacheCollectionReport(blockers=(f'model pool ownership could not be acquired: {exc}',), errors=(str(exc),))
-        return _collect_pool_locked(now=now, grace=grace, only_digests=only_digests, record_removal=record_removal)
+        return _collect_pool_locked(now=now, grace=grace, record_removal=record_removal)

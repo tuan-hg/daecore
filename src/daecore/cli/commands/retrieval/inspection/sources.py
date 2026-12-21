@@ -4,8 +4,6 @@ from __future__ import annotations
 from daecore import term
 from daecore.evidence_dates import date_label
 
-from .presentation import label_lines
-
 
 def document_lines(document):
     return [
@@ -25,7 +23,6 @@ def passage_lines(payload, shown):
         f"workspace=`{occurrence.get('workspace_id')}`",
         f"- passage_content_hash: "
         f"`{occurrence['identities'].get('passage_content_hash')}`",
-        *label_lines(occurrence),
         f'- {date_label(occurrence, str)}',
         '',
         '## Current occurrence',

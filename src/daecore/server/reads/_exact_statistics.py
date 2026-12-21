@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.filtering import plain_filter, requires_labels
+from daecore.memory.filtering import plain_filter
 from daecore.read_vocabulary import DOCUMENT, RETURN_MONTH
 from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
@@ -148,13 +148,13 @@ class _PopulationCounter:
         if self.filters.query:
             count.confirmed_ids = confirmed_passages(
                 snapshot.searcher, self.selection, self.filters, deadline=self.deadline,
-                clock=self.clock, contract=snapshot.label_contract,
+                clock=self.clock,
             )
         # A passage is no named file's holder, so that grouping lists none of them.
         count.corpus = PassageCounts(
-            snapshot.searcher, self.selection, self.filters, contract=snapshot.label_contract, dates=self.dates,
+            snapshot.searcher, self.selection, self.filters, dates=self.dates,
             measured=self.measured is not None, confirmed_ids=count.confirmed_ids,
-        ).counted(() if 'named_file' in self.group_by else self.group_by, self.include)
+        ).counted(() if 'named_file' in self.group_by else self.group_by)
 
     def _documents(self):
         snapshot, count = self.snapshot, self.count
@@ -243,8 +243,6 @@ class _CountRead:
         return Needs(
             corpus=filters.wants_sources, memory=filters.wants_memory,
             links=filters.links is not None or request.link_split is not None,
-            labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
-                   or bool(set(group_by) & {'label', 'strict_label'}),
             support='links' in include, withdrawals_only=True, project_origins=request.origin_selector is not None,
             names=filters.wants_memory and (filters.reads_names or 'named_file' in group_by),
             flagged=filters.wants_memory and filters.code_references is not None, returns=request.reads_returns)

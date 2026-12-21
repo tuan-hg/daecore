@@ -232,7 +232,7 @@ def exercise(drive, held, *, read_state, state_problems, state_evidence, read_me
     _require(verbose.ok and 'unsupported format' in verbose.stdout.casefold(),
              'verbose status did not explain the unsupported retained artifact')
 
-    after_probe, after_state = read_state(drive, python=_candidate_python(drive), probe_models=True)
+    after_probe, after_state = read_state(drive, python=_candidate_python(drive))
     problems = state_problems(before_state, after_state)
     _require(not problems, 'scheduled cleanup changed accepted state: ' + '; '.join(problems))
     answer, readable, evidence = read_memory(drive, token=_TOKEN)

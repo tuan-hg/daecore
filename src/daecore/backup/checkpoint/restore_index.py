@@ -71,7 +71,7 @@ def _enforce_erasure_authority(
 
 
 def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
-    """Rotate edit handles and discard derived labels before publishing restored records."""
+    """Rotate edit handles before publishing restored records."""
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
     from daecore.workspace.project_membership import local_descriptor
@@ -97,7 +97,6 @@ def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
         store.database.rotate_publication_epoch(
             registered_projects=tuple(e.workspace_id for e in entries), missing_descriptors=missing
         )
-        store.purge_facet_labels()
     finally:
         store.close()
 

@@ -1,18 +1,8 @@
-"""Small, factual evidence labels for the recall package."""
+"""Small, factual evidence cards for the recall package."""
 from typing import Annotated, NotRequired, TypedDict
 
 from pydantic import ConfigDict, Field, with_config
 
-from daecore.classifier.labels import (
-    DEFAULT_FOCUS,
-    FOCUS_PROFILES,
-    FOCUS_VALUES,
-    broadly_labeled,
-    evidence_roles,
-    focus_strength,
-    qualified_posteriors,
-    strict_roles,
-)
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.retrieval._contract_primitives import OTHER_FILES_SHOWN
 from daecore.time_utils import Calendar
@@ -40,7 +30,6 @@ class OtherLocations(TypedDict):
 class PresentedEvidence(MemoryReadFacts):
     rank: int
     id: str
-    roles: list[str] | None
     memory_revision: NotRequired[str]
     # A passage's or imported memory's workspace, which the reply names publicly.
     workspace_id: NotRequired[str | None]
@@ -50,8 +39,6 @@ class PresentedEvidence(MemoryReadFacts):
     recorded_at: str
     time_basis: str
     first_recorded_at: NotRequired[str]
-    # The stored score of a requested focus whose broader label names it.
-    focus_strength: NotRequired[float]
     below_relevance_threshold: NotRequired[bool]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
@@ -85,15 +72,12 @@ def evidence_kind(reference: str) -> str:
     return 'owned_memory' if reference.startswith('mem_') else 'imported_memory' if reference.startswith('imp_') else 'corpus'
 
 
-def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | None = None) -> PresentedEvidence:
+def present_evidence(item: dict, rank: int, *, calendar: Calendar | None = None) -> PresentedEvidence:
     """One recall item's card; ``calendar`` shows its times (UTC by default)."""
     reference = evidence_reference(item)
-    result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
+    result: PresentedEvidence = {'rank': rank, 'id': reference}
     if item.get('memory_revision') is not None:
         result['memory_revision'] = item['memory_revision']
-    strength = focus_strength(item, focus)
-    if strength is not None:
-        result['focus_strength'] = strength
     result.update({key: item[key] for key in MemoryReadFacts.__annotations__ if key in item})
     for flag, present in (
         ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
@@ -132,31 +116,3 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 # support (including names), origin cues and dates are required as well.
 # Note text fills spare room after evidence; its disclosure header is required.
 OPTIONAL_METADATA = ('also_in', 'file_links', 'links', 'section_path')
-
-
-def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
-    """One reading map over the returned prefix; positions are never reranked.
-
-    A role lists the passages the classifier's strict cut labels with it. A
-    focused map also lists the `possible` passages, whose broader labels name
-    the focus but which the strict cut did not confirm, and the `unlabeled`
-    ones that carry no current labels, so an unknown never reads as absent.
-    A role is evidence about the passage's type, not proof of an unstated
-    prerequisite, cause, rationale or conflict.
-    """
-    relevant = FOCUS_PROFILES[focus]['roles'] if focus != DEFAULT_FOCUS else FOCUS_VALUES[1:]
-    result: dict[str, list[int]] = {}
-    for position, item in enumerate(items, 1):
-        rank = item.get('rank', position)
-        roles = set(strict_roles(item))
-        for role in relevant:
-            if role in roles:
-                result.setdefault(role, []).append(rank)
-        if focus != DEFAULT_FOCUS:
-            if focus not in roles and broadly_labeled(item, focus):
-                result.setdefault('possible', []).append(rank)
-            if qualified_posteriors(item) is None:
-                result.setdefault('unlabeled', []).append(rank)
-        if item.get('correction'):
-            result.setdefault('corrected', []).append(rank)
-    return result

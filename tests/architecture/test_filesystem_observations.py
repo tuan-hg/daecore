@@ -35,7 +35,7 @@ SAFETY_OWNERS = (
     'status/inventory.py', 'status/snapshot.py', 'relay_support/identity.py', 'relay_support/startup.py', 'relay_support/spawn_process.py', 'relay_support/startup_files.py', 'relay_support/spawn_tracking.py', 'relay_support/spawn_records.py', 'relay_support/spawn_broker.py',
     'observability/rotate.py', 'observability/telemetry_seal.py',
     'assurance_runtime/provider_set.py', 'inference/memory_budget.py',
-    'inference/roles/classifier_artifacts.py', 'package_build.py',
+    'package_build.py',
     'cli/commands/update/command.py', 'source_build.py', 'release_install.py', 'cli/commands/update/packages.py',
     'cli/commands/lifecycle.py',
     'retrieval/delta.py', 'retrieval/searcher.py', 'retrieval/freshness.py',

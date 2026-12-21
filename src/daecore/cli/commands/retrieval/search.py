@@ -51,7 +51,6 @@ def _check_inspection_options(args):
     forbidden = [
         name
         for name, value in (
-            ('--focus', getattr(args, 'focus', None)),
             ('--workspace', getattr(args, 'workspace', None)),
             ('--all', getattr(args, 'all_workspaces', False)),
             ('--type', getattr(args, 'result_type', None)),
@@ -89,7 +88,6 @@ def _request_from_args(args):
         query,
         workspaces=('all' if getattr(args, 'all_workspaces', False)
                     else getattr(args, 'workspace', None) or 'current'),
-        focus=getattr(args, 'focus', None) or 'general',
         id_prefix=_TYPE_PREFIXES.get(getattr(args, 'result_type', None)),
         cwd=cwd,
     )

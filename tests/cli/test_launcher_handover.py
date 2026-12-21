@@ -22,7 +22,6 @@ NEWEST = {'kind': 'index', 'version': None}
     (['update'], DAMAGED, ('repair', NEWEST)),
     (['--no-color', 'update'], RUNNING, ('update', NEWEST)),
     (['update', '--models'], RUNNING, None),
-    (['update', '--models', '--classifier', 'install'], RUNNING, None),
     (['update', '--help'], RUNNING, None),
     (['status'], RUNNING, None),
     (['status'], FRESH, None),

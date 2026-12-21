@@ -62,6 +62,7 @@
         "assurance_runtime",
         "backup",
         "config",
+        "memory",
         "reconcile",
         "setup",
         "transfer"
@@ -169,14 +170,6 @@
       "owner": "HTTP runtime and feature composition",
       "reason": "Source sync's catch-up imports the server, so these existing server feature calls close package paths; those calls still belong to request, boot and source-sync owners.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
-    },
-    "classifier": {
-      "owner": "optional classifier capability",
-      "reason": "What a label means reads the pinned model at call time in one module.",
-      "remove_when": "Remove a target when the capability no longer reads the model pin or publishes the choice.",
-      "targets": [
-        "inference"
-      ]
     }
   },
   "private_names": {},

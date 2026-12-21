@@ -21,7 +21,7 @@ def test_maintenance_history_does_not_increase_activity_polling_work(database):
     commit_test_records(database, [record])
     before = database.activity_revision()
     database.commit_correction([], [
-        MemoryEvent(record_id=record.id, event_type=MemoryEventType.RESTAMPED)
+        MemoryEvent(record_id=record.id, event_type=MemoryEventType.HOLD_REVALIDATION_FAILED)
         for _ in range(2000)
     ], enqueue_projection=False)
     steps = 0

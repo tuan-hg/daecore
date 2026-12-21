@@ -90,8 +90,7 @@ def _assessment(path: Path):
 
 
 @pytest.mark.parametrize('target', ['passage', 'position', 'source_map', 'document', 'document_date',
-                                    'document_date_basis', 'document_observation', 'outline', 'anchor', 'link',
-                                    'passage_input'])
+                                    'document_date_basis', 'document_observation', 'outline', 'anchor', 'link'])
 def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
     rowid = _finalized_candidate(path)
@@ -99,12 +98,11 @@ def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target
         assert _assessment(path).compatibility is not CandidateCompatibility.REJECT
     conn = connections.open_db(path)
     try:
-        if target in {'passage', 'position', 'source_map', 'passage_input'}:
+        if target in {'passage', 'position', 'source_map'}:
             assignment, value = {
                 'passage': ('content_ref_bytes = ?, content_length = 15', conn.payloads.stage(b'tampered passage')),
                 'position': ('position = ?', 7),
                 'source_map': ('source_map = ?', '[[0,1,1,2]]'),
-                'passage_input': ('classifier_input_digest = ?', b'x' * 32),
             }[target]
             changed = conn.execute(f'UPDATE chunks SET {assignment} WHERE rowid = ?', (value, rowid))
         else:

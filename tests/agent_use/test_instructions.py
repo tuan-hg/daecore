@@ -3,19 +3,14 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from daecore.agent_use.capabilities import render_common_routes
-from daecore.agent_use.features import CORE_FEATURES
 
 
-@pytest.mark.parametrize('classifier_installed', [False, True])
-def test_memory_scope_and_retention_survive_both_instruction_surfaces(classifier_installed):
+def test_memory_scope_and_retention_survive_both_instruction_surfaces():
     from daecore.agent_use.constitution import render_constitution
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
 
-    application = create_application(AgentFeatures(classifier_installed=classifier_installed))
+    application = create_application()
     for text in (render_constitution(), application.instructions):
         text = ' '.join(text.split())
         assert 'Host-memory-specific rules do not extend to Daecore' in text
@@ -42,7 +37,7 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
         MCP_INSTRUCTIONS_MAX_BYTES,
         create_application,
     )
-    mcp = create_application(CORE_FEATURES)
+    mcp = create_application()
 
     snapshot = build_adoption_snapshot()
     instructions = mcp.instructions
@@ -70,7 +65,7 @@ def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
         MCP_INSTRUCTIONS_MAX_BYTES,
         create_application,
     )
-    mcp = create_application(CORE_FEATURES)
+    mcp = create_application()
 
     prefix = mcp.instructions.split("DAECORE CAPABILITY MAP")[0]
     assert (
@@ -120,9 +115,9 @@ def test_every_route_names_only_what_the_tool_it_names_defines() -> None:
 
     tools = set(PUBLIC_MCP_TOOL_NAMES)
     shared = {"mem_", "imp_", "corp_", "doc_", "corr_", "edge_"}
-    application = create_application(CORE_FEATURES)
+    application = create_application()
     functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
-    replies = result_catalog(functions, CORE_FEATURES, include_schemas=True)["tools"]
+    replies = result_catalog(functions, include_schemas=True)["tools"]
     inputs = {tool.name: tool.input_schema for tool in asyncio.run(application.list_tools())}
     vocabulary = {name: shared | tools | _schema_words([inputs[name], replies[name]["schema"]])
                   for name in tools}
@@ -150,8 +145,8 @@ def test_oversized_summary_degrades_to_the_resource_pointer() -> None:
 import json
 from daecore.agent_use import capabilities
 capabilities.render_compact_capability_summary = lambda snapshot: 'x' * 4000
-from daecore.server.application import AgentFeatures, create_application
-mcp = create_application(AgentFeatures(classifier_installed=True))
+from daecore.server.application import create_application
+mcp = create_application()
 print(json.dumps(mcp.instructions))
 '''], capture_output=True, text=True, timeout=30)
     assert child.returncode == 0, child.stderr

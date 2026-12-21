@@ -253,20 +253,6 @@ def apply_runtime_lease_moves(records: Iterable[dict]) -> None:
             old.unlink(missing_ok=True)
 
 
-def release_runtime_bundle_family(bundle: str, *, runtime_path: Path | str | None = None) -> bool:
-    """Release only this runtime's selected model family, preserving all other owners."""
-    subject = _runtime_path(runtime_path)
-    with _cache_guard():
-        existing = _read_lease(subject)
-        if existing is None:
-            return False
-        retained = [{'path': _managed_relative(path), 'manifest_sha256': manifest}
-                    for path, manifest in existing if path.parent.name != bundle]
-        if len(retained) != len(existing):
-            _publish_runtime_lease(subject, retained)
-    return True
-
-
 def release_retired_runtime_lease(runtime_path: Path, *, detached: Path, pin) -> None:
     """Release the exact runtime's lease through its held retirement outcome.
 
@@ -421,6 +407,5 @@ __all__ = [
     "observe_model_artifacts",
     "record_runtime_bundle",
     "record_runtime_lease",
-    "release_runtime_bundle_family",
     "release_retired_runtime_lease",
 ]

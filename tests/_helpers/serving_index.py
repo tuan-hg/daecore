@@ -36,7 +36,7 @@ def generation_lease_when_free(base, *, timeout=30.0):
     """Hold the generation lease, waiting out background work's brief turns.
 
     The lease refuses a second holder instead of queueing it, and the projection
-    outbox, the labeler and the watcher's startup replay each take it for moments.
+    outbox and the watcher's startup replay each take it for moments.
     """
     deadline = time.monotonic() + timeout
     with ExitStack() as held:

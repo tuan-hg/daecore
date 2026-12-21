@@ -6,10 +6,8 @@ record does not meet a condition only its text or links can decide.
 """
 from __future__ import annotations
 
-import json
 from bisect import bisect_left, bisect_right
 
-from daecore.classifier.labels import classification_state, evidence_roles
 from daecore.documents.excerpts import unframed_text
 from daecore.evidence_dates import passage_basis
 from daecore.memory.filtering import within
@@ -122,24 +120,17 @@ class MemoryLane:
         from daecore.memory.records.schema import revision_is_current
         from daecore.time_utils import format_time
 
-        snapshot, record = self.snapshot, observation.record
+        record = observation.record
         link_read, name_read = self.link_read, self.name_read
         owned = str(row['origin']) == 'authored'
-        roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
-                                'classifier_version': row['classifier_version'], 'tau_version': row['tau_version']})
         recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
         return RecordFacts(
             kind='owned_memory' if owned else 'source_projection', recorded_at=recorded_at,
             time_basis=time_basis, time_precision='instant',
             current=revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                         pending_winner_for=row['pending_winner_for']),
-            roles=tuple(roles) if roles is not None else None,
-            content_types=tuple(json.loads(row['content_types'])) if row['content_types'] else None,
             workspace_id=row['workspace_id'], source_provider=row['source_provider'] if not owned else None,
             created_by=Creator(creator.get('client'), creator.get('model')) if creator else None,
-            classification=(classification_state(contract=snapshot.contract,
-                                                 labeled=row['label_input_digest'] is not None).value
-                            if snapshot.labels_readable else None),
             citations=int(row['citation_count'] or 0) if owned else None,
             invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
             memory_revision=observation.memory_revision,
@@ -163,7 +154,7 @@ class PassageLane:
         return corpus_rows(
             self.snapshot.searcher, self.selection, self.request.where, order=self.request.direction,
             after=(after.sort_at, after.id) if after else None, limit=size,
-            membership=self.membership, calendar=self.calendar, contract=self.snapshot.label_contract,
+            membership=self.membership, calendar=self.calendar,
         )
 
     def valued(self):
@@ -184,23 +175,16 @@ class PassageLane:
 
     def _entry(self, row):
         """The page's entry for one passage, or None when its own words do not hold the words asked for."""
-        snapshot, query = self.snapshot, self.request.where.query
+        query = self.request.where.query
         body = passage_body(row)
         span = self.matcher.first_span(query, body) if query else None
         if query is not None and span is None:
             return None
         position = Position(str(row['recorded_key']), str(row['id']))
-        roles = evidence_roles({**row, 'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None})
-        types = row.get('content_types')
         facts = RecordFacts(
             kind='source_projection', recorded_at=row['timeline_at'],
             time_basis=passage_basis(row['timeline_basis'], row['stored_basis']),
             time_precision=row['timeline_precision'], current=True,
-            roles=tuple(roles) if roles is not None else None,
-            content_types=tuple(json.loads(types)) if types else None,
-            classification=(classification_state(contract=snapshot.contract,
-                                                 labeled=row['label_input_digest'] is not None).value
-                            if snapshot.labels_readable else None),
             workspace_id=row['workspace_id'], source_path=row['source_path'], section_path=row['section_path'],
         )
         return ExactMatch(position.id, position, body, span, facts)

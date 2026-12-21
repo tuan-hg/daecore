@@ -36,7 +36,6 @@ class Needs:
     memory: bool = True
     corpus: bool = True
     links: bool = False
-    labels: bool = False
     support: bool = False
     withdrawals_only: bool = False
     project_origins: bool = False
@@ -53,7 +52,6 @@ def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry
     cursor validation are PageErrors, deliberately outside this retry set. A
     direct reader without a request deadline keeps the ordinary explicit retry.
     """
-    from daecore.classifier.labels import current_contract
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalDataChanged
 
@@ -61,9 +59,9 @@ def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry
     if request is not None:
         request.check()
     # Selection and filters were compiled for this policy. A retry may refresh
-    # data, but must not adopt a different access or classifier contract, even
-    # when construction of the first snapshot fails before returning a handle.
-    binding = (current_contract(), access_binding(sources.policy_snapshot())) if retry and request is not None else None
+    # data, but must not adopt different access, even when construction of the
+    # first snapshot fails before returning a handle.
+    binding = access_binding(sources.policy_snapshot()) if retry and request is not None else None
     def attempt():
         with ExitStack() as stack:
             snapshot = Snapshot(sources, stack, needs)
@@ -83,19 +81,17 @@ class Snapshot:
 
     def __init__(self, sources: Sources, stack: ExitStack, needs: Needs):
         self.sources = sources
-        self._label_state(needs)
         self.policy = sources.policy_snapshot()
         self._access = access_binding(self.policy)
         self.degradations: list[str] = []
         index_state = self._open_index(stack, needs)
         # Link conditions read memory's citations of whole documents as well.
-        reads_store = needs.memory or needs.links or needs.project_origins or self.contract is not None
+        reads_store = needs.memory or needs.links or needs.project_origins
         database = sources.memory_database
         present = reads_store and database is not None and file_probe.path_exists(database.store_path)
         self._open_memory(stack, needs, present)
         self.return_revision = self.reader.delivery_revision() if self.reader and needs.returns else None
-        # Record revisions bind annotations/attribution and link reads; labels
-        # bind separately, including for a population that reads passages alone.
+        # Record revisions bind annotations, attribution and link reads.
         self.memory_store_revision = (self.reader.record_revision() if self.reader and (needs.memory or needs.links)
                                       else None)
         self.name_round = NameRound(self.reader) if needs.names and self.reader else None
@@ -103,7 +99,7 @@ class Snapshot:
         self._name_read = None
         self._flagged = None
         flagged_state = self.flagged_names().state if needs.flagged else None
-        self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access,
+        self.state = digest([index_state, self.memory_store_revision, self._access,
                              self.name_round.binding() if self.name_round is not None else None,
                              flagged_state, self.link_roots().projects.version if needs.project_origins else None])
         self.index_revision = index_state[2] if index_state else None
@@ -116,16 +112,6 @@ class Snapshot:
         if returns:
             state['deliveries'] = digest(self.return_revision)
         return state
-
-    def _label_state(self, needs):
-        from daecore.classifier.labels import current_contract
-
-        self.contract = current_contract()
-        self.label_contract = None
-        self.label_revision = None
-        self.labels_readable = self.contract is None
-        if needs.labels and self.contract is None:
-            raise PageError('labels_unavailable', 'classifier labels are unavailable; no classifier is staged')
 
     def _open_index(self, stack, needs):
         from daecore.storage.index import file_ledger, metadata
@@ -162,17 +148,6 @@ class Snapshot:
             self.links_readable = False
             return None
 
-    def _attach_labels(self):
-        if self.contract is None:
-            return
-        if self.reader is None:
-            raise ValueError('the canonical label store is unavailable')
-        self.label_revision = self.reader.label_revision()
-        if self.searcher is not None:
-            self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True, include_labels=True)
-        self.label_contract = self.contract
-        self.labels_readable = True
-
     def _open_memory(self, stack, needs, present):
         from daecore.memory.canonical.errors import MemoryQueryChanged
 
@@ -182,14 +157,12 @@ class Snapshot:
                 self.reader = stack.enter_context(self.sources.memory_database.query_snapshot(
                     withdrawals_only=needs.withdrawals_only,
                 ))
-            self._attach_labels()
         except MemoryQueryChanged:
             raise
-        except Exception as exc:  # noqa: BLE001 -- unreadable enrichment is unknown, never a negative match
-            if needs.labels:
-                raise PageError('labels_unavailable', 'classifier labels could not be read; retry when the store is ready') from exc
-            self.degradations.append('labels_unavailable')
-        if self.reader is None and needs.memory:
+        except Exception:  # noqa: BLE001 -- the notice below says memory was not read
+            pass
+        # A store that exists but cannot be opened also leaves a link read without memory's citations.
+        if self.reader is None and (needs.memory or present):
             self.degradations.append('memory_store_unavailable')
 
     def link_scopes(self, selection) -> tuple[str, ...]:
@@ -215,7 +188,6 @@ class Snapshot:
             )
         if self.reader is not None:
             self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
-                                              include_labels=self.label_contract is not None,
                                               delivery_revision=self.return_revision)
         links = HolderLinks(self.searcher.conn, self.reader, consent=self.policy['consent'],
                             workspaces=selection.workspace_ids, scopes=self.link_scopes(selection),
@@ -310,10 +282,8 @@ class Snapshot:
         return metadata or None
 
     def recheck(self, *, binding=None) -> None:
-        from daecore.classifier.labels import current_contract
-
-        if (binding is not None and binding != (self.contract, self._access)) or (
-            current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access
+        if (binding is not None and binding != self._access) or (
+            access_binding(self._policy_snapshot()) != self._access
         ) or (
             (self._memory_database is not None and file_probe.path_exists(self._memory_database.store_path)) != self._present
         ):

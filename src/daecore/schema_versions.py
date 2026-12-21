@@ -1,9 +1,5 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 29 drops every classifier label column from passages and their
-# parents. Each row carries the fingerprint of the text the classifier reads for
-# it instead: its logical section's for corpus rows, the record body's for memory
-# projections. Labels live in the canonical store's label table.
 # Index schema 28 refreshed written-id links and citation resolution.
 # Index schema 27 added native-document extraction provenance to indexed files.
 # Source format, provider, omissions and source locations remain separate from
@@ -31,9 +27,6 @@
 # reinforcement status, so transfer cannot erase work that constrains undo.
 # Memory schema 16 records which exact correction currently closes a memory.
 # Successive decisions can reuse the same body IDs without sharing operation identity.
-# Memory schema 15 drops every classifier label and declared type from records:
-# a record keeps only the fingerprint of the text the classifier reads, and labels
-# live in the store's own label table.
 # Memory schema 14 dropped the record's corroboration count; the workspaces that
 # saved identical text stay in its metadata as its origin list.
 # Memory schema 13 bound owned identity and correction revisions to text that
@@ -75,7 +68,8 @@
 # the document, and no parent rows are stored.
 # Index schema 45 drops a passage's own date: a passage is dated by its file.
 # Index schema 46 stores each document's hygiene measurements and indexes unit fingerprints.
-INDEX_SCHEMA_VERSION = 46
+# Index schema 47 drops a passage fingerprint that nothing reads.
+INDEX_SCHEMA_VERSION = 47
 # Memory payload 24 removes the record fields and event metadata that tracked
 # promotion and expiry.
 MEMORY_SCHEMA_VERSION = 24

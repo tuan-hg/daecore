@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 
-from daecore.classifier.labels import evidence_roles
 from daecore.memory.canonical.recall_returns import RecallReturnFacts
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS, MemoryDecisionFacts
@@ -49,7 +48,6 @@ from daecore.server.reply_contracts import (
 )
 from daecore.time_utils import UTC_CALENDAR, shown_times
 
-_SCORE_FIELDS = ('facet_posteriors', 'classifier_version', 'tau_version', 'content_types', 'classification')
 _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
 MEMORY_STATE_TIME_PATHS = (('retired_at',), ('adoption', 'at'))
 # The times an inspection view shows locally, as key paths; '[]' steps into every list item and '*' into
@@ -115,11 +113,6 @@ def _same_second(first: str | None, second: str | None, calendar) -> bool:
     return calendar.show(first_at) == calendar.show(second_at)
 
 
-def inspection_roles(payload: dict) -> list[str] | None:
-    """Read the inspected revision's own scores without changing the shared payload."""
-    return evidence_roles(payload.get('record') or payload.get('occurrence') or {})
-
-
 def _citation(entry: dict, facts: dict) -> dict:
     """One citation: what it cites, then ``facts`` (its condition unless current, its file and any move), then its quotes."""
     return {**_non_null(entry, _CITATION_FIELDS[:2]), **facts, **_non_null(entry, _CITATION_FIELDS[2:])}
@@ -162,8 +155,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at') if body else (
                 'id', 'memory_revision', 'created_at')),
             'recorded_at': record['recorded_at'], 'time_basis': record['time_basis'],
-            **origin_detail(extras.origin_workspaces, full='provenance' in include),
-            'roles': inspection_roles(payload)}
+            **origin_detail(extras.origin_workspaces, full='provenance' in include)}
     view.update({key: value for key, value in payload.get('read_facts', {}).items()
                  if key in MemoryDecisionFacts.__annotations__})
     if extras.workspace is not None:
@@ -214,10 +206,8 @@ def _piece(payload: dict) -> dict:
 
 
 def _memory_state(record: dict) -> dict:
-    """An unfinished classification, a memory that is no longer current, and the memories it links to."""
+    """Whether the memory is no longer current, and the memories it links to."""
     shown = {}
-    if record.get('classification') not in (None, 'complete'):
-        shown['classification'] = record['classification']
     if record.get('current') is False:
         shown['current'] = False
         shown.update(_non_null(record, ('invalid_at',)))
@@ -261,7 +251,6 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view
     events = _events(payload['events'], citations=citations) if 'events' in payload else None
     sections = {
         'events': events, 'delivered_queries': payload.get('delivered_queries'),
-        'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
         'lineage': lineage, 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'),
         # The piece's hash leaves provenance only for a reply that shows it under `hashes`.
@@ -341,7 +330,6 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     if extras.workspace is not None:
         view['workspace'] = extras.workspace
     view.update(_non_null(occurrence, ('source_path', 'section_path', 'source_document')))
-    view['roles'] = inspection_roles(payload)
     if occurrence.get('corpus_date') is not None:
         view['corpus_date'] = occurrence['corpus_date']
         if occurrence.get('corpus_date_basis') is not None:
@@ -360,7 +348,6 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     select_details(PASSAGE_DETAIL, view, {
         'context': context, 'hashes': occurrence.get('identities'),
         'occurrence': detail,
-        'scores': {key: occurrence[key] for key in _SCORE_FIELDS if key in occurrence},
     }, include, availability={'context': bool(context.get('siblings'))})
     return view
 
@@ -435,7 +422,7 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     return _result(packet, view, StatsView)
 
 
-def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: bool) -> dict:
+def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
     if not packet['ok']:
         return deepcopy(packet)
     items, facts = [], []
@@ -446,7 +433,7 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
             # A listed link already holds only what it shows.
             items.append(deepcopy(item))
             continue
-        shown = {key: item[key] for key in ('id', 'memory_revision', 'recorded_at', 'time_basis', 'roles') if key in item}
+        shown = {key: item[key] for key in ('id', 'memory_revision', 'recorded_at', 'time_basis') if key in item}
         shown.update({key: item[key] for key in MemoryDecisionFacts.__annotations__ if key in item})
         if item.get('origin_workspace_ids'):
             shown['origin_workspace_ids'] = item['origin_workspace_ids']
@@ -473,8 +460,7 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
         if item['id'].startswith('mem_'):
             if creator := _known_creator(item.get('created_by') or {}):
                 shown['created_by'] = creator
-        fact_keys = ('classification', 'citations') if classifier_installed else ('citations',)
-        fact = {key: item[key] for key in fact_keys if key in item}
+        fact = {'citations': item['citations']} if 'citations' in item else {}
         if 'record_facts' in include:
             fact.update({key: item[key] for key in RecallReturnFacts.__annotations__ if key in item})
         if fact:

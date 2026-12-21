@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -485,29 +484,6 @@ def test_scratch_shortage_does_not_skip_independent_checks() -> None:
     assert next(r for r in result.scan.providers if r.provider_id == recovery_id).reason_code == 'insufficient_scratch_space'
 
 
-def test_an_absent_feature_check_is_left_out_of_the_whole_campaign() -> None:
-    from daecore.assurance_runtime.builtin import AbsentFeatures
-
-    LABELING_HEALTH_ID = 'background.labeling.health'
-    checks_told = []
-
-    @contextmanager
-    def progress(checks):
-        checks_told.append(checks)
-        yield None
-
-    runner, catalog, calls = _runner(absent=AbsentFeatures(frozenset({LABELING_HEALTH_ID})))
-    result = runner.run(progress_factory=progress)
-
-    expected = [h.health_id for h in catalog.ordered_health_contracts if h.health_id != LABELING_HEALTH_ID]
-    assert [record.health_id for record in result.scan.providers] == expected
-    assert LABELING_HEALTH_ID not in {health_id for _action, health_id in calls}
-    assert checks_told == [len(expected)]
-    assert LABELING_HEALTH_ID not in {check.check_id for area in result.areas for check in area.checks}
-    assert result.scan.completeness.value == "complete"
-    assert ("diagnostics", (LABELING_HEALTH_ID,)) in runner.store.actions
-
-
 def test_campaign_proof_set_is_exactly_the_registered_health_catalog() -> None:
     # Doctor completeness derives from the real provider set: there is no
     # synthetic proof injected beside the catalog to force a red result.
@@ -588,7 +564,7 @@ def test_publication_failure_keeps_valid_observations_and_next_campaign_recovers
     result = runner.run()
     assert result.verdict.value == 'failed' and not result.evidence_persisted
     assert result.scan.seal_digest is None and result.blocker is not None
-    assert len([call for call in calls if call[0] == 'observe']) == 28
+    assert len([call for call in calls if call[0] == 'observe']) == 27
     assert all(check.available and check.verdict.value == 'pass'
                for area in result.areas for check in area.checks)
     monkeypatch.undo()

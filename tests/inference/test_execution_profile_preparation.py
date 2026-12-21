@@ -6,56 +6,6 @@ import pytest
 from daecore.inference import model_preparation as prepare_mod
 
 
-def test_accelerated_classifier_probes_both_placements_then_classifies_once(
-    tmp_path, monkeypatch,
-):
-    from daecore.inference.roles.classifier import FACETS
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    staged = tmp_path / 'managed-classifier'
-    staged.mkdir()
-    events = []
-
-    class _Classifier:
-        def classify(self, text):
-            events.append(('classify', text))
-            return SimpleNamespace(posteriors=dict.fromkeys(FACETS, 0.25))
-
-        def release(self):
-            events.append('release')
-
-    monkeypatch.setattr(
-        'daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: staged,
-    )
-    monkeypatch.setattr(
-        'daecore.inference.providers.bulk_classifier_providers',
-        lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
-    )
-    monkeypatch.setattr(
-        'daecore.inference.placement.placement_failure',
-        lambda path, providers=None: events.append(tuple(providers or ())),
-    )
-    def load(providers=None):
-        events.append(('load', providers))
-        return _Classifier()
-
-    monkeypatch.setattr('daecore.inference.roles.classifier.load_for_preparation', load)
-
-    prepare_mod.prepare_classifier()
-
-    # Both placements are proved in their own processes before the daemon's
-    # loader serves one classification here and releases its session. It
-    # serves on CPU explicitly: an accelerated serving instance could fall
-    # back unnoticed and would answer to the accelerator's incident circuits.
-    assert events == [
-        ('WebGpuExecutionProvider', 'CPUExecutionProvider'),
-        ('CPUExecutionProvider',),
-        ('load', ['CPUExecutionProvider']),
-        ('classify', 'Daecore model readiness probe.'),
-        'release',
-    ]
-
-
 def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
     from daecore.inference.model import registry
     from daecore.inference.roles import embedding

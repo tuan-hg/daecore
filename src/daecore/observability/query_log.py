@@ -33,9 +33,6 @@ Schema (of each sealed record):
       "result_schema_version": 2,
       "tool":           "recall",
       "query":          "<raw query text>",
-      "recall_focus":   "general" | "rationale" | ... ,   // resolved focus
-      "focus_explicit": <bool>,                           // caller stated it
-      "strict_role_inventory": {"constraint": 2, ...},    // delivered cues
       "inspection_hint_reasons": ["<reason>", ...],
       "chunk_count":    <int>,
       "duration_ms":    <int>,
@@ -128,9 +125,6 @@ def append_recall(
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
-    recall_focus: str | None = None,
-    focus_explicit: bool | None = None,
-    strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
 ) -> str | None:
     """Append one entry. Return its id, or None if read-only or failed."""
@@ -152,9 +146,6 @@ def append_recall(
                 max_results=max_results,
                 agent_runtime=agent_runtime,
                 agent_session=agent_session,
-                recall_focus=recall_focus,
-                focus_explicit=focus_explicit,
-                strict_role_inventory=strict_role_inventory,
                 inspection_hint_reasons=inspection_hint_reasons,
                 channel_status=channel_status,
             )
@@ -191,9 +182,6 @@ def _build_entry(
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
-    recall_focus: str | None = None,
-    focus_explicit: bool | None = None,
-    strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
 ) -> dict[str, Any]:
     now = utc_now()
@@ -228,15 +216,6 @@ def _build_entry(
         entry['agent_runtime'] = agent_runtime
     if agent_session is not None:
         entry['agent_session'] = agent_session
-    if recall_focus is not None:
-        entry['recall_focus'] = str(recall_focus)
-    if focus_explicit is not None:
-        entry['focus_explicit'] = bool(focus_explicit)
-    if strict_role_inventory:
-        entry['strict_role_inventory'] = {
-            str(role): int(count)
-            for role, count in sorted(strict_role_inventory.items())
-        }
     if inspection_hint_reasons:
         entry['inspection_hint_reasons'] = [
             str(reason) for reason in inspection_hint_reasons

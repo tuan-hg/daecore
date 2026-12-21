@@ -247,16 +247,12 @@ def _chunk_row_values(
         "position",
         "source",
         "content",
-        "classifier_input_digest",
         "origin",
         "updated_at",
     }
     missing = sorted(name for name in required if row.get(name) is None)
     if missing:
         raise ValueError(f"chunk is not fully projected; missing {missing}")
-    digest = row["classifier_input_digest"]
-    if not isinstance(digest, bytes) or len(digest) != 32:
-        raise ValueError("classifier_input_digest must be a 32-byte blob")
     for name in CHUNK_DIGEST_COLUMNS:
         if row.get(name) is not None:
             row[digest_column(name)] = digest_bytes(name, row[name])

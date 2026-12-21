@@ -114,11 +114,6 @@ def rerank_providers() -> list[str]:
     return _role_chain(ModelRole.RERANKING)
 
 
-def bulk_classifier_providers() -> list[str]:
-    """Providers for facet labeling: the active profile's classification placement."""
-    return _role_chain(ModelRole.BULK_CLASSIFICATION)
-
-
 def _configured_intra_op_threads() -> int | None:
     """Return the positive global ORT override, or ``None`` for auto."""
     from daecore import envconf
@@ -134,8 +129,8 @@ def resident_intra_op_threads() -> int:
     """Intra-op thread cap for long-lived ONNX sessions.
 
     ``DAECORE_ORT_INTRA_OP_THREADS`` overrides; 0/unset means auto —
-    ``min(4, cpu_count)``. Resident sessions serve small batches (single write
-    classifies, query embeds) where four workers cover the latency need; the
+    ``min(4, cpu_count)``. Resident sessions serve small batches (query
+    embeds) where four workers cover the latency need; the
     bulk paths follow the active profile (see the provider selectors above),
     where under an accelerated placement the CPU pool only executes declared
     control nodes, so the cap does not gate ingest throughput on GPU
@@ -193,7 +188,7 @@ def provider_entries(
 
     CUDA always runs with TensorFloat-32 disabled: ONNX Runtime enables it by
     default on Ampere and later, which rounds fp32 matrix products to ten
-    mantissa bits and moved the release classifier's posteriors by 7.5e-4
+    mantissa bits and moved a release graph's outputs by 7.5e-4
     against the CPU reference, past the 1e-4 parity gate; with it off the
     same graph agrees to 2e-6. Provider parity is a release invariant, so
     the option is not per caller. ``cuda_memory_limit_bytes`` caps the CUDA
@@ -268,7 +263,6 @@ __all__ = [
     'create_session',
     'embedder_providers',
     'ensure_cuda_ready',
-    'bulk_classifier_providers',
     'provider_entries',
     'query_path_providers',
     'rerank_providers',

@@ -42,7 +42,7 @@ def test_status_json_reports_the_observed_total_in_both_views(tmp_path) -> None:
         for verbose in (False, True):
             code, reply = _run_json(status_command.cmd_status, _status_args(verbose=verbose))
             assert code == exit_codes.OK
-            assert reply['schema_version'] == 29
+            assert reply['schema_version'] == 30
             assert reply['daemon']['process_memory']['total'] == memory['total']
 
 
@@ -59,7 +59,7 @@ def test_status_json_is_one_versioned_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 29,
+        "schema_version": 30,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -146,8 +146,7 @@ def test_status_json_shows_every_nested_time_in_local_time(monkeypatch) -> None:
         base, observed_at=at, workspaces=(dict(deadlines),), maintenance={'frozen_at': at},
         daemon=replace(base.daemon, started_at=epoch, execution_profile={
             'verification': {'verified_at': at}, 'acceleration_unfinished': {'recorded_at': at},
-            'pending': {'recorded_at': at}, 'suspect': {'embedder': {'recorded_at': at}},
-            'provider_circuits': {'cuda': {'degradation': {'recorded_at': at}}}}),
+            'pending': {'recorded_at': at}, 'suspect': {'embedder': {'recorded_at': at}}}),
         background_tasks={'failed_tasks': {'artifact_prune': {'failed_at': epoch, 'retry_at': epoch}}},
         inventory={name: {**section, 'observed_at': at} for name, section in base.inventory.items()},
         operations={'recent': [{'recorded_at': at}], 'last': {'update': {'recorded_at': at}}},
@@ -164,7 +163,7 @@ def test_status_json_shows_every_nested_time_in_local_time(monkeypatch) -> None:
     shown = [
         payload['observed_at'], daemon['started_at'], profile['verification']['verified_at'],
         profile['acceleration_unfinished']['recorded_at'], profile['pending']['recorded_at'],
-        profile['suspect']['embedder']['recorded_at'], profile['provider_circuits']['cuda']['degradation']['recorded_at'],
+        profile['suspect']['embedder']['recorded_at'],
         *payload['workspaces'][0].values(), *payload['background_tasks']['failed_tasks']['artifact_prune'].values(),
         payload['maintenance']['frozen_at'], payload['inventory']['memory']['observed_at'],
         payload['inventory']['corpus']['observed_at'], payload['operations']['recent'][0]['recorded_at'],
@@ -173,7 +172,7 @@ def test_status_json_shows_every_nested_time_in_local_time(monkeypatch) -> None:
         corpus['index_rebuild']['started_at'], corpus['pause']['latched_at'], corpus['pauses'][0]['latched_at'],
         *payload['live_updates']['workspace_lifecycle']['workspaces'][0].values(),
     ]
-    assert len(shown) == 25 and set(shown) == {'2026-10-21T21:52:00-05:00'}
+    assert len(shown) == 24 and set(shown) == {'2026-10-21T21:52:00-05:00'}
 
 
 def test_status_json_failure_stays_one_parseable_object() -> None:
@@ -187,7 +186,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 29,
+        "schema_version": 30,
     }
 
 

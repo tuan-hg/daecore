@@ -148,7 +148,7 @@ def test_recall_lists_the_workspaces_that_saved_a_memory_only_when_several_did(t
         return present_evidence(
             {'memory_id': _HEAD_ID, 'kind': 'owned_memory', 'excerpt_exact': True,
              'origin_workspace_ids': origins},
-            rank=1, focus='general',
+            rank=1,
         )
 
     assert presented(['ws-a', 'ws-b'])['origin_workspace_ids'] == ['ws-a', 'ws-b']

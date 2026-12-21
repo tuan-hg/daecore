@@ -612,57 +612,6 @@ class LiveUpdatesProvider(_ServiceCheck):
         return self._result(ObservationVerdict.PASS, "live_updates_current", counts)
 
 
-class LabelingProvider(_ServiceCheck):
-    """Background labeling of saved text; not applicable without the classifier."""
-
-    provider_id = "background.labeling.provider"
-    provider_version = "1"
-    block = "labeling"
-
-    def __init__(
-        self,
-        home: Path,
-        *,
-        reading: Callable[[], ServiceProbe] | None = None,
-        clock=utc_now,
-    ) -> None:
-        super().__init__(home, reading=reading, clock=clock)
-        # Installing or removing the classifier is re-checked on the next pass.
-        self._watch = SubjectWatch(clock)
-        self.evidence_changed_at = self._watch.evidence_changed_at
-
-    def observe(self, health: HealthContract) -> ProviderResult:
-        self._watch.look((self._home / "classifier-installation.json",))
-        return super().observe(health)
-
-    def _observe(self, health: HealthContract, *, campaign: bool) -> ProviderResult:
-        from daecore.classifier.installation import ClassifierInstallationError, installed
-
-        if health.provider_id != self.provider_id:
-            raise ValueError(f"{self.provider_id} received the wrong health contract")
-        try:
-            present = installed(self._home)
-        except (OSError, ClassifierInstallationError):
-            # A damaged record is not proof the classifier is absent: labeling's own state decides.
-            present = True
-        if not present:
-            return self._result(ObservationVerdict.NOT_APPLICABLE, "labeling_not_installed", {})
-        return super()._observe(health, campaign=campaign)
-
-    def _absent(self) -> ProviderResult:
-        # The labeler starts with the memory store, so a service that has not
-        # prepared it yet reports no labeling: nothing is owed or failing.
-        return self._result(ObservationVerdict.PASS, "labeling_not_started", {})
-
-    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
-        owed = block.get("owed") if isinstance(block.get("owed"), Mapping) else {}
-        counts = {f"labeling_{key}": value for key in ("inputs", "retrying")
-                  if type(value := owed.get(key)) is int}
-        if block.get("state") in {"failed", "unavailable"} or counts.get("labeling_retrying", 0):
-            return self._result(ObservationVerdict.WARN, "labeling_incomplete", counts)
-        return self._result(ObservationVerdict.PASS, "labeling_current", counts)
-
-
 class SearchTimeoutsProvider(_ServiceCheck):
     """Searches, by agents or the search command, that keep running out of time in the running service."""
 
@@ -1200,7 +1149,6 @@ __all__ = [
     "ContinuityEvidenceError",
     "FolderPrivacyProvider",
     "HomeFolderProvider",
-    "LabelingProvider",
     "LiveUpdatesProvider",
     "MAX_STANDARD_CONFIG_BYTES",
     "McpContinuityProvider",

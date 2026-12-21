@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore import envconf
-from daecore.inference.roles import classifier_artifacts, lora_reranker
+from daecore.inference.roles import lora_reranker
 from daecore.retrieval import embedders
 from daecore.storage.index import model_policy
 
@@ -18,7 +18,6 @@ def test_retired_model_escape_hatches_are_unregistered() -> None:
     retired = {
         'DAECORE_ALLOW_ARBITRARY_MODELS',
         'DAECORE_ALLOW_EMBEDDER_MISMATCH',
-        'DAECORE_CLASSIFIER_DIR',
         'DAECORE_BUNDLE_CACHE',
         'DAECORE_BUNDLE_REGISTRY_OWNER',
         'DAECORE_BUNDLE_REGISTRY_REPO',
@@ -44,13 +43,3 @@ def test_runtime_factories_refuse_unknown_ids_before_model_work(monkeypatch) -> 
             providers=['CUDAExecutionProvider', 'CPUExecutionProvider'],
             model_id='other/reranker',
         )
-
-
-def test_default_classifier_ignores_retired_ambient_override(
-    monkeypatch, tmp_path,
-) -> None:
-    custom = tmp_path / 'custom-classifier'
-    custom.mkdir()
-    monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(custom))
-    monkeypatch.setattr(classifier_artifacts, 'classifier_bundle_ready', lambda: False)
-    assert classifier_artifacts.resolve_model_dir() is None

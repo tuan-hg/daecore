@@ -55,9 +55,6 @@
  "tests/inference/test_batch_geometry.py": {
   "wall-clock bound": 1
  },
- "tests/inference/test_classifier_fault_policy.py": {
-  "wall-clock bound": 3
- },
  "tests/inference/test_execution_admission.py": {
   "launcher kill": 2,
   "wall-clock bound": 1

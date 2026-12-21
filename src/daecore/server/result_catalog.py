@@ -12,8 +12,6 @@ from copy import deepcopy
 from typing import get_type_hints
 
 from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
-from daecore.agent_use.features import AgentFeatures
-from daecore.classifier.agent_contract import CLASSIFIER_ONLY_PATHS
 from daecore.evidence_dates import ContentDate
 from daecore.server import packets
 from daecore.server.reply_contracts import (
@@ -39,7 +37,7 @@ _DIALECT = 'https://json-schema.org/draft/2020-12/schema'
 # final read guarantees apply only to a successful public reply.
 _READ_REQUIREMENTS = {
     'health': {(): ('readiness', 'content', 'models')},
-    'browse': {(): ('count',), ('items', '[]'): ('id', 'recorded_at', 'time_basis', 'current', 'roles'),
+    'browse': {(): ('count',), ('items', '[]'): ('id', 'recorded_at', 'time_basis', 'current'),
                ('full_text', '[]'): ('id', 'content'), ('record_facts', '[]'): ('id',)},
     'explore_link': {(): ('root', 'levels', 'counts', 'complete')},
 }
@@ -112,7 +110,7 @@ def _prune_definitions(schema):
     return schema
 
 
-def _success(tool, packet_type, view_type=None, *, reference=None, features):
+def _success(tool, packet_type, view_type=None, *, reference=None):
     schema = result_schema(view_type or packet_type)
     envelope = result_schema(packets.ToolPacket)
     properties = schema.setdefault('properties', {})
@@ -162,10 +160,8 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
         properties['of'] = {'type': 'object', 'required': ['id', 'kind', 'recorded_at', 'time_basis'],
                             'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'},
                                            **result_schema(ContentDate)['properties']}}
-    if not features.classifier_installed:
-        _remove(schema, CLASSIFIER_ONLY_PATHS.get(tool, ()))
     if 'more' in properties:
-        sections = include_sections(tool, reference, features=features)
+        sections = include_sections(tool, reference)
         properties['more'] = {'type': 'array', 'items': {'enum': list(sections)}, 'minItems': 1, 'uniqueItems': True}
     if tool == 'fetch_stats':
         schema['oneOf'] = [
@@ -191,32 +187,30 @@ def _failure(packet_type):
     return schema
 
 
-def public_result_schema(tool, packet_type, features: AgentFeatures):
+def public_result_schema(tool, packet_type):
     """The success, refusal and error shapes for one registered tool."""
     if tool == 'inspect':
         views = [(MemoryInspectionView, 'mem_'), (PassageInspectionView, 'corp_'),
                  (DocumentPageView, 'doc_'), (LinkInspectionView, None), (CorrectionInspectionView, None)]
     else:
         views = [({'browse': BrowseView, 'fetch_stats': StatsView}.get(tool), None)]
-    profile = 'with-labels' if features.classifier_installed else 'core'
-    identity = f'{RESULT_CONTRACTS_URI}/{profile}/{tool}'
-    variants = [*(_success(tool, packet_type, view, reference=reference, features=features)
+    identity = f'{RESULT_CONTRACTS_URI}/{tool}'
+    variants = [*(_success(tool, packet_type, view, reference=reference)
                   for view, reference in views), _failure(packet_type)]
     return {'$schema': _DIALECT, '$id': identity,
             'anyOf': [{'$id': f'{identity}/v{index}', **public_schema_names(_prune_definitions(schema))}
                       for index, schema in enumerate(variants)]}
 
 
-def result_catalog(functions, features: AgentFeatures, *, include_schemas=False):
+def result_catalog(functions, *, include_schemas=False):
     """Compile the current application, refusing drift from its real inventory."""
     functions = dict(functions)
     if set(functions) != PUBLIC_MCP_TOOL_NAMES:
         raise ValueError('result contract tools differ from the registered public inventory')
-    schemas = {name: public_result_schema(name, get_type_hints(function, include_extras=True)['return'], features)
+    schemas = {name: public_result_schema(name, get_type_hints(function, include_extras=True)['return'])
                for name, function in sorted(functions.items())}
     encoded = json.dumps(schemas, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return {'profile': 'with-labels' if features.classifier_installed else 'core',
-            'schema_dialect': _DIALECT, 'digest': hashlib.sha256(encoded).hexdigest(),
+    return {'schema_dialect': _DIALECT, 'digest': hashlib.sha256(encoded).hexdigest(),
             'channel': 'one JSON object in MCP content[0].text',
             'tools': {name: {'uri': f'{RESULT_CONTRACTS_URI}/{name}',
                              **({'schema': schema} if include_schemas else {})}

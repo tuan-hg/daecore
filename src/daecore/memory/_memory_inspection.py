@@ -5,8 +5,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.classifier.inputs import input_digest, memory_input
-from daecore.classifier.labels import label_payload
 from daecore.memory._inspection_contract import (
     DeliveryHistoryChanged,
     InvalidContinuation,
@@ -52,8 +50,6 @@ class MemoryView:
     a time: at most that many bodies, in id order after ``bodies_after``.
     """
 
-    contract: str | None
-    classifier_installed: bool
     events_limit: int
     events_offset: int
     delivered_limit: int
@@ -95,8 +91,6 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
         'record': {
             **_record_payload(record, show=view.show),
             'memory_revision': observation.memory_revision,
-            **(label_payload(store, input_digest(memory_input(record.content)), contract=view.contract)
-               if view.classifier_installed else {}),
         },
         'events': _events_payload(store, events, record.id, view),
     }
@@ -214,11 +208,8 @@ def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
     return {'active': active, 'active_total': len(active)}
 
 
-def _events_payload(store, events, memory_id: str, view: MemoryView) -> dict[str, Any]:
+def _events_payload(store, rows, memory_id: str, view: MemoryView) -> dict[str, Any]:
     """Typed events in durable append order, including received history, or their count alone."""
-    rows = events if view.classifier_installed else [
-        event for event in events if event.event_type not in {'classified', 'restamped'}
-    ]
     if not view.reads('events'):
         return {'total': len(rows)}
     limit = max(1, min(int(view.events_limit), _EVENTS_PAGE_MAX))
@@ -232,7 +223,7 @@ def _events_payload(store, events, memory_id: str, view: MemoryView) -> dict[str
         'rows': [{**event.to_dict(), **({'participant': participation[event.event_id]}
                                        if event.event_id in participation else {})} for event in page],
         'continuation': (
-            events_cursor(memory_id, offset=next_offset, classifier_installed=view.classifier_installed)
+            events_cursor(memory_id, offset=next_offset)
             if next_offset < len(rows)
             else None
         ),
@@ -361,7 +352,7 @@ def _delivered_queries_payload(store, observation, view) -> dict[str, Any]:
         return {'unavailable': True}
     section = {'total': total, 'returned': len(rows), 'truncated': after is not None, 'rows': rows}
     if after is not None:
-        section['continuation'] = delivery_cursor(memory_id, view.classifier_installed, after, binding)
+        section['continuation'] = delivery_cursor(memory_id, after, binding)
     return section
 
 

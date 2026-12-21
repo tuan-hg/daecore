@@ -13,17 +13,15 @@ For inputs, use the [tool reference](mcp-tools.md).
 Read `daecore://capabilities` for the `result_contracts.uri` resource. That
 resource lists:
 
-- the current feature profile;
 - a digest of its result definitions;
 - one schema resource per tool, such as `daecore://contracts/inspect`.
 
 Fetch only the definitions your code needs. The schemas describe the public
 success, refusal and error replies, not the richer internal packets behind them,
-and the ordinary MCP result channel is unchanged. Resource discovery and the
-tool list describe the same configuration.
+and the ordinary MCP result channel is unchanged.
 
-Cache definitions by their digest and profile, and validate each result against
-the current schema.
+Cache definitions by their digest, and validate each result against the current
+schema.
 
 - The digest identifies the output structure. It covers neither input arguments
   nor unchanged behavior: the tool list describes inputs, and the installed

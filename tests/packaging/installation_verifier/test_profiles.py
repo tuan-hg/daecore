@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 import pytest
 from installation_verifier import (
-    classifier_switch,
     daemon_lifecycle,
     daemon_readiness,
     doctor_readback,
@@ -26,6 +25,7 @@ from installation_verifier import (
     mcp_probe,
     measurements,
     memory_readback,
+    memory_transfer,
     payload_identity,
     profiles,
     published_update,
@@ -176,7 +176,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
     monkeypatch.setattr(document_reader, "exercise", lambda _drive: True)
     for module, name in ((lifecycle, "exercise_quick"), (update_exercise, "exercise_update"),
                          (published_update, "exercise_published_update"),
-                         (classifier_switch, "exercise_classifier_switch"), (removal, "exercise_removal")):
+                         (memory_transfer, "exercise"), (removal, "exercise_removal")):
         monkeypatch.setattr(module, name, lambda *_args, **_kwargs: False)
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
@@ -200,14 +200,14 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
     assert {claim["status"] for claim in claims} == {"not_run"}
 
 
-def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_installation, monkeypatch) -> None:
+def test_a_failed_memory_transfer_keeps_the_installation_for_diagnosis(verify_installation, monkeypatch) -> None:
     monkeypatch.setattr(document_reader, "exercise", lambda _drive: True)
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(memory_readback, "record_relevance_mapping", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(classifier_switch, "exercise_classifier_switch", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(memory_transfer, "exercise", lambda *_args, **_kwargs: False)
     for name in ("exercise_removal", "exercise_full_removal"):
-        monkeypatch.setattr(removal, name, lambda *_args, **_kwargs: pytest.fail("a failed switch must stay"))
+        monkeypatch.setattr(removal, name, lambda *_args, **_kwargs: pytest.fail("a failed transfer must stay"))
     claims = []
     drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
     args = SimpleNamespace(accelerator="cpu")

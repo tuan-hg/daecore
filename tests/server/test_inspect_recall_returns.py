@@ -33,7 +33,7 @@ def test_inspect_pages_all_deliveries_and_binds_their_state(served, monkeypatch,
     def deliver(reply, ranks, when, confident):
         store.record_return(response_id=reply, now=when, occurrence={
             'schema_version': 1, 'occurrence_id': reply, 'requester': 'example', 'created_at': format_time(when),
-            'focus': 'general', 'retrieval_identity': 'example-index',
+            'retrieval_identity': 'example-index',
         }, links=[{'memory_id': record.id, 'incarnation_id': record.incarnation_id,
                    'revision_identity': record.correction_revision_identity, 'kind': 'owned_memory',
                    'final_rank': rank, 'score_kind': 'hybrid_fused', 'selection_confident': confident} for rank in ranks])
@@ -68,7 +68,7 @@ def test_inspect_pages_all_deliveries_and_binds_their_state(served, monkeypatch,
     cli = json.loads(capsys.readouterr().out)['inspection']
     token = cli['delivered_queries']['continuation']
     assert f'--cursor {token}' in markdown
-    for detail in ('asking app=`example`', 'focus=`general`', 'occurrence_id=`cursor`',
+    for detail in ('asking app=`example`', 'occurrence_id=`cursor`',
                    'retrieval_identity=`example-index`', 'score_kind=`hybrid_fused`'):
         assert detail in markdown
     assert cmd_search(SimpleNamespace(inspect=record.id, cursor=token, json=True)) == 0

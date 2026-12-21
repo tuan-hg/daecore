@@ -12,7 +12,6 @@ from daecore.time_utils import format_time, utc_now
 @dataclass(frozen=True)
 class ReturnedRecall:
     response_id: str
-    focus: str | None
     requester: str | None
     retrieval_identity: str | None
     links: tuple[dict[str, Any], ...]
@@ -47,7 +46,6 @@ def record_written(recalled: ReturnedRecall, serving) -> None:
                     "schema_version": 1,
                     "occurrence_id": "occ_" + recalled.response_id.removeprefix("resp_"),
                     "created_at": format_time(at),
-                    "focus": recalled.focus,
                     "requester": recalled.requester,
                     "retrieval_identity": recalled.retrieval_identity,
                 }

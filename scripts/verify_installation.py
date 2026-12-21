@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 import build_release as release_custody  # noqa: E402
 from installation_verifier import (  # noqa: E402
-    classifier_switch,
     daemon_lifecycle,
     document_reader,
     equivalence,
@@ -768,12 +767,10 @@ def _exercise_release(
     if index_published:
         # The lifecycle wrote and indexed the zarvintel memory.
         memory_readback.record_relevance_mapping(drive, mode=args.accelerator, token='zarvintel')
-    # After the measurements, which describe the default installation.
-    switched = classifier_switch.exercise_classifier_switch(drive, index_published=index_published)
-    transferred = switched and memory_transfer.exercise(drive)
+    transferred = memory_transfer.exercise(drive)
     adopted = transferred and removal.exercise_removal(drive)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=adopted,
-                       reason='the release exercise did not complete the classifier switch, memory transfer and re-adoption')
+                       reason='the release exercise did not complete the memory transfer and re-adoption')
 
 
 #: Only completed exercises can release the model cache and remove the installation.

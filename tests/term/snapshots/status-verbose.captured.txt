@@ -6,7 +6,7 @@ Installation
   automatic backup  20 Oct 10:00
      manual backup  none yet · daecore memory backup <path>
     automatic sync  on
-           compute  NVIDIA GeForce RTX 3060 Ti · CUDA · 3 models ready
+           compute  NVIDIA GeForce RTX 3060 Ti · CUDA · 2 models ready
 
 Resources
          RAM  459 MiB total · service and workers 401 MiB · 3 agent connections 58 MiB
@@ -20,9 +20,8 @@ Agents
    recall speed  median <t> · slowest <t> · 14 recalls
 
 Local models
-       Embedding  daecore/embeddinggemma-300m-memory-ft-v2 · ready · on GPU (CUDA)
-       Reranking  daecore/ettin-150m-memory-reranker-ft-v1 · ready · on GPU (CUDA)
-  Classification  daecore/gliclass-knowledge-classifier-v2 · ready · on GPU (CUDA)
+  Embedding  daecore/embeddinggemma-300m-memory-ft-v2 · ready · on GPU (CUDA)
+  Reranking  daecore/ettin-150m-memory-reranker-ft-v1 · ready · on GPU (CUDA)
 
 Memory
            saved  982

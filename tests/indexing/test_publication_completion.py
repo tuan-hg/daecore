@@ -108,7 +108,6 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
                 embedders, "make_embedder", return_value=_FakeEmbedder()
             ), \
             mock.patch.object(gens_mod, "commit_generation", _wrapped_commit):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         if allow_empty:
             os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         else:

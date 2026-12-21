@@ -37,8 +37,8 @@ class RealMcpImportTests:
         probe = (
             "import daecore.server.application as srv; "
             "from mcp.server.mcpserver import MCPServer; "
-            "cls = type(srv.create_application(srv.AgentFeatures(classifier_installed=True))); "
-            "assert isinstance(srv.create_application(srv.AgentFeatures(classifier_installed=True)), MCPServer), f'wrong server: {cls}'; "
+            "cls = type(srv.create_application()); "
+            "assert isinstance(srv.create_application(), MCPServer), f'wrong server: {cls}'; "
             "print('OK', cls.__module__, cls.__name__)"
         )
         result = _run(probe)
@@ -52,7 +52,7 @@ class RealMcpImportTests:
         """The HTTP transport wrapper must be reachable on the real MCPServer."""
         probe = (
             "import daecore.server.application as srv; "
-            "fm = srv.create_application(srv.AgentFeatures(classifier_installed=True)); "
+            "fm = srv.create_application(); "
             # streamable_http_app is the entrypoint used by run_http;
             # if MCPServer's API changes, this catches it before prod.
             "assert hasattr(fm, 'streamable_http_app'), "
@@ -83,7 +83,7 @@ class RealMcpImportTests:
         probe = (
             "import asyncio\n"
             "import daecore.server.application as srv\n"
-            "tools = asyncio.run(srv.create_application(srv.AgentFeatures(classifier_installed=True)).list_tools())\n"
+            "tools = asyncio.run(srv.create_application().list_tools())\n"
             "assert len(tools) > 0, f'no tools registered on real MCPServer: {tools}'\n"
             "print('OK', len(tools))\n"
         )
@@ -103,7 +103,7 @@ class RealMcpImportTests:
             "import daecore.server.application as srv\n"
             "names = ('recall', 'browse', 'recent_context', "
             "'inspect')\n"
-            "tools = srv.create_application(srv.AgentFeatures(classifier_installed=True))._tool_manager._tools\n"
+            "tools = srv.create_application()._tool_manager._tools\n"
             "for name in names:\n"
             "    tool = tools[name]\n"
             "    assert tool.context_kwarg == 'ctx', "
@@ -123,7 +123,7 @@ class RealMcpImportTests:
         probe = (
             "import daecore.server.application as srv\n"
             "from pydantic import ValidationError\n"
-            "tools = srv.create_application(srv.AgentFeatures(classifier_installed=True))._tool_manager._tools\n"
+            "tools = srv.create_application()._tool_manager._tools\n"
             "for name, tool in tools.items():\n"
             "    assert tool.parameters.get('additionalProperties') is False, "
             "f'{name} permits unknown arguments in its schema'\n"
@@ -179,7 +179,7 @@ class RealMcpImportTests:
             "    from tests._helpers.memory_text import offline_memory_text_window\n"
             "    schema.memory_text_window = offline_memory_text_window  # this home prepares no models\n"
             "    import daecore.server.application as srv\n"
-            "    tool = srv.create_application(srv.AgentFeatures(classifier_installed=True))._tool_manager._tools['remember']\n"
+            "    tool = srv.create_application()._tool_manager._tools['remember']\n"
             "    assert set(tool.parameters['properties']) == {'content', 'model', 'citations', 'readopt'}\n"
             "    result = asyncio.run(tool.run(\n"
             "        {'content': 'Registered fallback provenance proof', 'model': None}, None\n"

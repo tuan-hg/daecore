@@ -8,14 +8,13 @@ from fnmatch import fnmatchcase
 from typing import Any
 
 from daecore import read_vocabulary as vocabulary
-from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
 from daecore.memory.canonical.correction.reads import (
     RETIREMENT_KINDS,
     contribution_metadata_sql,
     retirement_sql,
 )
 from daecore.memory.canonical.query_projection import padded_time_sql
-from daecore.memory.filtering import FilterError, Filters, requires_labels
+from daecore.memory.filtering import Filters
 from daecore.memory.records.authoring import model_key, model_key_sql
 
 # Contributions a retained event records, by the public action naming them.
@@ -136,37 +135,6 @@ def same_client(left: str, right: str) -> bool:
     return pattern is not None and fnmatchcase(long, pattern)
 
 
-def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,
-                     database: str = 'main') -> tuple[list[str], list[Any]]:
-    """Current-contract predicates over an exact input, including an absent label.
-
-    The caller proves the label store is readable before executing this SQL.
-    A missing label is unscored; an unavailable classifier is not a negative match.
-    """
-    if database not in ('main', 'canonical_memory'):
-        raise ValueError('unknown canonical memory database')
-    if requires_labels(filters) and contract is None:
-        raise FilterError('labels_unavailable', 'classifier labels are unavailable; no classifier is staged')
-    clauses, params = [], []
-
-    def exists(predicate, values):
-        params.extend((contract, *values))
-        return (f'EXISTS (SELECT 1 FROM {database}.facet_labels label '
-                f'WHERE label.input_digest = {input_expr} AND label.contract = ? AND {predicate})')
-
-    if filters.label is not None:
-        if filters.strict:
-            predicate, values = strong_facet_sql(filters.label, **label_expressions())
-        else:
-            predicate, values = ('EXISTS (SELECT 1 FROM json_each(label.content_types) ct WHERE ct.value = ?)',
-                                 [filters.label])
-        clauses.append(exists(predicate, values))
-    if filters.scored is not None:
-        scored = exists(*scored_sql(**label_expressions()))
-        clauses.append(scored if filters.scored else f'NOT {scored}')
-    return clauses, params
-
-
 # A stored JSON constant as Python reads it, so a frame stored as true is never the number 1.
 _JSON_CONSTANTS = {'true': True, 'false': False, 'null': None}
 _MEMORY_SIZE = 'daecore_memory_size'
@@ -231,8 +199,7 @@ class _Where:
         return ' AND '.join(self.clauses), self.params
 
 
-def memory_filter_sql(filters: Filters, *, database: str = 'main',
-                      contract: str | None = None) -> tuple[str, list[Any]]:
+def memory_filter_sql(filters: Filters, *, database: str = 'main') -> tuple[str, list[Any]]:
     """Match a captured view's metadata; the caller supplies visibility or erasure eligibility.
 
     ``r`` carries indexed identity, revision and recorded time, and ``rec`` carries
@@ -245,7 +212,6 @@ def memory_filter_sql(filters: Filters, *, database: str = 'main',
     where = _Where()
     _kinds_and_state(where, filters)
     _recorded_days(where, filters)
-    _labels(where, filters, database, contract)
     _origin(where, filters)
     _retirement(where, filters, database)
     _numbers(where, filters)
@@ -272,13 +238,6 @@ def _recorded_days(where: _Where, filters: Filters) -> None:
     if filters.recorded is not None:
         # A memory's timeline is always an instant, so its spans alone decide.
         where.add(*filters.recorded.sql('r.timeline_at'))
-
-
-def _labels(where: _Where, filters: Filters, database: str, contract: str | None) -> None:
-    clauses, params = label_filter_sql(
-        filters, input_expr='rec.classifier_input_digest', contract=contract, database=database)
-    where.clauses.extend(clauses)
-    where.params.extend(params)
 
 
 def _origin(where: _Where, filters: Filters) -> None:

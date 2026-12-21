@@ -178,8 +178,8 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
             candidate_chunks=28_597,
             candidate_vectors=0,
             candidate_top_sources=(
-                ("scripts/kaggle/classifier-refit/dataset/train.jsonl", 7_868),
-                ("scripts/kaggle/classifier-refit/dataset/dev.jsonl", 1_889),
+                ("scripts/kaggle/reranker-refit/dataset/train.jsonl", 7_868),
+                ("scripts/kaggle/reranker-refit/dataset/dev.jsonl", 1_889),
             ),
         ),
     )
@@ -189,7 +189,7 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
     assert "if the largest sources below are unexpected, press Ctrl-C now" in out
     # The sources it points to stay listed beneath it, one per line for copying.
     warning = next(i for i, line in enumerate(out.splitlines()) if "more passages than the index" in line)
-    assert out.splitlines()[warning + 1] == "    scripts/kaggle/classifier-refit/dataset/train.jsonl  7,868 passages"
+    assert out.splitlines()[warning + 1] == "    scripts/kaggle/reranker-refit/dataset/train.jsonl  7,868 passages"
 
 
 def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
@@ -1123,7 +1123,6 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     from daecore.retrieval import embedders
     from tests._helpers.embedders import FakeEmbedder
 
-    monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
     with model_free_release_stack(monkeypatch=monkeypatch):
         monkeypatch.setattr(embedders, "make_embedder", lambda **_kw: FakeEmbedder(dim=768, value=1.0))

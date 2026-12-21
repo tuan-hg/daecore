@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
 from daecore.memory.canonical import (
     _erasure,
-    _facet_labels,
     _imported_files,
     _mirrors,
     _name_history,
@@ -22,7 +20,6 @@ from daecore.memory.canonical import (
     word_index,
 )
 from daecore.memory.canonical._erasure import ErasureCommitCounts
-from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.connections import StoreConnections
 from daecore.memory.canonical.correction import winners as correction_winners
 from daecore.memory.canonical.correction.integrity import verified_retirement_write
@@ -881,62 +878,6 @@ class CanonicalDatabase(StoreConnections):
 
         return reclaim_for_owner(self._connection(), self.memory_dir)
 
-    # ------------------------------------------------------------------
-    # Classifier labels, keyed by the exact text they describe
-    # ------------------------------------------------------------------
-
-    @_requires_store_effect(Effect.MUTATE)
-    def commit_facet_labels(
-        self,
-        labels: Mapping[bytes, StoredLabel],
-        failures: Mapping[bytes, str],
-        *,
-        contract: str,
-        erasure_generation: int,
-        now: datetime,
-        installation_generation: int,
-    ) -> int | None:
-        """Store one batch's new labels and failed attempts together.
-
-        An existing label is never replaced; a failed input waits longer
-        before its next attempt. ``erasure_generation`` is the floor read
-        before the inputs were. When an erasure completed since, the batch
-        may describe erased text and is dropped: returns None and the caller
-        plans again. Otherwise returns how many labels were new.
-        """
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            if self.erasure_generation_floor(connection=conn) != int(erasure_generation):
-                conn.rollback()
-                return None
-            from daecore.classifier.installation import read_installation
-
-            state = read_installation()
-            if not state.installed or state.generation != installation_generation:
-                conn.rollback()
-                return None
-            inserted = _facet_labels.insert(conn, labels, contract=contract, now=now)
-            _facet_labels.record_failures(conn, failures, contract=contract, now=now)
-            conn.commit()
-            return inserted
-        except BaseException:
-            conn.rollback()
-            raise
-
-    @_requires_store_effect(Effect.MUTATE)
-    def purge_facet_labels(self) -> int:
-        """Remove every label and retry row in one transaction; returns how many labels went."""
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            removed = _facet_labels.purge(conn)
-            conn.commit()
-            return removed
-        except BaseException:
-            conn.rollback()
-            raise
-
     @_requires_store_effect(Effect.MUTATE)
     def record_projection_failure(
         self,
@@ -1135,5 +1076,4 @@ __all__ = [
     'MemoryStoreWriteError',
     'ProjectionObligation',
     'CanonicalDatabase',
-    'StoredLabel',
 ]

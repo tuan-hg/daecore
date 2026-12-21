@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from contextlib import closing, nullcontext
 from typing import Any
 
-from daecore.classifier.labels import strong_facets
 from daecore.memory.canonical.correction.reads import contribution_metadata_sql
 from daecore.memory.filter_sql import (
     EVENT_TYPE_ACTION,
@@ -52,9 +51,6 @@ class _MemoryFactProjection:
         # A size a condition, a split or a measure reads. One that cannot be read leaves the count incomplete.
         self.reads_size = self.size or sized or measured == 'size'
         self.date_dimensions = tuple(dimension for dimension in dimensions if dimension in DATE_DIMENSIONS)
-        self.loose = 'labels' in include or 'classification' in include or 'label' in dimensions
-        self.strict = 'labels' in include or 'strict_label' in dimensions
-        self.classification = 'classification' in include
         self.citations = 'citations' in include
         self.counts_citations = self.citations or measured == 'citations'
         self.retirement = 'retired_how' in dimensions
@@ -91,22 +87,11 @@ class _MemoryFactProjection:
             return None
         # A memory is always dated, by an instant.
         day = self.dates.day(str(row['recorded_key']), 'instant') if self.date_dimensions else None
-        facets = json.loads(row['content_types']) if self.loose and row['content_types'] else []
-        posteriors = (json.loads(row['facet_posteriors'])
-                      if (self.strict or self.classification) and row['facet_posteriors'] else None)
         return {
             'id': str(row['id']), 'type': 'owned' if owned else 'imported', 'current': current,
-            'facets': facets,
-            # None means the current classifier did not score the record.
-            'strict_facets': strong_facets({
-                'facet_posteriors': posteriors, 'classifier_version': row['classifier_version'],
-                'tau_version': row['tau_version'],
-            }) if self.strict else None,
             'source_provider': row['source_provider'],
             'retired_how': row['retired_how'] if self.retirement else None,
             'workspace_ids': workspace_origins(row['workspace_id'], json.loads(row['corroboration_origins'] or '[]')),
-            # The same predicate browse items and inspect derive from.
-            'labeled': row['label_input_digest'] is not None if self.classification else None,
             'cited': int(row['citation_count'] or 0) > 0 if self.citations else None,
             **{dimension: self.dates.keys(dimension, day) for dimension in self.date_dimensions},
             **self.return_values(row, owned),

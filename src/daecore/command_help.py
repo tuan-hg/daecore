@@ -117,14 +117,6 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
         examples=('daecore memory import memories.daecore',),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
     ),
-    'memory reclassify': CommandHelp(
-        'Label memories and documents that are not labeled yet',
-        notes=('Daecore does the same work in the background; while it is labeling, this command shows its '
-               'progress instead. It needs the optional classifier, which '
-               '`daecore update --models --classifier install` adds.',),
-        examples=('daecore memory reclassify --dry-run', 'daecore memory reclassify'),
-        exits={_OK: None, _FAILED: None, _PARTIAL: 'some texts are still not labeled', _DISABLED: None},
-    ),
     'memory rebuild-word-index': CommandHelp(
         'Rebuild the word index that exact-word search reads',
         notes=('Compares the index with the stored memories and rebuilds it from them if they differ. The '

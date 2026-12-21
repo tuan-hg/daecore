@@ -618,7 +618,7 @@ def test_a_failed_model_check_is_told_once_with_one_fix(corpus, install_commands
     def prepare_models(args, **kwargs):
         # The real model step and its rows, with each model's preparation faked.
         with ExitStack() as stack:
-            _embedder, reranker, _classifier = _prepare_patches(stack)
+            _embedder, reranker = _prepare_patches(stack)
             reranker.side_effect = RuntimeError("the reranker graph did not load")
             return cmd_models_prepare(args, **kwargs)
 
@@ -639,7 +639,7 @@ def test_the_one_fix_names_what_clears_every_failed_model(corpus, install_comman
     def prepare_models(_args, *, on_failure, **_kwargs):
         on_failure(RolePrepareOutcome("reranker", PREPARE_FAILED, "not enough free memory",
                                       remedy="close other programs that use memory"))
-        on_failure(RolePrepareOutcome("classifier", PREPARE_FAILED, "the model folder is locked",
+        on_failure(RolePrepareOutcome("embedder", PREPARE_FAILED, "the model folder is locked",
                                       remedy="close the program that holds the model folder"))
         return 1
 

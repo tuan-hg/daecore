@@ -410,14 +410,14 @@ def _promote_candidate(drive, source, candidate_manifest) -> Path | None:
 
 
 def _candidate_pipelines_match(drive, active_python: Path, before_state: dict, accelerator: str, *, expected_additions=None) -> bool:
-    after_probe, after_state = update_pipeline.update_pipeline_readback(drive, python=active_python, probe_models=True, expected_additions=expected_additions)
+    after_probe, after_state = update_pipeline.update_pipeline_readback(drive, python=active_python, expected_additions=expected_additions)
     convergence_problems = update_pipeline.pipeline_problems(before_state, after_state, candidate=True, expected_additions=expected_additions)
     if after_state is not None and after_state.get('profile_mode') != accelerator:
         convergence_problems.append(f"profile mode is {after_state.get('profile_mode')}, not {accelerator}")
     pipelines_match = not convergence_problems
     runner.check(
         drive, 'candidate_pipeline_convergence', pipelines_match,
-        passed='the candidate preserved every canonical record and event and verified projection, vector identity and any installed classifier placement',
+        passed='the candidate preserved every canonical record and event and verified projection and vector identity',
         failed='candidate content, provider, or projection readback did not match',
         data={
             **after_probe.receipt_evidence(), **update_pipeline.pipeline_evidence(after_state),

@@ -68,7 +68,6 @@ _MESSAGES = {
     'files_unchecked': ('Some memories\' file names have no published check of their current text yet. They '
                         'remain unresolved until the next check.'),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
-    'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,
     'sections_not_applicable': OWNED_ONLY_NOTE,
     'later_records_excluded': (

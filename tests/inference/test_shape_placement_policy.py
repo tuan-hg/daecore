@@ -133,8 +133,7 @@ def test_reading_a_model_tensor_shape_is_bookkeeping(placement_verdict, accelera
 
 @pytest.mark.parametrize('accelerated', ACCELERATED)
 def test_a_single_float_derived_from_shape_arithmetic_is_bookkeeping(placement_verdict, accelerated):
-    """The release classifier's encoder derives its attention scale from a
-    dimension: one int64 scalar is cast to float, multiplied, and square-rooted
+    """An encoder can derive its attention scale from a dimension: one int64 scalar is cast to float, multiplied, and square-rooted
     on CPU beside the shape math it came from. One number is not an
     activation, whatever its dtype."""
     assert placement_verdict([

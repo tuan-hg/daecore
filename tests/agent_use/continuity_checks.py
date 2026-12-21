@@ -78,10 +78,9 @@ def prompt_bundle(surface: str) -> dict:
     if surface == 'full':
         instructions = render_constitution()
     elif surface == 'compact':
-        from daecore.agent_use.features import CORE_FEATURES
         from daecore.server.application import create_application
 
-        instructions = create_application(CORE_FEATURES).instructions
+        instructions = create_application().instructions
     else:
         raise ValueError('surface must be full or compact')
     return {

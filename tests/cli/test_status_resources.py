@@ -104,7 +104,6 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
         models=replace(snapshot.models, roles=(
             {'role': 'embedder', 'model_id': 'EmbeddingGemma', 'state': 'ready'},
             {'role': 'reranker', 'model_id': 'Ettin', 'state': 'staging'},
-            {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'missing'},
         )),
         resources={'disk': {'state': 'unavailable', 'detail': 'Not yet measured by Daecore.'}},
         tool_usage={'state': 'not_started', 'detail': 'Tracking starts with the first recorded MCP call.'})
@@ -113,7 +112,7 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
         render_status(snapshot, verbose=True, stream=stream)
         stream.flush()
         text = buffer.getvalue().decode(encoding)
-    for name in ('EmbeddingGemma', 'Ettin', 'GLiClass'):
+    for name in ('EmbeddingGemma', 'Ettin'):
         assert name in text
     flattened = ' '.join(text.split())
     assert 'staging' in flattened
@@ -173,15 +172,15 @@ def test_ram_total_reports_partial_readings_without_inventing_a_peak():
 
 
 @pytest.mark.parametrize(('states', 'shown'), [
-    (('ready', 'unverified', 'ready'), 'compute CUDA · 3 models ready'),
-    (('ready', 'staging', 'missing'), 'compute CUDA · 1 of 3 models ready · classifier missing'),
+    (('ready', 'unverified'), 'compute CUDA · 2 models ready'),
+    (('ready', 'missing'), 'compute CUDA · 1 of 2 models ready · reranker missing'),
 ])
 def test_compute_counts_the_ready_models_and_only_verbose_names_them(states, shown):
     snapshot = status_snapshot()
     roles = tuple({'role': role, 'model_id': f'daecore/{role}', 'state': state}
-                  for role, state in zip(('embedder', 'reranker', 'classifier'), states, strict=True))
+                  for role, state in zip(('embedder', 'reranker'), states, strict=True))
     snapshot = replace(snapshot, daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}),
-                       models=replace(snapshot.models, roles=roles, detail='classifier missing'))
+                       models=replace(snapshot.models, roles=roles, detail='reranker missing'))
     plain = _flat(snapshot)
     assert shown in plain
     assert 'Local models' not in plain and 'daecore/embedder' not in plain
@@ -191,33 +190,17 @@ def test_compute_counts_the_ready_models_and_only_verbose_names_them(states, sho
 def test_compute_names_installed_models_the_running_service_reports_not_serving():
     snapshot = status_snapshot()
     roles = tuple({'role': role, 'model_id': f'daecore/{role}', 'state': 'ready'}
-                  for role in ('embedder', 'reranker', 'classifier'))
-    live = {'embedder': {'state': 'ready'},
-            'reranker': {'state': 'degraded', 'failure': {'route': 'reranking', 'code': 'gpu_provider_failed',
+                  for role in ('embedder', 'reranker'))
+    live = {'reranker': {'state': 'degraded', 'failure': {'route': 'reranking', 'code': 'gpu_provider_failed',
                                                           'provider': 'CUDAExecutionProvider'}},
-            'classifier': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}}}
+            'embedder': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}}}
     snapshot = replace(snapshot, daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, models=live),
                        models=replace(snapshot.models, roles=roles, detail=None))
-    assert ('compute CUDA · 3 models ready · reranker degraded (gpu_provider_failed), '
-            'classifier recovering (gpu_worker_suspect)') in _flat(snapshot)
+    assert ('compute CUDA · 2 models ready · reranker degraded (gpu_provider_failed), '
+            'embedder recovering (gpu_worker_suspect)') in _flat(snapshot)
     healthy = replace(snapshot, daemon=replace(snapshot.daemon, models={'embedder': {'state': 'ready'}}))
-    assert _flat(healthy).count('compute CUDA · 3 models ready') == 1
+    assert _flat(healthy).count('compute CUDA · 2 models ready') == 1
     assert 'degraded' not in _flat(healthy)
-
-
-@pytest.mark.parametrize(('labeling', 'shown'), [
-    ({'state': 'idle', 'owed': {'inputs': 0, 'retrying': 0}}, False),
-    ({'state': 'unavailable', 'detail': 'no classifier'}, False),
-    ({'state': 'labeling', 'owed': {'inputs': 1, 'retrying': 0}}, True),
-    ({'state': 'waiting', 'owed': {'inputs': 0, 'retrying': 2}}, True),
-    ({'state': 'failed', 'detail': 'model unavailable'}, True),
-])
-def test_labeling_shows_only_work_that_waits_retries_or_failed(labeling, shown):
-    snapshot = status_snapshot()
-    text = _flat(replace(snapshot, daemon=replace(snapshot.daemon, labeling=labeling)))
-    assert ('Labeling' in text) is shown
-    if labeling.get('owed', {}).get('inputs') == 1:
-        assert '1 text remaining' in text
 
 
 @pytest.mark.parametrize('interrupted', [True, False])
@@ -427,17 +410,6 @@ def test_agent_apps_explains_devin_and_rmcp_only_when_both_appear(names, shown, 
     })
     render_status(snapshot, verbose=True)
     assert ('Both devin and rmcp are Devin CLI' in capsys.readouterr().out) is shown
-
-
-def test_verbose_names_where_the_classifier_labels(capsys):
-    snapshot = status_snapshot()
-    snapshot = replace(snapshot, models=replace(snapshot.models, roles=(
-        {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'ready'},)),
-        daemon=replace(snapshot.daemon, execution_profile={
-            'mode': 'cuda', 'roles': {'bulk_classification': {'provider': 'CUDAExecutionProvider'}}}))
-    render_status(snapshot, verbose=True)
-    row = next(line for line in capsys.readouterr().out.splitlines() if 'GLiClass' in line)
-    assert row.endswith('ready · on GPU (CUDA)')
 
 
 @pytest.mark.parametrize(('roots', 'expected'), [

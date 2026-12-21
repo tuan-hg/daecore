@@ -177,8 +177,6 @@ class SearchResultRows:
             "section_path": row["section_path"],
             "type": row["type"],
             "title": row["title"],
-            # Finds this passage's labels once selection is final.
-            "classifier_input_digest": row["classifier_input_digest"],
             "memory_id": row["memory_id"],
             "qrel_target_id": row["qrel_target_id"],
             "source_uid": row["source_uid"],

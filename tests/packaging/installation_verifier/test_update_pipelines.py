@@ -32,7 +32,7 @@ def test_forward_update_checks_only_the_approved_additions_and_all_retained_vect
 
 def complete_pipeline():
     return {
-        "schema": 5,
+        "schema": 6,
         "memory_records": 2,
         "memory_events": 2,
         "memory_chunks": 2,
@@ -73,14 +73,6 @@ def complete_pipeline():
         "drift": [],
         "pending_projection": 0,
         "pending_withdrawals": 0,
-        "classifier_installed": True,
-        "classifier_placements": [
-            {
-                "role": "bulk_classification",
-                "expected_provider": "CUDAExecutionProvider",
-                "actual_provider": "CUDAExecutionProvider",
-            },
-        ],
     }
 
 
@@ -103,8 +95,6 @@ def complete_pipeline():
         ("drift", ["schema"]),
         ("pending_projection", 1),
         ("pending_withdrawals", 1),
-        ("classifier_installed", None),
-        ("classifier_placements", []),
         ("event_order_sha256", "e" * 64),
         ("stored_records", {"mem_a": "a2" * 32, "mem_b": "a3" * 32}),
     ],
@@ -142,58 +132,6 @@ def test_embedding_change_still_requires_a_valid_vector_for_every_corpus_chunk()
     ]
 
 
-def _two_model_pipeline():
-    return {**complete_pipeline(), "classifier_installed": False, "classifier_placements": []}
-
-
-def test_a_two_model_installation_owes_no_classifier_placement():
-    before = _two_model_pipeline()
-    assert update_pipeline.pipeline_problems(before, copy.deepcopy(before), candidate=True) == []
-
-
-def test_an_update_cannot_lose_an_installed_classifier():
-    assert update_pipeline.pipeline_problems(complete_pipeline(), _two_model_pipeline(), candidate=True) == [
-        'the classifier choice changed',
-    ]
-
-
-def test_a_rollback_cannot_change_the_classifier_choice():
-    before = complete_pipeline()
-    before.update(valid_corpus_vectors=None, classifier_placements=None)
-    assert update_pipeline.pipeline_problems(before, {**before, "classifier_installed": False}, candidate=False) == [
-        'the classifier choice changed',
-    ]
-
-
-@pytest.mark.parametrize('record, chosen', [(None, False), ({'installed': False}, False), ({'installed': True}, True)])
-def test_the_probe_reads_the_choice_from_the_file_every_runtime_keeps(monkeypatch, tmp_path, record, chosen):
-    from installation_verifier import update_probe
-
-    from daecore.classifier.installation import installation_path
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    if record is not None:
-        installation_path().write_text(json.dumps(record), encoding='utf-8')
-    assert update_probe._classifier_installed() is chosen
-
-
-def test_placements_without_an_installed_classifier_cannot_pass():
-    before = _two_model_pipeline()
-    after = {**before, "classifier_placements": complete_pipeline()["classifier_placements"]}
-    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
-        'classifier placements exist without an installed classifier',
-    ]
-
-
-def test_silent_classifier_provider_fallback_cannot_qualify_acceleration():
-    before = complete_pipeline()
-    after = copy.deepcopy(before)
-    after["classifier_placements"][0]["actual_provider"] = "CPUExecutionProvider"
-    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
-        'classifier placements do not match the selected profile',
-    ]
-
-
 def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory():
     before = complete_pipeline()
     after = copy.deepcopy(before)
@@ -209,7 +147,7 @@ def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory
     ]
 
 
-@pytest.mark.parametrize('change', ['held_bytes', 'embedding', 'invalid_vectors', 'provider'])
+@pytest.mark.parametrize('change', ['held_bytes', 'embedding', 'invalid_vectors'])
 def test_cleanup_requires_exact_preservation_and_candidate_validity(change):
     before = complete_pipeline()
     after = copy.deepcopy(before)
@@ -219,10 +157,8 @@ def test_cleanup_requires_exact_preservation_and_candidate_validity(change):
     elif change == 'embedding':
         after.update(embedding_identity={'model': 'changed'},
                      corpus_vectors_sha256='e' * 64, memory_vectors_sha256='f' * 64)
-    elif change == 'invalid_vectors':
-        after['valid_corpus_vectors'] = 0
     else:
-        after['classifier_placements'][0]['actual_provider'] = 'unexpected provider'
+        after['valid_corpus_vectors'] = 0
     assert update_pipeline.unchanged_pipeline_problems(before, after)
 
 
@@ -254,8 +190,8 @@ def test_embedding_change_cannot_hide_lost_corpus_content(defect):
 ])
 def test_a_restored_predecessor_must_equal_its_state_before_the_update(field, value):
     before = complete_pipeline()
-    # The predecessor probe does not check vectors or place classifiers.
-    before.update(valid_corpus_vectors=None, classifier_placements=None)
+    # The predecessor probe does not check vectors.
+    before.update(valid_corpus_vectors=None)
     after = copy.deepcopy(before)
     assert update_pipeline.pipeline_problems(before, after, candidate=False) == []
     after[field] = value

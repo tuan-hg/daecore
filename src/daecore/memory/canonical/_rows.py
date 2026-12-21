@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from daecore.classifier.inputs import input_digest, memory_input
 from daecore.memory.canonical.citation_index import write_record_citations
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
@@ -63,7 +62,7 @@ def insert_event(conn: Any, event: MemoryEvent) -> None:
     write_event_projections(conn, event, rowid, payload)
     if event.event_type in ASSERTION_EVENT_TYPES and not event.is_duplicate_arrival:
         # An intentional assertion is new authored work even when the body
-        # and metadata stay equal. Classifier events do not do this.
+        # and metadata stay equal.
         from daecore.memory.canonical import _name_history
         from daecore.memory.canonical._revisions import advance_record
 
@@ -391,7 +390,6 @@ def record_row(
         d['updated_at'],
         d.get('superseded_by'),
         d['correction_revision_identity'],
-        input_digest(memory_input(d['content'])),
         d.get('invalid_at'),
         d['closed_by'],
         None,  # Assigned from the completed operation history inside the same transaction.

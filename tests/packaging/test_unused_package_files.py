@@ -250,7 +250,7 @@ def test_a_model_runs_without_the_packages_left_out_of_every_platform(tmp_path):
         'import numpy, onnxruntime, fastembed, tokenizers\n'
         'from onnxruntime.datasets import get_example\n'
         'from daecore.inference import providers\n'
-        'from daecore.inference.roles import classifier, embedding, lora_reranker\n'
+        'from daecore.inference.roles import embedding, lora_reranker\n'
         'from daecore.inference.sessions import model_worker\n'
         'session = onnxruntime.InferenceSession(get_example("sigmoid.onnx"), providers=["CPUExecutionProvider"])\n'
         'assert session.run(None, {session.get_inputs()[0].name: numpy.zeros((3, 4, 5), numpy.float32)})\n'

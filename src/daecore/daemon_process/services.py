@@ -222,7 +222,7 @@ def start_drift_monitor(
 ):
     """Start the daemon-owned drift-surfacing thread.
 
-    Keeps drift the boot pass detected (schema / embedder / classifier)
+    Keeps drift the boot pass detected (schema / embedder)
     visible on a slow cadence while the daemon runs; execution belongs to
     `daecore update` and the exact owner commands findings name. ALWAYS
     started — drift visibility is a core lifecycle guarantee, so it must not

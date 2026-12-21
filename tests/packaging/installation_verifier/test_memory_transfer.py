@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 from installation_verifier import (
-    classifier_switch,
     document_reader,
     lifecycle,
     measurements,
@@ -58,7 +57,6 @@ def test_release_requires_transfer_and_both_readbacks_before_removal(verify_inst
     monkeypatch.setattr(document_reader, 'exercise', lambda drive: True)
     monkeypatch.setattr(measurements, 'measure_envelope', lambda *a, **kw: events.append('measured'))
     monkeypatch.setattr(memory_readback, 'record_relevance_mapping', lambda *a, **kw: True)
-    monkeypatch.setattr(classifier_switch, 'exercise_classifier_switch', lambda *a, **kw: True)
     monkeypatch.setattr(removal, 'exercise_removal', lambda drive: events.append('adopted') or True)
     monkeypatch.setattr(verify_installation, '_remove_completely',
                         lambda *a, passed, **kw: events.append(('remove', passed)))

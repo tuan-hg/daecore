@@ -69,8 +69,8 @@ def test_deferred_pair_files_match_the_baseline():
 
 
 def test_a_new_file_or_pair_is_reported_and_so_is_one_that_left():
-    recorded = {'daemon->inference': ['daemon/labeler.py', 'daemon/status.py'], 'sync->server': ['sync/catchup.py']}
-    current = {'daemon->inference': ['daemon/labeler.py', 'daemon/tls.py'], 'memory->daemon': ['memory/forget.py']}
+    recorded = {'daemon->inference': ['daemon/drain.py', 'daemon/status.py'], 'sync->server': ['sync/catchup.py']}
+    current = {'daemon->inference': ['daemon/drain.py', 'daemon/tls.py'], 'memory->daemon': ['memory/forget.py']}
 
     assert _diff(current, recorded) == [
         "daemon->inference gained files ['daemon/tls.py']",

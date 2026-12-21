@@ -303,7 +303,7 @@ def test_classified_system_stops_keep_passages(tmp_path, monkeypatch, code):
     key = 'docs/sample.html'
     prior = work.row(key)
     work.write(key, b'<p>Changed native input</p>')
-    # Exercise the platform exit classifier and the ledger route on every test host.
+    # Exercise the platform's reading of an exit and the ledger route on every test host.
     for name, value in [('SIGSYS', 31), ('SIGKILL', 9), ('SIGXCPU', 24), ('SIGTRAP', 5)]:
         if not hasattr(signal, name):
             monkeypatch.setattr(signal, name, value, raising=False)

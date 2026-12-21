@@ -30,9 +30,6 @@ class _StubSearcher:
         self.conn = membership_connection(self._corpus, self._memory)
         self.fused_kwargs = None
 
-    def _rowids_for_facets(self, _facets, corpus_state=None):  # noqa: ARG002
-        return set(self._corpus)
-
     def _rowids_for_memory(self, **_kwargs):
         return set(self._memory)
 

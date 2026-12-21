@@ -252,13 +252,6 @@ def _sync_policy():
     return sync_policy_path(), 'schema_version'
 
 
-def _installation():
-    from daecore.classifier.installation import installation_path, publish_installation
-
-    publish_installation(True)
-    return installation_path(), 'schema'
-
-
 def _profile():
     from daecore.inference.profile import state_path
     from tests._helpers.execution_profile import write_execution_profile
@@ -284,7 +277,7 @@ def _setup_record():
 # Each saved plain file, published by its real writer: (path, version key).
 PLAIN_STATE = {
     'workspace registry': _registry, 'native-memory consent': _consent, 'sync policy': _sync_policy,
-    'classifier installation': _installation, 'execution profile': _profile,
+    'execution profile': _profile,
     'corpus pause state': _corpus_pause, 'setup record': _setup_record,
 }
 

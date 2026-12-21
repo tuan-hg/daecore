@@ -61,7 +61,7 @@ class TailPage:
 def request_digest(request) -> str:
     """What a cursor is bound to: the question and every argument that shaped its ranking."""
     workspaces = request.workspaces if isinstance(request.workspaces, str) else list(request.workspaces)
-    return digest([request.query, request.focus, workspaces,
+    return digest([request.query, workspaces,
                    list(request.id_prefix) if request.id_prefix is not None else None,
                    request.recorded_from, request.recorded_to])
 

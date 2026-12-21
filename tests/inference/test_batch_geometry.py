@@ -13,7 +13,6 @@ from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
     padded_length,
-    plan_batches,
 )
 from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.execution import (
@@ -126,11 +125,8 @@ def test_shape_warmup_and_scheduler_jitter_are_not_paging():
     assert not plan.observe_completed(1, 768, 10.)
 
 
-def test_token_padding_and_sorted_batches_preserve_every_input():
+def test_token_lengths_round_up_to_the_padding_multiple():
     assert [padded_length(n) for n in (1, 32, 33, 768)] == [32, 32, 64, 768]
-    groups = plan_batches([10, 700, 300, 290, 33, 768, 31], rows_for=lambda n: 2 if n >= 512 else 3)
-    assert groups == [[5, 1], [2, 3, 4], [6, 0]]
-    assert sorted(i for group in groups for i in group) == list(range(7))
 
 
 @pytest.mark.parametrize('message', ['Not enough memory resources are available to complete this operation.',

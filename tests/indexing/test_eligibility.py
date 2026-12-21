@@ -79,7 +79,6 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     register_workspace(entry)
     sync_authority_with_registry({'ws-a': '[workspace."ws-a".discovery]\nenabled = true\n'})
     config = load_config(repo_root=root)
-    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
     monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: embedder)
     rebuild.build_global_index(config, load_registry())
     (root / '.gitignore').write_text('secret.md\n', encoding='utf-8')

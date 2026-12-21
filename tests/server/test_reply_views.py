@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore.classifier.inputs import input_digest
 from daecore.memory import evidence_inspection
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
@@ -34,10 +33,8 @@ from daecore.server.reply_views import (
 )
 from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
 from tests._helpers.inspection import CurrentInspectionStore
-from tests._helpers.labels import CONTRACT, label
 from tests._helpers.read_facts import correction_facts
 from tests._helpers.records import make_record
-from tests.retrieval.test_roles import stamp
 
 _AT = datetime(2026, 1, 2, tzinfo=UTC)
 NOTE_ID = 'note_' + 'a' * 16
@@ -61,15 +58,11 @@ def memory_packet(first_recorded=None):
                          metadata={'client': 'Codex', 'model': 'model-a'})]
     events.append(MemoryEvent(record.id, MemoryEventType.REAFFIRMED, created_at=_AT,
                               metadata={'client': 'Claude Code', 'model': None, 'session': None}))
-    store = CurrentInspectionStore(
-        record, events=events,
-        label_reader=lambda digests, *, contract: {input_digest(record.content): label('decision', posteriors=stamp(decision=1)['facet_posteriors'])},
-    )
+    store = CurrentInspectionStore(record, events=events)
     with pytest.MonkeyPatch.context() as patch:
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
-        patch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-        produced = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=True))
+        produced = inspect_evidence(record.id, store=store)
     payload = {'kind': 'evidence_inspection',
                'lane': 'owned_memory',
                'record': produced['record'],
@@ -101,8 +94,7 @@ def passage_packet():
                        'created_at': '2026-03-01T00:00:00+00:00', 'updated_at': _AT.isoformat(),
                        'workspace_id': 'ws-a', 'origin': 'authored', 'governance': 'source',
                        'corpus_state': 'live',
-                       'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
-                       **stamp(trap=1)},
+                       'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64}},
         'context': {'siblings': [{'id': corp_ref('neighbor'), 'content': 'Nearby.'}]},
         'lineage': None, 'delivered_queries': None,
         'source_note': 'Old source explanation', 'lineage_note': 'No history',
@@ -117,12 +109,11 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
         'memory_revision', 'recorded_at', 'time_basis', 'last_returned_by_recall', 'times_returned_by_recall',
         'distinct_returns',
-        'roles', 'citations', 'notes', 'current', 'correction', 'corrected', 'more',
+        'citations', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
     # The first creation event's author; the later reaffirmation's is not the creator.
     assert result['created_by'] == {'client': 'Codex', 'model': 'model-a'}
-    assert result['roles'] == ['decision']
     assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
     # Named as annotate_memory takes it, so an edit copies it as shown.
@@ -263,7 +254,6 @@ def test_more_names_only_sections_that_can_be_requested(factory):
     for section in hidden['more']:
         assert section not in hidden
         assert section in full
-    assert full['scores']['facet_posteriors']
     assert packet == before
 
 
@@ -323,7 +313,7 @@ def test_body_availability_uses_the_producers_resolved_lineage(expanded, success
         if not successor_exists:
             assert execute_due_forgets(config, now=_AT + FORGET_DELAY + timedelta(seconds=1), store=store)
             assert store.get(successor.id) is None
-        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(include_bodies=expanded, classifier_installed=False))
+        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(include_bodies=expanded))
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert ('bodies' in hidden.get('more', [])) is successor_exists
@@ -332,17 +322,16 @@ def test_body_availability_uses_the_producers_resolved_lineage(expanded, success
         assert shown['bodies'] == ({successor.id: successor.content} if successor_exists else {})
 
 
-def test_unknown_and_retired_memory_facts_survive():
+def test_retired_memory_facts_survive():
     packet = memory_packet()
     record = packet['inspection']['record']
-    record.update(classifier_version='older', classification='pending', current=False, invalid_at=_AT.isoformat(),
+    record.update(current=False, invalid_at=_AT.isoformat(),
                   updated_at='2026-02-02', linked_memory_ids=[mem_ref('linked')])
     packet['inspection']['read_facts']['current'] = False
     packet['inspection']['read_facts']['correction']['replaced_by'] = mem_ref('next')
     # No creation event was retained, so nobody is named as the creator.
     del packet['inspection']['created_by']
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=('alpha', 'beta')))
-    assert result['roles'] is None and result['classification'] == 'pending'
     assert result['current'] is False and result['invalid_at'] == '2026-01-02T00:00:00Z'
     assert result['correction']['replaced_by'] == mem_ref('next') and result['updated_at'] == '2026-02-02'
     assert result['origin_workspaces'] == ['alpha', 'beta'] and result['linked_memory_ids'] == [mem_ref('linked')]
@@ -403,7 +392,7 @@ def test_inspect_keeps_a_correction_on_its_only_surviving_participant(tmp_path, 
             supersede_record(store, winner.id, CorrectionRequest(
                 reason='Out of date.', expected_revisions=reviewed_revisions(store, winner.id)))
         timeline = [event.event_id for event in store.subject_events_for_record(winner.id)]
-        payload = inspect_evidence(winner.id, store=store, options=InspectionOptions(classifier_installed=False))
+        payload = inspect_evidence(winner.id, store=store)
         packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
         result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
         events = result['correction']['events']
@@ -427,8 +416,7 @@ def test_imported_view_uses_provider_without_inventing_owned_history_or_creator(
 
 def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     packet = passage_packet()
-    result = inspection_view(packet, include=frozenset({'occurrence', 'scores'}),
-                             extras=InspectionExtras())
+    result = inspection_view(packet, include=frozenset({'occurrence'}), extras=InspectionExtras())
     assert result['content'] == packet['inspection']['occurrence']['content']
     assert result['occurrence']['workspace_root'] == 'C:/work' and 'workspace_root' not in result
     assert result['source_path'] == 'docs/a.md'
@@ -436,7 +424,6 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     # A rebuild restarts the index's own time; only the revision's first sighting is shown.
     assert result['revision_first_seen_at'] == '2026-01-02T00:00:00Z'
     assert not {'created_at', 'updated_at', 'created_at_basis', 'updated_at_basis'} & result.keys()
-    assert not {'declared_types', 'declared_by', 'content_type', 'facet_confidence'} & result['scores'].keys()
     packet['inspection']['occurrence']['workspace_root'] = None
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert 'workspace_root' not in result and result['corpus_date_basis'] == 'last_committed'
@@ -544,9 +531,7 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
     source = {'complete': True, 'unit': 'records', 'totals': {'records': 1},
               'groups': {'dimensions': ['creator_model'], 'buckets': [{'key': {'creator_model': None}, 'records': 1}]},
               'attribution': {'creator_model': {'known': 0, 'unknown': None}, 'population': 1, 'note': 'explanation'},
-              'classification': {'labeled': 0, 'unlabeled': 1, 'population': 1, 'unit': 'owned'},
               'citations': {'cited': 0, 'population': 1, 'unit': 'current'},
-              'labels': {'strict': {}, 'unscored': 1, 'population': 1, 'unit': 'labels'},
               'links': {'counts': {}, 'population': 1, 'note': 'explanation'}, 'snapshot': {'index_revision': None},
               'population': {'id_prefix': ['mem_', 'imp_'], 'where': {'created_by': {'client': 'Codex'}}}}
     packet = stats_packet(source, duration_ms=1)
@@ -569,41 +554,40 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
 
 def test_a_report_with_no_records_to_measure_is_left_out_with_a_notice_naming_it():
     source = {'complete': True, 'totals': {'records': 2},
-              'citations': {'cited': 0, 'population': 0}, 'classification': {'labeled': 0, 'population': 0},
+              'citations': {'cited': 0, 'population': 0},
               'links': {'citations': {'current': 1}, 'written': {'held': 0}, 'population': 2}}
     packet = stats_packet(source, duration_ms=1)
-    assert 'citations' not in packet and 'classification' not in packet
+    assert 'citations' not in packet
     assert packet['links'] == source['links']
     # Nothing failed or was cut short, so the read stays served.
     assert packet['outcome'] == 'served'
-    assert [(notice['code'], notice['reason']) for notice in packet['notices']] == [
-        ('reports_empty', 'classification, citations')]
+    assert [(notice['code'], notice['reason']) for notice in packet['notices']] == [('reports_empty', 'citations')]
 
 
 def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     rows = [
         {'id': mem_ref('one'), 'recorded_at': None, 'time_basis': 'recorded', 'time_precision': 'instant',
-         'roles': None, 'content': 'Memory', 'shortened': False, 'workspace_id': 'ws-a', 'current': True,
-         'created_by': {'client': 'Codex', 'model': None}, 'classification': 'pending', 'citations': 0},
+         'content': 'Memory', 'shortened': False, 'workspace_id': 'ws-a', 'current': True,
+         'created_by': {'client': 'Codex', 'model': None}, 'citations': 0},
         {'id': mem_ref('two'), 'recorded_at': '2026-01-02T08:00:00Z', 'time_basis': 'recorded',
-         'time_precision': 'instant', 'roles': ['observation'], 'content': 'Retired memory', 'shortened': True,
+         'time_precision': 'instant', 'content': 'Retired memory', 'shortened': True,
          'workspace_id': 'ws-b', 'current': False, 'citations': 1, 'invalid_at': '2026-01-03T09:30:00Z',
          'replaced_by': mem_ref('three')},
         {'id': corp_ref(), 'recorded_at': '2026-01-01', 'time_basis': 'dated_in_document', 'time_precision': 'day',
-         'roles': None, 'content': 'Passage', 'shortened': False, 'source_path': 'a.md', 'section_path': 'Heading',
+         'content': 'Passage', 'shortened': False, 'source_path': 'a.md', 'section_path': 'Heading',
          'workspace_id': None},
     ]
     packet = browse_packet({'items': rows, 'cursor': None, 'order': 'newest_first',
                             'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'where': {}}}, duration_ms=1)
     before = copy.deepcopy(packet)
-    hidden = browse_view(packet, include=frozenset(), classifier_installed=True)
-    full = browse_view(packet, include=frozenset({'record_facts'}), classifier_installed=True)
+    hidden = browse_view(packet, include=frozenset())
+    full = browse_view(packet, include=frozenset({'record_facts'}))
     assert hidden['more'] == ['record_facts']
-    assert full['record_facts'] == [{'id': rows[0]['id'], 'classification': 'pending', 'citations': 0},
+    assert full['record_facts'] == [{'id': rows[0]['id'], 'citations': 0},
                                     {'id': rows[1]['id'], 'citations': 1}]
     assert len(full['record_facts']) == 2
     assert [item['id'] for item in full['items']] == [item['id'] for item in rows]
-    assert full['items'][0]['roles'] is None and full['items'][0]['recorded_at'] is None
+    assert full['items'][0]['recorded_at'] is None
     assert full['items'][0]['created_by'] == {'client': 'Codex'}
     # The view keeps each id; the rendering names it, or not for the reply's own workspace.
     assert [item['workspace_id'] for item in full['items']] == ['ws-a', 'ws-b', None]
@@ -627,7 +611,7 @@ def test_failure_packet_is_preserved_without_any_view_requirements(view):
               'code': 'unavailable', 'error': 'Unavailable', 'retryable': False,
               'notices': [], 'requested_id': 'bad', 'action': 'retry'}
     options = ({'extras': InspectionExtras()} if view is inspection_view
-               else {'workspace_names': {}} if view is stats_view else {'classifier_installed': False})
+               else {'workspace_names': {}} if view is stats_view else {})
     assert view(packet, include=frozenset(), **options) == packet
 
 

@@ -157,7 +157,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 result = PendingToolResult(envelope(tool_name, outcome=result.packet['outcome'], duration_ms=0.0))
                 result.packet['retry'] = retry
         # Related memories are read again on replay, but only a new commit wakes workers.
-        # When the lookup supplies an embedding, publish while the reply is assembled.
+        # When the lookup supplies an embedding, index while the reply is assembled.
         from daecore.server.reads.write_reply import complete_write_reply
 
         index_woken = False
@@ -165,7 +165,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         def vector_ready():
             nonlocal index_woken
             if not index_woken:
-                index_woken = not _projection_wakeup_deferred(labels=False)
+                index_woken = not _projection_wakeup_deferred(early=True)
 
         complete_write_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
                              calendar=calendar, on_ready=None if replayed else vector_ready)
@@ -174,7 +174,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         notices = []
         if scope.from_worktree and scope.resolved:
             result.packet.setdefault('notices', []).append(tool_notice('worktree_checkout', display_name=scope.display_name))
-        if not replayed and _projection_wakeup_deferred(index=not index_woken):
+        if not replayed and not index_woken and _projection_wakeup_deferred():
             notices.append('projection_wakeup_deferred')
         if notices:
             result.packet.setdefault('notices', []).extend(tool_notices(notices))
@@ -228,9 +228,9 @@ def _retained_outcome(packet: dict, attribution_notices: list) -> tuple[dict, se
     return retained, references
 
 
-def _projection_wakeup_deferred(*, index=True, labels=True) -> bool:
+def _projection_wakeup_deferred(*, early=False) -> bool:
     try:
-        return get_context().notify_projection(index=index, labels=labels) is False
+        return get_context().notify_projection(early=early) is False
     except Exception:  # noqa: BLE001 -- durable outbox remains authoritative
         return True
 

@@ -1,7 +1,7 @@
 """Integration tests for `build_workspace_index` — scoped per-workspace absorb.
 
-All tests use a mocked embedder (deterministic small numpy vectors) and a
-no-op classifier so no real model loads. The real sqlite/storage path runs
+All tests use a mocked embedder (deterministic small numpy vectors) so no real
+model loads. The real sqlite/storage path runs
 so the delete+insert isolation guarantee is actually exercised.
 """
 from __future__ import annotations
@@ -136,7 +136,6 @@ def _seed_index(index_path: Path, root_a: Path, ws_a: str,
     cfg = _load_config(root_a, index_path)
     with _patch_embedder(seed=1, geometry=geometry):
         with mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             build_global_index(cfg, registry)
 
 
@@ -173,7 +172,6 @@ class TestFallbacksToFullRebuild:
 
     def test_index_absent_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
         entry_a = _make_entry("ws-a", root_a)
         root_b = _make_ws_root(tmp_path, "ws-b", "# B\n\nContent beta.\n")
@@ -189,7 +187,6 @@ class TestFallbacksToFullRebuild:
 
     def test_unpopulated_index_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
         index_path = tmp_path / "home" / "index.db"
         index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,7 +205,6 @@ class TestFallbacksToFullRebuild:
 
     def test_embedder_mismatch_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nContent alpha.\n")
         root_b = _make_ws_root(tmp_path, "ws-b", "# B\n\nContent beta.\n")
 
@@ -253,7 +249,6 @@ class TestDiscoveryEvidence:
 
     def test_a_scoped_build_records_the_files_its_workspace_discovers(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         # ws-anchor declares stanza sources; ws-sourceless has none
         # (pure convention discovery).
@@ -309,7 +304,6 @@ class TestScopedAbsorbPreservesMemoryRows:
 
     def test_scoped_absorb_preserves_origin_memory_rows(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         root_a = _make_ws_root(
             tmp_path, "ws-a",
@@ -370,7 +364,6 @@ class TestScopedAbsorbPreservesMemoryRows:
 
         with _patch_embedder(seed=7):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 result = build_workspace_index(cfg, registry, "ws-a")
 
         assert result.get("scoped") is True, "expected scoped path to be taken"
@@ -417,7 +410,6 @@ def test_first_workspace_joins_a_memory_index_without_a_full_rebuild(tmp_path, m
     from tests._helpers.document_targets import document_target
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     text = "# A\n\nContent alpha.\n"
     root = _make_ws_root(tmp_path, "ws-a", text)
     index_path = tmp_path / "home" / "index.db"
@@ -460,7 +452,6 @@ def test_a_scoped_build_keeps_each_passage_its_own_vector(tmp_path, monkeypatch)
     from tests.indexing.build.equivalence import _vectors
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     root = _make_ws_root(tmp_path, "ws-a", "# A\n\nFirst words.\n")
     (root / "docs" / "other.md").write_text("# B\n\nOther words.\n", encoding="utf-8")
     index_path = tmp_path / "home" / "index.db"
@@ -488,7 +479,6 @@ def test_a_scoped_build_reuses_a_text_another_workspace_holds_and_leaves_it_its_
     from tests.indexing.build.equivalence import _vectors
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     shared = "# Shared\n\nWords that both workspaces hold.\n"
     root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nFirst words.\n")
     root_b = _make_ws_root(tmp_path, "ws-b", shared)
@@ -526,7 +516,6 @@ def test_a_scoped_build_reuses_no_vector_the_index_stored_under_another_sequence
     from contextlib import closing
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     root = _make_ws_root(tmp_path, "ws-a", "# A\n\nFirst words.\n")
     (root / "docs" / "other.md").write_text("# B\n\nOther words.\n", encoding="utf-8")
     index_path = tmp_path / "home" / "index.db"
@@ -552,7 +541,6 @@ def test_a_discovery_only_workspace_that_empties_is_refused(tmp_path, monkeypatc
     from daecore.storage.index.pointer import read_pointer
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
     root = _make_ws_root(tmp_path, "ws-a", "# A\n\nDiscovered words.\n")
     neighbor = _make_ws_root(tmp_path, "ws-b", "# B\n\nThe neighbor keeps its passages.\n")
@@ -645,7 +633,6 @@ class TestEmptyResultGuard:
 
     def _seed_two_ws(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_ws_root(
             tmp_path, "ws-a",
             "# Alpha\n\nOriginal alpha content that backs the corpus rows.\n",
@@ -681,7 +668,6 @@ class TestEmptyResultGuard:
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
         with _patch_embedder(seed=3):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 result = build_workspace_index(cfg, registry, "ws-a")
                 assert not result.get('publication_incomplete') and not result['dropped']
@@ -708,7 +694,6 @@ class TestEmptyResultGuard:
 
         with _patch_embedder(seed=3):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
                 result = build_workspace_index(cfg, registry, "ws-a")
 
@@ -726,7 +711,6 @@ class TestEmptyResultGuard:
         """A genuinely-new workspace with no prior rows (old empty) must index
         to 0 without raising — the guard keys off existing rows, not the scan."""
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         root_a = _make_ws_root(
             tmp_path, "ws-a",
@@ -749,7 +733,6 @@ class TestEmptyResultGuard:
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
 
         assert _corpus_row_ids(index_path, "ws-new") == set(), (
@@ -760,7 +743,6 @@ class TestEmptyResultGuard:
         cfg_new = _load_config(root_a, index_path)
         with _patch_embedder(seed=4):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 result = build_workspace_index(cfg_new, registry, "ws-new")
 
@@ -781,7 +763,6 @@ class TestScopedAbsorbLateFailureAtomic:
 
     def test_late_failure_rolls_back_corpus(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
         root_a = _make_ws_root(
             tmp_path, "ws-a",
@@ -803,7 +784,6 @@ class TestScopedAbsorbLateFailureAtomic:
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
         assert index_exists(index_path)
 
@@ -847,7 +827,6 @@ class TestScopedAbsorbLateFailureAtomic:
         ):
             with _patch_embedder(seed=9):
                 with mock.patch.dict(os.environ):
-                    os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                     with pytest.raises(RuntimeError, match="injected late"):
                         build_workspace_index(cfg, registry, "ws-a")
 
@@ -922,7 +901,6 @@ class TestPerSourceDataLossGuard:
 
     def _seed(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-        monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
         root_a = _make_collapsing_ws_root(tmp_path, "ws-a")
         root_b = _make_ws_root(tmp_path, "ws-b", "# Beta\n\nBeta workspace content.\n")
         index_path = tmp_path / "home" / "index.db"
@@ -942,7 +920,6 @@ class TestPerSourceDataLossGuard:
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
         # The declared .rst source must genuinely contribute a row, else the
         # scenario is not reproduced (nothing to lose).
@@ -968,7 +945,6 @@ class TestPerSourceDataLossGuard:
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
         with _patch_embedder(seed=2):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 result = build_workspace_index(cfg, registry, "ws-a")
                 assert not result.get('publication_incomplete') and not result['dropped']
@@ -1027,7 +1003,6 @@ class TestPerSourceDataLossGuard:
 
         with _patch_embedder(seed=2):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
                 result = build_workspace_index(cfg, registry, "ws-a")
 
@@ -1074,7 +1049,6 @@ class TestPerSourceDataLossGuard:
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
         with _patch_embedder(seed=2):
             with mock.patch.dict(os.environ):
-                os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
                 result = build_global_index(cfg, registry)
                 assert not result.get('publication_incomplete') and not result['dropped']

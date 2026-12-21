@@ -188,20 +188,6 @@ REQUEST: dict[str, tuple[str, ...]] = {
 }
 
 
-def placed(rows: Iterable, added: Iterable, *, after: str) -> tuple:
-    """``rows`` with ``added`` inserted behind the row named ``after``.
-
-    A package that widens the list, as the classifier does, states where its
-    rows sit, so every reader sees one order.
-    """
-    rows, added = tuple(rows), tuple(added)
-    names = [getattr(row, 'name', row) for row in rows]
-    if names.count(after) != 1:
-        raise ValueError(f'the read vocabulary has no single row named {after!r}')
-    at = names.index(after) + 1
-    return (*rows[:at], *added, *rows[at:])
-
-
 def bucket(name: str, value: int) -> str:
     """The bucket of the number ``name`` that holds ``value``."""
     return next(label for label, (first, end) in BUCKETS[name].items() if value >= first and (end is None or value < end))
@@ -224,4 +210,4 @@ __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GR
            'LATEST_RETURN', 'LATEST_RETURN_FIRST', 'NAME_MATCHES', 'NO_RETURNS', 'NUMBERS', 'ORDERS',
            'RECORDED_WINDOWS', 'RECORDS', 'RETURN_CLIENT', 'RETURN_CLIENT_PREFIX', 'RETURN_COUNTS', 'RETURN_GROUPS',
            'RETURN_MONTH', 'RETURN_WINDOWS', 'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape',
-           'bucket', 'field', 'placed', 'return_client_bucket']
+           'bucket', 'field', 'return_client_bucket']

@@ -95,8 +95,8 @@ runtime = [
     # from 0.32 onward declare hf-xet on supported platforms, so the Xet-backed
     # transfer path is available without a redundant direct hf-xet pin here.
     # The floor stays below 1.0 so the source tree still installs beside the
-    # transformers 4.57.6 that the evaluation retriever and classifier
-    # trainers pin, which requires hub<1.0.
+    # transformers 4.57.6 that the evaluation retriever trainer pins, which
+    # requires hub<1.0.
     "huggingface-hub>=0.34,<2",
     # Evaluation uses 0.22.2 with transformers 4.57.6. The managed runtime
     # selects the newer wheel in runtime.lock.

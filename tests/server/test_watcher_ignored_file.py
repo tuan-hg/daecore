@@ -58,7 +58,6 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
     guide.write_text(_NOTE.format(title='guide'), encoding='utf-8')
     with mock.patch.dict(os.environ), mock.patch.object(embedders, 'make_embedder',
                                                          mock.Mock(return_value=_FakeEmbedder())):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         rebuild.build_global_index(load_config(repo_root=root), load_registry())
 
     models, observers = [], []

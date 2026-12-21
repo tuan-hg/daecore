@@ -425,14 +425,11 @@ def _link_bytes(result):
     return [(len(text[:link.span.start].encode()), len(text[:link.span.end].encode())) for link in result.links]
 
 
-def _label_input(result, passages):
-    """The page's one label input, from its passages' stored maps."""
-    from daecore.classifier.inputs import label_inputs
+def _page_text(result, passages):
+    """The page's own text, from its passages' stored maps."""
+    from daecore.documents.source_maps import section_text
 
-    rows = [{'section_path': ' > '.join(item.section_path), 'section_occurrence': item.section_occurrence,
-             'content': item.passage.text, 'source_map': stored} for item, stored, _place in passages]
-    [(_members, text)] = label_inputs(rows, records=False, document_text=result.document.text)
-    return text
+    return section_text(result.document.text, [stored for _item, stored, _place in passages])
 
 
 def test_a_line_the_decoder_wrote_places_its_passage_but_is_never_quoted():
@@ -462,9 +459,9 @@ def test_a_line_the_decoder_wrote_places_its_passage_but_is_never_quoted():
         # The heading's words bind once, where the author wrote them, never on the heading the decoder wrote.
         bound = quote('Page 1')
         assert bound.span[0] == len(text[:text.index(_PARAGRAPH)].encode()) and bound.heading.path == ('Page 1',)
-    # The page's label input is its own words exactly, however the page is cut.
-    assert _label_input(result, passages) == _PARAGRAPH
-    assert _label_input(result, _packed_page(['guide.pdf'], limit=45)[2]) == _PARAGRAPH
+    # The page's own text is its own words exactly, however the page is cut.
+    assert _page_text(result, passages) == _PARAGRAPH
+    assert _page_text(result, _packed_page(['guide.pdf'], limit=45)[2]) == _PARAGRAPH
 
 
 def test_a_saved_quote_is_not_current_once_the_decoder_writes_its_words():

@@ -27,11 +27,9 @@ class ModelInventory:
     required_ready_models: int
     ready_models: int
     artifact_ready_models: int
-    classifier_ready: bool
     valid_policy: bool
     identity_digest: str
     work_bytes: int
-    classifier_installed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,9 +85,7 @@ def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
     return None
 
 
-def _model_graphs(
-    config: Any, inventory: ModelInventory,
-) -> tuple[tuple[str, Path | None, tuple[str, ...]], ...]:
+def _model_graphs(config: Any) -> tuple[tuple[str, Path | None, tuple[str, ...]], ...]:
     """(role, graph path, provider chain) for every locally probeable role.
 
     Chains follow the active execution profile's per-role placements — the
@@ -98,19 +94,13 @@ def _model_graphs(
     """
     from daecore.inference.model.registry import filter_embed_providers
     from daecore.inference.providers import (
-        bulk_classifier_providers,
         embedder_providers,
         query_path_providers,
         rerank_providers,
     )
-    from daecore.inference.roles.classifier_artifacts import (
-        filter_classifier_providers,
-        resolve_model_dir,
-    )
 
     embedder = str(config.embedder_model)
     embedder_graph = _resolve_onnx_graph(_embedder_anchor(embedder))
-    classifier_graph = _resolve_onnx_graph(resolve_model_dir()) if inventory.classifier_installed else None
     reranker_anchor = _reranker_anchor(config)
     graphs: list[tuple[str, Path | None, tuple[str, ...]]] = []
 
@@ -130,22 +120,16 @@ def _model_graphs(
         filter_embed_providers(embedder, query_path_providers()),
     )
     add("reranker", _resolve_onnx_graph(reranker_anchor), tuple(rerank_providers()))
-    if inventory.classifier_ready:
-        add(
-            "bulk-classifier",
-            classifier_graph,
-            filter_classifier_providers(bulk_classifier_providers()),
-        )
     return tuple(graphs)
 
 
-def inspect_model_execution(config: Any, inventory: ModelInventory) -> ModelExecutionReport:
+def inspect_model_execution(config: Any) -> ModelExecutionReport:
     """Run every locally ready configured graph without downloading artifacts.
 
     ``failures`` names each failing role with the probe's reason, so a
     placement fault reads as one and not as a graph that would not run.
     """
-    graphs = _model_graphs(config, inventory)
+    graphs = _model_graphs(config)
     failures: list[str] = []
     unavailable: list[str] = []
     for role, path, providers in graphs:
@@ -229,11 +213,9 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     disagree about what counts as ready."""
     from daecore.inference.model.registry import embed_model_fingerprint
     from daecore.inference.model_status import (
-        classifier_status,
         embedder_status,
         reranker_status,
     )
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE, resolve_model_dir
     from daecore.storage.index import model_policy
 
     embedder = str(config.embedder_model)
@@ -244,15 +226,8 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     )
     embedder_record = embedder_status(config)
     reranker_record = reranker_status(config)
-    from daecore.classifier.installation import installed
-
-    classifier_installed = installed()
-    classifier_record = classifier_status() if classifier_installed else None
     embedder_ready = valid_policy and embedder_record.ready
     reranker_ready = valid_policy and reranker_record.ready
-    classifier_ready = classifier_record is not None and classifier_record.ready
-
-    classifier_dir = resolve_model_dir() if classifier_installed else None
     embedder_anchor = _embedder_anchor(embedder)
     reranker_anchor = _reranker_anchor(config, reranker_record)
     anchor_identities = {
@@ -264,11 +239,6 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         "reranker": (
             path_identity(reranker_anchor)
             if reranker_anchor is not None
-            else {"state": "absent"}
-        ),
-        "classifier": (
-            path_identity(classifier_dir)
-            if classifier_dir is not None
             else {"state": "absent"}
         ),
     }
@@ -290,25 +260,16 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
             "ready": reranker_ready,
             "anchor": anchor_identities["reranker"],
         },
-        "classifier": {
-            "bundle_id": CLASSIFIER_BUNDLE.bundle_id,
-            "revision": CLASSIFIER_BUNDLE.revision,
-            "ready": classifier_ready,
-            "anchor": anchor_identities["classifier"],
-        },
         "valid_policy": valid_policy,
-        "classifier_installed": classifier_installed,
     }
     required = 2
     ready = int(embedder_ready) + int(reranker_ready)
     return ModelInventory(
-        configured_models=2 + int(classifier_installed),
+        configured_models=required,
         required_models=required,
         required_ready_models=ready,
-        ready_models=ready + int(classifier_ready),
-        artifact_ready_models=ready + int(classifier_ready),
-        classifier_ready=classifier_ready,
-        classifier_installed=classifier_installed,
+        ready_models=ready,
+        artifact_ready_models=ready,
         valid_policy=valid_policy,
         identity_digest=digest_identity(material),
         work_bytes=max(1, work_bytes),
@@ -332,7 +293,7 @@ class ModelInferenceProvider:
             lambda: inspect_model_inventory(config)
         )
         self._execution_supplier = execution_supplier or (
-            lambda inventory: inspect_model_execution(self._config, inventory)
+            lambda _inventory: inspect_model_execution(self._config)
         )
         self._clock = clock
 
@@ -364,12 +325,6 @@ class ModelInferenceProvider:
                 "model_functional_probe_failed",
                 counts,
             ), details=tuple(line[:512] for line in execution.failures[:20]))
-        if inventory.classifier_installed and not inventory.classifier_ready:
-            return self._result(
-                ObservationVerdict.WARN,
-                "classifier_model_unavailable",
-                counts,
-            )
         return self._result(
             ObservationVerdict.PASS,
             "model_inference_verified",
@@ -387,8 +342,6 @@ class ModelInferenceProvider:
             return self._result(ObservationVerdict.FAIL, "model_policy_invalid", counts)
         if inventory.required_ready_models < inventory.required_models:
             return self._result(ObservationVerdict.FAIL, "required_model_missing", counts)
-        if inventory.classifier_installed and not inventory.classifier_ready:
-            return self._result(ObservationVerdict.WARN, "classifier_model_unavailable", counts)
         return self._result(ObservationVerdict.PASS, "model_inventory_verified", counts)
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
@@ -396,7 +349,7 @@ class ModelInferenceProvider:
         inventory = self._inventory_supplier()
         graph_identities = {
             role: path_identity(path) if path is not None else {"state": "absent"}
-            for role, path, _providers in _model_graphs(self._config, inventory)
+            for role, path, _providers in _model_graphs(self._config)
         }
         work = sum(
             int(identity.get("size", 0))
@@ -479,7 +432,6 @@ class AccelerationProvider:
         from daecore.inference.profile import (
             active_profile,
             cpu_timed_faster,
-            effective_suspect,
             gpu_recheck_due,
             load_speed_check,
         )
@@ -496,7 +448,7 @@ class AccelerationProvider:
         accelerated = len(accelerated_provider_names(providers))
         active = active_profile()
         record = active.record
-        suspect = effective_suspect(active)
+        suspect = active.suspect
         counts = {
             "available_providers": len(providers),
             "accelerated_providers": accelerated,

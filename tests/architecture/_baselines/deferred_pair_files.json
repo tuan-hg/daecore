@@ -46,9 +46,6 @@
  "backup->workspace": [
   "backup/checkpoint/restore_index.py"
  ],
- "classifier->inference": [
-  "classifier/labels.py"
- ],
  "config->workspace": [
   "config/application.py",
   "config/loader.py"
@@ -67,13 +64,17 @@
  "daemon->config": [
   "daemon/assurance_provider.py",
   "daemon/automatic_recovery.py",
-  "daemon/classifier_setup.py",
   "daemon/embedding_transition.py",
-  "daemon/labeler.py",
   "daemon/release_notices.py",
   "daemon/trust.py",
   "daemon/update/convergence.py",
   "daemon/update/transaction.py"
+ ],
+ "daemon->memory": [
+  "daemon/candidate_checks.py",
+  "daemon/maintenance/identity.py",
+  "daemon/update/convergence.py",
+  "daemon/update/proof.py"
  ],
  "daemon->reconcile": [
   "daemon/drift_state.py",

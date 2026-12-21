@@ -163,7 +163,6 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['disposition'] == disposition.value
     assert payload['workspace_id'] is None
     assert payload['origin_subtype'] == 'cli'
-    assert 'classification' not in payload and 'Classification' not in human
     assert 'schema_version' not in payload
     assert payload['ok'] is True
     assert 'adoption_event_id' not in payload
@@ -419,10 +418,10 @@ def test_cli_refuses_retired_wording_and_keeps_reviewed_state_in_json(tmp_path, 
     assert token.startswith('rrv1_')
     assert 'Ask your agent to inspect' in refused['error']
     from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
-    from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
+    from daecore.memory.evidence_inspection import inspect_evidence
 
     with closing(MemoryStore(config)) as store:
-        inspection = inspect_evidence(original.id, store=store, options=InspectionOptions(classifier_installed=False))
+        inspection = inspect_evidence(original.id, store=store)
         assert inspection['retirement']['retirement_revision'] == token
         text = render_inspection_markdown(inspection)
         assert token not in text and 'This rule no longer applies.' in text

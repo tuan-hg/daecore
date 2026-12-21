@@ -10,19 +10,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
-
 from daecore.inference import model_status, profile
 from daecore.inference.model_status import RoleServingState, serving_summary
-from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
-
-
-@pytest.fixture(autouse=True)
-def installed_classifier(configuration_authority):
-    """Setup installs the optional classifier by default."""
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(True)
+from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 
 
 class _Bundle:
@@ -32,11 +22,10 @@ class _Bundle:
         self.name = name
 
 
-def _summary(embedder_state, reranker_state, classifier_state):
+def _summary(embedder_state, reranker_state):
     """Drive `serving_summary` with scripted quick states."""
     states = {
         'embed': embedder_state,
-        'classifier': classifier_state,
         'rerank': reranker_state,
     }
 
@@ -55,37 +44,25 @@ def _summary(embedder_state, reranker_state, classifier_state):
             profile, 'active_profile',
             return_value=SimpleNamespace(profile=profile.profile_for_mode('cuda')),
         ),
-        patch(
-            'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
-        ) as classifier_bundle,
     ):
-        classifier_bundle.managed_bundle.return_value = _Bundle('classifier')
         return serving_summary()
 
 
 def test_all_roles_stamp_trusted_is_ready():
-    summary = _summary('ready', 'ready', 'ready')
+    summary = _summary('ready', 'ready')
     assert summary.posture == 'ready'
     assert summary.detail == ''
-    assert [role.model_id for role in summary.roles] == [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID, CLASSIFIER_MODEL_ID]
-
-
-def test_the_classifier_is_named_like_the_other_release_models():
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    # Status and health name it by the repository its pinned files come from.
-    assert CLASSIFIER_MODEL_ID == CLASSIFIER_BUNDLE.hf_repo.casefold()
-    assert all(name.startswith('daecore/') for name in (EMBEDDER_MODEL_ID, RERANKER_MODEL_ID, CLASSIFIER_MODEL_ID))
+    assert [role.model_id for role in summary.roles] == [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID]
 
 
 def test_missing_embedder_is_unavailable():
-    summary = _summary('missing', 'ready', 'ready')
+    summary = _summary('missing', 'ready')
     assert summary.posture == 'unavailable'
     assert 'embedder missing' in summary.detail
 
 
 def test_staging_embedder_is_unavailable():
-    summary = _summary('staging', 'ready', 'ready')
+    summary = _summary('staging', 'ready')
     assert summary.posture == 'unavailable'
 
 
@@ -94,28 +71,13 @@ def test_unverified_embedder_stays_ready_but_named_in_detail():
     # never re-hashes by design, so a stamp that cannot be written (read-only
     # model home) or predates this runtime must not read as degraded forever.
     # The state stays visible in the detail line without demoting the posture.
-    summary = _summary('unverified', 'ready', 'ready')
+    summary = _summary('unverified', 'ready')
     assert summary.posture == 'ready'
     assert 'embedder unverified' in summary.detail
 
 
-def test_missing_classifier_is_a_documented_degradation():
-    summary = _summary('ready', 'ready', 'missing')
-    assert summary.posture == 'degraded'
-    assert 'classifier missing' in summary.detail
-
-
-def test_an_uninstalled_classifier_is_neither_listed_nor_a_degradation():
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(False)
-    summary = _summary('ready', 'ready', 'missing')
-    assert summary.posture == 'ready'
-    assert [role.role for role in summary.roles] == ['embedder', 'reranker']
-
-
 def test_uninspectable_role_reads_unknown_and_degrades():
-    summary = _summary('ready', 'unknown', 'ready')
+    summary = _summary('ready', 'unknown')
     assert summary.posture == 'degraded'
     assert 'reranker unknown' in summary.detail
 
@@ -130,18 +92,13 @@ def test_summary_survives_a_raising_probe():
             profile, 'active_profile',
             return_value=SimpleNamespace(profile=profile.profile_for_mode('cpu')),
         ),
-        patch(
-            'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
-        ) as classifier_bundle,
     ):
-        classifier_bundle.managed_bundle.side_effect = RuntimeError('boom')
         with patch.object(
             model_status, 'bundle_quick_state', return_value='ready',
         ):
             summary = serving_summary()
     assert summary.posture == 'unavailable'
     assert RoleServingState('embedder', 'unknown', EMBEDDER_MODEL_ID) in summary.roles
-    assert RoleServingState('classifier', 'unknown', CLASSIFIER_MODEL_ID) in summary.roles
 
 
 def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe():

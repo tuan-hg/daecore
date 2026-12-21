@@ -254,12 +254,12 @@ def test_merge_into_existing_head_uses_transition_time_once(recent, activity_sto
 def test_maintenance_does_not_create_activity_or_change_snapshot(recent):
     searcher, database, _, snapshot = recent
     _source(searcher, 'guide.md', 'source unchanged by rebuild', BASE)
-    record = _record('memory unchanged by classification', BASE)
+    record = _record('memory unchanged by maintenance', BASE)
     commit_test_records(database, [record])
     before = snapshot()
     record.updated_at = BASE + timedelta(days=3)
     database.commit_correction([record], [MemoryEvent(
-        record_id=record.id, event_type=MemoryEventType.RESTAMPED, created_at=record.updated_at,
+        record_id=record.id, event_type=MemoryEventType.HOLD_REVALIDATION_FAILED, created_at=record.updated_at,
     )], enqueue_projection=False)
     assert snapshot() == before
 
@@ -474,7 +474,7 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
         else:
             at = BASE + timedelta(days=1)
             event = (make_arrival_event(record, at=at) if change == 'content_event' else
-                     MemoryEvent(record_id=record.id, event_type=MemoryEventType.RESTAMPED, created_at=at))
+                     MemoryEvent(record_id=record.id, event_type=MemoryEventType.HOLD_REVALIDATION_FAILED, created_at=at))
             database.commit_correction([], [event], enqueue_projection=False)
         return result
 
@@ -885,15 +885,13 @@ def test_the_tool_lists_only_the_kinds_asked_for_in_a_reply_its_schema_accepts(s
 
     from jsonschema import Draft202012Validator
 
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.result_catalog import public_result_schema
     from tests._helpers.replies import rendered
 
     tools, _base, store = served
     store.remember('An owned decision listed by kind.')
     tool = tools['recent_context']
-    schema = public_result_schema('recent_context', get_type_hints(tool)['return'],
-                                  AgentFeatures(classifier_installed=False))
+    schema = public_result_schema('recent_context', get_type_hints(tool)['return'])
 
     memory_only = rendered(tool(id_prefix=['mem_']))
     documents_only = rendered(tool(id_prefix=['doc_']))
@@ -1051,7 +1049,6 @@ def test_the_tool_takes_a_day_or_a_time_and_says_where_kept_history_begins(serve
 
     from jsonschema import Draft202012Validator
 
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.result_catalog import public_result_schema
     from tests._helpers.evidence_ids import shown
     from tests._helpers.replies import rendered
@@ -1062,8 +1059,7 @@ def test_the_tool_takes_a_day_or_a_time_and_says_where_kept_history_begins(serve
 
     reply = rendered(tool(since=since, id_prefix=['mem_']))
 
-    Draft202012Validator(public_result_schema('recent_context', get_type_hints(tool)['return'],
-                                              AgentFeatures(classifier_installed=False))).validate(reply)
+    Draft202012Validator(public_result_schema('recent_context', get_type_hints(tool)['return'])).validate(reply)
     assert [item['id'] for item in reply['items']] == [shown(saved.record.id)]
     # A day starts at its local midnight in the calendar replies are shown in.
     assert set(reply['history_starts']) == {'memory'} and reply['span']['from'].startswith(starts)

@@ -57,8 +57,7 @@ def test_cuda_profile_selectors_load_no_cuda_libraries(monkeypatch):
     cuda = profile.get_profile("cuda-hybrid.r3")
     monkeypatch.setattr(providers, "placement", cuda.placement)
 
-    for resolver in (providers.rerank_providers, providers.bulk_classifier_providers,
-                     providers.embedder_providers, providers.query_path_providers):
+    for resolver in (providers.rerank_providers, providers.embedder_providers, providers.query_path_providers):
         assert resolver() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
     assert calls == []
 
@@ -66,5 +65,4 @@ def test_cuda_profile_selectors_load_no_cuda_libraries(monkeypatch):
 def test_selectors_serve_the_cpu_floor_without_a_profile_record():
     assert providers.embedder_providers() == ["CPUExecutionProvider"]
     assert providers.query_path_providers() == ["CPUExecutionProvider"]
-    assert providers.bulk_classifier_providers() == ["CPUExecutionProvider"]
     assert providers.rerank_providers() == ["CPUExecutionProvider"]

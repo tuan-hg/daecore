@@ -100,7 +100,6 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
     config = load_config(repo_root=root)
     with mock.patch.dict(os.environ), mock.patch.object(embedders, 'make_embedder',
                                                          mock.Mock(return_value=_FakeEmbedder())):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         rebuild.build_global_index(config, load_registry())
 
     from contextlib import closing

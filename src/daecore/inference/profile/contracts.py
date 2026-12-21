@@ -1,7 +1,7 @@
 """Typed vocabulary of the execution-profile authority.
 
 An execution profile is a release-registered contract naming, for one
-installation, where each of the three fixed model roles executes. The
+installation, where each fixed model role executes. The
 vocabulary here is deliberately content-free: profiles, placements, and
 compatibility contracts carry identities and provider names, never model
 bytes, corpus text, or host telemetry.
@@ -17,16 +17,15 @@ from daecore.runtime_contracts import ACCELERATOR_REPAIR_COMMAND
 class ModelRole(str, Enum):
     """The serving placements a profile must answer for.
 
-    The three release-fixed model roles fan out into five placements because
-    the embedder and classifier each serve two distinct paths whose providers
-    intentionally differ: bulk corpus embedding may accelerate while the
-    single query vector stays on CPU.
+    The two release-fixed models fan out into three placements because the
+    embedder serves two distinct paths whose providers can intentionally
+    differ: bulk corpus embedding may accelerate while the single query
+    vector stays on CPU.
     """
 
     CORPUS_EMBEDDING = "corpus_embedding"
     QUERY_EMBEDDING = "query_embedding"
     RERANKING = "reranking"
-    BULK_CLASSIFICATION = "bulk_classification"
 
 
 @dataclass(frozen=True)
@@ -40,8 +39,7 @@ class RolePlacement:
     ``fallback_realizations`` names, in order, the qualified realizations the
     role falls through to when its lead provider cannot serve after its own
     bounded recovery; each is a realization key of the role's registered
-    model. Classification also keeps CPU as its terminal floor whether or not
-    it is listed. Query embedding falls back only to a listed realization that
+    model. Query embedding falls back only to a listed realization that
     the served index's compatibility contract approves. Reranking falls back to
     a listed realization; the relevance mapping of whichever realization
     produced the scores reads them.

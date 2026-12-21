@@ -8,7 +8,6 @@ REQUEST_KEYS = frozenset({
     'query',
     'reference',
     'workspaces',
-    'focus',
     'id_prefix',
     'cwd',
     'include_bodies',

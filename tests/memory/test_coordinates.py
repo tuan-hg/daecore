@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.classifier import facets as classifier_facets
-from daecore.memory.records import coordinates
 from daecore.memory.records.coordinates import (
     Governance,
     Origin,
@@ -17,18 +15,8 @@ def test_closed_coordinate_vocabularies_are_globally_unique() -> None:
     validate_coordinate_vocabulary_uniqueness()
 
 
-def test_classifier_labels_are_not_memory_coordinates() -> None:
-    assert classifier_facets.CLASSIFIER_FACETS == (
-        "trap",
-        "decision",
-        "constraint",
-        "mechanism",
-        "procedure",
-    )
-    assert not hasattr(coordinates, 'ContentType')
-    assert not hasattr(coordinates, 'ROUTING_FACETS')
+def test_an_origin_subtype_keeps_the_word_it_was_given() -> None:
     assert normalize_origin_subtype(Origin.AUTHORED, 'decision') == 'decision'
-    assert not hasattr(coordinates, "CLASSIFIER_FACETS")
 
 
 def test_governance_is_owned_only_for_daecore_owned_origins() -> None:

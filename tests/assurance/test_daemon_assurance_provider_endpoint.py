@@ -112,11 +112,11 @@ def _probe(home, *, responses, credential):
 
 @pytest.mark.parametrize('pid,models,expected', [
     (4242, {'embedder': {'state': 'degraded', 'failure': {'route': 'query_embedding', 'code': 'gpu_provider_failed'}},
-            'reranker': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}},
-            'classifier': {'state': 'warming'}},
+            'reranker': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}}},
      ('embedder degraded (gpu_provider_failed)', 'reranker recovering (gpu_worker_suspect)')),
-    # Ready, stateless and malformed entries are not models that stopped serving.
-    (4242, {'embedder': {'state': 'ready'}, 'reranker': {}, 'classifier': 'degraded'}, ()),
+    # Ready, warming, stateless and malformed entries are not models that stopped serving.
+    (4242, {'embedder': {'state': 'ready'}, 'reranker': {}}, ()),
+    (4242, {'embedder': {'state': 'warming'}, 'reranker': 'degraded'}, ()),
     # A block the service could not build leaves them unknown, as does another process's health.
     (4242, None, None),
     (1111, {'embedder': {'state': 'degraded'}}, None),

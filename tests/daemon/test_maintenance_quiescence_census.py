@@ -15,11 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 _MUTATION_UNITS = {
     # A directory key spans every module in the package, so the name-set
     # contract also catches a stray registration added in a sibling module.
-    # The daemon process's service loops live in its services.py; the
-    # background labeler belongs to the daemon package.
-    "src/daecore/daemon": {
-        "facet-labeler",
-    },
+    # The daemon process's service loops live in its services.py.
     "src/daecore/daemon_process": {
         "daemon-scheduler",
         "package-convergence",
@@ -33,9 +29,7 @@ _MUTATION_UNITS = {
     },
     # The boot drift snapshot enters the package-convergence lane's unit: a
     # second admission site for the unit the scheduler owns, not a new lane.
-    # Boot also finishes an interrupted classifier removal before serving.
     "src/daecore/server/boot.py": {
-        "classifier-installation",
         "memory-store-initialize",
         "package-convergence",
     },

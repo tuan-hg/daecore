@@ -247,7 +247,7 @@ def test_delivery_history_refuses_query_text_and_stores_none(store):
     rows, after = store.database.delivery_page(record.id, limit=50)
     assert after is None
     assert [sorted(row) for row in rows] == [[
-        "counted", "created_at", "final_rank", "focus", "occurrence_id", "requester",
+        "counted", "created_at", "final_rank", "occurrence_id", "requester",
         "retrieval_identity", "score_kind",
     ]]
 

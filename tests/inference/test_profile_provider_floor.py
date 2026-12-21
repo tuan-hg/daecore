@@ -5,7 +5,6 @@ from unittest import mock
 
 from daecore.inference import profile as execution_profile
 from daecore.inference.providers import (
-    bulk_classifier_providers,
     embedder_providers,
     query_path_providers,
     rerank_providers,
@@ -17,7 +16,6 @@ class FailSafeFloorTests(_IsolatedHome):
     def test_unconfigured_home_serves_the_cpu_floor(self):
         assert embedder_providers() == ["CPUExecutionProvider"]
         assert query_path_providers() == ["CPUExecutionProvider"]
-        assert bulk_classifier_providers() == ["CPUExecutionProvider"]
         assert rerank_providers() == ["CPUExecutionProvider"]
 
     def test_corrupt_record_never_inherits_advertised_providers(self):

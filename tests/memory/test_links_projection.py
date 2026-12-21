@@ -25,7 +25,6 @@ from daecore.storage.index import connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from daecore.storage.index.link_revisions import links_revision
 from daecore.storage.index.link_view import IndexLinkView
-from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -214,15 +213,11 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     assert calls['links'] == [record.id] * 3
 
 
-def test_canonical_link_revision_follows_committed_links_not_projection_or_labeling(world, monkeypatch):
+def test_canonical_link_revision_follows_committed_links(world):
     store, _index, _drainer, _calls = world
     record = store.remember('The canonical link counter starts with this memory.').record
     before = store.database.links_revision(())
     assert before > 0
-    classifier = FakeClassifier()
-    use_classifier(monkeypatch, classifier)
-    assert label_owed(store, classifier=classifier) == 1
-    assert store.database.links_revision(()) == before
     annotate_record(store, record.id, content='See [the guide](docs/guide.md).',
         expected_revisions=reviewed_revisions(store, record.id),
     )

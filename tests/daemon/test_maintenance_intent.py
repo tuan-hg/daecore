@@ -44,7 +44,7 @@ def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return base / "daecore-control" / "control"
 
 
-def _maintenance_lease(operation: str = "classifier promotion"):
+def _maintenance_lease(operation: str = "component promotion"):
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
         operation=operation,
@@ -572,7 +572,7 @@ def test_invalid_intent_is_not_removed(isolated_control: Path) -> None:
     try:
         begin_maintenance_intent(lease=lease)
         path = maintenance_intent_path()
-        raw = path.read_bytes().replace(b"classifier", b"corrupted_")
+        raw = path.read_bytes().replace(b"component promotion", b"corrupted promotion")
         path.write_bytes(raw)
 
         with pytest.raises(MaintenanceIntentIntegrityError):
@@ -678,7 +678,7 @@ def test_direct_serve_refuses_durable_intent_after_owner_exit(
     import daecore.daemon_process.serve as daemon_serve
     from daecore import exit_codes
 
-    lease = _maintenance_lease("classifier promotion")
+    lease = _maintenance_lease("component promotion")
     begin_maintenance_intent(lease=lease)
     lease.release()
     monkeypatch.setattr(
@@ -701,5 +701,5 @@ def test_direct_serve_refuses_durable_intent_after_owner_exit(
     assert rc == exit_codes.FAILED
     payload = json.loads(capsys.readouterr().err.strip())
     assert payload["kind"] == "daecore.lifecycle.maintenance"
-    assert payload["operation"] == "classifier promotion"
+    assert payload["operation"] == "component promotion"
     assert payload["retryable"] is True

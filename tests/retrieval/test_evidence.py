@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import math
-
 from daecore.retrieval.evidence import (
     attach_evidence,
     content_hash,
@@ -64,16 +62,9 @@ def test_every_row_uses_one_batch_signature():
     assert attach_evidence([], config, pipeline='hybrid') == []
     config.index_signature.assert_called_once_with()
 
-def test_coordinates_surface_attribution_and_never_classifier_labels() -> None:
+def test_coordinates_surface_attribution_and_no_retired_axis() -> None:
     evidence = evidence_for_result(
         _result(
-            content_types=['decision', 'trap'],
-            facet_posteriors={
-                'decision': 0.82,
-                'trap': 0.4,
-                'mechanism': 0.1,
-                'bad': math.inf,
-            },
             origin='imported',
             origin_subtype='claude',
             governance='mirrored',
@@ -85,8 +76,6 @@ def test_coordinates_surface_attribution_and_never_classifier_labels() -> None:
         pipeline='hybrid',
     )
     coordinates = evidence['coordinates']
-    # Labels describe content beside the evidence; they are no provenance axis.
-    assert not {'content_types', 'facet_posteriors'} & set(coordinates)
     assert coordinates['origin'] == 'imported'
     assert coordinates['governance'] == 'mirrored'
     # Retired axes never surface: source zones and a copied validity interval.

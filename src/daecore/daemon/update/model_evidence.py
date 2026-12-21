@@ -151,7 +151,6 @@ def model_fingerprint(config, record, gpu) -> str | None:
     code the check runs, the packages and interpreter it runs on, the
     execution profile, and the GPU with its driver. ``None`` when the
     preparation source is absent, so nothing can show that the code is unchanged."""
-    from daecore.classifier.installation import installed
     from daecore.retrieval.searcher import ranking_pipeline
 
     model_code = _model_code()
@@ -162,7 +161,6 @@ def model_fingerprint(config, record, gpu) -> str | None:
     # tests again.
     return update_protocol.digest({
         "models": [str(config.embedder_model), str(config.reranker_model)],
-        "classifier_requested": installed(),
         "model_code": model_code,
         # The ranking policy a relevance mapping binds, as the setup check computes it.
         "ranking_pipeline": ranking_pipeline(config.embedder_model),

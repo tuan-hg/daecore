@@ -12,7 +12,6 @@ from types import MappingProxyType
 from typing import Any
 
 from daecore import read_vocabulary as vocabulary
-from daecore.classifier import agent_contract as classifier
 from daecore.storage.index.text_match import CompiledQuery
 from daecore.time_utils import Calendar, DateSelection
 
@@ -23,10 +22,6 @@ class FilterError(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-
-
-# Every field a selection can name, the classifier's among them, in one order.
-FIELDS = vocabulary.placed(vocabulary.WHERE, classifier.READ_FIELDS, after=classifier.LABEL_FILTERS_FOLLOW)
 
 
 @dataclass(frozen=True)
@@ -59,16 +54,6 @@ class Filters:
     # A rolling span of days ending today. It names no dates until a read
     # knows its instant, so :func:`at_read_day` turns it into ``recorded``.
     recorded_within: str | None = None
-    label: str | None = None
-    # The cut a label filter selects with: the pinned classifier's contract
-    # thresholds over each record's stored posteriors (strict), or the
-    # stored recall-leaning labels every record carries (loose).
-    strict: bool = True
-    # Whether the classifier this installation currently runs scored the
-    # record: it stamped the row with both artifact identities and every
-    # facet posterior, the precondition of the strict cut. Absent is
-    # unrestricted; false lists what ``fetch_stats`` counts as unscored.
-    scored: bool | None = None
     origin_workspace: str | None = None
     linked_origins: tuple[str, ...] = ()
     query: CompiledQuery | None = None
@@ -164,7 +149,7 @@ class Filters:
         """
         if kind in vocabulary.SOURCES and self.state == 'retired':
             return 'state: retired'
-        return next((row.name for row in FIELDS if kind not in row.carried_by
+        return next((row.name for row in vocabulary.WHERE if kind not in row.carried_by
                      and (value := getattr(self, row.name)) not in (None, _UNSET.get(row.name))
                      and not _asks_inapplicable(row, value)), None)
 
@@ -232,8 +217,3 @@ def requires_a_link(condition: Mapping[str, Any]) -> bool:
         return False
     ranges = [condition[name] for name in ('items', 'occurrences') if name in condition]
     return not ranges or any((low or 0) >= 1 for low, _high in ranges)
-
-
-def requires_labels(filters: Filters) -> bool:
-    """Whether answering this explicit filter requires readable classifier labels."""
-    return filters.label is not None or filters.scored is not None or 'strict' in filters.public

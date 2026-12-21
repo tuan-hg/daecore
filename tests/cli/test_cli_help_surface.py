@@ -101,17 +101,12 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
         assert hidden not in result.stderr
 
 
-@pytest.mark.parametrize('installed', [False, True])
-def test_default_memory_help_lists_every_operator_subcommand(configuration_authority, installed) -> None:
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(installed)
+def test_default_memory_help_lists_every_operator_subcommand() -> None:
     result = _run_cli('memory', '--help')
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == ({'health', 'correct', 'revert', 'export', 'import', 'backup'}
-                        | ({'reclassify'} if installed else set()))
+    assert commands == {'health', 'correct', 'revert', 'export', 'import', 'backup'}
 
 
 def test_add_has_no_config_selector() -> None:
@@ -139,7 +134,6 @@ def test_update_help_describes_automatic_normal_data_convergence(columns) -> Non
     assert result.returncode == 0
     help_text = ' '.join(result.stdout.split())
     assert 'finishes any index rebuild it needs' in help_text
-    assert 'reclassif' not in help_text
     assert 'never starts a from-scratch rebuild on its own' in help_text
     assert 'exits 3' not in result.stdout
     assert '--verbose' not in result.stdout
@@ -174,18 +168,3 @@ def test_help_reaches_the_delegated_setup_parser():
     assert result.stdout.startswith('daecore setup\n')
     assert '--host' in result.stdout and '--confirm-detected' in result.stdout
     assert not result.stderr
-
-
-@pytest.mark.parametrize('installed', [False, True])
-def test_search_focus_and_suggestions_follow_the_selected_classifier(configuration_authority, installed):
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(installed)
-    result = _run_cli('search', '--help')
-    assert result.returncode == 0
-    assert ('--focus' in result.stdout) is installed
-    if not installed:
-        refused = _run_cli('search', 'text', '--focus', 'trap')
-        assert refused.returncode == 2
-        typo = _run_cli('memory', 'reclassif')
-        assert 'reclassify' not in typo.stderr

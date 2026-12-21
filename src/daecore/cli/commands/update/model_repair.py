@@ -71,10 +71,6 @@ def repair_models(args) -> int:
         term.step('fail', '--models repairs the installed version on its own',
                   detail='leave out --source', stream=sys.stderr)
         return exit_codes.USAGE
-    if getattr(args, 'classifier', None) is not None:
-        from daecore.daemon.classifier_setup import configure_classifier
-
-        return configure_classifier(args.classifier, assume_yes=bool(getattr(args, 'yes', False)))
     from daecore.daemon.activation import request_daemon_stop
     from daecore.daemon.status import build_snapshot
 
@@ -100,10 +96,6 @@ def repair_models(args) -> int:
         if lease is not None:
             lease.release()
         rc = _restart_after_model_repair(args, running=running, stopped=stopped, rc=rc)
-    if rc in (exit_codes.OK, exit_codes.PARTIAL):
-        from daecore.daemon.labeler import report_labeling
-
-        report_labeling()
     return rc
 
 

@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 
 import pytest
 
-from daecore.memory.search import MemorySearchHit
-from daecore.memory.store import MemoryStore
 from daecore.retrieval.prefix_selection import UNCONFIRMED_RESULTS
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads import execution as read_execution
@@ -15,8 +12,6 @@ from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION
-from tests._helpers.memory_store import store_config
-from tests._helpers.read_facts import observed_facts
 from tests._helpers.recall_packet import with_recording_date
 from tests._server_test_helpers import text_of as _text
 
@@ -34,17 +29,16 @@ def _corpus_item() -> dict:
     })
 
 
-def _memory_item(*, memory_id: str, content_type: str) -> dict:
+def _memory_item(*, memory_id: str) -> dict:
     return with_recording_date({
         "memory_id": memory_id,
         "memory_revision": ABSENT_REVISION,
         # Distinct per id: byte-identical bodies collapse as exact duplicates,
         # which is a different disposition from being cut by the budget.
-        "text": f"Relevant {content_type} memory from {memory_id}.",
+        "text": f"Relevant memory from {memory_id}.",
         "score": 0.95,
         "score_kind": "hybrid",
         "origin": "authored",
-        "content_types": [content_type],
     })
 
 
@@ -78,14 +72,13 @@ def recall_boundary(monkeypatch, canonical_store_authority):
     return (lambda *args, **kwargs: _text(recall_tools.recall(*args, **kwargs)))
 
 
-def test_memory_channel_is_relevance_ranked_not_facet_filtered(
+def test_every_ranked_memory_reaches_the_reply(
     recall_boundary, monkeypatch,
 ) -> None:
-    """Facets describe what a passage does; they never gate membership."""
     memory = {
         "items": [
-            _memory_item(memory_id=mem_ref("observation"), content_type="observation"),
-            _memory_item(memory_id=mem_ref("trap"), content_type="trap"),
+            _memory_item(memory_id=mem_ref("observation")),
+            _memory_item(memory_id=mem_ref("trap")),
         ]
     }
     monkeypatch.setattr(
@@ -111,7 +104,7 @@ def test_the_packet_is_flat_with_no_channel_grouping(
     monkeypatch.setattr(
         "daecore.retrieval.context_composer.prepare_memory_context",
         lambda *_args, **_kwargs: {
-            "items": [_memory_item(memory_id=mem_ref("trap"), content_type="trap")],
+            "items": [_memory_item(memory_id=mem_ref("trap"))],
         },
     )
 
@@ -174,7 +167,7 @@ def test_memory_retrieval_receives_no_workspace_filters(
 
     def _retrieve(*_args, **kwargs):
         calls.append(kwargs)
-        return {"items": [_memory_item(memory_id=mem_ref("trap"), content_type="trap")]}
+        return {"items": [_memory_item(memory_id=mem_ref("trap"))]}
 
     monkeypatch.setattr(
         "daecore.retrieval.context_composer.prepare_memory_context",
@@ -189,29 +182,6 @@ def test_memory_retrieval_receives_no_workspace_filters(
 
 
 @pytest.mark.usefixtures("canonical_store_authority")
-def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
-    from daecore.classifier.inputs import input_digest, memory_input
-    from daecore.retrieval.context_composer import prepare_memory_context
-
-    now = datetime(2026, 6, 18, tzinfo=UTC)
-    store = MemoryStore(store_config(tmp_path), encryption_key=b"F" * 32)
-    try:
-        record = store.remember("Always validate trap handling before deployment.", now=now).record
-
-        context = prepare_memory_context(
-            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
-                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
-            )],
-        )
-
-        (item,) = context["items"]
-        # A label attaches later, by this digest of the exact stored text.
-        assert item["classifier_input_digest"] == input_digest(memory_input(record.content))
-        assert "content_types" not in item
-    finally:
-        store.close()
-
-
 def test_absent_memory_projection_is_handed_through_as_absence(
     recall_boundary, monkeypatch,
 ) -> None:
@@ -279,10 +249,10 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
         "chunk_id": corp_ref("corpus"),
         "fused_rank": 0,
     }]
-    memory_kept = _memory_item(memory_id=mem_ref("kept"), content_type="trap")
-    memory_cut = _memory_item(memory_id=mem_ref("cut"), content_type="trap")
+    memory_kept = _memory_item(memory_id=mem_ref("kept"))
+    memory_cut = _memory_item(memory_id=mem_ref("cut"))
     # Enough between them that the passage, `kept` and these fill the unconfirmed cap.
-    middle = [_memory_item(memory_id=mem_ref(f'middle-{i}'), content_type='trap')
+    middle = [_memory_item(memory_id=mem_ref(f'middle-{i}'))
               for i in range(UNCONFIRMED_RESULTS - 2)]
     monkeypatch.setattr(
         read_execution,
@@ -343,7 +313,7 @@ def test_delivered_ranks_describe_the_delivered_order(
         {**_corpus_item(), "chunk_id": corp_ref("best"), "fused_rank": 0},
         {**_corpus_item(), "chunk_id": corp_ref("later"), "fused_rank": 3},
     ]
-    memory = _memory_item(memory_id=mem_ref("best"), content_type="trap")
+    memory = _memory_item(memory_id=mem_ref("best"))
     monkeypatch.setattr(
         read_execution,
         'search_channels',

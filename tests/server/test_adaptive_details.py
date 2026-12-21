@@ -49,7 +49,7 @@ def test_small_source_context_is_automatic_but_diagnostics_stay_requested():
     adaptive = _read(packet)
     assert adaptive['context']
     assert 'context' not in adaptive.get('more', [])
-    assert not {'hashes', 'scores', 'occurrence'} & adaptive.keys()
+    assert not {'hashes', 'occurrence'} & adaptive.keys()
     explicit = _read(packet, ReplyView(include=frozenset({'hashes'})))
     assert explicit['hashes'] and explicit['context'] == adaptive['context']
     packet['inspection']['occurrence']['content'] = 'Required exact source. ' * 2000

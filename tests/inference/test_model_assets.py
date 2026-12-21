@@ -470,7 +470,7 @@ def test_a_fresh_process_reuses_the_persisted_stamp_without_rehashing(
 ) -> None:
     # Short-lived CLI processes resolve models on every invocation; without
     # the persisted stamp each one would re-stream the full bundle digest
-    # (~600 MB for the classifier) before doing any work.
+    # before doing any work.
     import daecore.inference.model.assets as ma
 
     contents = {'model.onnx': b'graph'}
@@ -864,14 +864,12 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
         DEFAULT_RERANKER_MODEL,
     )
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     reranker = RERANK_BUNDLE_SPECS[DEFAULT_RERANKER_MODEL]
     specs = (
         EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL],
         reranker,
-        CLASSIFIER_BUNDLE,
     )
     for spec in specs:
         assert len(spec.revision) == 40
@@ -887,10 +885,6 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
         any(i.local_path == realization.local_onnx_file for i in reranker.artifacts)
         for realization in reranker.realizations
     )
-    assert any(
-        i.local_path == CLASSIFIER_BUNDLE.onnx_file
-        for i in CLASSIFIER_BUNDLE.artifacts
-    )
 
 
 def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
@@ -900,3 +894,54 @@ def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
     for item in EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL].artifacts:
         assert item.installed_sha256 is None and item.installed_bytes is None
         assert item.source_path == item.local_path
+
+
+# --- Network faults ----------------------------------------------------------
+
+def test_a_connection_that_drops_for_a_moment_is_tried_again(model_home, monkeypatch) -> None:
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from daecore.inference.model import assets
+
+    monkeypatch.setattr(assets, '_FETCH_RETRY_SECONDS', 0.0)
+    contents = {'model.onnx': b'graph-bytes'}
+    bundle = _bundle('dropped', contents)
+    faults = iter([LocalEntryNotFoundError('no connection')])
+    deliver = _fake_download(contents)
+
+    def drops_once(*args, **kwargs):
+        fault = next(faults, None)
+        if fault is not None:
+            raise fault
+        return deliver(*args, **kwargs)
+
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', drops_once)
+    stage_managed_bundle(bundle, quiet=True)
+    assert bundle_ready(bundle)
+
+
+def test_a_network_that_stays_down_fails_after_three_tries(model_home, monkeypatch) -> None:
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from daecore.inference.model import assets
+
+    monkeypatch.setattr(assets, '_FETCH_RETRY_SECONDS', 0.0)
+    bundle = _bundle('offline', {'model.onnx': b'graph-bytes'})
+    tries = []
+
+    def down(_repo, filename, **_kwargs):
+        tries.append(filename)
+        raise LocalEntryNotFoundError('no connection')
+
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', down)
+    with pytest.raises(LocalEntryNotFoundError):
+        stage_managed_bundle(bundle, quiet=True)
+    assert len(tries) == 3
+    assert not bundle_ready(bundle)
+
+
+def test_a_bundle_needs_a_fixed_revision_and_registered_files() -> None:
+    with pytest.raises(ValueError):
+        _bundle('moving', {'model.onnx': b'graph-bytes'}, revision='main')
+    with pytest.raises(ValueError):
+        _bundle('empty', {})

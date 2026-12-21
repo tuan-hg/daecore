@@ -156,7 +156,6 @@ def build_snapshot(
         "search_timeouts": _mapping(health.get('search_timeouts')) if isinstance(health, dict) else None,
         # Why memory and document tools refuse now; None from a service that does not say.
         "read_refusals": _refusals(health.get('read_refusals')) if isinstance(health, dict) else None,
-        **({'labeling': health['labeling']} if isinstance(health, dict) and 'labeling' in health else {}),
         "attachments": attachments,
         "readiness": readiness,
         "locked": locked,

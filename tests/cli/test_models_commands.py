@@ -5,8 +5,8 @@ any byte moves and refuse on a provable shortfall; it maps full readiness,
 supported degradation, and failure onto exits 0/4/1 and never renders a
 success shape over a failed component. Prepare probes every role on every
 run — byte verification never substitutes for the functional probe, so the
-warm-era early return that left the classifier unstaged behind cached
-siblings cannot come back.
+warm-era early return that left one model unstaged behind cached siblings
+cannot come back.
 """
 from __future__ import annotations
 
@@ -32,14 +32,6 @@ def _setup_operation():
 
     with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
         yield
-
-
-@pytest.fixture
-def classifier_installed():
-    """A managed installation that chose the optional classifier."""
-    from daecore.classifier.installation import publish_installation
-
-    return publish_installation(True)
 
 
 _CONFIG = SimpleNamespace(
@@ -69,9 +61,6 @@ def _prepare_patches(stack, plan=None):
     reranker = stack.enter_context(patch(
         'daecore.inference.model_preparation.prepare_reranker',
     ))
-    classifier = stack.enter_context(patch(
-        'daecore.inference.model_preparation.prepare_classifier',
-    ))
     stack.enter_context(patch('daecore.retrieval.searcher.require_relevance_mapping'))
     stack.enter_context(patch(
         'daecore.inference.model.cache.record_runtime_lease', return_value=Path('lease'),
@@ -84,18 +73,17 @@ def _prepare_patches(stack, plan=None):
         'daecore.artifact_cleanup.reclaim_space',
         return_value={'bytes_removed': 0, 'errors': (), 'deferred': 0},
     ))
-    return embedder, reranker, classifier
+    return embedder, reranker
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_prepare_probes_every_role_on_every_invocation(capsys):
     """Byte verification never substitutes for the functional probe: a bundle
     that hash-verifies can still fail to construct a session after a runtime
     change (the exact drift `update` runs this command to catch), so all
-    three roles prepare on every run."""
+    both roles prepare on every run."""
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
-        embedder, reranker, classifier = _prepare_patches(stack)
+        embedder, reranker = _prepare_patches(stack)
         mapping = stack.enter_context(patch('daecore.retrieval.searcher.require_relevance_mapping'))
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
@@ -104,7 +92,6 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     reranker.assert_called_once_with(_CONFIG.reranker_model)
     # The probed reranker must have the relevance mapping fitted to it for this embedder.
     mapping.assert_called_once_with(reranker.return_value, _CONFIG.embedder_model)
-    classifier.assert_called_once_with()
     assert captured.out.splitlines().count('Checking the local models') == 1
     assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1
     assert captured.err == ''
@@ -129,7 +116,7 @@ def test_standalone_preparation_pins_the_accepted_reserve_for_each_command(tmp_p
         assert reserve_bytes(CUDA_PROVIDER) == observed[-1]
 
     with ExitStack() as stack:
-        embedder, _reranker, _classifier = _prepare_patches(stack)
+        embedder, _reranker = _prepare_patches(stack)
         stack.enter_context(patch('daecore.config.load_config', wraps=load_config))
         embedder.side_effect = prepare
         assert cmd_models_prepare(argparse.Namespace()) == exit_codes.OK
@@ -147,7 +134,7 @@ def test_standalone_preparation_pins_the_accepted_reserve_for_each_command(tmp_p
 def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
-        embedder, reranker, _classifier = _prepare_patches(stack)
+        embedder, reranker = _prepare_patches(stack)
         embedder.side_effect = RuntimeError('network down')
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
@@ -163,7 +150,7 @@ def test_a_failed_role_is_handed_to_the_caller_with_its_cause(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     failures = []
     with ExitStack() as stack:
-        embedder, _reranker, _classifier = _prepare_patches(stack)
+        embedder, _reranker = _prepare_patches(stack)
         embedder.side_effect = RuntimeError('network down')
         rc = cmd_models_prepare(argparse.Namespace(), on_failure=failures.append)
     assert rc == exit_codes.FAILED
@@ -174,12 +161,11 @@ def test_a_failed_role_is_handed_to_the_caller_with_its_cause(capsys):
     assert 'network down' in out and 'fix:' not in out
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     with ExitStack() as stack:
-        _embedder, reranker, classifier = _prepare_patches(stack)
+        _embedder, reranker = _prepare_patches(stack)
         stack.enter_context(patch('daecore.inference.providers.rerank_providers', lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider']))
         reranker.side_effect = RerankerProviderUnavailable('no supported accelerator')
         rc = cmd_models_prepare(argparse.Namespace())
@@ -189,15 +175,12 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     assert 'search ranks results without it' in out
     assert 'Complete' not in out
     assert 'Needs attention' in out
-    # The documented reranker degradation must not stop the classifier.
-    classifier.assert_called_once()
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_hard_reranker_failure_is_failure_not_degradation(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
-        _embedder, reranker, classifier = _prepare_patches(stack)
+        _embedder, reranker = _prepare_patches(stack)
         reranker.side_effect = RuntimeError('graph refused to load')
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
@@ -206,26 +189,6 @@ def test_hard_reranker_failure_is_failure_not_degradation(capsys):
     assert 'fix: daecore setup' in captured.out
     # One shared orchestration: the same fault leaves the same disk state
     # whether setup or update prepared the models —
-    # the classifier still stages behind a hard reranker failure.
-    classifier.assert_called_once()
-
-
-@pytest.mark.usefixtures('classifier_installed')
-def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
-    """A classifier that cannot stage (network/checksum) is a visible WARN and
-    an honest degraded exit — never a success shape — because facet stamping
-    silently degrades to deterministic mode."""
-    from daecore.cli.commands.models import cmd_models_prepare
-    with ExitStack() as stack:
-        _embedder, _reranker, classifier = _prepare_patches(stack)
-        classifier.side_effect = RuntimeError('checksum mismatch')
-        rc = cmd_models_prepare(argparse.Namespace())
-    captured = capsys.readouterr()
-    assert rc == exit_codes.PARTIAL
-    assert '\u25b2' in captured.out
-    assert 'labeling is degraded' in captured.out
-    assert 'fix: daecore setup' in captured.out
-    assert captured.err == ''
 
 
 def test_release_model_mismatch_refuses_before_any_work(capsys):
@@ -287,7 +250,7 @@ def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys)
     from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan([
         ('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20),
-        ('classifier', 'daecore/classifier', ('model.onnx', 'tokenizer.json'),
+        ('reranker', 'org/rerank', ('model.onnx', 'tokenizer.json'),
          80 << 20, 80 << 20),
     ])
     with ExitStack() as stack:
@@ -298,7 +261,7 @@ def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys)
     assert 'Embedder model' in out
     assert 'org/embed' in out
     assert '150 MiB to download' in out
-    assert 'Classifier model' in out
+    assert 'Reranker model' in out
     assert '2 artifacts' in out
     assert 'Transfer total' in out
     assert '230 MiB to download' in out
@@ -312,7 +275,7 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
         free=10 << 20,
     )
     with ExitStack() as stack:
-        embedder, reranker, classifier = _prepare_patches(stack, plan=plan)
+        embedder, reranker = _prepare_patches(stack, plan=plan)
         cleanup = stack.enter_context(patch(
             'daecore.artifact_cleanup.reclaim_space',
             return_value={'bytes_removed': 0, 'errors': ('runtime/old: in use',), 'deferred': 0},
@@ -330,14 +293,13 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
     assert 'free 291 MiB on the model volume, then run the command again' in captured.err
     embedder.assert_not_called()
     reranker.assert_not_called()
-    classifier.assert_not_called()
 
 
 def test_prepare_proceeds_when_the_daily_cleanup_frees_enough_space(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     transfers = [('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20)]
     with ExitStack() as stack:
-        embedder, _reranker, _classifier = _prepare_patches(stack)
+        embedder, _reranker = _prepare_patches(stack)
         stack.enter_context(patch(
             'daecore.inference.model_preparation.preparation_plan',
             side_effect=[_plan(transfers, free=10 << 20), _plan(transfers, free=1 << 40)],
@@ -387,7 +349,7 @@ def test_prepare_refuses_unknown_sizes_and_space_before_download(capsys):
         free=None,
     )
     with ExitStack() as stack:
-        embedder, _reranker, _classifier = _prepare_patches(stack, plan=plan)
+        embedder, _reranker = _prepare_patches(stack, plan=plan)
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
@@ -411,7 +373,7 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
         free=1 << 30,
     )
     with ExitStack() as stack:
-        embedder, reranker, classifier = _prepare_patches(stack, plan=plan)
+        embedder, reranker = _prepare_patches(stack, plan=plan)
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
@@ -420,7 +382,6 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
     assert 'requires at least' in captured.err
     embedder.assert_not_called()
     reranker.assert_not_called()
-    classifier.assert_not_called()
 
 
 def test_prepare_mixed_unknown_size_does_not_treat_a_lower_bound_as_a_fit(capsys):
@@ -433,7 +394,7 @@ def test_prepare_mixed_unknown_size_does_not_treat_a_lower_bound_as_a_fit(capsys
         free=1 << 40,
     )
     with ExitStack() as stack:
-        embedder, _reranker, _classifier = _prepare_patches(stack, plan=plan)
+        embedder, _reranker = _prepare_patches(stack, plan=plan)
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED

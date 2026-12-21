@@ -231,7 +231,7 @@ def test_an_event_type_without_a_export_policy_is_refused() -> None:
     assert refused.value.code == 'source_state_inconsistent'
 
 
-@pytest.mark.parametrize('kind', ['classified', 'restamped'])
+@pytest.mark.parametrize('kind', ['hold_created', 'hold_released'])
 def test_intake_refuses_an_event_its_own_next_move_would_not_carry(kind) -> None:
     """Export and file validation use the same event policy."""
     from daecore.memory.records.contracts import MemoryEventType
@@ -689,7 +689,7 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
 
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
-    local_types = ('hold_created', 'hold_revalidation_failed', 'hold_released', 'restamped', 'classified')
+    local_types = ('hold_created', 'hold_revalidation_failed', 'hold_released')
     with homes.as_source(), closing(MemoryStore(load_config())) as store, canonical_mutation():
         native = store.get(native_id)
         store.database.commit_record_events([native], [
@@ -1100,7 +1100,6 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
     local = {
         MemoryEventType.HOLD_CREATED.value, MemoryEventType.HOLD_RELEASED.value,
         MemoryEventType.HOLD_REVALIDATION_FAILED.value,
-        MemoryEventType.RESTAMPED.value, MemoryEventType.CLASSIFIED.value,
     }
     assert {member.value for member in MemoryEventType} == owned_only | local | {MemoryEventType.CREATED.value}
     # Every event a mirror can carry describes its old machine, so none crosses.

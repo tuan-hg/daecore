@@ -245,14 +245,11 @@ def run_mcp_tool[T](
         _wait_until_ready(content_readiness, timeout_sec)
 
     serving = get_context()
-    from daecore.agent_use.features import bind_features, current_features
-
-    features = current_features()
     client_id = tool_audit.client_id(ctx)
     call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec, check_wait=serving.check_wait,
                            search=tool_name == 'recall')
-    work = _ToolWork(call, fn, finalize, serving, call_audit, presentation=functools.partial(bind_features, features),
-                     breach_check=breach_check, content_readiness=content_readiness)
+    work = _ToolWork(call, fn, finalize, serving, call_audit, breach_check=breach_check,
+                     content_readiness=content_readiness)
     return _settled(call, work.run if frozen is not None else work.admit_and_run, frozen=frozen, writes=writes)
 
 
@@ -282,7 +279,6 @@ class _ToolWork:
     finalize: Callable[[Any], Any] | None
     serving: Any
     call_audit: Any
-    presentation: Callable[[], Any]
     breach_check: bool
     content_readiness: bool
 
@@ -290,15 +286,11 @@ class _ToolWork:
         """The body and, for a body that finished in time, its reply."""
         # Admission, lazy imports and worker scheduling precede execution.
         self.call.begin_execution()
-        # Native worker threads do not inherit request ContextVars. Carry only
-        # the selected presentation contract; worker admission owns authority.
-        # The frozen-read worker uses this same body and must reset it too.
-        with self.presentation():
-            result = self.fn()
-            if self.finalize is None:
-                return result
-            self.call.check_complete()
-            return self.finalize(result)
+        result = self.fn()
+        if self.finalize is None:
+            return result
+        self.call.check_complete()
+        return self.finalize(result)
 
     def admit_and_run(self) -> Any:
         """Pass the gates in order, then run the body."""

@@ -100,7 +100,6 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
     (root / 'docs' / 'declared.md').write_text(_NOTE.format(title='declared'), encoding='utf-8')
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_kwargs: _FakeEmbedder())
     with mock.patch.dict(os.environ):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         # The discovery lane starts empty: the only file is declared.
         rebuild.build_global_index(load_config(repo_root=root), load_registry())
     observers = []
@@ -292,7 +291,6 @@ def _served_repository(monkeypatch):
         (root / rel).write_text(_NOTE.format(title=rel), encoding='utf-8')
     monkeypatch.setattr(embedders, 'make_embedder', lambda **_kwargs: _FakeEmbedder())
     with mock.patch.dict(os.environ):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         rebuild.build_global_index(load_config(repo_root=root), load_registry())
     observers = []
 

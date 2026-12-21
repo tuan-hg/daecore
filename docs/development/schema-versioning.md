@@ -6,7 +6,7 @@ only where a reader decides from it whether it can use the data; changing one
 does not change the others. Read current values from their source owners: this
 page records how to change them, not what they are.
 
-**On this page:** [When to keep a token](#when-to-keep-a-token) · [Stored data](#stored-data) · [Results and messages](#results-and-messages) · [Identities](#identities-and-validation) · [Changing a contract](#changing-a-contract) · [Format changes after 0.3.0](#format-changes-across-releases)
+**On this page:** [When to keep a token](#when-to-keep-a-token) · [Stored data](#stored-data) · [Results and messages](#results-and-messages) · [Identities](#identities-and-validation) · [Changing a contract](#changing-a-contract) · [Format changes across releases](#format-changes-across-releases)
 
 ## When to keep a token
 
@@ -79,7 +79,7 @@ holds, and a source test cannot establish which bytes an installation holds.
 
 | Boundary | Token and source owner | Change rule |
 |---|---|---|
-| MCP inputs and replies | Tool declarations and [generated result schemas](../../src/daecore/server/result_catalog.py) | No manual counter: discovery serves the current feature profile and a digest of the output schemas. |
+| MCP inputs and replies | Tool declarations and [generated result schemas](../../src/daecore/server/result_catalog.py) | No manual counter: discovery serves a digest of the output schemas. |
 | `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
 | `sources --json` | `SOURCES_SCHEMA_VERSION` in [status/sources.py](../../src/daecore/status/sources.py) | Advance when the workspace or file-decision result changes shape. The same version identifies success and failure envelopes. |
 | Ordinary CLI results | [Shared result emission](../../src/daecore/cli/machine.py) and command-owned results | No counter. Keep success, refusal, interruption and unknown-outcome meanings together. |
@@ -140,12 +140,6 @@ Other identities follow these rules:
   An index split by another rule is not searched or added to. A rebuild can
   still start as a copy of it and split the stored text again, so a new rule
   needs neither a new index schema nor the files.
-- **Document rows** carry the SHA-256 digest of their exact section input:
-  the section's text as the file's stored document holds it. Every passage
-  of the instance carries the same digest, so a change to how input is read
-  changes the digest, and cutting the section into other passages does not.
-  A CSV, JSON or log file has no sections: each of its passages is an input
-  of its own, digested from its text.
 
 ## Changing a contract
 
@@ -180,7 +174,7 @@ earlier schema, and anything that fails a check is computed again.
 
 ## Format changes across releases
 
-Before 0.3.0, one-time conversion tools and their data stay outside the tracked
+Before 0.3.11, one-time conversion tools and their data stay outside the tracked
 product. Preparation outside the product must:
 
 - bind the source and target formats;
@@ -190,9 +184,9 @@ product. Preparation outside the product must:
 - keep a runtime that can read it.
 
 > [!IMPORTANT]
-> From 0.3.0 on, a change to a stored file that cannot be rebuilt ships ordered,
+> From 0.3.11 on, a change to a stored file that cannot be rebuilt ships ordered,
 > forward-only steps inside the release, and `daecore update` runs whichever
-> steps an installation is missing, from any release back to 0.3.0.
+> steps an installation is missing, from any release back to 0.3.11.
 
 A change that only adds record types needs no step when every older file is
 already valid under the new version. The owner reads both versions and raises
@@ -203,7 +197,7 @@ its version: the previous release has to read that copy.
 A step an installation may have run is never rewritten: a harmful one is
 replaced for installations that have not run it, and the others get a repair.
 Rebuildable data is rebuilt and throwaway data is discarded. The first release
-that changes such a format adds the step runner; 0.3.0 has no older format to
+that changes such a format adds the step runner; 0.3.11 has no older format to
 convert.
 
 The product owns current-format validation and the recurring checkpoint, index

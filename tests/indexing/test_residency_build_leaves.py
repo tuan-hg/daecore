@@ -1,8 +1,8 @@
 """Pure leaves of the residency-into-build integration.
 
-These cover the coresident perf-regression predicate, the build-local embedder
-lease, and the classifier session release. These tests need no host probe or
-GPU. Native release checks use a tiny CPU identity model made by the test.
+These cover the coresident perf-regression predicate and the build-local embedder
+lease. These tests need no host probe or GPU. Native release checks use a tiny CPU
+identity model made by the test.
 """
 from __future__ import annotations
 
@@ -159,28 +159,3 @@ def test_a_failed_release_keeps_the_session_for_a_retry(monkeypatch):
     lease.release()
     assert calls == ['close', 'close']
     assert not lease.live
-
-# --------------------------------------------------------------------------
-# FacetClassifier.release: drop the ONNX session for sequential residency
-# --------------------------------------------------------------------------
-class TestClassifierRelease:
-    def _clf(self, tmp_path):
-        from daecore.inference.roles.classifier import FacetClassifier
-        from tests._helpers.classifier_artifacts import write_artifact_metadata
-
-        write_artifact_metadata(tmp_path, architecture='direct-multilabel')
-        return FacetClassifier(tmp_path)
-
-    def test_release_nulls_the_loaded_session(self, tmp_path):
-        clf = self._clf(tmp_path)
-        clf._session = object()
-        clf._tok = object()
-        clf.release()
-        assert clf._session is None
-        assert clf._tok is None
-
-    def test_release_is_idempotent(self, tmp_path):
-        clf = self._clf(tmp_path)
-        clf.release()
-        clf.release()  # no session loaded -> no crash
-        assert clf._session is None

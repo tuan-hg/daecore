@@ -318,19 +318,3 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
             store.remember('safe-home unchanged behavior probe')
         finally:
             store.database.close()
-
-
-class DeclaredTypesHaveNoWayInTests(_IsolatedHome):
-    """A caller cannot declare a type or facet: nothing may route, rank or label by one."""
-
-    def test_remember_takes_no_declared_type(self) -> None:
-        from daecore.memory.store import MemoryStore
-
-        store = MemoryStore(self._config)
-        try:
-            for argument in ('content_types', 'declared_types'):
-                with pytest.raises(TypeError, match=argument):
-                    store.remember('a free-form body', **{argument: ['trap']})
-            assert store.list_records(include_inactive=True) == []
-        finally:
-            store.database.close()

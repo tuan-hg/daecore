@@ -95,7 +95,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
             and state.pending is None
             and state.acceleration_unfinished is None
             and state.verification.get('result') == 'pass'
-            and profile.effective_suspect(profile.active_profile()) is None
+            and profile.active_profile().suspect is None
             and verify_runtime_provider(runtime_install_plan(resolution.profile.mode), python_executable=pre_python)[0]):
         runtime.publish_seed_launcher(current)
         intent_error = runtime_change.reconcile_assurance_intents(source='setup')

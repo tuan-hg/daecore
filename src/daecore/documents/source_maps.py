@@ -46,4 +46,24 @@ def places(source_map: Iterable[Sequence[object]], length: int) -> list[tuple[in
     return [(run[2], run[3], GENERATED not in run[4:]) for run in checked(source_map, document_length=length)]
 
 
-__all__ = ['GENERATED', 'VALUE', 'checked', 'places']
+
+def section_text(document_text: str, source_maps: Iterable[Iterable[Sequence[object]]]) -> str:
+    """One section's text as its document holds it: from where its passages' own words first begin to where they
+    last end, given each passage's source map.
+
+    A passage repeats its frame and a table's header row and can overlap its neighbour; none of that is the
+    section's own text, and neither is a line its decoder wrote, such as a page heading, or the blank lines that set
+    one apart. Between the first own text and the last it is read as the document holds it, a decoder line there
+    included. A section whose passages hold no words of their own reads as empty. A damaged map raises
+    ``ValueError``.
+    """
+    runs = [place for runs in source_maps for place in places(runs, len(document_text))]
+    edges = {edge for start, end, own in runs if not own for edge in (start, end)}
+    owned = [(start, end) for start, end, own in runs
+             if own and (document_text[start:end].strip() or not {start, end} & edges)]
+    if not owned:
+        return ''
+    return document_text[min(start for start, _end in owned):max(end for _start, end in owned)]
+
+
+__all__ = ['GENERATED', 'VALUE', 'checked', 'places', 'section_text']

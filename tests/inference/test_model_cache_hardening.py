@@ -148,7 +148,6 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
             RerankerProviderUnavailable("provider temporarily unavailable")
         ),
     )
-    monkeypatch.setattr(prepare_mod, "prepare_classifier", lambda: None)
     calls = []
     monkeypatch.setattr(
         cache_mod,

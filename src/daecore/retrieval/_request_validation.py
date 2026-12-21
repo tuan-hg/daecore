@@ -28,7 +28,6 @@ def absolute_cwd(value: object) -> str | None:
 
 def normalize_request(request) -> None:
     """Normalize the admitted request without changing validation priority."""
-    from daecore.classifier.labels import FOCUS_VALUES
 
     _recorded_days(request)
     if request.mode not in ('search', 'inspect'):
@@ -36,8 +35,6 @@ def normalize_request(request) -> None:
     _id_prefixes(request)
     if not isinstance(request.include_bodies, bool):
         raise RetrievalContractError('include_bodies must be a boolean', field='include_bodies')
-    if request.focus not in FOCUS_VALUES:
-        raise RetrievalContractError('focus must be one of ' + ', '.join(FOCUS_VALUES), field='focus')
     _workspaces(request)
     for name in ('query', 'reference', 'cursor'):
         object.__setattr__(request, name, optional_text(getattr(request, name), field=name))
@@ -96,6 +93,6 @@ def _mode_fields(request):
     else:
         if request.reference is None:
             raise RetrievalContractError('inspect requires a non-empty reference', field='reference')
-        if (request.query is not None or request.workspaces != 'current' or request.focus != 'general' or request.id_prefix is not None
+        if (request.query is not None or request.workspaces != 'current' or request.id_prefix is not None
                 or request.recorded_from is not None or request.recorded_to is not None):
             raise RetrievalContractError('search options do not belong to inspect mode', field='query')

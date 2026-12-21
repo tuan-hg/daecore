@@ -1,6 +1,6 @@
 """Tests for the artifact janitor (daecore.storage.janitor).
 
-Covers: preservation of historical reclassification backups,
+Covers: preservation of backup directories no producer owns,
 the unowned status of legacy quarantine directories,
 the refusal of unowned temporary-looking files, the
 hard-exclusion safety net, plan/execute purity, and execute_prune's
@@ -24,14 +24,14 @@ from tests._helpers.processes import PROCESS_START
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
 
 
-def test_historical_reclassification_backups_are_never_collected(tmp_path):
+def test_unowned_backup_directories_are_never_collected(tmp_path):
     now = 1_800_000_000.0
     paths = []
     for age in (1, 2, 3, 40, 90, 400):
-        directory = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}'
-        paths.append(_write(directory / 'pre-restamp.123.store.enc', str(age)))
+        directory = tmp_path / 'backups' / f'earlier-{_backup_stamp(now, age)}'
+        paths.append(_write(directory / 'before.123.store.enc', str(age)))
         paths.append(_write(directory / 'notes.txt', 'operator notes'))
-    empty = tmp_path / 'backups' / 'reclassify-20000101T000000Z'
+    empty = tmp_path / 'backups' / 'earlier-20000101T000000Z'
     empty.mkdir()
     before = {path: path.read_bytes() for path in paths}
     assert janitor.plan_prune(tmp_path, now=now) == []
@@ -173,7 +173,7 @@ def _age_mtime(path: Path, now: float, age_days: float) -> None:
     os.utime(path, (target, target))
 
 
-def _reclassify_stamp(now: float, age_days: float) -> str:
+def _backup_stamp(now: float, age_days: float) -> str:
     dt = datetime.fromtimestamp(now - age_days * (24 * 60 * 60), tz=UTC)
     return dt.strftime('%Y%m%dT%H%M%SZ')
 
@@ -298,7 +298,7 @@ def test_is_hard_excluded_direct_assertions(tmp_path):
     assert artifacts.protected(
         tmp_path / 'models' / 'managed' / 'bundle' / 'leftover.bak512'
     )
-    assert not artifacts.protected(tmp_path / 'backups' / 'reclassify-20200101T000000Z')
+    assert not artifacts.protected(tmp_path / 'backups' / 'earlier-20200101T000000Z')
     assert not artifacts.protected(
         tmp_path / 'index.db.gen-0008.quarantined-1700000000000000000'
     )
@@ -677,9 +677,9 @@ with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], in
 
 
 def test_an_obsolete_backup_action_cannot_authorize_removal(tmp_path):
-    empty = tmp_path / 'backups' / 'reclassify-20200101T000000Z'
+    empty = tmp_path / 'backups' / 'earlier-20200101T000000Z'
     empty.mkdir(parents=True)
-    action = janitor.PruneAction(empty, 'empty_reclassify_backup', 'old preview', 0,
+    action = janitor.PruneAction(empty, 'empty_backup', 'old preview', 0,
                                 owner_home=tmp_path)
     result = janitor.execute_prune([action])
     assert result['retained'] == 1

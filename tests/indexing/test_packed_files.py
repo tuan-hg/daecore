@@ -15,7 +15,6 @@ import pytest
 from daecore import input_budget
 from daecore.chunking.packer import PackedFile, PackingLimit, pack_text
 from daecore.chunking.record_packer import pack_records
-from daecore.classifier.inputs import input_digest
 from daecore.config import load_config
 from daecore.documents.identity import document_id
 from daecore.documents.readers import file_reader
@@ -54,7 +53,7 @@ def _passages(root, name: str) -> list[dict]:
     with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
         return hydrate_text_rows(conn, conn.execute(
             'SELECT id, content_ref, qrel_target_id, header_length, section_path, section_occurrence, position, '
-            'source_map, classifier_input_digest FROM chunks WHERE source_path = ?', (f'docs/{name}',)).fetchall())
+            'source_map FROM chunks WHERE source_path = ?', (f'docs/{name}',)).fetchall())
 
 
 def _document(root, name: str):
@@ -122,8 +121,6 @@ def test_each_text_format_is_stored_as_its_reader_and_the_packer_give_it(tmp_pat
     assert document.format == storage
     assert document.input_sha256 == result.document.input_digest.hex() == row.stored_fingerprint
     if storage == 'records':
-        # A records file has no sections and its records are never joined: each passage is a label input of its own.
-        assert all(passage['classifier_input_digest'] == input_digest(passage['content']) for passage in stored)
         # Each retained record is a unit of its own, numbered as correction proofs number them.
         doc = document_id('ws-a', f'docs/{name}')
         assert _retained(root, name) == list(record_dependency_texts(doc, tuple(result.retained_units)))

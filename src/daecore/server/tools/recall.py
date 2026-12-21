@@ -10,8 +10,6 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore import read_posture
-from daecore.classifier.agent_contract import FocusArgument
-from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
 from daecore.read_vocabulary import ACTIVITY, RECORDS
@@ -183,7 +181,6 @@ def recall(
         'limit chosen?"; a longer one is refused. Include a known condition when it changes the answer; avoid '
         'speculative alternatives or long lists of terms.'
     ))],
-    focus: FocusArgument = 'general',
     workspaces: Workspaces = 'current',
     id_prefix: Annotated[Sequence[IdPrefix], Field(description=(
         'Distinct kinds to search and rank, by the id prefix items carry (default all three): `mem_` owned '
@@ -214,12 +211,8 @@ def recall(
     except ValueError as exc:
         return _invalid_request(str(exc), field='query', started=started)
     try:
-        resolved = _recall_focus(focus)
-    except ValueError as exc:
-        return _invalid_request(str(exc), field='focus', started=started)
-    try:
-        request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved,
-                                          id_prefix=id_prefix, cwd=extract_request_cwd(ctx),
+        request = RetrievalRequest.search(query, workspaces=workspaces, id_prefix=id_prefix,
+                                          cwd=extract_request_cwd(ctx),
                                           recorded_from=recorded_from, recorded_to=recorded_to)
     except RetrievalContractError as exc:
         return _invalid_request(str(exc), field=exc.field, started=started)
@@ -229,15 +222,6 @@ def recall(
         return _recall_error(str(execution.response.code), str(execution.response.error), started=started,
                              retryable=bool(execution.response.retryable), field=execution.failure_field)
     return _RecallReply(execution, started, calendar, cursor is not None).deliver(ctx)
-
-
-def _recall_focus(focus):
-    if focus is not None and not isinstance(focus, str):
-        raise ValueError('focus must be a string or null')
-    resolved = (focus or '').strip().lower() or DEFAULT_FOCUS
-    if resolved not in FOCUS_VALUES:
-        raise ValueError(f"focus must be one of {', '.join(sorted(FOCUS_VALUES))}")
-    return resolved
 
 
 def _recall_read(request, cursor, calendar):
@@ -350,9 +334,7 @@ class _RecallReply:
             tool='recall', query=execution.query or request.query,
             results=rows, duration_ms=elapsed_ms, max_results=len(delivered),
             agent_runtime=runtime, agent_session=session,
-            recall_focus=request.focus, focus_explicit=request.focus != DEFAULT_FOCUS,
-            strict_role_inventory={role: len(ranks) for role, ranks in bundle['focus_map'].items() if role != 'corrected'},
-            inspection_hint_reasons=(['correction_lineage'] if bundle['focus_map'].get('corrected') else []),
+            inspection_hint_reasons=(['correction_lineage'] if any(item.get('correction') for item in delivered) else []),
             channel_status=recall_log.channel_status(rows, execution.response.channels or {}, delivered),
         )
 
@@ -370,7 +352,6 @@ class _RecallReply:
                 'corpus_state': scope.state if scope is not None else 'not_requested',
                 'workspace_ids': list(scope.workspace_ids) if scope is not None else [],
                 'memory_membership': 'installation_global',
-                'recall_focus': execution.request.focus,
             },
             'selection': str(execution.bundle['selection']['status']),
             'qualified': sum(bool(item.get('selection_confident')) for item in delivered),

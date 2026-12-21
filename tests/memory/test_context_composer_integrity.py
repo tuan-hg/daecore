@@ -4,7 +4,6 @@ import json
 
 import pytest
 
-from daecore.classifier.labels import FOCUS_VALUES
 from daecore.memory.read_facts import note_facts
 from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.memory.search import MemorySearchHit
@@ -21,11 +20,11 @@ from tests._helpers.recall_packet import (
 )
 
 
-def _bundle(items, focus='general'):
+def _bundle(items):
     return composer.compose_context_bundle('What is the decision?', with_recording_dates(items), selection={
         'policy': 'relevance-threshold', 'status': 'confident', 'depth': len(items),
         'calibration_id': 'a' * 64, 'estimated_precision': .8,
-    }, focus=focus)
+    })
 
 
 @pytest.mark.parametrize('metadata', [
@@ -47,8 +46,7 @@ def test_whole_evidence_carries_no_inspection_pointer_or_correction_label(metada
 
 
 @pytest.mark.parametrize('merged', [False, True])
-@pytest.mark.parametrize('focus', FOCUS_VALUES)
-def test_correction_history_offers_optional_detail_without_claiming_an_error(merged, focus):
+def test_correction_history_offers_optional_detail_without_claiming_an_error(merged):
     reference = mem_ref('winner')
     predecessors = [mem_ref('previous'), mem_ref('other')] if merged else [mem_ref('previous')]
     correction = correction_facts(reference, predecessors, 'Requests have a shorter deadline.')
@@ -56,7 +54,7 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
         'memory_id': reference,
         'kind': 'owned_memory', 'text': 'The corrected retry limit is three.',
         'correction': correction, 'corrected': True,
-    }], focus=focus)
+    }])
     assert bundle['items'][0]['presentation']['correction'] == correction
     packet = packaged(bundle)
     event = packet['items'][0]['correction']['events'][0]

@@ -527,7 +527,6 @@ def restore_every_file(runtime: Path) -> bool:
 
 def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     """Describe release placements and the supported NVIDIA recommendation."""
-    from daecore.classifier.installation import installed
     from daecore.inference.profile import (
         ModelRole,
         classify_gpu_vendor,
@@ -543,10 +542,7 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
         provider = profile.placement(role).provider
         return provider_label(provider, mode=mode) if provider else "off"
 
-    detail = f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. "
-    if installed():
-        detail += f"Classification: {label(ModelRole.BULK_CLASSIFICATION)}. "
-    detail += f"Reranking: {label(ModelRole.RERANKING)}."
+    detail = f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. Reranking: {label(ModelRole.RERANKING)}."
     cuda = profile_for_mode("cuda")
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
             and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)

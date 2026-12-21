@@ -20,7 +20,6 @@ import statistics
 import threading
 import time
 from collections import deque
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 from daecore.inference.execution import request_budget, wait_for_memory
@@ -82,9 +81,9 @@ class RealizationGeometry:
         return rows * self.reference_ms_per_row * (padded_tokens / self.max_tokens) / 1000.0
 
 
-def padded_length(tokens: int, *, multiple: int = PAD_MULTIPLE) -> int:
+def padded_length(tokens: int) -> int:
     """The padded row length the tokenizer will produce for ``tokens``."""
-    return max(multiple, int(math.ceil(max(1, tokens) / multiple)) * multiple)
+    return max(PAD_MULTIPLE, int(math.ceil(max(1, tokens) / PAD_MULTIPLE)) * PAD_MULTIPLE)
 
 
 class SessionGeometry:
@@ -402,33 +401,9 @@ class SessionGeometry:
             }
 
 
-def plan_batches(
-    token_lengths: Sequence[int],
-    *,
-    rows_for,
-) -> list[list[int]]:
-    """Group row indexes, longest first, so each group fits its padded length.
-
-    ``rows_for(padded_tokens)`` answers how many rows of that padded length
-    may share one batch. Groups are formed over the length-sorted order the
-    caller already uses for padding efficiency, so every row in a group is
-    no longer than the row that sized it.
-    """
-    order = sorted(range(len(token_lengths)), key=lambda index: token_lengths[index], reverse=True)
-    groups: list[list[int]] = []
-    position = 0
-    while position < len(order):
-        padded = padded_length(token_lengths[order[position]], multiple=PAD_MULTIPLE)
-        rows = max(1, int(rows_for(padded)))
-        groups.append(order[position:position + rows])
-        position += rows
-    return groups
-
-
 __all__ = [
     'PAD_MULTIPLE',
     'RealizationGeometry',
     'SessionGeometry',
     'padded_length',
-    'plan_batches',
 ]

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,26 +27,16 @@ def config():
     )
 
 
-@pytest.fixture
-def classifier_installed(model_home, configuration_authority):
-    """A managed installation that chose the optional classifier."""
-    from daecore.classifier.installation import publish_installation
-
-    return publish_installation(True)
-
-
 def test_prepare_models_reports_full_readiness(
-    model_home, config, monkeypatch, prepared_model_ownership, classifier_installed,
+    model_home, config, monkeypatch, prepared_model_ownership,
 ):
-    from daecore.classifier.installation import read_installation
-
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_READY
-    assert [outcome.state for outcome in result.roles] == [PREPARE_READY] * 3
-    assert read_installation() == classifier_installed, 'preparation only reads the choice'
+    assert result.servable
+    assert [(outcome.role, outcome.state) for outcome in result.roles] == [
+        ('embedder', PREPARE_READY), ('reranker', PREPARE_READY)]
 
 
 def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatch):
@@ -99,7 +88,6 @@ def test_a_failed_queue_lock_names_its_repair_on_the_failing_row(model_home, con
     assert outcome.detail.endswith(f'{fault.action}.')
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_provider_unavailable_reranker_is_supported_degradation(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):
@@ -111,16 +99,13 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', unavailable)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_DEGRADED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_DEGRADED
     assert 'search ranks results without it' in by_role['reranker'].detail
-    assert by_role['classifier'].state == PREPARE_READY
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_a_cpu_reranker_that_cannot_be_built_fails_preparation(model_home, config, monkeypatch):
     """A CPU reranker needs no device, so a session that would not build is a
     failure, never the degraded posture a missing accelerator allows."""
@@ -132,7 +117,6 @@ def test_a_cpu_reranker_that_cannot_be_built_fails_preparation(model_home, confi
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', unbuildable)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED and not result.servable
@@ -150,7 +134,6 @@ def test_a_reranker_no_packaged_mapping_reads_fails_preparation(model_home, conf
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: probed)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     result = prepare_models(config, collect=CacheCollectionReport, require_mapping=unmapped)
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert checked == [probed]
@@ -158,7 +141,6 @@ def test_a_reranker_no_packaged_mapping_reads_fails_preparation(model_home, conf
     assert 'relevance mapping' in by_role['reranker'].detail
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_other_reranker_failure_is_a_failure_not_a_degradation(
     model_home, config, monkeypatch,
 ):
@@ -167,39 +149,19 @@ def test_other_reranker_failure_is_a_failure_not_a_degradation(
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', boom)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_FAILED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED
-    assert by_role['classifier'].state == PREPARE_READY
 
 
-@pytest.mark.usefixtures('classifier_installed')
-def test_classifier_failure_degrades_but_names_its_cause(
-    model_home, config, monkeypatch, prepared_model_ownership,
-):
-    def boom():
-        raise RuntimeError('checksum mismatch on model.onnx')
-
-    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', boom)
-    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
-    assert result.state == PREPARE_DEGRADED
-    classifier = result.roles[-1]
-    assert classifier.state == PREPARE_DEGRADED
-    assert 'checksum mismatch' in classifier.detail
-
-
-@pytest.mark.usefixtures('classifier_installed')
-def test_a_broken_failure_classifier_reports_the_original_fault(
+def test_a_broken_failure_check_reports_the_original_fault(
     model_home, config, monkeypatch,
 ):
     # `classify_failure` raising must neither mask the role's real failure
     # nor leave the outcome unbound (an UnboundLocalError escaping the run).
-    # Breaking the exception type the reranker classifier isinstance-checks
-    # makes that classifier itself raise on entry.
+    # Breaking the exception type the reranker's check compares against makes
+    # that check itself raise on entry.
     from daecore.inference.roles import lora_reranker
 
     def boom(model_id):
@@ -207,7 +169,6 @@ def test_a_broken_failure_classifier_reports_the_original_fault(
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', boom)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     monkeypatch.setattr(
         lora_reranker, 'RerankerProviderUnavailable', object(),  # not a type
     )
@@ -215,7 +176,6 @@ def test_a_broken_failure_classifier_reports_the_original_fault(
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED
     assert 'the real fault' in by_role['reranker'].detail
-    assert by_role['classifier'].state == PREPARE_READY, 'the run continues'
 
 
 def test_prepare_models_refuses_disallowed_ids_before_any_work(
@@ -233,7 +193,6 @@ def test_prepare_models_refuses_disallowed_ids_before_any_work(
         prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
 
 
-@pytest.mark.usefixtures('classifier_installed')
 def test_prepare_models_reports_every_outcome_through_the_observer(
     model_home, config, monkeypatch,
 ):
@@ -245,7 +204,6 @@ def test_prepare_models_reports_every_outcome_through_the_observer(
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', boom)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     seen: list[tuple[str, str]] = []
 
     @contextlib.contextmanager
@@ -259,87 +217,7 @@ def test_prepare_models_reports_every_outcome_through_the_observer(
     assert seen == [
         ('embedder', PREPARE_READY),
         ('reranker', PREPARE_FAILED),
-        ('classifier', PREPARE_READY),
     ]
-
-
-def test_managed_classifier_bundle_gets_the_functional_probe(
-    model_home, monkeypatch, tmp_path,
-):
-    # Byte identity cannot prove a session still constructs after a runtime
-    # change: the managed bundle's staged graph gets the same functional
-    # probe, and a probe failure must surface.
-    import onnx
-    from onnx import TensorProto, helper
-
-    from daecore.inference import placement
-
-    staged = tmp_path / 'managed-classifier'
-    staged.mkdir()
-    # A graph that builds and runs on CPU but answers NaN for any input.
-    graph = helper.make_graph(
-        [helper.make_node('Add', ['x', 'nan'], ['y'])],
-        'nan-classifier',
-        [helper.make_tensor_value_info('x', TensorProto.FLOAT, [1])],
-        [helper.make_tensor_value_info('y', TensorProto.FLOAT, [1])],
-        initializer=[helper.make_tensor('nan', TensorProto.FLOAT, [1], [float('nan')])],
-    )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)], ir_version=8),
-              str(staged / 'model.onnx'))
-    probed: list[tuple[Path, tuple[str, ...]]] = []
-    functional_probe = placement.placement_failure
-
-    def recorded_probe(path, providers, **kwargs):
-        probed.append((Path(path), tuple(entry if isinstance(entry, str) else entry[0] for entry in providers)))
-        return functional_probe(path, providers, **kwargs)
-
-    monkeypatch.setattr(
-        'daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: staged,
-    )
-    monkeypatch.setattr(placement, 'placement_failure', recorded_probe)
-    with pytest.raises(
-        RuntimeError,
-        match='classifier functional probe: the graph produced empty',
-    ):
-        prepare_mod.prepare_classifier()
-    # The probe chain is the profile's bulk-classification placement filtered
-    # to the artifact's registered providers — the CPU floor in an isolated
-    # test home.
-    assert probed == [(staged / 'model.onnx', ('CPUExecutionProvider',))]
-
-
-@pytest.mark.parametrize('posteriors', [
-    {'trap': float('nan')}, {'trap': 1.5}, {'trap': None},
-], ids=['non-finite', 'out-of-range', 'missing-facet'])
-def test_prepare_classifier_refuses_invalid_posteriors_and_releases_the_session(
-    model_home, monkeypatch, tmp_path, posteriors,
-):
-    from daecore.inference.roles import classifier
-
-    released = []
-    answer = {**dict.fromkeys(classifier.FACETS, 0.5), **posteriors}
-
-    class _Classifier:
-        def classify(self, _text):
-            return SimpleNamespace(posteriors={facet: value for facet, value in answer.items() if value is not None})
-
-        def release(self):
-            released.append(True)
-
-    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: tmp_path)
-    monkeypatch.setattr('daecore.inference.placement.placement_failure', lambda path, providers=None: None)
-    monkeypatch.setattr(classifier, 'load_for_preparation', lambda providers=None: _Classifier())
-    with pytest.raises(RuntimeError, match='classifier functional probe returned invalid posteriors'):
-        prepare_mod.prepare_classifier()
-    assert released == [True]
-
-
-def test_prepare_classifier_refuses_a_bundle_its_loader_cannot_load(model_home, monkeypatch, tmp_path):
-    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: tmp_path)
-    monkeypatch.setattr('daecore.inference.placement.placement_failure', lambda path, providers=None: None)
-    monkeypatch.setattr('daecore.inference.roles.classifier.load_for_preparation', lambda providers=None: None)
-    with pytest.raises(RuntimeError, match='classifier functional probe: the staged bundle does not load'):
-        prepare_mod.prepare_classifier()
 
 
 def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypatch):
@@ -412,39 +290,11 @@ def test_prepare_models_leaves_unrelated_model_home_files_alone(
     marker.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda _model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda _model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
 
     assert prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None).state == PREPARE_READY
     assert graph.read_bytes() == b'operator bytes'
     assert marker.is_file()
 
-
-
-def test_a_new_installation_prepares_two_models_and_records_no_choice(
-    model_home, config, monkeypatch, prepared_model_ownership,
-):
-    from daecore.classifier.installation import ClassifierInstallation, read_installation
-
-    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: pytest.fail('the classifier is opt-in'))
-    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
-    assert result.state == PREPARE_READY and result.servable
-    assert [row.role for row in result.roles] == ['embedder', 'reranker']
-    assert read_installation() == ClassifierInstallation(False, 0)
-
-
-def test_removed_classifier_is_not_prepared_or_reenabled_by_model_repair(model_home, config, monkeypatch, prepared_model_ownership):
-    from daecore.classifier.installation import publish_installation, read_installation
-
-    state = publish_installation(False)
-    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: pytest.fail('an absent classifier must not be staged or probed'))
-    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
-    assert result.state == PREPARE_READY and result.servable
-    assert [row.role for row in result.roles] == ['embedder', 'reranker']
-    assert read_installation() == state
 
 
 class _Clock:
@@ -573,9 +423,9 @@ def left_out(monkeypatch, prepared_model_ownership):
     return state
 
 
-@pytest.mark.parametrize('role', ['embedder', 'reranker', 'classifier'])
+@pytest.mark.parametrize('role', ['embedder', 'reranker'])
 def test_a_model_that_cannot_run_is_tried_again_with_the_package_files_put_back(
-    model_home, config, monkeypatch, left_out, classifier_installed, role,
+    model_home, config, monkeypatch, left_out, role,
 ):
     from daecore.inference.sessions import model_worker
 
@@ -588,7 +438,7 @@ def test_a_model_that_cannot_run_is_tried_again_with_the_package_files_put_back(
         if not left_out.back:
             raise _worker_fault()
 
-    for name in ('embedder', 'reranker', 'classifier'):
+    for name in ('embedder', 'reranker'):
         monkeypatch.setattr(prepare_mod, f'prepare_{name}', needs_the_files if name == role else lambda *_model: None)
     clock = _Clock()
     result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
@@ -657,25 +507,6 @@ def test_the_observer_is_told_about_each_wait(model_home, config, monkeypatch, p
     assert reports['embedder'].waits == [('gpu_memory_insufficient', 340_787_200, 452_984_832)]
     assert reports['embedder'].outcomes[0].state == PREPARE_READY
     assert reports['reranker'].waits == []
-
-
-@pytest.mark.usefixtures('classifier_installed')
-def test_the_optional_classifier_never_waits_without_a_limit(
-    model_home, config, monkeypatch, prepared_model_ownership,
-):
-    # Someone at the terminal gets an unlimited wait for the two required
-    # models; the classifier degrades instead of holding setup open for ever.
-    def always_refused():
-        raise _memory_refusal()
-
-    clock = _Clock()
-    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
-    monkeypatch.setattr(prepare_mod, 'prepare_classifier', always_refused)
-    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None,
-                            memory_wait=clock.wait(None))
-    assert result.roles[2].state == PREPARE_DEGRADED
-    assert sum(clock.slept) == MemoryWait().seconds
 
 
 def test_the_wait_is_counted_from_the_first_refusal_not_from_the_download(

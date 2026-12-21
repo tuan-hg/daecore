@@ -1,4 +1,4 @@
-"""Native causes stay distinct across classifiers and process boundaries."""
+"""Native causes stay distinct once sorted and across process boundaries."""
 import os
 import pickle
 import time
@@ -55,6 +55,14 @@ def test_every_failure_a_cpu_worker_reports_is_worded_for_cpu_work(code):
 
 
 @pytest.mark.parametrize('error, kind', [
+    (RuntimeError('Not enough memory resources are available'), 'capacity'),
+    (type('InvalidArgument', (Exception,), {})('shape'), 'input'),
+    (type('NotImplemented', (Exception,), {})('op'), 'non_retryable'),
+    (RuntimeError('Could not find an implementation for MatMulInteger'), 'non_retryable'),
+    (RuntimeError('CUDNN failure 4: CUDNN_STATUS_INTERNAL_ERROR'), 'retryable'),
+    (type('ModelWorkerCrashed', (RuntimeError,), {})('exited'), 'retryable'),
+    (BrokenPipeError('pipe'), 'retryable'),
+    (RuntimeError('something odd'), 'retryable'),
     (RuntimeError('CUDA failure 700: illegal address; failed to allocate memory'), 'context_fatal'),
     (RuntimeError('CUDA failure 2: out of memory'), 'capacity'),
     (ValueError('invalid caller input: out of memory'), 'input'),

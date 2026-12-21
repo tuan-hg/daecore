@@ -331,9 +331,8 @@ def test_parser_accepts_the_two_file_commands():
         assert refused.value.code == 2
 
 
-@pytest.mark.parametrize('classifier', [False, True])
-def test_import_help_ends_with_the_local_agent_memory_command(classifier, capsys):
-    parser = build_parser(classifier_installed=classifier)
+def test_import_help_ends_with_the_local_agent_memory_command(capsys):
+    parser = build_parser()
     with pytest.raises(SystemExit) as help_exit:
         parser.parse_args(['memory', 'import', '--help'])
     assert help_exit.value.code == 0

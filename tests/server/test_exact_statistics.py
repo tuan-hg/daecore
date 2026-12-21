@@ -1,5 +1,4 @@
 """Aggregates count the same confirmed bodies as complete exact-search walks."""
-import json
 import time
 from contextlib import contextmanager, nullcontext
 
@@ -9,7 +8,6 @@ from daecore.memory.filter_request import compile_filters
 from daecore.memory.records.contracts import correction_revision_identity
 from daecore.request_deadline import RequestDeadline, bind_deadline, read_budget
 from daecore.server.reads.exact import Request, fetch_stats, read_exact_page
-from tests._helpers.labels import label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
 
@@ -34,9 +32,7 @@ def _observe_memory_queries(monkeypatch, database, callback):
     monkeypatch.setattr(database, 'query_snapshot', observed)
 
 
-def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population, monkeypatch):
-    import daecore.server.reads._exact_memory_facts as memory_facts
-
+def test_default_counts_skip_optional_reports(exact_population, monkeypatch):
     searcher, database, deps = exact_population
     commit_test_records(database, [make_record('one memory')])
     add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
@@ -52,15 +48,11 @@ def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population
             finally:
                 searcher.conn.set_trace_callback(None)
 
-    def unused(*args, **kwargs):
-        pytest.fail('an unrequested report was computed')
-
     monkeypatch.setattr(searcher, 'read_snapshot', observed)
     _observe_memory_queries(monkeypatch, database, statements.append)
-    monkeypatch.setattr(memory_facts, 'strong_facets', unused)
     result = fetch_stats(Request(compile_filters(None, resolve_workspace=lambda value: value)), **deps)
     assert result['complete'] and result['totals']['records'] == 2
-    assert not {'attribution', 'classification', 'citations', 'labels', 'links'} & result.keys()
+    assert not {'attribution', 'citations', 'links'} & result.keys()
     assert not any('COUNT(DISTINCT c.id)' in sql or 'SUM(CASE WHEN' in sql for sql in statements)
     assert not any('SELECT record_id, event_type' in sql or "json_each(rec.payload, '$.citations')" in sql
                    for sql in statements)
@@ -74,28 +66,6 @@ def test_requested_citation_report_includes_uncited_records(exact_population):
     assert result['complete'] and result['citations'] == {
         'cited': 0, 'population': 1, 'unit': 'owned records of the population with at least one citation',
     }
-
-
-def test_malformed_memory_labels_raise_without_poisoning_later_reads(exact_population):
-    """Unreadable label JSON must not become a tier error or an empty report."""
-    _, database, deps = exact_population
-    record = make_record('memory with a damaged label')
-    commit_test_records(database, [record])
-    put_label(database, record, label('decision'))
-    conn = database._connection()
-    conn.execute("UPDATE facet_labels SET content_types='['")
-    conn.commit()
-    filters = compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)
-
-    with pytest.raises(json.JSONDecodeError):
-        fetch_stats(Request(filters, reports=frozenset({'labels'})), **deps)
-
-    # Default counts do not read optional labels, and the failed report must
-    # have released its snapshot and SQL budget before another read begins.
-    commit_test_records(database, [make_record('memory after the failed report')])
-    result = fetch_stats(Request(filters), **deps)
-    assert result['complete'] and result['totals'] == {'records': 2, 'mem_': 2}
-    assert 'labels' not in result
 
 
 def test_requested_report_failure_is_not_hidden_by_default_counts(exact_population, monkeypatch):
@@ -188,11 +158,10 @@ def test_every_report_counts_confirmed_occurrences(exact_population, mode):
     add_passage(searcher, 'framed.md', frame + 'different body', '2026-09-02', header_length=len(frame))
     filters = compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda value: value)
     page = read_exact_page(Request(filters), **deps)
-    report = fetch_stats(Request(filters, group=('id_prefix',), reports=frozenset(['attribution', 'labels'])), **deps)
+    report = fetch_stats(Request(filters, group=('id_prefix',), reports=frozenset(['attribution'])), **deps)
     assert report['complete']
     assert report['totals'] == {'records': 2, 'mem_': 1, 'imp_': 0, 'corp_': 1}
     assert sum(bucket['records'] for bucket in report['groups']['buckets']) == len(page.matches) == 2
-    assert report['labels']['unscored'] == 2
     assert report['attribution']['creator_model']['unknown'] == 1
 
 

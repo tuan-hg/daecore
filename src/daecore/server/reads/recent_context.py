@@ -341,9 +341,8 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
     and its cursor continues after the last one.
 
     Source observation stamps survive unchanged rebuilds. Memory ordering uses
-    canonical content events and note write times; delivery and
-    classification do not create activity. No response cache or
-    delivery record is written here.
+    canonical content events and note write times; a delivery is no activity.
+    No response cache or delivery record is written here.
 
     The first page fixes each lane (memory, documents) at its newest change
     then. Later pages continue below their last position and list only what

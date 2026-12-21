@@ -457,12 +457,11 @@ def test_running_models_names_each_model_the_service_reports_not_serving(tmp_pat
 
     assert _health("background.models.health").area is AssuranceArea.MODELS_ACCELERATION
     models = {'reranker': {'state': 'degraded', 'failure': {'code': 'gpu_provider_failed'}},
-              'classifier': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}},
-              'embedder': {'state': 'ready'}}
+              'embedder': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}}}
     result = _running_models(tmp_path, lambda: _probe(report={'models': models, 'posture': {'items': []}}))
     assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "service_models_not_serving")
     assert result.counts == {"models_not_serving": 2}
-    assert result.details == ('reranker degraded (gpu_provider_failed)', 'classifier recovering (gpu_worker_suspect)')
+    assert result.details == ('reranker degraded (gpu_provider_failed)', 'embedder recovering (gpu_worker_suspect)')
     assert message_for_reason(result.reason_code) != "Service models not serving."
     assert action_for_reason(result.reason_code) is not None
     serving = _running_models(tmp_path, lambda: _probe(report={'models': {'embedder': {'state': 'ready'}}}))
@@ -914,40 +913,6 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     assert settled.verdict is getattr(ObservationVerdict, expected_after)
 
 
-@pytest.mark.parametrize('report,reason,counts', [
-    # A service that has not prepared its memory store yet has no labeler: nothing is owed or failing.
-    ({}, 'labeling_not_started', {}),
-    ({'labeling': {'state': 'labeling', 'owed': {'inputs': 12, 'retrying': 0}}}, 'labeling_current',
-     {'labeling_inputs': 12, 'labeling_retrying': 0}),
-    ({'labeling': {'state': 'idle', 'owed': {'inputs': 2, 'retrying': 2}}}, 'labeling_incomplete',
-     {'labeling_inputs': 2, 'labeling_retrying': 2}),
-    ({'labeling': {'state': 'failed', 'owed': None}}, 'labeling_incomplete', {}),
-])
-def test_labeling_distinguishes_optional_labeling_from_failed_work(
-    isolated_daecore_home, configuration_authority, report, reason, counts,
-):
-    from daecore.classifier.installation import publish_installation
-    from daecore.daemon.assurance_provider import LabelingProvider
-
-    isolated_daecore_home.mkdir(exist_ok=True)
-    publish_installation(True)
-    result = LabelingProvider(isolated_daecore_home, reading=lambda: _probe(report=report)).observe(
-        _health('background.labeling.health'))
-    assert result.reason_code == reason
-    assert {key: value for key, value in result.counts.items() if key.startswith('labeling_')} == counts
-
-
-def test_labeling_does_not_apply_without_the_classifier(tmp_path) -> None:
-    from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import LabelingProvider
-
-    def unread():
-        raise AssertionError('without the classifier there is nothing to read')
-
-    result = LabelingProvider(tmp_path, reading=unread).observe(_health('background.labeling.health'))
-    assert (result.verdict, result.reason_code) == (ObservationVerdict.NOT_APPLICABLE, 'labeling_not_installed')
-
-
 def _location(*, damaged=None, disagreeing=()):
     from daecore.home_pointer import HomeLocation
 
@@ -994,23 +959,16 @@ def test_folder_check_warns_when_the_variable_names_another_folder_than_the_reco
     assert 'elsewhere' in detail and 'recorded' in detail
 
 
-@pytest.mark.parametrize("check", ["labeling", "agent app setup"])
-def test_each_watching_check_notices_its_file_changing_after_it_ran(tmp_path, check) -> None:
+def test_the_agent_app_check_notices_its_file_changing_after_it_ran(tmp_path) -> None:
     """The background service re-runs a check when a file it judged changes. A check that
     never noted its file while running would report no change forever."""
-    from daecore.daemon.assurance_provider import LabelingProvider
     from daecore.setup.assurance_provider import HostInspection, HostIntegrationsProvider
 
-    if check == "labeling":
-        watched = tmp_path / "classifier-installation.json"
-        provider = LabelingProvider(tmp_path, reading=_probe)
-        health = _health("background.labeling.health")
-    else:
-        watched = tmp_path / "agent-app-settings.json"
-        provider = HostIntegrationsProvider(inspector=lambda: HostInspection(
-            managed_hosts=1, targets=1, drifted_targets=0, customized_targets=0, planning_failures=0,
-            identity_digest="b" * 64, target_paths=(watched,)))
-        health = _health("host.integrations.health")
+    watched = tmp_path / "agent-app-settings.json"
+    provider = HostIntegrationsProvider(inspector=lambda: HostInspection(
+        managed_hosts=1, targets=1, drifted_targets=0, customized_targets=0, planning_failures=0,
+        identity_digest="b" * 64, target_paths=(watched,)))
+    health = _health("host.integrations.health")
     assert provider.evidence_changed_at() is None
 
     provider.observe(health)

@@ -20,7 +20,6 @@ from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
 from daecore import read_posture
-from daecore.agent_use.features import AgentFeatures, bind_features
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit, tool_runtime
@@ -130,15 +129,10 @@ class ToolRequestMiddleware:
     """Start every tool's clock before readiness and SDK worker scheduling,
     and write each ``tools/call``'s one audit row once its reply exists."""
 
-    def __init__(self, arguments: ToolArguments | None = None, *, features: AgentFeatures | None = None):
+    def __init__(self, arguments: ToolArguments | None = None):
         self.arguments = arguments if arguments is not None else ToolArguments()
-        self.features = features
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
-        with bind_features(self.features):
-            return await self._dispatch(ctx, call_next)
-
-    async def _dispatch(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
         frozen = read_posture.current()
         if ctx.method != 'tools/call':
             if frozen is not None:

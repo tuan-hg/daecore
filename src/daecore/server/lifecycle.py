@@ -88,9 +88,7 @@ class ServingSnapshot:
     embedder_resident: bool
     searcher_resident: bool
     reranker_resident: bool
-    classifier_resident: bool
     stopping: bool
-    labeling: dict | None = None
 
 
 class ServingContext:
@@ -118,7 +116,6 @@ class ServingContext:
         self._memory_store = None
         self._checked_store = None
         self._outbox_drainer = None
-        self._labeler = None
         self._rebuild_lock: threading.Lock = threading.Lock()
         self.file_turns = FileTurnDispatcher(self.index_updates, withheld=self.document_write_withheld,
                                              contract_fault=self._document_contract_fault,
@@ -192,23 +189,14 @@ class ServingContext:
     def snapshot(self) -> ServingSnapshot:
         # These are independent advisory facts. Do not take the construction
         # lock: health must remain responsive while a store or index opens.
-        config, searcher, reranker, labeler = self._config, self._searcher, self._reranker, self._labeler
+        config, searcher, reranker = self._config, self._searcher, self._reranker
         return ServingSnapshot(
             self._started_mono, self._started_wall,
             Path(config.index_path) if config is not None else None,
             self._model_residency.serving_view()[0] is not None, searcher is not None,
             reranker is not None and reranker.status == 'warm',
-            labeler is not None and labeler.resident,
             self._work.stopping.is_set(),
-            self.labeling_status(),
         )
-
-    def labeling_status(self) -> dict | None:
-        """Read the worker's last observation without touching its database connection."""
-        from dataclasses import asdict
-
-        labeler = self._labeler
-        return asdict(labeler.status()) if labeler is not None else None
 
     def search_capacity(self):
         from daecore.retrieval.dense import capacity_snapshot
@@ -467,18 +455,7 @@ class ServingContext:
         # was canceled, so only idle worker exit remains to join now.
         self._work.join_attachments()
         # Accepted requests and callbacks may still need projection while they
-        # finish. Stop its worker, and the labeler, only after those producers
-        # have drained.
-        labeler = self._labeler
-        if labeler is not None:
-            try:
-                labeler.stop(timeout=max(0.0, deadline - time.monotonic()))
-            except Exception as exc:  # noqa: BLE001 - the labeler's failure is raised as an incomplete shutdown
-                raise ExceptionGroup(
-                    'serving shutdown is incomplete; resources remain owned', [exc],
-                ) from None
-            else:
-                self._labeler = None
+        # finish. Stop its worker only after those producers have drained.
         drainer = self._outbox_drainer
         if drainer is not None:
             try:
@@ -608,26 +585,10 @@ class ServingContext:
                 except BaseException:
                     worker_database.close()
                     raise
-            from daecore.classifier.installation import installed
-
-            if prepare and installed() and self._labeler is None:
-                # The labeler plans on its own connection and commits through the store.
-                from daecore.daemon.labeler import Labeler, LabelerService
-
-                label_reader = self._memory_store.database.projection_worker_database()
-                try:
-                    self._labeler = LabelerService(Labeler(
-                        self.config(), self._memory_store, label_reader, build_lock=self._model_build_lock,
-                    ))
-                except BaseException:
-                    label_reader.close()
-                    raise
             if prepare:
                 # Construction is passive. Publish ownership before starting a
                 # thread, and retry a failed start on the next admitted use.
                 self._outbox_drainer.start()
-                if self._labeler is not None:
-                    self._labeler.start()
             return self._memory_store
 
     def discard_store(self, store) -> None:
@@ -638,35 +599,32 @@ class ServingContext:
         with self._singleton_lock:
             if self._closed or self._memory_store is not store:
                 return
-            workers = [worker for worker in (self._outbox_drainer, self._labeler) if worker is not None]
-            self._memory_store = self._outbox_drainer = self._labeler = None
-        for worker in workers:
-            worker.stop(timeout=None)
+            drainer = self._outbox_drainer
+            self._memory_store = self._outbox_drainer = None
+        if drainer is not None:
+            drainer.stop(timeout=None)
         store.close()
 
-    def notify_projection(self, *, index: bool = True, labels: bool = True) -> bool:
-        """Wake derived-data workers without changing canonical write truth."""
+    def notify_projection(self, *, early: bool = False) -> bool:
+        """Wake the index worker without changing canonical write truth.
+
+        An early signal counts only when it reached a worker; the normal one
+        tolerates an inactive worker.
+        """
         with self._singleton_lock:
             drainer = self._outbox_drainer
-            labeler = self._labeler
+        if drainer is None:
+            return not early
         try:
-            if index and drainer is not None:
-                drainer.notify()
-            if labels and labeler is not None:
-                labeler.notify()
+            drainer.notify()
         except Exception:  # noqa: BLE001 -- the durable outbox remains authoritative
             return False
-        # An early index-only signal counts only when it reached a worker.
-        # The normal notification still tolerates an inactive worker.
-        if index and not labels and drainer is None:
-            return False
         return True
-
 
     def similarity_warmup_pending(self) -> bool:
         """Observe only the query encoder needed for an optional write hint.
 
-        Never start warm-up here or wait for the reranker or classifier. A
+        Never start warm-up here or wait for the reranker. A
         stopped, unstarted or terminal coordinator cannot make a cold encoder
         ready for this call; the ordinary probe then supplies its notice.
         """

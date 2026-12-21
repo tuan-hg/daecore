@@ -19,11 +19,6 @@ from daecore.runtime_contracts import (
     WEBGPU_PROVIDER,
 )
 
-CLASSIFIER_BUNDLE_ID = "daecore/classifier"
-CLASSIFY_GLICLASS_CPU = "gliclass-fp32-cpu"
-CLASSIFY_GLICLASS_CUDA = "gliclass-fp32-cuda"
-CLASSIFY_GLICLASS_VULKAN = "gliclass-fp32-vulkan"
-CLASSIFY_GLICLASS_METAL = "gliclass-fp32-metal"
 EMBED_GEMMA_FP32_CUDA = "fp32-cuda"
 EMBED_GEMMA_FP32_CPU = "fp32-cpu"
 EMBED_GEMMA_FP32_VULKAN = "fp32-vulkan"
@@ -64,10 +59,6 @@ def _placements(
     corpus_chain: tuple[str, ...],
     corpus_realization: str,
     rerank: RolePlacement,
-    bulk_classify_provider: str,
-    bulk_classify_chain: tuple[str, ...],
-    bulk_classify_realization: str,
-    bulk_classify_fallbacks: tuple[str, ...] = (),
     corpus_detail: str = "bulk corpus and watched-file chunk embedding",
     query_provider: str = CPU_PROVIDER,
     query_chain: tuple[str, ...] = (CPU_PROVIDER,),
@@ -94,15 +85,6 @@ def _placements(
             fallback_realizations=query_fallbacks,
         ),
         rerank,
-        RolePlacement(
-            role=ModelRole.BULK_CLASSIFICATION,
-            provider=bulk_classify_provider,
-            provider_chain=bulk_classify_chain,
-            realization=bulk_classify_realization,
-            model_id=CLASSIFIER_BUNDLE_ID,
-            detail="background facet labeling",
-            fallback_realizations=bulk_classify_fallbacks,
-        ),
     )
 
 
@@ -149,9 +131,6 @@ CPU_PROFILE = ExecutionProfile(
         query_realization=EMBED_GEMMA_FP32_CPU,
         query_detail=_GEMMA_QUERY_CPU_DETAIL,
         rerank=_RERANK_ETTIN_CPU,
-        bulk_classify_provider=CPU_PROVIDER,
-        bulk_classify_chain=(CPU_PROVIDER,),
-        bulk_classify_realization=CLASSIFY_GLICLASS_CPU,
     ),
     embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=(),
@@ -170,10 +149,6 @@ VULKAN_PROFILE = ExecutionProfile(
         query_realization=EMBED_GEMMA_FP32_CPU,
         query_detail=_GEMMA_QUERY_CPU_DETAIL,
         rerank=_RERANK_ETTIN_VULKAN,
-        bulk_classify_provider=WEBGPU_PROVIDER,
-        bulk_classify_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
-        bulk_classify_realization=CLASSIFY_GLICLASS_VULKAN,
-        bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
     ),
     embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=("win32", "linux"),
@@ -197,10 +172,6 @@ CUDA_PROFILE = ExecutionProfile(
                      "the approved fp32 CPU realization while CUDA cannot serve",
         query_fallbacks=(EMBED_GEMMA_FP32_CPU,),
         rerank=_RERANK_ETTIN_CUDA,
-        bulk_classify_provider=CUDA_PROVIDER,
-        bulk_classify_chain=(CUDA_PROVIDER, CPU_PROVIDER),
-        bulk_classify_realization=CLASSIFY_GLICLASS_CUDA,
-        bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
     ),
     embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=("win32", "linux"),
@@ -228,10 +199,6 @@ METAL_PROFILE = ExecutionProfile(
                    "the CPU realization while Metal cannot serve",
             fallback_realizations=(RERANK_ETTIN_FP32_CPU,),
         ),
-        bulk_classify_provider=WEBGPU_PROVIDER,
-        bulk_classify_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
-        bulk_classify_realization=CLASSIFY_GLICLASS_METAL,
-        bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
     ),
     embedding_compatibility=GEMMA_METAL_QUERY_CPU_V1,
     supported_platforms=("darwin",),

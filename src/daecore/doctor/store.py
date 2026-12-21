@@ -16,7 +16,6 @@ from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
 )
-from daecore.assurance_runtime.builtin import NOTHING_ABSENT, AbsentFeatures
 from daecore.doctor.contracts import ScanCompleteness, ScanResult, ScanTerminal
 
 _TERMINAL_EVENT = {
@@ -168,18 +167,11 @@ class ReceiptStore:
         )
         self._scan_id = None
 
-    def diagnostics(self, proof, catalog, *, absent: AbsentFeatures = NOTHING_ABSENT) -> dict[str, object]:
-        """Bounded verified context, without a second integrity scan or log browser.
-
-        Findings of an absent optional feature, on its own checks or by its reasons on a
-        check that stays, are dropped before the limit applies; the ledger keeps them.
-        """
+    def diagnostics(self, proof, catalog) -> dict[str, object]:
+        """Bounded verified context, without a second integrity scan or log browser."""
         from daecore.assurance.diagnostics import build_diagnostics
 
         report = build_diagnostics(self._ledger, proof, catalog=catalog)
-        report = {**report, 'findings': [row for row in report['findings']
-                                         if row['health_id'] not in absent.checks
-                                         and row['reason_code'] not in absent.reasons]}
         sections = ('findings', 'repairs', 'breaches')
         return {
             'integrity': report['integrity'],

@@ -136,7 +136,7 @@ def pr_checkout(tmp_path):
 def test_depth_two_merge_and_cli_select_light_coverage(pr_checkout, tmp_path) -> None:
     root, event = pr_checkout()
     assert ci_policy.select_coverage('pull_request', event, root)[0] == 'light'
-    # Exercise the script and GitHub output protocol, not just the classifier.
+    # Exercise the script and GitHub output protocol, not just the function.
     script = root / 'scripts' / 'ci_policy.py'
     script.parent.mkdir()
     shutil.copyfile(ROOT / 'scripts' / 'ci_policy.py', script)

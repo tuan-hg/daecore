@@ -66,7 +66,7 @@ def test_recall_recorder_keeps_resources_owned_until_the_write_finishes(monkeypa
 
     monkeypatch.setattr(recall_returns, 'record_against_current_corpus', record)
     write = ResponseWrite()
-    recalled = recall_returns.ReturnedRecall(write.response_id, None, None, None, ())
+    recalled = recall_returns.ReturnedRecall(write.response_id, None, None, ())
     write.prepare(7, 'evidence', recalled)
     write.append(json.dumps(_frame()).encode())
     with ThreadPoolExecutor(1) as workers:

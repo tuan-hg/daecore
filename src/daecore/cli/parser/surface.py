@@ -148,7 +148,7 @@ def _validate_subparser_action(
         )
 
 
-def _policy_for(path: tuple[str, ...], *, classifier_installed: bool = False) -> Mapping[str, VisibilityClass]:
+def _policy_for(path: tuple[str, ...]) -> Mapping[str, VisibilityClass]:
     policy = _GROUP_VISIBILITY.get(path)
     if policy is None:
         where = ' '.join(path) or '<root>'
@@ -156,8 +156,6 @@ def _policy_for(path: tuple[str, ...], *, classifier_installed: bool = False) ->
             f'command group {where!r} has no visibility policy; add one to '
             '_GROUP_VISIBILITY so its members cannot default to visible'
         )
-    if path == ('memory',) and not classifier_installed:
-        return {**policy, 'reclassify': VisibilityClass.INTERNAL}
     return policy
 
 
@@ -178,7 +176,6 @@ def command_routes(
         top_level_handlers = _build_command_handlers()
 
     routes: list[CommandRoute] = []
-    classifier_installed = getattr(parser, '_dc_classifier_installed', False)
 
     def walk(
         node: argparse.ArgumentParser,
@@ -187,7 +184,7 @@ def command_routes(
     ) -> None:
         children = _subparser_actions(node)
         visibility = (
-            classification_for(path[-1], _policy_for(path[:-1], classifier_installed=classifier_installed)) if path
+            classification_for(path[-1], _policy_for(path[:-1])) if path
             else VisibilityClass.OPERATOR
         )
         if not children:
@@ -226,9 +223,8 @@ def command_routes(
 def _finalize_group(
     action: argparse._SubParsersAction,
     path: tuple[str, ...],
-    *, classifier_installed: bool = False,
 ) -> None:
-    policy = _policy_for(path, classifier_installed=classifier_installed)
+    policy = _policy_for(path)
     # Usage lines name a placeholder; the inventory lives in the designed help
     # screens, grouped and aligned. Without this a nested group renders the
     # argparse brace wall.
@@ -266,7 +262,7 @@ def _inherit_description(parser: argparse.ArgumentParser) -> None:
                     child.description = text
 
 
-def finalize_surface(parser: argparse.ArgumentParser, *, classifier_installed: bool = False) -> None:
+def finalize_surface(parser: argparse.ArgumentParser) -> None:
     """Finalize help for every group and refuse an incompletely wired tree.
 
     Called once at the end of ``build_parser``. Walking the built tree means a
@@ -274,13 +270,11 @@ def finalize_surface(parser: argparse.ArgumentParser, *, classifier_installed: b
     to add a call.
     """
 
-    parser._dc_classifier_installed = classifier_installed  # noqa: SLF001 -- one parser's frozen surface choice
-
     def walk(node: argparse.ArgumentParser, path: tuple[str, ...]) -> None:
         _inherit_description(node)
         for action in _subparser_actions(node):
             _validate_subparser_action(action, path)
-            _finalize_group(action, path, classifier_installed=classifier_installed)
+            _finalize_group(action, path)
             for name, child in action.choices.items():
                 walk(child, (*path, name))
 

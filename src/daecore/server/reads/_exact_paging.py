@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import fields
 
-from daecore.memory.filtering import plain_filter, requires_labels
+from daecore.memory.filtering import plain_filter
 from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, current_read_budget
 from daecore.server.reads.pagination import PageError, decode_cursor, digest
 from daecore.storage.database import sql_read_budget
@@ -276,7 +276,7 @@ def read_exact_page(request: Request, *, sources: Sources,
     filters = request.where
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_sources, links=filters.links is not None,
                   # A memory page shows each memory's code reference count, so it binds the published check.
-                  labels=requires_labels(filters), support=True, names=filters.reads_names or filters.wants_memory,
+                  support=True, names=filters.reads_names or filters.wants_memory,
                   project_origins=request.origin_selector is not None,
                   flagged=filters.code_references is not None, returns=request.reads_returns or read.bound_returns)
     def scan(snapshot, stack):

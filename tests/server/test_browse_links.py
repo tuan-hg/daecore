@@ -100,12 +100,9 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
-    from tests._helpers.labels import CONTRACT
 
-    # Label counts read the label table from the same snapshot.
-    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     memory = _remember(served, 'A note whose support changes during the read.')
-    reports = ['links', 'citations', 'labels', 'attribution']
+    reports = ['links', 'citations', 'attribution']
     attach = CanonicalDatabase.attach_query_snapshot
     changed = False
 
@@ -134,16 +131,22 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     query = {'where': filters, **({'reports': reports} if surface != 'browse' else {})}
     packet = _call(tool, query=query, workspaces='all')
     assert changed
-    # The paired snapshot is admitted before counting, even for an optional
-    # link report. Its initial agreement check retries the conflicting join.
     stable = _call(tool, query=query, workspaces='all')
     assert packet['ok'] and stable['ok']
     if surface == 'browse':
+        # A link condition joins the two stores before it selects, so the conflicting join is retried.
         assert [item['id'] for item in packet['items']] == [shown(memory)]
         assert packet['items'] == stable['items']
+    elif surface == 'stats':
+        # An optional link report joins them after the population is counted: it is left out, and every
+        # count describes the memory as it was before the change.
+        assert packet['complete'] is True and packet['totals']['records'] == 1
+        assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
+        assert 'links' not in packet and packet['citations']['cited'] == 0
+        assert stable['citations']['cited'] == 1 and 'links' in stable
     else:
         assert packet['complete'] is True and packet['totals']['records'] == 1
-        for field in ('totals', 'citations', 'labels', 'attribution', 'links'):
+        for field in ('totals', 'citations', 'attribution', 'links'):
             assert packet[field] == stable[field]
     fresh = _call(tool, query={'where': filters}, workspaces='all')
     assert fresh['ok'], fresh
@@ -391,16 +394,13 @@ def test_the_links_report_reads_text_saved_since_the_index_last_caught_up(served
     assert _call(served.stats, query=query, workspaces='all')['links']['written'] == written
 
 
-def test_every_report_states_the_records_it_measured(served, monkeypatch):
-    from tests._helpers.labels import CONTRACT
-
-    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+def test_every_report_states_the_records_it_measured(served):
     _remember(served, 'A memory beside the guide passage.')
-    packet = _call(served.stats, query={'reports': ['attribution', 'labels', 'citations', 'links']},
+    packet = _call(served.stats, query={'reports': ['attribution', 'citations', 'links']},
                    workspaces=['test'])
     assert packet['ok'] and packet['totals']['records'] == 2, packet
     # The memory and the guide's passage; citations measure owned memory alone.
-    assert packet['attribution']['population'] == packet['labels']['population'] == 2
+    assert packet['attribution']['population'] == 2
     assert packet['citations']['population'] == 1
     # Links read the memory alone: a passage writes no link.
     assert packet['links']['population'] == 1

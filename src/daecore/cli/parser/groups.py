@@ -64,19 +64,6 @@ def _wire_memory(memory_sub):
     import_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     import_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_import'))
 
-    memory_reclassify_p = _member(memory_sub, 'reclassify')
-    memory_reclassify_p.add_argument(
-        '--dry-run', action='store_true',
-        help='Report what is not labeled yet without labeling anything',
-    )
-    memory_reclassify_p.add_argument(
-        '--json', action='store_true',
-        help=JSON_RESULT_HELP,
-    )
-    memory_reclassify_p.set_defaults(
-        memory_func=lazy('commands.memory.reclassify', 'cmd_reclassify'),
-    )
-
     memory_word_index_p = _member(memory_sub, 'rebuild-word-index')
     memory_word_index_p.add_argument(
         '--check', action='store_true',

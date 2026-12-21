@@ -994,7 +994,7 @@ def stage_managed_bundle(
             return dest
         hf_hub_download = None
         if quiet:
-            # Scoped silence: the reranker/classifier stages must not plant
+            # Scoped silence: a quiet stage must not plant
             # the sticky progress opt-out that the interactive policy reads
             # as operator intent (it would mute a later watched stage).
             _quiet_hub_noise()

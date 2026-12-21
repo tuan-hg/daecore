@@ -343,7 +343,6 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
         'models': _model_states(),
         # Searches that ran out of time in a row, recall and the search command alike.
         'search_timeouts': search_timeouts(),
-        **({'labeling': serving.labeling} if serving.labeling is not None else {}),
         # Which index generation is served, and when its pointer was installed
         # (the last atomic flip). None before anything is published, and in the
         # fail-closed state where the pointer no longer resolves.
@@ -412,10 +411,8 @@ def _model_residency(serving) -> dict:
         _embedder_resident = serving.embedder_resident
         _searcher_resident = serving.searcher_resident
         _reranker_resident = serving.reranker_resident
-        _classifier_resident = serving.classifier_resident
     except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
-        _embedder_resident = _reranker_resident = _searcher_resident = _classifier_resident = False
-    from daecore.classifier.installation import installed
+        _embedder_resident = _reranker_resident = _searcher_resident = False
 
     return {
         'embedder': _embedder_resident,
@@ -426,8 +423,6 @@ def _model_residency(serving) -> dict:
         # Compatibility/readiness component. It is not counted as an inference
         # model by the human formatter.
         'searcher': _searcher_resident,
-        # Held only while the labeler has work.
-        **({'classifier': _classifier_resident} if installed() else {}),
     }
 
 

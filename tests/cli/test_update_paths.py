@@ -407,11 +407,6 @@ def test_a_pinned_device_the_serving_runtime_lost_gets_its_own_sibling_of_a_new_
     assert machine.request.requested_mode == 'cpu' and machine.request.target_version != _RELEASE
 
 
-def test_the_classifier_choice_needs_the_model_step(machine, capsys):
-    assert command.cmd_update(Namespace(classifier='install')) == exit_codes.USAGE
-    assert '--classifier requires --models' in capsys.readouterr().err and not machine.ran
-
-
 def test_a_newer_release_over_an_unproven_installation_is_an_update_not_a_repair(machine, capsys):
     machine.monkeypatch.setattr(profile, 'activation_proven', lambda: False)
     assert machine.update() == exit_codes.OK

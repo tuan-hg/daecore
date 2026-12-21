@@ -69,9 +69,6 @@ def _update(args, lock, screen: UpdateScreen) -> int:
     if getattr(args, 'models', False):
         screen.end_loader()
         return model_repair.repair_models(args)
-    if getattr(args, 'classifier', None) is not None:
-        term.step('fail', '--classifier requires --models', stream=sys.stderr)
-        return exit_codes.USAGE
     needs = inspect_needs(_handover_plan(args))
     timed = needs.execution.timing is not None
     if timed:

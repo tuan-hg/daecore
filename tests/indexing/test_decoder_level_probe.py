@@ -153,7 +153,7 @@ def test_seal_failure_reaches_the_parent_over_the_real_probe_protocol(tmp_path, 
     reached = tmp_path / 'seal-attempts'
     program_dir = tmp_path / 'program'
     program_dir.mkdir()
-    # Replace only the final OS call in this child. Its bootstrap, frames, denial classifier and
+    # Replace only the final OS call in this child. Its bootstrap, frames, denial check and
     # parent-owned observation are the same ones used by the installed decoder.
     (program_dir / 'probe_entry.py').write_text(
         'import errno, os, runpy, sys\n'

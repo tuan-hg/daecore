@@ -228,10 +228,9 @@ def test_return_buckets_preserve_the_original_conditions_and_literal_app_names(p
 
 
 def test_recall_refuses_each_exact_return_control():
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
 
-    validate = create_application(AgentFeatures(classifier_installed=False)).tool_arguments.validation
+    validate = create_application().tool_arguments.validation
     conditions = {'returned_by_recall': {'client': 'Codex'}, 'last_returned_by_recall': {'from': '2026-10-01'},
                   'times_returned_by_recall': {'min': 1}, 'distinct_returns': {'max': 0}}
     for field, value in conditions.items():

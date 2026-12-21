@@ -498,8 +498,7 @@ def _composed_bundle(run: _SearchRun, selected, selection: dict[str, Any], memor
     try:
         return compose_context_bundle(
             run.query, selected, selection=selection, memory_context=memory_context,
-            focus=run.request.focus, bounded=run.bounded, calendar=run.display_calendar,
-            labels=_selected_labels(selected), first_rank=first_rank,
+            bounded=run.bounded, calendar=run.display_calendar, first_rank=first_rank,
         )
     except CompositionBudgetExceeded as exc:
         raise run.ended(code='composition_failed',
@@ -582,25 +581,6 @@ def _ranking_identity(config, *, items: list[dict[str, Any]], ranked: _RankedCha
     return identity
 
 
-def _selected_labels(items) -> dict:
-    """Stored classifier labels for the selected items under the current contract.
-
-    Labels describe evidence already chosen; an unavailable label store leaves
-    every item's labels unknown rather than failing or changing the recall.
-    """
-    digests = [item['classifier_input_digest'] for item in items if item.get('classifier_input_digest')]
-    if not digests:
-        return {}
-    from daecore.classifier.labels import current_contract
-
-    try:
-        contract = current_contract()
-        store = get_context().memory_store(prepare=False) if contract is not None else None
-        return {} if store is None else store.facet_labels(digests, contract=contract)
-    except Exception:  # noqa: BLE001 - unknown labels stay unknown; recall still answers
-        return {}
-
-
 def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     """Project composed passages into the CLI result shape."""
     output: list[dict[str, Any]] = []
@@ -651,7 +631,6 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
 
-    from daecore.agent_use.features import current_features
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
     from daecore.memory.name_support import current_name_support
 
@@ -663,13 +642,11 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     ).kind
     with ExitStack() as readers:
         opened = open_readers(kind, readers)
-        features = current_features()
         with _inspection_failures():
             options = InspectionOptions(
                 include_bodies=request.include_bodies,
                 cursor=request.cursor,
                 show=show,
-                classifier_installed=features.classifier_installed if features is not None else None,
                 lineage_after=lineage_after,
                 sections=sections,
                 bodies_after=bodies_after,

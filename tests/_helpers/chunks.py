@@ -44,12 +44,10 @@ def project_chunks(
 
     Each chunk takes its place among its file's chunks in the order given, in section instance 0 unless it names
     another. A file's document is its chunks' text joined, which names its revision as a build names it by the
-    document's text, so the passages of one section instance share the digest of their text joined, the section's
-    text in that document, unless a chunk names its own.
+    document's text.
     """
 
     from daecore.chunk_identity import passage_content_hash, section_passage_target, sha256_text
-    from daecore.classifier.inputs import input_digest
     from daecore.config import SourceConfig
     from daecore.storage.index.schema import corpus_revision_identity, stable_atom_identity
 
@@ -58,7 +56,6 @@ def project_chunks(
     files: dict[tuple, list[dict[str, Any]]] = {}
     for chunk in chunks:
         files.setdefault((chunk.get("workspace_id"), chunk.get("source_path")), []).append(chunk)
-    sections: dict[tuple, list[dict[str, Any]]] = {}
     for (workspace_id, path), members in files.items():
         revision = corpus_revision_identity(
             workspace_id=workspace_id, source_path=str(path),
@@ -91,13 +88,6 @@ def project_chunks(
                 correction_revision_identity=None,
                 updated_at=stamp,
             )
-            sections.setdefault((workspace_id, path, section, chunk["section_occurrence"]), []).append(chunk)
-    for group in sections.values():
-        ordered = sorted(group, key=lambda chunk: chunk["position"])
-        digest = input_digest("\n\n".join(dict.fromkeys(str(chunk["content"]) for chunk in ordered)))
-        for chunk in group:
-            # A test that names a digest, such as a malformed one the writer must refuse, keeps it.
-            chunk.setdefault("classifier_input_digest", digest)
     return chunks
 
 

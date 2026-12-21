@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
+from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.records.authorship import creation_attribution
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
@@ -61,7 +61,7 @@ def test_an_owned_memory_names_its_creator_from_the_inspection_snapshot(tmp_path
     with closing(MemoryStore(store_config(tmp_path))) as store:
         record = store.remember('creator evidence', author=MemoryAuthor(client='Codex', model='model-a'),
                                 now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False))
+        payload = inspect_evidence(record.id, store=store)
         with store.database.query_snapshot() as reader:
             expected = read_creators(reader, [record.id])[record.id]
     assert payload['created_by'] == expected == {'client': 'Codex', 'model': 'model-a'}
@@ -111,7 +111,7 @@ def test_passage_date_basis_stays_with_its_captured_snapshot(native_text_searche
     chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
     conn.commit()
     reference = conn.execute('SELECT id FROM chunks').fetchone()[0]
-    payload = inspect_evidence(reference, index_conn=conn, options=InspectionOptions(classifier_installed=False))
+    payload = inspect_evidence(reference, index_conn=conn)
     conn.execute('UPDATE chunks SET metadata=?', (json.dumps({CORPUS_DATE_BASIS_KEY: 'last_committed'}),))
     conn.commit()
     # The date facts belong to the captured occurrence; nothing reads the index again for them.

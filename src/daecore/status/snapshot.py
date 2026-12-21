@@ -10,7 +10,7 @@ from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 from daecore.status.problems import find_problems
 
-STATUS_SCHEMA_VERSION = 29
+STATUS_SCHEMA_VERSION = 30
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -29,7 +29,6 @@ STATUS_TIMES = (
     ('daemon', 'execution_profile', 'acceleration_unfinished', 'recorded_at'),
     ('daemon', 'execution_profile', 'pending', 'recorded_at'),
     ('daemon', 'execution_profile', 'suspect', '*', 'recorded_at'),
-    ('daemon', 'execution_profile', 'provider_circuits', '*', 'degradation', 'recorded_at'),
     ('acceleration_check', 'measured_at'),
     ('index', 'last_flip'), ('workspaces', '[]', 'missing_since'), ('workspaces', '[]', 'removal_eligible_after'),
     ('background_tasks', 'failed_tasks', '*', 'failed_at'), ('background_tasks', 'failed_tasks', '*', 'retry_at'),
@@ -62,7 +61,6 @@ class DaemonStatus:
     uptime_sec: float | None = None
     # RAM of the service, its workers and agent connections; see status.process_memory.
     process_memory: dict[str, Any] | None = None
-    labeling: dict[str, Any] | None = None
     # Each model's live state in the running daemon; None while it is not running.
     models: dict[str, Any] | None = None
     document_review: dict[str, Any] | None = None
@@ -148,11 +146,8 @@ class SystemStatusSnapshot:
     schema_version = STATUS_SCHEMA_VERSION
 
     def as_dict(self) -> dict[str, Any]:
-        daemon = asdict(self.daemon)
-        if daemon['labeling'] is None:
-            daemon.pop('labeling')
         return {
-            "daemon": daemon,
+            "daemon": asdict(self.daemon),
             "runtime": asdict(self.runtime),
             "sync": asdict(self.sync),
             "workspace": asdict(self.workspace),
@@ -369,7 +364,6 @@ def _daemon_status(raw: dict[str, Any], home: Path) -> DaemonStatus:
         uptime_sec=live.get('uptime_sec'),
         # Agent connections can outlive a stopped service, so they are measured either way.
         process_memory=measure_process_memory(live.get('pid'), home),
-        labeling=live.get('labeling'),
         models=block(live, 'models'),
         document_review=live.get('document_review'),
         search_timeouts=search_timeouts_block(live.get('search_timeouts')) if alive else None,

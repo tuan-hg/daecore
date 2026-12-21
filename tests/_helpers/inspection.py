@@ -1,4 +1,4 @@
-"""Immutable current-record reads for tests of presentation and optional labels.
+"""Immutable current-record reads for tests of presentation.
 
 Correction and concurrency tests use the real canonical store. This fixture
 models only a current record with no correction history and grants no writes.
@@ -13,7 +13,7 @@ from tests._helpers.memory_revisions import observation_fixture
 
 
 class CurrentInspectionStore:
-    def __init__(self, record, *, events=(), label_reader=None):
+    def __init__(self, record, *, events=()):
         if not record.is_current or record.closed_by is not None:
             raise ValueError('this presentation fixture requires a current record')
         if any(event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CORRECTION_PARTICIPANT,
@@ -21,7 +21,6 @@ class CurrentInspectionStore:
                                     MemoryEventType.READOPTED} for event in events):
             raise ValueError('correction history requires a real canonical store fixture')
         self._record, self._events = deepcopy(record), deepcopy(list(events))
-        self._label_reader = label_reader
         self.database = self
 
     @contextmanager
@@ -92,6 +91,3 @@ class CurrentInspectionStore:
 
     def latest_transition_for_record(self, _identity, *, after=0):
         return None
-
-    def facet_labels(self, digests, *, contract):
-        return self._label_reader(digests, contract=contract) if self._label_reader is not None else {}

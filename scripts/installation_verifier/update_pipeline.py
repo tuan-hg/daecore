@@ -11,14 +11,14 @@ from installation_verifier import runner
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
 
 
-_PROBE_SCHEMA = 5
+_PROBE_SCHEMA = 6
 
 
 def update_pipeline_readback(
-    drive, *, python=None, probe_models=False, verify_vectors=True, expected_additions=None,
+    drive, *, python=None, verify_vectors=True, expected_additions=None,
 ):
     script = _UPDATE_PROBE.read_text(encoding='utf-8') + (
-        f'\nprint(json.dumps(snapshot(probe_models={probe_models!r}, '
+        f'\nprint(json.dumps(snapshot('
         f'verify_vectors={verify_vectors!r}, expected_additions={expected_additions!r}), sort_keys=True))\n'
     )
     outcome = drive.probe_python(script, python=python, timeout=300)
@@ -89,8 +89,6 @@ def _preservation_problems(before, after):
         problems.append('the baseline holds no corpus atoms')
     if before['corpus_atoms_sha256'] != after['corpus_atoms_sha256']:
         problems.append('corpus source atoms changed')
-    if before.get('classifier_installed') != after.get('classifier_installed'):
-        problems.append('the classifier choice changed')
     if before['embedding_identity'] == after['embedding_identity']:
         problems += [
             f'{key} changed under the same embedding identity'
@@ -139,21 +137,6 @@ def _currency_problems(after):
         problems.append(f"drift remains: {after.get('drift')}")
     if after.get('valid_corpus_vectors') != after['corpus_chunks']:
         problems.append('some corpus vectors are missing or invalid')
-    installed, placements = after.get('classifier_installed'), after.get('classifier_placements')
-    if type(installed) is not bool:
-        problems.append('the classifier installation state was not read')
-    elif not installed:
-        if placements:
-            problems.append('classifier placements exist without an installed classifier')
-    elif not (
-        isinstance(placements, list) and len(placements) == 1
-        and {row.get('role') for row in placements} == {'bulk_classification'}
-        and all(
-            row.get('expected_provider') == row.get('actual_provider') and row.get('actual_provider')
-            for row in placements
-        )
-    ):
-        problems.append('classifier placements do not match the selected profile')
     return problems
 
 

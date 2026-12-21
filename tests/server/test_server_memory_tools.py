@@ -69,7 +69,7 @@ class RecallSurfaceTests(unittest.TestCase):
         a host without persistent instructions reads the cross-capability
         rules here.
         """
-        constitution = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))['constitution']
+        constitution = json.loads(server_application.resource_capabilities())['constitution']
         return ' '.join(constitution.lower().split())
 
     def test_instructions_route_by_operation_not_by_source(self):
@@ -194,7 +194,6 @@ class RecallSurfaceTests(unittest.TestCase):
                 return _text(server_tools_recall.recall('PNG export sizes', workspaces='all'))
 
         body = recalled(fake_context)
-        self.assertNotIn('focus', json.loads(body))
         self.assertEqual(len(json.loads(body)['items']), 1)
         self.assertEqual(json.loads(body)['items'][0]['id'], shown(mem_ref('m-abc')))
         self.assertNotIn('kind', json.loads(body)['items'][0])
@@ -342,7 +341,7 @@ class RecallSurfaceTests(unittest.TestCase):
             rows[mem_ref('m-top')]['degradation_reason'], 'memory_embedder_unavailable',
         )
 
-    def test_recall_logs_delivered_count_and_focus_to_query_log(self):
+    def test_recall_logs_delivered_count_to_query_log(self):
         from unittest.mock import patch
         server, _ = configured_server(_BASIC_TOML)
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
@@ -352,49 +351,11 @@ class RecallSurfaceTests(unittest.TestCase):
                           return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()), \
              patch.object(query_log, 'append_recall') as fake_log:
-            _text(server_tools_recall.recall('q', focus='trap', workspaces='all'))
+            _text(server_tools_recall.recall('q', workspaces='all'))
         fake_log.assert_called_once()
         kwargs = fake_log.call_args.kwargs
         self.assertEqual(kwargs['tool'], 'recall')
         self.assertEqual(kwargs['max_results'], 0)
-        self.assertEqual(kwargs['recall_focus'], 'trap')
-        self.assertTrue(kwargs['focus_explicit'])
-
-    def test_focus_explicit_is_decided_after_normalization(self):
-        """`focus_explicit` must compare the RESOLVED focus, not raw text.
-
-        The routing report's headline `focus_share` is computed from this flag
-        alone. Compared before normalization it is wrong in both directions:
-        `"General"` and `" general "` resolve to the default yet read as
-        declared intent, while a caller who deliberately typed `"general"`
-        reads as having declared none.
-        """
-        from unittest.mock import patch
-        server, _ = configured_server(_BASIC_TOML)
-        empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        cases = [
-            (None, 'general', False),
-            ('general', 'general', False),
-            ('General', 'general', False),
-            ('  general  ', 'general', False),
-            ('decision', 'decision', True),
-            ('  Decision ', 'decision', True),
-        ]
-        for focus, expected_focus, expected_explicit in cases:
-            with self.subTest(focus=focus), \
-                 patch('daecore.retrieval.context_composer.prepare_memory_context',
-                       return_value=empty), \
-                 patch.object(read_execution, 'search_channels',
-                              return_value=([], [], {})), \
-             patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()), \
-                 patch.object(query_log, 'append_recall') as fake_log:
-                if focus is None:
-                    _text(server_tools_recall.recall('q', workspaces='all'))
-                else:
-                    _text(server_tools_recall.recall('q', focus=focus, workspaces='all'))
-            kwargs = fake_log.call_args.kwargs
-            self.assertEqual(kwargs['recall_focus'], expected_focus)
-            self.assertIs(bool(kwargs['focus_explicit']), expected_explicit)
 
     def test_recall_exposes_no_caller_result_limit(self):
         import inspect
@@ -411,16 +372,6 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertTrue(result.is_error)
         error = json.loads(_text(result))['error']
         self.assertEqual((error['code'], error['field']), ('invalid_request', 'query'))
-
-    def test_recall_rejects_an_unknown_focus_instead_of_silently_defaulting(self):
-        # Silently substituting `general` would answer a question the caller
-        # did not ask under a heading they did not choose.
-        server, _ = configured_server(_BASIC_TOML)
-        result = server_tools_recall.recall('q', focus='vibes', workspaces='all')
-        self.assertTrue(result.is_error)
-        self.assertIn('focus must be one of', _text(result))
-
-
 
 
 class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):

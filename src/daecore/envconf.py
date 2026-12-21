@@ -129,7 +129,7 @@ _REGISTRY: dict[str, EnvVar] = {
     # The retired selector/override vars (DAECORE_CONFIG, DAECORE_INDEX,
     # DAECORE_EMBED_MODEL, DAECORE_RERANKER,
     # DAECORE_LORA_ONNX_DIR, DAECORE_LORA_RERANKER_DIR,
-    # DAECORE_CLASSIFIER_DIR, DAECORE_ALLOW_ARBITRARY_MODELS, and the retired
+    # DAECORE_ALLOW_ARBITRARY_MODELS, and the retired
     # bundle-registry/adaptive-custom-reranker knobs) are deliberately
     # absent: configuration has exactly one home — the installation's
     # authority file — and DAECORE_HOME selects isolated installations

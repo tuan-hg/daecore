@@ -36,7 +36,6 @@ def configured(tmp_path, monkeypatch):
     with closing(MemoryStore(config)) as store:
         assert not store.has_records()
     monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(profile.profile_for_mode('cuda'), 'record', None, None))
-    monkeypatch.setattr(profile, 'effective_suspect', lambda _active: {})
     monkeypatch.setattr('daecore.retrieval.prefix_selection.calibration_status', lambda: {'status': 'loaded'})
     return config
 
@@ -199,7 +198,7 @@ def _recovery_owner(monkeypatch, clock):
 
 def test_an_unresolved_worker_fault_degrades_every_model_routed_to_that_worker(indexed, monkeypatch):
     recovery = _recovery_owner(monkeypatch, clock=lambda: 100.)
-    # Background labeling met the fault; no recall has run since.
+    # Background work met the fault; no recall has run since.
     recovery.observe_failure(_worker_fault('gpu_context_failed'))
     packet, _ = surfaces()
     for name in ('embedder', 'reranker'):
@@ -552,22 +551,13 @@ def test_health_names_models_as_status_does_and_leaves_out_settled_internals(ind
     packet, _ = surfaces()
     models = packet['models']
     assert models['embedder']['model'] == EMBEDDER_MODEL_ID
-    # Nothing reveals the optional classifier unless it is installed.
-    assert 'classifier' not in models
+    assert models.keys() == {'embedder', 'reranker'}
     assert models['embedder']['state'] == 'ready'
     # A model serving on its configured routes shows only its name, state and those routes.
     assert models['embedder'].keys() == {'model', 'state', 'routes'}
     assert set(models['embedder']['routes']) == {'corpus_embedding', 'query_embedding'}
     # A loaded selector and an empty search backlog say nothing an agent acts on.
     assert not {'selector', 'memory_search'} & packet.keys()
-
-
-def test_health_names_the_classifier_once_it_is_installed(indexed, monkeypatch):
-    from daecore.model_ids import CLASSIFIER_MODEL_ID
-
-    monkeypatch.setattr('daecore.classifier.installation.visible', lambda home_dir=None: True)
-    packet, _ = surfaces()
-    assert packet['models']['classifier']['model'] == CLASSIFIER_MODEL_ID
 
 
 def test_health_proves_the_memory_plane_without_an_index(configured):

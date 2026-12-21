@@ -1,7 +1,7 @@
-"""Read-only status authority for the three managed model roles.
+"""Read-only status authority for the managed model roles.
 
 One place answers "what model serves this role, where, and is it ready" for
-the embedder, reranker, and classifier, at two deliberate depths. The exact
+the embedder and reranker, at two deliberate depths. The exact
 records (:func:`model_role_statuses`) hash present managed artifacts and are
 what the assurance inventory provider and Doctor's model checks consume. The
 bounded summary (:func:`serving_summary`) answers the one-shot ``status``
@@ -179,25 +179,8 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
     return RoleStatus(role="reranker", model_id=model_id, **fields)
 
 
-def classifier_status(*, trust_persisted_stamp: bool = False) -> RoleStatus:
-    """Posture and readiness of the classifier bundle."""
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    bundle = CLASSIFIER_BUNDLE.managed_bundle()
-    return RoleStatus(
-        role="classifier",
-        model_id=CLASSIFIER_BUNDLE.bundle_id,
-        **_managed_fields(
-            bundle,
-            managed_bundle_status(
-                bundle, trust_persisted_stamp=trust_persisted_stamp,
-            ),
-        ),
-    )
-
-
 def model_role_statuses(
-    config, *, trust_persisted_stamp: bool = False, classifier_installed: bool | None = None,
+    config, *, trust_persisted_stamp: bool = False,
 ) -> tuple[RoleStatus, ...]:
     """Exact per-role evidence for every configured role, in role order.
 
@@ -206,15 +189,8 @@ def model_role_statuses(
     (the preparation plan's pre-transfer disclosure). Doctor keeps the
     hash-exact default.
     """
-    from daecore.classifier.installation import installed
-
-    classifier_installed = installed() if classifier_installed is None else classifier_installed
     kw = {"trust_persisted_stamp": trust_persisted_stamp}
-    roles = (
-        embedder_status(config, **kw),
-        reranker_status(config, **kw),
-    )
-    return (*roles, classifier_status(**kw)) if classifier_installed else roles
+    return embedder_status(config, **kw), reranker_status(config, **kw)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,7 +214,7 @@ class ServingSummary:
 
     ``unavailable`` means the required embedder has nothing servable
     published; ``degraded`` means serving continues in a reduced shape
-    (fusion-only reranking, labeling paused) or a role's
+    (fusion-only reranking) or a role's
     state cannot be read at all; ``ready`` means every role has
     published verified bytes — stamp-trusted, or sentinel-published without
     a fresh cheap re-proof (``unverified``, still named in ``detail``).
@@ -327,22 +303,9 @@ def serving_summary(config=None) -> ServingSummary:
 
         return embed_bundle(embedder_model)
 
-    def _classifier_bundle():
-        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-        return CLASSIFIER_BUNDLE.managed_bundle()
-
     embedder = _quick_role_state("embedder", _embed_bundle)
     reranker = _quick_reranker_state(reranker_model)
-    from daecore.classifier.installation import installed
-
     roles = (replace(embedder, model_id=embedder_model), replace(reranker, model_id=reranker_model))
-    if installed():
-        from daecore.model_ids import CLASSIFIER_MODEL_ID
-
-        classifier = _quick_role_state("classifier", _classifier_bundle)
-        roles = (*roles, replace(classifier, model_id=CLASSIFIER_MODEL_ID))
-
     servable = ("ready", "unverified")
     if embedder.state in ("missing", "staging", "unknown"):
         posture = "unavailable"
@@ -363,15 +326,12 @@ def models_staging_in_progress() -> bool:
 
     A probe, never a wait: it takes each lock non-blockingly and gives it
     straight back, so asking can never become the blocking it detects. It
-    covers installed roles — the reranker and classifier downloads are the
-    longest, so a probe that watched only the embedder would go quiet for
-    exactly the waits its consumers (the MCP staging notice) exist to
-    explain. Cheap when idle: a bundle without a staging sibling on disk is
+    covers every role: the reranker download is the longest, so a probe that
+    watched only the embedder would go quiet for exactly the wait its
+    consumers (the MCP staging notice) exist to explain. Cheap when idle: a bundle without a staging sibling on disk is
     answered from one stat."""
-    from daecore.classifier.installation import installed
     from daecore.inference.model.assets import model_stage_in_progress
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     bundles = [embed_bundle(model_id) for model_id in EMBED_MODEL_SPECS]
@@ -380,11 +340,6 @@ def models_staging_in_progress() -> bool:
             bundles.append(spec.managed_bundle())
         except ValueError:
             continue
-    try:
-        if installed():
-            bundles.append(CLASSIFIER_BUNDLE.managed_bundle())
-    except ValueError:
-        pass
     return any(
         model_stage_in_progress(bundle.dir())
         for bundle in bundles
@@ -397,7 +352,6 @@ __all__ = [
     "RoleServingState",
     "RoleStatus",
     "ServingSummary",
-    "classifier_status",
     "embedder_status",
     "model_role_statuses",
     "models_staging_in_progress",

@@ -35,8 +35,8 @@ def _outcome(stdout: str = '', returncode: int = 0, accept=(0,), stderr: str = '
 
 def _predecessor_state() -> dict:
     state = complete_pipeline()
-    # The predecessor probe does not check vectors or place classifiers.
-    state.update(valid_corpus_vectors=None, classifier_placements=None)
+    # The predecessor probe does not check vectors.
+    state.update(valid_corpus_vectors=None)
     return state
 
 

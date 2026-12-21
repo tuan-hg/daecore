@@ -31,7 +31,7 @@ from ._worker_transport import _WorkerTransport
 
 # Best-effort readings: bounded by, and charged to, the request's availability
 # allowance rather than its operation deadline.
-_MEMORY_PROBES = frozenset({'session_memory', 'device_capacity'})
+_MEMORY_PROBES = frozenset({'session_memory'})
 
 
 _START_TIMEOUT_SEC = 20.0

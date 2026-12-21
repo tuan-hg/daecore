@@ -98,16 +98,3 @@ def display_labels(payload):
         return labels.get(text, text)
 
     return shown
-
-
-def label_lines(item: dict) -> list[str]:
-    if 'classification' not in item:
-        return []
-    state = item.get('classification')
-    if state == 'unavailable':
-        return ['- classification: unavailable (no classifier is staged)']
-    if item.get('content_types') is None:
-        reason = 'pending' if state == 'pending' else 'unknown (labels could not be read)'
-        return [f'- classification: {reason}']
-    return [f"- content_types: `{', '.join(item['content_types'])}` "
-            f"(classifier=`{item.get('classifier_version')}`, tau=`{item.get('tau_version')}`)"]

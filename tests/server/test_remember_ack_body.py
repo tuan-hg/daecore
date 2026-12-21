@@ -1,4 +1,4 @@
-"""The remember acknowledgement carries no classification state and no repair advice."""
+"""The remember acknowledgement carries no internal state and no repair advice."""
 from __future__ import annotations
 
 import json
@@ -32,16 +32,7 @@ def _body(harness, monkeypatch) -> str:
     return result.content[0].text
 
 
-def test_the_acknowledgement_names_no_classification_and_no_repair(harness, monkeypatch) -> None:
-    # Labeling happens later, beside the write; the write has nothing to report about it.
-    body = _body(harness, monkeypatch)
-
-    assert 'notices' not in json.loads(body)
-    assert 'classification' not in body and 'reclassify' not in body
-
-
 def test_the_acknowledgement_omits_internal_state_and_durability(harness, monkeypatch) -> None:
     packet = json.loads(_body(harness, monkeypatch))
-    assert 'lifecycle' not in packet and 'classification' not in packet
-    assert 'durability' not in packet
+    assert not {'notices', 'lifecycle', 'durability'} & packet.keys()
     assert packet['id'] == shown(_stored().id) and packet['outcome'] == 'created'

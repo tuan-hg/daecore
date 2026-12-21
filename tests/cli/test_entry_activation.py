@@ -75,14 +75,7 @@ def _visible_update_options(parser):
 
 def test_update_exposes_one_direct_operator_surface():
     parser = parser_builder.build_parser()
-    # The optional classifier's switch stays out of help until it is installed,
-    # but still works when typed.
     assert _visible_update_options(parser) == {"-h", "--help", "--source", "--models"}
-    assert _visible_update_options(parser_builder.build_parser(classifier_installed=True)) == {
-        "-h", "--help", "--source", "--models", "--classifier", "--yes",
-    }
-    typed = parser.parse_args(["update", "--models", "--classifier", "remove", "--yes"])
-    assert (typed.classifier, typed.yes) == ("remove", True)
     for retired in ("--auto", "--check", "--json", "--full", "--project-root", "--no-restart", "--skip-models"):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["update", retired])

@@ -22,7 +22,6 @@ _MODEL = 'baseline-model'
 # Typed current-schema columns keep the fixture aligned with `init_schema`.
 _COLUMN_TYPES = {
     'id': 'TEXT PRIMARY KEY',
-    'facet_confidence': 'REAL',
     'provisional': 'INTEGER',
     'created_at': 'INTEGER',
     'updated_at': 'INTEGER',

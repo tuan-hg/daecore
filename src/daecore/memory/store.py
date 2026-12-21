@@ -587,31 +587,6 @@ class MemoryStore:
         with self._locked():
             return self._database.repair_word_index(rebuild=rebuild)
 
-    # Classifier labels: derived results keyed by the exact text they describe.
-
-    def facet_labels(self, digests: Iterable[bytes], *, contract: str):
-        """Read matching labels on a pooled connection so uncommitted writes stay private."""
-        with self._database.query_snapshot(frozen=True) as reader:
-            return reader.facet_labels(digests, contract=contract)
-
-    @_canonical_store_mutation
-    def commit_facet_labels(
-        self, labels, failures, *, contract: str, erasure_generation: int, now,
-        installation_generation: int,
-    ) -> int | None:
-        """Store a batch's labels and failures; None when an erasure completed since it was planned."""
-        with self._locked():
-            return self._database.commit_facet_labels(
-                labels, failures, contract=contract, erasure_generation=erasure_generation, now=now,
-                installation_generation=installation_generation,
-            )
-
-    @_canonical_store_mutation
-    def purge_facet_labels(self) -> int:
-        """Remove every label and retry row; returns how many labels went."""
-        with self._locked():
-            return self._database.purge_facet_labels()
-
     @_canonical_store_mutation
     def update_citations(
         self,

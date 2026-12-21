@@ -16,7 +16,7 @@ from ._contract_primitives import REQUEST_KEYS, RetrievalContractError, exact_ke
 from ._request_validation import normalize_request
 
 # Corpus results and inspected passages no longer carry a passage's own date; a file's date dates them.
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 12
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 13
 RetrievalMode = Literal['search', 'inspect']
 
 
@@ -28,7 +28,6 @@ class RetrievalRequest:
     query: str | None = None
     reference: str | None = None
     workspaces: str | tuple[str, ...] = 'current'
-    focus: str = 'general'
     # The record kinds searched, as id prefixes; None searches every kind.
     id_prefix: tuple[str, ...] | None = None
     cwd: str | None = None
@@ -51,9 +50,9 @@ class RetrievalRequest:
         return tuple(prefix for prefix in ('mem_', 'imp_') if self.id_prefix is None or prefix in self.id_prefix)
 
     @classmethod
-    def search(cls, query: str, *, workspaces='current', focus='general', id_prefix=None, cwd=None,
+    def search(cls, query: str, *, workspaces='current', id_prefix=None, cwd=None,
                recorded_from=None, recorded_to=None):
-        return cls(mode='search', query=query, workspaces=workspaces, focus=focus,
+        return cls(mode='search', query=query, workspaces=workspaces,
                    id_prefix=id_prefix, cwd=cwd, recorded_from=recorded_from, recorded_to=recorded_to)
 
     @classmethod
@@ -73,7 +72,7 @@ class RetrievalRequest:
             'mode': self.mode,
             'query': self.query, 'reference': self.reference,
             'workspaces': list(self.workspaces) if isinstance(self.workspaces, tuple) else self.workspaces,
-            'focus': self.focus, 'id_prefix': list(self.id_prefix) if self.id_prefix is not None else None,
+            'id_prefix': list(self.id_prefix) if self.id_prefix is not None else None,
             'cwd': self.cwd,
             'include_bodies': self.include_bodies, 'cursor': self.cursor,
             'recorded_from': self.recorded_from, 'recorded_to': self.recorded_to,

@@ -33,9 +33,6 @@ def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
             'origin': 'authored',
             'origin_subtype': 'continuity-transfer',
             'governance': 'owned',
-            'content_types': ['observation'],
-            'classifier_version': None,
-            'tau_version': None,
             'content': 'Transferred memory.',
             'continuity': {'converted': True},
         },
@@ -56,8 +53,8 @@ def test_inspection_renderer_keeps_a_context_preview_cut_to_nothing_and_says_so(
         'lane': 'source_projection',
         'occurrence': {
             'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
-            'workspace_id': 'ws', 'identities': {'passage_content_hash': 'd' * 64}, 'content_types': [],
-            'classifier_version': None, 'content': 'The cited passage.',
+            'workspace_id': 'ws', 'identities': {'passage_content_hash': 'd' * 64},
+            'content': 'The cited passage.',
         },
         'lineage_note': 'Source passages have no lineage.',
         'context': {
@@ -87,7 +84,6 @@ def _args(**updates):
     values = {
         'query': 'why did the daemon restart?',
         'inspect': None,
-        'focus': None,
         'workspace': None,
         'all_workspaces': False,
         'result_type': None,
@@ -188,10 +184,9 @@ def test_search_builds_the_daemon_request_and_renders_the_result(
         execute,
     )
 
-    assert cmd_search(_args(workspace=['daecore'], focus='decision')) == 0
+    assert cmd_search(_args(workspace=['daecore'])) == 0
 
     assert seen[0].workspaces == ('daecore',)
-    assert seen[0].focus == 'decision'
     output = capsys.readouterr().out
     assert 'mem_' in output
     assert 'The daemon was replaced after the update.' in output
@@ -348,7 +343,7 @@ def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch
         'lane': 'source_projection', 'lineage_note': 'Source passages have no lineage.', 'context': {'siblings': []},
         'occurrence': {
             'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
-            'workspace_id': 'ws', 'identities': {}, 'content_types': [], 'classifier_version': None,
+            'workspace_id': 'ws', 'identities': {},
             'content': 'The passage.', 'corpus_date': '2026-10-21',
             'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'dated_in_document',
         },
@@ -387,10 +382,6 @@ def test_nested_inspection_dates_use_the_same_calendar_and_preserve_days(monkeyp
     [
         ({'query': None}, 'provide a query or --inspect'),
         ({'inspect': 'mem_' + 'a' * 64}, 'not both'),
-        (
-            {'query': None, 'inspect': 'mem_' + 'a' * 64, 'focus': 'decision'},
-            '--inspect does not accept --focus',
-        ),
         ({'include_bodies': True}, 'require --inspect'),
     ],
 )

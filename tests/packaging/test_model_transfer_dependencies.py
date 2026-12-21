@@ -23,7 +23,7 @@ def test_huggingface_hub_window_carries_xet_and_the_evaluation_toolchain() -> No
     """Model staging downloads through hf_hub_download. The hub range must
     admit the 1.x line and the 0.32+ releases that integrate hf-xet on
     supported platforms, while STAYING open below 1.0 because the evaluation
-    retriever and classifier trainers pin transformers 4.57.6, which requires
+    retriever trainer pins transformers 4.57.6, which requires
     hub<1.0. hf-xet itself must stay transitive — pinning it
     directly would freeze an implementation detail of the hub client.
     """

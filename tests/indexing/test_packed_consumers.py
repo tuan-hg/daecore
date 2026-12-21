@@ -1,4 +1,4 @@
-"""Packed passages through their readers: the labeler, inspection, the search label and the citation locator."""
+"""Packed passages through their readers: section text, inspection, the search label and the citation locator."""
 from __future__ import annotations
 
 import json
@@ -7,12 +7,12 @@ from contextlib import closing
 import pytest
 
 from daecore.chunking.packer import pack_text
-from daecore.classifier.inputs import label_inputs
 from daecore.cli.commands.retrieval.search import section_label
 from daecore.config import load_config
 from daecore.documents.identity import document_id
 from daecore.documents.locators import locate_citation, mapped_span
 from daecore.documents.readers import file_reader
+from daecore.documents.source_maps import section_text
 from daecore.memory.evidence_inspection import chunk_row, inspect_corpus_occurrence
 from daecore.retrieval import file_ingest
 from daecore.storage.index import connections, document_reads
@@ -53,10 +53,25 @@ def _read(index_path):
     """The file's passages in their file's order, and its stored outline."""
     with closing(connections.open_db(index_path)) as conn:
         rows = hydrate_text_rows(conn, conn.execute(
-            "SELECT id, content_ref, header_length, section_path, section_occurrence, position, source_map, "
-            "classifier_input_digest FROM chunks WHERE source_path = 'docs/guide.md' ORDER BY position").fetchall())
+            "SELECT id, content_ref, header_length, section_path, section_occurrence, position, source_map "
+            "FROM chunks WHERE source_path = 'docs/guide.md' ORDER BY position").fetchall())
         stored, _text = document_reads.read_document_whole(conn, document_id('ws-a', 'docs/guide.md'))
     return rows, stored.outline()
+
+
+def _section_texts(rows, document):
+    """Each section instance's own text, read back from its passages' maps, in the document's order."""
+    sections = {}
+    for row in rows:
+        sections.setdefault((row['section_path'], row['section_occurrence']), []).append(row['source_map'])
+    return [section_text(document, [json.loads(runs) for runs in maps]) for maps in sections.values()]
+
+
+def _packed_rows(packed):
+    """Freshly packed passages as the index stores their section and map."""
+    return [{'section_path': ' > '.join(passage.section_path) or None, 'section_occurrence': passage.section_occurrence,
+             'source_map': json.dumps(file_ingest.packed_files.source_map(passage.passage))}
+            for passage in packed.passages]
 
 
 @pytest.fixture
@@ -66,54 +81,18 @@ def packed(tmp_path):
     return index_path, *_read(index_path)
 
 
-def test_the_labeler_rebuilds_and_labels_each_section_instance(packed, tmp_path, monkeypatch):
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
-    from tests._helpers.memory_store import store_config
-
-    index_path, rows, _outline = packed
-    # A section of several passages is one input: its own text in the document, not its passages joined.
+def test_each_section_reads_back_as_its_own_text(packed):
+    _index_path, rows, _outline = packed
+    # A section of several passages reads as its own text in the document, not as its passages joined.
     assert any(len([row for row in rows if row['section_path'] == path]) > 1 for path in _SECTIONS)
-    texts = set(_SECTIONS.values())
-    classifier = FakeClassifier()
-    use_classifier(monkeypatch, classifier)
-    store = MemoryStore(store_config(tmp_path / 'labels'), encryption_key=b'L' * 32)
-    try:
-        # Each section's input is rebuilt from the index by its fingerprint; none is left unreadable.
-        assert label_owed(store, classifier=classifier, index_path=index_path) == len(texts)
-    finally:
-        store.close()
-    assert set(classifier.calls) == texts
-
-
-def test_the_labeler_reads_a_records_files_passages_one_at_a_time(tmp_path, monkeypatch):
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
-    from tests._helpers.memory_store import store_config
-
-    rows = 'name,value\n' + ''.join(f'row{n},{"value words " * 40}\n' for n in range(40))
-    root = _workspaces(tmp_path, **{'ws-a': {'rows.csv': rows.encode()}})['ws-a']
-    index_path = load_config(repo_root=root).index_path
-    with closing(connections.open_db(index_path)) as conn:
-        passages = hydrate_text_rows(conn, conn.execute(
-            "SELECT content_ref FROM chunks WHERE source_path = 'docs/rows.csv'").fetchall())
-    assert len(passages) > 1
-    classifier = FakeClassifier()
-    use_classifier(monkeypatch, classifier)
-    store = MemoryStore(store_config(tmp_path / 'labels'), encryption_key=b'L' * 32)
-    try:
-        assert label_owed(store, classifier=classifier, index_path=index_path) == len(passages)
-    finally:
-        store.close()
-    assert set(classifier.calls) == {passage['content'] for passage in passages}
+    assert _section_texts(rows, _GUIDE) == list(_SECTIONS.values())
 
 
 def test_inspection_gives_each_packed_passage_its_neighbours_and_section(packed):
     index_path, rows, _outline = packed
     with closing(connections.open_db(index_path)) as conn:
         for row in rows:
-            inspected = inspect_corpus_occurrence(conn, chunk_row(conn, row['id']), store=None, contract=None,
-                                                  classifier_installed=False)
+            inspected = inspect_corpus_occurrence(conn, chunk_row(conn, row['id']))
             context = inspected['context']
             assert context['section_path'] == row['section_path'] and context['siblings']
             # A section of several passages is read from the document, whole when it is short; a section of one
@@ -131,74 +110,48 @@ def test_inspection_gives_each_packed_passage_its_neighbours_and_section(packed)
     assert {len(_SECTIONS['Guide > Long']) <= 1200, len(_SECTIONS['Guide > Code']) <= 1200} == {True, False}
 
 
-def test_a_sections_label_input_is_the_same_however_it_is_cut():
+def test_a_sections_text_is_the_same_however_it_is_cut():
     result = file_reader('docs/guide.md', declared=True).read(_GUIDE.encode(), 'docs/guide.md', {})
     inputs = []
     for limit in (200, 400):
         packed = pack_text(result, counter=CharacterCounter(), max_total_tokens=limit, workspace_id='ws-a',
                            source_path='docs/guide.md')
-        rows = [{'section_path': ' > '.join(passage.section_path) or None,
-                 'section_occurrence': passage.section_occurrence, 'content': passage.passage.text,
-                 'source_map': file_ingest.packed_files.source_map(passage.passage)} for passage in packed.passages]
-        texts = [text for _members, text in label_inputs(rows, records=False, document_text=result.document.text)]
-        inputs.append((len(rows), sorted(texts)))
+        rows = _packed_rows(packed)
+        inputs.append((len(rows), sorted(_section_texts(rows, result.document.text))))
     (cuts_small, small), (cuts_large, large) = inputs
     # The two limits cut the sections into different passages, yet every section reads the same.
     assert cuts_small != cuts_large
     assert small == large == sorted(_SECTIONS.values())
 
 
-def test_a_files_own_indentation_stays_in_its_label_input_however_it_is_cut():
+def test_a_files_own_indentation_stays_in_its_text_however_it_is_cut():
     text = ' ' * 100 + 'alpha.\n'
     result = file_reader('docs/notes.txt', declared=True).read(text.encode(), 'docs/notes.txt', {})
     inputs = []
     for limit in (120, 32):
         packed = pack_text(result, counter=CharacterCounter(), max_total_tokens=limit, workspace_id='ws-a',
                            source_path='docs/notes.txt')
-        rows = [{'section_path': ' > '.join(passage.section_path) or None,
-                 'section_occurrence': passage.section_occurrence, 'content': passage.passage.text,
-                 'source_map': file_ingest.packed_files.source_map(passage.passage)} for passage in packed.passages]
-        inputs.append((len(rows), [text for _members, text in label_inputs(rows, records=False,
-                                                                            document_text=result.document.text)]))
+        rows = _packed_rows(packed)
+        inputs.append((len(rows), _section_texts(rows, result.document.text)))
     (cuts_large, large), (cuts_small, small) = inputs
     assert cuts_small > cuts_large
     assert small == large and large[0].startswith(' ' * 100)
 
 
-def test_a_damaged_passage_map_leaves_only_its_section_unlabeled_and_unshown(packed, tmp_path, monkeypatch):
-    from daecore.classifier.inputs import section_input
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
-    from tests._helpers.memory_store import store_config
-
+def test_a_damaged_passage_map_leaves_its_section_unshown(packed):
     index_path, rows, _outline = packed
     damaged = next(row for row in rows if row['section_path'] == 'Guide > Long')
     for runs in ([[0, 3, 0.5, 3]], [[]], [None], [[0, 3, 0, 3, 'kind']]):
         with pytest.raises(ValueError, match='source map'):
-            section_input(_GUIDE, [runs])
+            section_text(_GUIDE, [runs])
     with closing(connections.open_db(index_path)) as conn:
         conn.execute('UPDATE chunks SET source_map = ? WHERE id = ?', ('[[0,3,0.5,3]]', damaged['id']))
         conn.commit()
-        context = inspect_corpus_occurrence(conn, chunk_row(conn, damaged['id']), store=None, contract=None,
-                                            classifier_installed=False)['context']
+        context = inspect_corpus_occurrence(conn, chunk_row(conn, damaged['id']))['context']
     assert context['siblings'] and 'section' not in context
-    classifier = FakeClassifier()
-    use_classifier(monkeypatch, classifier)
-    store = MemoryStore(store_config(tmp_path / 'labels'), encryption_key=b'L' * 32)
-    try:
-        # The damaged section waits; its healthy siblings in the same file are labeled.
-        healthy = {text for path, text in _SECTIONS.items() if path != 'Guide > Long'}
-        assert label_owed(store, classifier=classifier, index_path=index_path) == len(healthy)
-    finally:
-        store.close()
-    assert set(classifier.calls) == healthy
 
 
-def test_a_heading_written_with_the_path_mark_stays_a_section_of_its_own(tmp_path, monkeypatch):
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
-    from tests._helpers.memory_store import store_config
-
+def test_a_heading_written_with_the_path_mark_stays_a_section_of_its_own(tmp_path):
     # A heading ``B`` under ``A`` whose words do not fit one passage with it; then a heading titled ``A > B`` is
     # written above it.
     nested = f'## A\n\n### B\n\n{_LONG}\n\n{_LONG.replace("long", "second")}\n'
@@ -207,7 +160,7 @@ def test_a_heading_written_with_the_path_mark_stays_a_section_of_its_own(tmp_pat
 
     def stored():
         with closing(connections.open_db(index_path)) as conn:
-            return conn.execute("SELECT id, section_occurrence, classifier_input_digest FROM chunks WHERE source_path "
+            return conn.execute("SELECT id, section_path, section_occurrence, source_map FROM chunks WHERE source_path "
                                 "= 'docs/guide.md' AND section_path = 'Guide > A > B' ORDER BY position").fetchall()
 
     before = stored()
@@ -215,19 +168,11 @@ def test_a_heading_written_with_the_path_mark_stays_a_section_of_its_own(tmp_pat
     (root / 'docs' / 'guide.md').write_bytes(text.encode())
     assert _ingest(root, 'guide.md').action == 'indexed'
     rows = stored()
-    # Both store one written path; they are numbered apart, and each is labeled on its own words. The nested
+    # Both store one written path; they are numbered apart, and each reads as its own words. The nested
     # section's passages are kept and take its new number.
-    assert len(before) > 1 and [row[1] for row in rows] == [0] + [1] * len(before)
-    assert [row[0] for row in rows[1:]] == [row[0] for row in before] and len({row[2] for row in rows}) == 2
-    classifier = FakeClassifier()
-    use_classifier(monkeypatch, classifier)
-    store = MemoryStore(store_config(tmp_path / 'labels'), encryption_key=b'L' * 32)
-    try:
-        assert label_owed(store, classifier=classifier, index_path=index_path) == 3
-    finally:
-        store.close()
-    assert set(classifier.calls) == {
-        '# Guide\n\nWhy.\n', '## A > B\n\nThe first section.\n', _between(text, '### B', _LAST_LONG)}
+    assert len(before) > 1 and [row['section_occurrence'] for row in rows] == [0] + [1] * len(before)
+    assert [row['id'] for row in rows[1:]] == [row['id'] for row in before]
+    assert _section_texts(rows, text) == ['## A > B\n\nThe first section.\n', _between(text, '### B', _LAST_LONG)]
 
 
 def test_search_shows_a_packed_passage_by_its_heading_titles(packed):
@@ -278,8 +223,7 @@ def test_an_inserted_section_takes_its_place_and_moves_the_passages_after_it(pac
     # Its neighbours are its file's: the inserted passage is beside the passages around it. Search's copy of each
     # place moved with it.
     with closing(connections.open_db(index_path)) as conn:
-        context = inspect_corpus_occurrence(conn, chunk_row(conn, long['id']), store=None, contract=None,
-                                            classifier_installed=False)['context']
+        context = inspect_corpus_occurrence(conn, chunk_row(conn, long['id']))['context']
         copies = {row[0]: row[1] for row in conn.execute('SELECT chunk_id, position FROM chunk_search_atoms')}
     assert inserted['id'] in [sibling['id'] for sibling in context['siblings']]
     assert {row['id']: copies[row['id']] for row in after} == {row['id']: row['position'] for row in after}

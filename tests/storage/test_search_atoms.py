@@ -17,13 +17,11 @@ def index(tmp_path):
 
 
 def _projected_chunk(path, text, *, heading='Heading'):
-    from daecore.classifier.inputs import input_digest
     from tests._helpers.chunks import project_chunks
 
     chunks = [{
         'source': 'documents', 'source_path': path, 'section_path': heading,
         'workspace_id': 'workspace', 'content': text,
-        'classifier_input_digest': input_digest(text),
     }]
     return project_chunks(chunks, source_name='documents', source_path='docs')[0]
 
@@ -350,19 +348,6 @@ def test_eligibility_projection_tracks_updates_and_rollback(index, assignment, p
     assert search_integrity_faults(index) == []
     index.rollback()
     assert tuple(index.execute('SELECT * FROM search_occurrences').fetchone()) == before
-
-
-def test_input_digest_changes_do_not_change_search_eligibility_or_vectors(index):
-    from daecore.classifier.inputs import input_digest
-    from daecore.storage.index.search_atoms import search_integrity_faults
-
-    _put(index, 'a.md', 'anchor content')
-    before = tuple(index.execute('SELECT * FROM search_occurrences').fetchone())
-    vector = tuple(index.execute('SELECT * FROM vec_chunks').fetchone())
-    index.execute('UPDATE chunks SET classifier_input_digest=?', (input_digest('new logical input'),))
-    assert tuple(index.execute('SELECT * FROM search_occurrences').fetchone()) == before
-    assert tuple(index.execute('SELECT * FROM vec_chunks').fetchone()) == vector
-    assert search_integrity_faults(index) == []
 
 
 def test_refresh_writes_and_clears_the_date_and_its_basis_together(index):

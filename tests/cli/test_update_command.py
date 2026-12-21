@@ -829,7 +829,7 @@ class CmdUpdateFlowTests:
             rc, calls = self._run_full(remaining_rules=['schema'])
 
         assert rc == 0
-        assert not any('refresh' in c or 'reclassify' in c for c in calls), calls
+        assert not any('refresh' in c for c in calls), calls
         rendered = output.getvalue()
         assert sum(line.startswith('Updating from ') for line in rendered.splitlines()) == 1
         assert '  daecore reconcile' not in rendered

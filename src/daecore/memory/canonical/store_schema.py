@@ -38,10 +38,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 
 # Store 20 adds exact effective correction ownership. It requires payload 16.
 # Local edit revisions and the publication epoch remain separate from exported
-# memory bodies and their content identity. Records carry no classifier labels: each
-# record keeps only the fingerprint of the text the classifier reads, and labels
-# live in their own tables. It keeps store 16's exact-text owned identity and
-# revision rules. Unused predecessor tables are absent. Intermediate development
+# memory bodies and their content identity. It keeps store 16's exact-text owned
+# identity and revision rules. Unused predecessor tables are absent. Intermediate development
 # layouts are not supported store formats; one-time preparation is external to
 # the runtime.
 # Store 24 requires the payload-20 canceled correction representation.
@@ -61,7 +59,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 38 retains project descriptors and confirmed links across folder removal.
 # Store 40 keeps no memory states and no return events; each delivered result
 # says whether it counted as a distinct recall return. It requires payload 24.
-ENCRYPTED_SCHEMA_VERSION = 40
+# Store 41 drops derived tables, columns and event types that nothing reads.
+ENCRYPTED_SCHEMA_VERSION = 41
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -80,7 +79,6 @@ RECORD_COLUMNS = (
     "updated_at",
     "superseded_by",
     "correction_revision_identity",
-    "classifier_input_digest",
     "invalid_at",
     "closed_by",
     "closing_operation_key",
@@ -134,9 +132,6 @@ CREATE TABLE {existence}{table} (
     correction_revision_identity TEXT NOT NULL CHECK (
         length(correction_revision_identity) = 64
         AND correction_revision_identity NOT GLOB '*[^0-9a-f]*'
-    ),
-    classifier_input_digest      BLOB NOT NULL CHECK (
-        typeof(classifier_input_digest) = 'blob' AND length(classifier_input_digest) = 32
     ),
     invalid_at                   TEXT,
     closed_by                    TEXT CHECK (
@@ -278,13 +273,12 @@ CREATE TABLE IF NOT EXISTS response_writes (
 )
 """
 
-# Delivery evidence: one occurrence per completed response write, saying when,
-# with which focus and for which requester a recall was answered. It keeps no
+# Delivery evidence: one occurrence per completed response write, saying when
+# and for which requester a recall was answered. It keeps no
 # query text; the query log is the only record of what was asked.
 QUERY_OCCURRENCES_DDL = """
 CREATE TABLE IF NOT EXISTS query_occurrences (
     occurrence_id       TEXT PRIMARY KEY,
-    focus               TEXT,
     created_at          TEXT NOT NULL,
     requester           TEXT,
     retrieval_identity  TEXT,
@@ -430,37 +424,6 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 )
 """
 
-_INPUT_DIGEST_CHECK = "typeof(input_digest) = 'blob' AND length(input_digest) = 32"
-_CONTRACT_CHECK = "length(contract) = 64 AND contract NOT GLOB '*[^0-9a-f]*'"
-
-# Classifier labels are derived data keyed by the text they describe, never a
-# property of a record or passage: one row per (input fingerprint, classifier
-# contract), written once and never replaced. Retry rows only delay work; a
-# missing label row is what makes an input owed.
-FACET_LABELS_DDL = f"""
-CREATE TABLE IF NOT EXISTS facet_labels (
-    input_digest        BLOB NOT NULL CHECK ({_INPUT_DIGEST_CHECK}),
-    contract            TEXT NOT NULL CHECK ({_CONTRACT_CHECK}),
-    content_types       TEXT NOT NULL,
-    posteriors          TEXT NOT NULL,
-    classifier_version  TEXT NOT NULL,
-    tau_version         TEXT NOT NULL,
-    labeled_at          TEXT NOT NULL,
-    PRIMARY KEY (input_digest, contract)
-) WITHOUT ROWID
-"""
-
-FACET_LABEL_ATTEMPTS_DDL = f"""
-CREATE TABLE IF NOT EXISTS facet_label_attempts (
-    input_digest     BLOB NOT NULL CHECK ({_INPUT_DIGEST_CHECK}),
-    contract         TEXT NOT NULL CHECK ({_CONTRACT_CHECK}),
-    attempts         INTEGER NOT NULL CHECK (attempts >= 1),
-    next_attempt_at  TEXT NOT NULL,
-    last_error       TEXT NOT NULL,
-    PRIMARY KEY (input_digest, contract)
-) WITHOUT ROWID
-"""
-
 WORKSPACE_ALIASES_DDL = """
 CREATE TABLE IF NOT EXISTS workspace_aliases (
     original_id TEXT PRIMARY KEY NOT NULL,
@@ -487,8 +450,6 @@ CURRENT_DDL = (
     MIRROR_RECONCILE_STATE_DDL,
     DURABLE_REFERENCE_INDEX_DDL,
     RUNTIME_STATE_DDL,
-    FACET_LABELS_DDL,
-    FACET_LABEL_ATTEMPTS_DDL,
     *NAME_HISTORY_TABLES.values(),
     *IMPORTED_FILE_TABLES.values(),
     *INVOCATION_TABLES.values(),
@@ -512,7 +473,6 @@ INDEX_DDL = (
     *NAME_HISTORY_INDEXES,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by, id)",
-    "CREATE INDEX IF NOT EXISTS idx_records_classifier_input ON records(classifier_input_digest)",
     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id, event_type)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
     f"CREATE INDEX IF NOT EXISTS idx_events_record_time ON events(record_id, {padded_time_sql('created_at')} DESC)",
@@ -541,8 +501,6 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "mirror_reconcile_state",
         "durable_reference_index",
         "runtime_state",
-        "facet_labels",
-        "facet_label_attempts",
         *NAME_HISTORY_TABLES,
         *IMPORTED_FILE_TABLES,
         *CORRECTION_TABLES,
@@ -555,12 +513,10 @@ EXPECTED_ENCRYPTED_INDEXES = frozenset(
 )
 
 
-# Bookkeeping and derived tables. Labels are derived from the restored text
-# and dropped after a restore, so labeling never makes a store worth a new
-# checkpoint or counts as restorable content.
+# Bookkeeping tables: a change here never makes a store worth a new checkpoint
+# or counts as restorable content.
 NON_RESTORABLE_TABLES = frozenset(
-    {"daecore_meta", "projection_outbox", "imported_file_publications", "runtime_state", "facet_labels",
-     "facet_label_attempts"}
+    {"daecore_meta", "projection_outbox", "imported_file_publications", "runtime_state"}
 )
 
 
@@ -798,8 +754,6 @@ def validate_encrypted_structure(conn: Any) -> None:
         ("workspace_aliases", WORKSPACE_ALIASES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
-        ("facet_labels", FACET_LABELS_DDL.replace('IF NOT EXISTS ', '', 1)),
-        ("facet_label_attempts", FACET_LABEL_ATTEMPTS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("record_holds", record_holds_ddl(if_not_exists=False)),
         ("query_result_links", query_result_links_ddl(if_not_exists=False)),
         (

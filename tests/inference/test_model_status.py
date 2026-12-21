@@ -10,7 +10,6 @@ import pytest
 from daecore.inference.model.assets import ArtifactFile, stage_managed_bundle
 from daecore.inference.model_status import (
     POSTURE_MANAGED,
-    classifier_status,
     embedder_status,
     model_role_statuses,
     reranker_status,
@@ -70,18 +69,14 @@ def _fake_download(contents: dict[str, bytes]):
     return download
 
 
-@pytest.mark.parametrize('installed', [False, True])
-def test_status_is_offline_and_mutation_free(model_home, config, monkeypatch, configuration_authority, installed) -> None:
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(installed)
+def test_status_is_offline_and_mutation_free(model_home, config, monkeypatch, configuration_authority) -> None:
     _providers(monkeypatch, ('CPUExecutionProvider',))
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download',
         lambda *a, **k: (_ for _ in ()).throw(AssertionError('status must not download')),
     )
     records = model_role_statuses(config)
-    assert [record.role for record in records] == ['embedder', 'reranker'] + (['classifier'] if installed else [])
+    assert [record.role for record in records] == ['embedder', 'reranker']
     assert not (model_home / 'models').exists(), 'status must not create directories'
 
 
@@ -226,10 +221,3 @@ def test_reranker_applicability_follows_the_serving_chain(
     )
     record = reranker_status(config)
     assert record.realization == 'cpu-fp32'
-
-
-def test_classifier_defaults_to_the_managed_bundle(model_home) -> None:
-    record = classifier_status()
-    assert record.posture == POSTURE_MANAGED
-    assert record.state == 'missing' and not record.ready
-    assert record.revision and len(record.revision) == 40

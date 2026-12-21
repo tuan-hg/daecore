@@ -12,7 +12,6 @@ import pytest
 
 from daecore.inference import profile as execution_profile
 from daecore.inference.providers import (
-    bulk_classifier_providers,
     embedder_providers,
     query_path_providers,
     rerank_providers,
@@ -44,7 +43,6 @@ class RecordedProfileSelectionTests(_IsolatedHome):
         self._activate("vulkan.r1")
         assert embedder_providers() == ["WebGpuExecutionProvider", "CPUExecutionProvider"]
         assert rerank_providers() == ["WebGpuExecutionProvider", "CPUExecutionProvider"]
-        assert bulk_classifier_providers() == ["WebGpuExecutionProvider", "CPUExecutionProvider"]
         assert query_path_providers() == ["CPUExecutionProvider"]
 
     def test_cuda_record_accelerates_embedding_and_reranking(self):

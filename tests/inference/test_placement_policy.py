@@ -167,20 +167,18 @@ def test_doctor_inspection_selects_the_serving_graph_from_a_shared_bundle(
     monkeypatch.setattr('daecore.inference.model_status.reranker_status', lambda _config: status)
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: [provider, CPU])
     monkeypatch.setattr('daecore.inference.model.registry.staged_embed_onnx_path', lambda _model: None)
-    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.resolve_model_dir', lambda: None)
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
-    inventory = SimpleNamespace(classifier_installed=True, classifier_ready=False)
 
     probed = []
     monkeypatch.setattr(placement, 'placement_failure',
                         lambda path, providers: probed.append((path, providers)))
-    first = assurance_provider.inspect_model_execution(config, inventory)
+    first = assurance_provider.inspect_model_execution(config)
     assert probed == [(tmp_path / filename, (provider, CPU))]
     assert not any(row.startswith('reranker:') for row in first.failures)
     (tmp_path / filename).unlink()
     probed.clear()
-    second = assurance_provider.inspect_model_execution(config, inventory)
+    second = assurance_provider.inspect_model_execution(config)
     assert not probed
     assert 'reranker: no local graph' in second.failures
 
@@ -387,52 +385,46 @@ def test_doctor_inspection_carries_each_failing_role_with_its_reason(
     from daecore.inference.model_status import RoleStatus
     from daecore.inference.roles.lora_reranker import RERANKER_MODEL_ID
 
-    embedder = tmp_path / 'embedder.onnx'
     reranker = tmp_path / 'model.onnx'
-    embedder.write_bytes(b'graph')
     reranker.write_bytes(b'graph')
-    monkeypatch.setattr('daecore.inference.model.registry.staged_embed_onnx_path', lambda _: embedder)
+    monkeypatch.setattr('daecore.inference.model.registry.staged_embed_onnx_path', lambda _: None)
     monkeypatch.setattr('daecore.inference.model_status.reranker_status', lambda _: RoleStatus(
         'reranker', RERANKER_MODEL_ID, 'managed', True, 'ready',
         realization='cuda-fp16', location=str(tmp_path)))
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: [CUDA, CPU])
-    monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.resolve_model_dir', lambda: None)
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
-    inventory = SimpleNamespace(classifier_installed=True, classifier_ready=True)
     from daecore.assurance.providers import ObservationUnavailable
     from daecore.inference.failures import AcceleratorError
 
     probed = []
     def probe(path, providers):
         probed.append(path)
-        if path == reranker:
-            if failure == 'unavailable':
-                raise AcceleratorError('gpu_memory_insufficient')
-            if failure == 'provider':
-                raise AcceleratorError('gpu_provider_failed')
-            return 'Softmax ran on CPU over model tensors'
-        return None
+        if failure == 'unavailable':
+            raise AcceleratorError('gpu_memory_insufficient')
+        if failure == 'provider':
+            raise AcceleratorError('gpu_provider_failed')
+        return 'Softmax ran on CPU over model tensors'
     monkeypatch.setattr(placement, 'placement_failure', probe)
 
     if failure == 'unavailable':
         with pytest.raises(ObservationUnavailable) as caught:
-            assurance_provider.inspect_model_execution(config, inventory)
+            assurance_provider.inspect_model_execution(config)
         assert caught.value.reason_code == 'model_probe_unavailable'
         assert 'GPU memory' in caught.value.details[0]
-        assert 'bulk-classifier: no local graph' in caught.value.details
-        assert probed == [embedder, reranker]
+        assert 'corpus-embedder: no local graph' in caught.value.details
+        assert probed == [reranker]
         return
 
-    report = assurance_provider.inspect_model_execution(config, inventory)
+    report = assurance_provider.inspect_model_execution(config)
 
-    assert report.probed_models == 3
+    assert report.probed_models == 2
     assert report.failed_models == 2
     reason = ('Softmax ran on CPU over model tensors' if failure == 'placement'
               else AcceleratorError('gpu_provider_failed').user_message)
     assert report.failures == (
+        'corpus-embedder: no local graph',
         f'reranker: {reason}',
-        'bulk-classifier: no local graph',
     )
 
 
@@ -528,3 +520,20 @@ def test_prepare_reranker_refuses_with_the_probe_reason(
         match=f'reranker {label} placement probe: Softmax ran on CPU over model',
     ):
         prepare.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
+
+
+def test_a_graph_that_runs_but_answers_no_number_is_refused(tmp_path):
+    """Matching bytes cannot prove a session still answers after a runtime change."""
+    import onnx
+    from onnx import TensorProto, helper
+
+    graph = helper.make_graph(
+        [helper.make_node('Add', ['x', 'nan'], ['y'])], 'nan-graph',
+        [helper.make_tensor_value_info('x', TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info('y', TensorProto.FLOAT, [1])],
+        initializer=[helper.make_tensor('nan', TensorProto.FLOAT, [1], [float('nan')])],
+    )
+    path = tmp_path / 'model.onnx'
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)], ir_version=8), str(path))
+
+    assert 'the graph produced empty or non-finite outputs' in placement.placement_failure(path, [CPU])

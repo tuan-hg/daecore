@@ -1067,7 +1067,7 @@ def test_frozen_recall_writes_only_inference_safety_records(frozen_world, monkey
     from daecore.inference import profile
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.memory_budget import MEMORY_BUDGET
-    from daecore.inference.profile import ModelRole, default_circuits
+    from daecore.inference.profile import ModelRole
     from daecore.lifecycle_gate import lifecycle_control_dir
     from daecore.paths import home
     from tests._helpers.memory_capacity import capacity
@@ -1083,11 +1083,10 @@ def test_frozen_recall_writes_only_inference_safety_records(frozen_world, monkey
     infer = world.reranker.rerank
 
     def failed(query, passages, **kwargs):
-        # Real queue/admission/incident owners, with only native inference faked.
+        # Real queue and admission owners, with only native inference faked.
         infer(query, passages, **kwargs)
         with MODEL_SCHEDULER.hold():
             capacity().admit(1, operation='frozen recall test')
-        default_circuits().note_incident(ModelRole.RERANKING, 'CUDAExecutionProvider', 'test native failure')
         for _ in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES - 1):
             profile.note_failure(ModelRole.RERANKING, ValueError('test native failure'))
         raise ValueError('test native failure')
@@ -1098,13 +1097,10 @@ def test_frozen_recall_writes_only_inference_safety_records(frozen_world, monkey
     changed = {path for path, digest in files().items() if before.get(path) != digest}
     expected = {lifecycle_control_dir() / 'model-execution.state',
                 lifecycle_control_dir() / 'model-memory.state',
-                home() / 'provider-circuits.json', home() / 'provider-circuits.json.lock', profile.state_path(),
-                profile.state_path().with_name('execution-profile.json.lock')}
+                profile.state_path(), profile.state_path().with_name('execution-profile.json.lock')}
     assert changed <= expected, changed - expected
-    assert expected - {home() / 'provider-circuits.json.lock',
-                       profile.state_path().with_name('execution-profile.json.lock')} <= changed
+    assert expected - {profile.state_path().with_name('execution-profile.json.lock')} <= changed
     assert MEMORY_BUDGET.admissions()[-1]['operation'] == 'frozen recall test'
-    assert default_circuits().snapshot_all()
     assert profile.load_state().record.suspect[ModelRole.RERANKING.value]
 
 

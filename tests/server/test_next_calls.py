@@ -14,10 +14,9 @@ _MARKED = {
 
 
 def _argument_models():
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
 
-    application = create_application(AgentFeatures(classifier_installed=True))
+    application = create_application()
     return {tool.name: tool.fn_metadata.arg_model for tool in application._tool_manager.list_tools()}
 
 

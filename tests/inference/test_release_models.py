@@ -8,7 +8,6 @@ from daecore.inference import profile as execution_profile
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
 from daecore.inference.profile import ModelRole
-from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
@@ -19,8 +18,6 @@ PUBLISHED_REGISTRY = 'eval/retrieval/model_registry/'
 CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
     execution_profile.profile_for_mode(mode) for mode in ('cpu', 'cuda', 'vulkan')
 )
-# The published classifier bundle's one CPU realization, every classifier role's fallback.
-CLASSIFY_CPU = next(entry.key for entry in CLASSIFIER_BUNDLE.realizations if entry.provider == CPU_PROVIDER)
 
 
 @pytest.mark.parametrize('model_id', [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID])
@@ -72,13 +69,12 @@ def test_profile_roles_bind_the_registered_graphs_and_qualified_providers(profil
     assert execution_profile.profile_for_mode(profile.mode) is execution_profile.get_profile(profile.profile_id)
 
 
-def test_cuda_accelerates_all_four_roles_without_a_second_runtime():
+def test_cuda_accelerates_every_role_without_a_second_runtime():
     for placement in CUDA_PROFILE.placements:
         assert placement.provider == CUDA_PROVIDER
         assert placement.provider_chain == (CUDA_PROVIDER, CPU_PROVIDER)
     bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
     assert CUDA_PROFILE.placement(ModelRole.RERANKING).realization == bundle.realizations[0].realization
-    assert CUDA_PROFILE.placement(ModelRole.BULK_CLASSIFICATION).fallback_realizations == (CLASSIFY_CPU,)
 
 
 def test_each_query_fallback_is_approved_by_its_profiles_contract_and_builds_on_a_known_chain():
@@ -108,11 +104,9 @@ def test_cpu_profile_reranks_with_its_qualified_cpu_realization():
     assert any(r.realization == rerank.realization and r.required_provider == rerank.provider for r in bundle.realizations)
 
 
-def test_vulkan_accelerates_bulk_embedding_classification_and_reranking():
+def test_vulkan_accelerates_bulk_embedding_and_reranking():
     embed = VULKAN_PROFILE.placement(ModelRole.CORPUS_EMBEDDING)
     assert (embed.provider, embed.realization, embed.provider_chain) == (WEBGPU_PROVIDER, 'fp32-vulkan', (WEBGPU_PROVIDER, CPU_PROVIDER))
-    bulk = VULKAN_PROFILE.placement(ModelRole.BULK_CLASSIFICATION)
-    assert bulk.provider == WEBGPU_PROVIDER and bulk.fallback_realizations == (CLASSIFY_CPU,)
     rerank = VULKAN_PROFILE.placement(ModelRole.RERANKING)
     assert (rerank.provider, rerank.realization, rerank.provider_chain) == (WEBGPU_PROVIDER, 'vulkan-fp32', (WEBGPU_PROVIDER, CPU_PROVIDER))
     bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]

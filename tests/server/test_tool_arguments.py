@@ -17,8 +17,6 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import ConfigDict, TypeAdapter, ValidationError, with_config
 
 from daecore import read_vocabulary as vocabulary
-from daecore.classifier.labels import FOCUS_VALUES
-from daecore.memory import filtering
 from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
 from daecore.server import reply_contracts, tool_requests
 from daecore.server.reads import exact
@@ -41,7 +39,7 @@ class Node(TypedDict):
 def served() -> dict[str, dict]:
     import daecore.server.application as srv
 
-    return {tool.name: tool.input_schema for tool in asyncio.run(srv.create_application(srv.AgentFeatures(classifier_installed=True)).list_tools())}
+    return {tool.name: tool.input_schema for tool in asyncio.run(srv.create_application().list_tools())}
 
 
 def _branch(schema: dict, kind: str) -> dict:
@@ -79,7 +77,6 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
     links = _branch(_branch(filters['links'], 'array')['items'], 'object')['properties']
     contribution = _branch(filters['contributed_by'], 'object')['properties']
     for schema, owner in (
-        (served['recall']['properties']['focus'], FOCUS_VALUES),
         (served['recall']['properties']['id_prefix'], vocabulary.RECORDS),
         (listed['order'], vocabulary.ORDERS),
         (_branch(listed['order'], 'object')['properties']['by'], vocabulary.NUMBERS),
@@ -88,12 +85,12 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (counted['reports'], reply_contracts.include_sections('fetch_stats')),
         (counted['group'], exact.GROUP_DIMENSIONS),
         (contribution['action'], vocabulary.CONTRIBUTION_ACTIONS),
-        # Every closed field of the vocabulary, the classifier's included, is served with its own values.
-        *((filters[row.name], row.values) for row in filtering.FIELDS if row.values),
+        # Every closed field of the vocabulary is served with its own values.
+        *((filters[row.name], row.values) for row in vocabulary.WHERE if row.values),
         *((links[row.name], row.values) for row in vocabulary.LINK if row.values),
     ):
         assert _values(schema) == tuple(owner), schema
-    assert list(filters) == [row.name for row in filtering.FIELDS if row.agents]
+    assert list(filters) == [row.name for row in vocabulary.WHERE if row.agents]
     # Inspect publishes both lanes' sections and refuses a name from the other one.
     lanes = {*reply_contracts.include_sections('inspect', 'mem_'), *reply_contracts.include_sections('inspect', 'corp_')}
     assert set(_values(served['inspect']['properties']['include'])) == lanes
@@ -104,7 +101,7 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
                for tool in vocabulary.REQUEST)
     filters = _branch(_query(served, 'browse')['where'], 'object')
     assert filters['additionalProperties'] is False
-    assert set(filters['properties']) == {row.name for row in filtering.FIELDS if row.agents}
+    assert set(filters['properties']) == {row.name for row in vocabulary.WHERE if row.agents}
     for name, owner in (('created_by', [row.name for row in vocabulary.AUTHOR]),
                         ('contributed_by', [row.name for row in vocabulary.CONTRIBUTION]),
                         *((name, [row.name for row in parts]) for name, parts in vocabulary.RETURN_WINDOWS.items())):
@@ -172,7 +169,7 @@ def test_a_tool_call_carrying_a_quoted_workspace_choice_reaches_the_tool(monkeyp
     import daecore.server.application as srv
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    app = srv.create_application()
 
     async def call_next(_ctx):
         return 'dispatched'
@@ -191,7 +188,7 @@ def test_a_null_inside_a_query_reads_as_a_key_left_out(monkeypatch, tmp_path, to
     import daecore.server.application as srv
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    app = srv.create_application()
 
     async def call_next(_ctx):
         return 'dispatched'
@@ -226,7 +223,7 @@ def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_pa
     import daecore.server.application as srv
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    app = srv.create_application()
 
     async def call_next(_ctx):  # pragma: no cover - a refusal never dispatches
         raise AssertionError('a refused call reached its tool')

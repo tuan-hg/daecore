@@ -418,13 +418,10 @@ def test_a_cpu_setups_timing_kept_on_an_nvidia_gpu_is_not_told_to_use_cuda(monke
     assert "CUDA is recommended" not in model_runtime_notice("cpu", gpu_detail=gpu)
 
 
-def test_the_notice_names_classification_only_when_the_classifier_is_installed(configuration_authority):
-    from daecore.classifier.installation import publish_installation
+def test_the_notice_names_each_models_device():
     from daecore.inference.accelerator import model_runtime_notice
 
-    assert "Classification" not in model_runtime_notice("cpu")
-    publish_installation(True)
-    assert "Embedding: CPU. Classification: CPU. Reranking: CPU." in model_runtime_notice("cpu")
+    assert "Embedding: CPU. Reranking: CPU." in model_runtime_notice("cpu")
 
 
 def _linux_drm(tmp_path, monkeypatch, *adapters, driver=None):

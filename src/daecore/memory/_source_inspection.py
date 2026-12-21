@@ -6,7 +6,6 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.classifier.labels import label_payload
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY, passage_basis, source_date
 from daecore.memory._inspection_contract import StaleEvidenceReference
 from daecore.memory.records.coordinates import governance as _governance
@@ -140,11 +139,11 @@ def _section_context(index_conn, row) -> dict[str, Any]:
 
 
 def _section_text(index_conn, row, workspace_id, source_uid: bytes | None) -> str | None:
-    """The text of the section a passage is in, read from its document as the labeler reads it. None when the
+    """The text of the section a passage is in, read from its document. None when the
     section is this one passage, which is shown already; in a records file, which has no sections; or when the
     document is gone."""
-    from daecore.classifier.inputs import section_input
     from daecore.documents.identity import document_id
+    from daecore.documents.source_maps import section_text
     from daecore.storage.index.document_reads import read_document_text
 
     maps = index_conn.execute(
@@ -159,7 +158,7 @@ def _section_text(index_conn, row, workspace_id, source_uid: bytes | None) -> st
     if stored is None or stored[0] == 'records' or (text := read_document_text(index_conn, doc_id)) is None:
         return None
     try:
-        return section_input(text, [json.loads(found[0] or '[]') for found in maps])
+        return section_text(text, [json.loads(found[0] or '[]') for found in maps])
     except ValueError:
         # A damaged map leaves the section unreadable from its document; the passage is still shown.
         return None
@@ -180,8 +179,7 @@ def _row_governance(origin) -> str | None:
         return None
 
 
-def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
-                              classifier_installed: bool) -> dict[str, Any]:
+def inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
     origin = row_get(row, 'origin')
     metadata = _row_metadata(row)
     source_document = metadata.get('source_document')
@@ -208,8 +206,6 @@ def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
             'corpus_date_basis': passage_basis('corpus_date', metadata.get(CORPUS_DATE_BASIS_KEY)),
             'created_at': _row_epoch_time(row, 'created_at'),
             'updated_at': _row_instant(row, 'updated_at'),
-            **(label_payload(store, bytes(row['classifier_input_digest']), contract=contract)
-               if classifier_installed else {}),
             **({'source_document': source_document} if isinstance(source_document, dict) else {}),
             'identities': {column: row_get(row, column) for column in _IDENTITY_COLUMNS},
         },

@@ -27,7 +27,7 @@ from .packet_contracts import (
 )
 
 # The fetch_stats reports, each stating how many records it measured.
-_REPORTS = ('attribution', 'classification', 'citations', 'labels', 'links')
+_REPORTS = ('attribution', 'citations', 'links')
 
 
 def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> bool:
@@ -155,7 +155,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
     packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
                                    retryable=retryable, field=field, duration_ms=duration_ms)
     for key in ('unit', 'snapshot', 'complete', 'reason', 'totals', 'measure', 'cursor', 'attribution',
-                'classification', 'citations', 'labels', 'links', 'groups'):
+                'citations', 'links', 'groups'):
         if key in result:
             packet[key] = result[key]
     if result.get('degradations'):

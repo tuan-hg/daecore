@@ -594,14 +594,12 @@ class TestRegistryDriftGuards:
     these guards are what makes that restatement safe."""
 
     def test_model_ids_match_the_release_policy(self):
-        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
         from daecore.storage.index.model_policy import EMBED_MODEL, RERANKER_MODEL
 
         owners = {
             ModelRole.CORPUS_EMBEDDING: EMBED_MODEL,
             ModelRole.QUERY_EMBEDDING: EMBED_MODEL,
             ModelRole.RERANKING: RERANKER_MODEL,
-            ModelRole.BULK_CLASSIFICATION: CLASSIFIER_BUNDLE.bundle_id,
         }
         named = {
             (spec.profile_id, entry.role): entry.model_id
@@ -610,19 +608,3 @@ class TestRegistryDriftGuards:
         assert {role for _profile, role in named} == set(owners)
         for (profile_id, role), model_id in named.items():
             assert model_id == owners[role], (profile_id, role)
-
-
-
-
-    def test_classifier_placements_use_only_qualified_providers(self):
-        """A selectable profile names only realizations the pinned bundle
-        serves, on the provider each is qualified for, and every fallback
-        tier is one of them."""
-        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-        pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
-        for spec in profile.PROFILES.values():
-            entry = spec.placement(ModelRole.BULK_CLASSIFICATION)
-            assert pinned[entry.realization] == entry.provider, spec.profile_id
-            for fallback in entry.fallback_realizations:
-                assert fallback in pinned, (spec.profile_id, fallback)

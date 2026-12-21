@@ -68,7 +68,7 @@ def _both_models_ready(_config, **_kwargs):
     from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
 
     return PrepareResult(tuple(RolePrepareOutcome(name, 'ready', name + ' proof')
-                               for name in ('embedder', 'reranker')), classifier_requested=False)
+                               for name in ('embedder', 'reranker')))
 
 
 @pytest.fixture
@@ -1619,7 +1619,7 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
     "role,state,expected",
     [
         ("embedder", "failed", "failed-restored"),
-        ("classifier", "degraded", "failed-restored"),
+        ("embedder", "degraded", "failed-restored"),
         ("reranker", "degraded", "committed"),
         ("reranker", "failed", "failed-restored"),
     ],
@@ -1632,11 +1632,11 @@ def test_only_supported_optional_model_degradation_can_commit(
     item = installation
     outcomes = tuple(
         RolePrepareOutcome(name, state if name == role else "ready", name + " proof")
-        for name in ("embedder", "reranker", "classifier")
+        for name in ("embedder", "reranker")
     )
     monkeypatch.setattr(
         "daecore.inference.model_preparation.prepare_models",
-        lambda config, **kwargs: PrepareResult(outcomes, classifier_requested=True),
+        lambda config, **kwargs: PrepareResult(outcomes),
     )
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / "result.json").read_text())["status"] == expected
@@ -1889,7 +1889,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     # mappings the reranker is checked against, the code that reads them, and
     # the list of package files the runtime leaves out.
     loading = ('inference/model_preparation.py', 'inference/model/assets.py', 'inference/roles/embedding.py',
-               'subprocesses.py', 'classifier/installation.py', 'data/rerank_calibration.json',
+               'subprocesses.py', 'data/rerank_calibration.json',
                'retrieval/prefix_selection.py', 'runtime_contracts.py')
     for name in loading:
         edit(name)
@@ -1939,26 +1939,12 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     transaction._execute(payload, directory)
     assert json.loads((directory / 'result.json').read_bytes())['status'] == 'failed-restored'
     assert len(prepared) == len(tested) + 5
-    assert profile.effective_suspect(profile.active_profile()) is not None
-    # The selected model set invalidates proof; a new worker generation alone does not.
-    from daecore.classifier.installation import publish_installation
-
+    assert profile.active_profile().suspect is not None
+    # An unchanged model set keeps its proof.
     reranker[0] = 'ready'
-    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
-        publish_installation(True)
-    before_choice = update()['model_fingerprint']
-    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
-        publish_installation(False)
-    absent_choice = update()['model_fingerprint']
-    assert absent_choice != before_choice
-    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
-        publish_installation(True)
-    installed_choice = update()['model_fingerprint']
-    assert installed_choice != absent_choice
-    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
-        publish_installation(True)
+    fingerprint = update()['model_fingerprint']
     count_before = len(prepared)
-    assert update()['model_fingerprint'] == installed_choice
+    assert update()['model_fingerprint'] == fingerprint
     assert len(prepared) == count_before
 
 

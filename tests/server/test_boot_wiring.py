@@ -255,11 +255,7 @@ def test_posix_posture_is_left_to_serves_boot_repair(monkeypatch, capsys):
 
 @pytest.mark.parametrize('kind', ['http', 'stdio'])
 @pytest.mark.parametrize('failed', [False, True])
-@pytest.mark.parametrize('installed', [False, True])
-def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed, configuration_authority, installed):
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(installed)
+def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed, configuration_authority):
     serving = lifecycle.get_context()
     boot = []
     monkeypatch.setattr(server_boot, 'common_boot', lambda **kwargs: boot.append(kwargs))
@@ -287,7 +283,6 @@ def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed, configura
         assert network_calls == [{'host': '127.0.0.2', 'port': 8123}]
     else:
         stdio.assert_awaited_once()
-        assert stdio.await_args.args[0].agent_features.classifier_installed is installed
     assert serving.snapshot().stopping
     with pytest.raises(lifecycle.ServingClosed):
         serving.config()

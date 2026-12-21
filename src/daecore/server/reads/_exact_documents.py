@@ -115,7 +115,7 @@ def document_match(conn, row, *, matcher, query, size=None, link_read=None) -> E
     position = Position(str(row['recorded_key']), str(row['id']))
     facts = RecordFacts(
         kind='source_projection', recorded_at=row['timeline_at'], time_basis=row['time_basis'],
-        time_precision=row['timeline_precision'], current=True, roles=None, content_types=None,
+        time_precision=row['timeline_precision'], current=True,
         workspace_id=row['workspace_id'], source_path=row['source_path'],
         link_counts=link_read.link_counts(str(row['id'])) if link_read is not None else None,
     )

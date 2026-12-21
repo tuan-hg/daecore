@@ -86,9 +86,6 @@ class _StubSearcher:
         self.memory_kwargs = None
         self.sources_asked: list[str] = []
 
-    def _rowids_for_facets(self, _facets, corpus_state=None):  # noqa: ARG002
-        return set(self._corpus)
-
     def _rowids_for_source(self, source):
         self.sources_asked.append(source)
         return set(self._source_rowids.get(source, ()))
@@ -1086,27 +1083,19 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     assert serving_context().memory_store().database.record_revision() == before
 
 
-def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fused_recall, monkeypatch):
-    from daecore.classifier.labels import FOCUS_VALUES
-
+def test_a_repeated_recall_ranks_again_and_answers_the_same(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     embeddings = []
     receipts = []
     monkeypatch.setattr(serving_context(), 'embed', lambda query: embeddings.append(query) or [(query, [1.0, 0.0, 0.0])])
     monkeypatch.setattr('daecore.server.response_write.prepare_return',
                         lambda response, **kwargs: receipts.append(kwargs) or response)
-    shown_items = {}
-    for focus in (*FOCUS_VALUES, 'general'):
-        body = json.loads(_text(server_tools_recall.recall('memory and corpus evidence', focus=focus)))
-        assert len(body['items']) == UNCONFIRMED_RESULTS and 'focus_map' not in body
-        # Ids, order, words, roles and times never move; a focus adds only its strength.
-        shown_items[focus] = [{key: value for key, value in item.items() if key != 'focus_strength'}
-                              for item in body['items']]
-    assert all(items == shown_items['general'] for items in shown_items.values())
-    assert len(reranker.calls) == len(FOCUS_VALUES) + 1
-    assert all(call == reranker.calls[0] for call in reranker.calls)
-    assert embeddings == ['memory and corpus evidence'] * (len(FOCUS_VALUES) + 1)
-    assert [receipt['eligible'] for receipt in receipts] == [True] * (len(FOCUS_VALUES) + 1), (
+    first, second = [json.loads(_text(server_tools_recall.recall('memory and corpus evidence')))['items']
+                     for _ in range(2)]
+    assert first == second and len(first) == UNCONFIRMED_RESULTS
+    assert len(reranker.calls) == 2 and reranker.calls[0] == reranker.calls[1]
+    assert embeddings == ['memory and corpus evidence'] * 2
+    assert [receipt['eligible'] for receipt in receipts] == [True] * 2, (
         'every reply that delivers results is recorded, confident or not')
 
 
@@ -1177,8 +1166,7 @@ def test_only_a_recall_whose_reply_reaches_the_agent_ends_a_run_of_search_timeou
     record_search_timeout(None)
     record_search_timeout(None)
 
-    body = json.loads(_text(server_tools_recall.recall(
-        'memory and corpus evidence', focus='nonsense' if outcome == 'refused' else 'general')))
+    body = json.loads(_text(server_tools_recall.recall('   ' if outcome == 'refused' else 'memory and corpus evidence')))
 
     assert ('error' not in body) is (outcome == 'replies'), body
     assert search_timeouts()['count'] == (0 if outcome == 'replies' else 2)

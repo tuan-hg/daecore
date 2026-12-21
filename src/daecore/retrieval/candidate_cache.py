@@ -3,7 +3,7 @@
 The first-stage cache keeps one fused candidate head per exact query batch and
 eligibility snapshot; the rerank cache keeps one complete score vector per
 exact ordered batch and realization. Neither caches a public response,
-a degraded result, or anything that depends on focus or historical
+a degraded result, or anything that depends on historical
 substitution: those are recomputed on every call. Keys bind the
 reader owner, the scoped index watermark and the canonical memory revision,
 so a write retires stale entries and a late load cannot restore retired state.

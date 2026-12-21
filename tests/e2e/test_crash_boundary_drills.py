@@ -238,7 +238,7 @@ def _run_build(
 ) -> subprocess.CompletedProcess:
     """Publish one generation into *home* in a child, optionally armed to die."""
     # Start from a DAECORE-free environment: an operator variable inherited
-    # from the developer's shell (a pinned index path, a classifier bundle, an
+    # from the developer's shell (a pinned index path, a model folder, an
     # encryption opt-in) would silently change what the drill exercises.
     env = {k: v for k, v in os.environ.items() if not k.startswith('DAECORE_')}
     env['DAECORE_TEST_LAUNCH'] = os.environ['DAECORE_TEST_LAUNCH']

@@ -39,16 +39,14 @@ from ._types import (
 class _CacheCollection:
     """One collection pass, with ownership held through managed-file removal."""
 
-    def __init__(self, current_time, grace_seconds, only_bundles, record_removal):
+    def __init__(self, current_time, grace_seconds, record_removal):
         self.current_time = current_time
         self.grace_seconds = grace_seconds
-        self.only_bundles = only_bundles
         self.record_removal = record_removal
         self.deleted_bundles = self.deleted_staging = self.deleted_blobs = self.deleted_leases = self.skipped = 0
         self.bundle_bytes = self.staging_bytes = self.blob_bytes = self.lease_bytes = 0
         self.report_blockers: list[str] = []
         self.errors: list[str] = []
-        self.released_digests: set[str] = set()
 
     def collect_managed(self, runtime_targets):
         # Publication and complete-bundle removal use one ownership snapshot.
@@ -68,7 +66,6 @@ class _CacheCollection:
                     blockers=(message,),
                     errors=(message,),
                 )
-            lease_grace = MODEL_CACHE_GRACE_SECONDS if self.only_bundles is not None else self.grace_seconds
             (
                 lease_deleted,
                 lease_removed,
@@ -78,7 +75,7 @@ class _CacheCollection:
             ) = _reconcile_absent_leases(
                 lease_files,
                 now=self.current_time,
-                grace=lease_grace,
+                grace=self.grace_seconds,
                 record_removal=self.record_removal,
                 runtime_targets=runtime_targets,
             )
@@ -87,19 +84,17 @@ class _CacheCollection:
             self.skipped += lease_skipped
             self.report_blockers.extend(self.absence_blockers)
             self.errors.extend(absence_errors)
-            protected, self.ownership_blockers = _protection_state(runtime_targets, now=self.current_time, grace=lease_grace)
+            protected, self.ownership_blockers = _protection_state(
+                runtime_targets, now=self.current_time, grace=self.grace_seconds)
             self.report_blockers.extend(self.ownership_blockers)
             for residue in gc_dirs:
                 self.collect_residue(residue)
-
 
             if not self.ownership_blockers and not self.absence_blockers:
                 for path in bundle_dirs:
                     self.collect_bundle(path, protected)
 
     def collect_residue(self, residue):
-        if self.only_bundles is not None and residue.parent.name not in self.only_bundles:
-            return
         if not _old_enough(residue, self.current_time, self.grace_seconds):
             return
         try:
@@ -121,8 +116,6 @@ class _CacheCollection:
     def collect_bundle(self, path, protected):
         from daecore.inference.model.assets import ModelStageBusy, model_stage_lock
 
-        if self.only_bundles is not None and path.parent.name not in self.only_bundles:
-            return
         record = _bundle_record(path)
         if path.resolve() in protected:
             return
@@ -139,8 +132,6 @@ class _CacheCollection:
                 )
             self.deleted_bundles += 1
             self.bundle_bytes += removed
-            if record is not None:
-                self.released_digests.update(artifact.sha256 for artifact in record.artifacts)
             self.record_removal(
                 "model_bundle",
                 path,
@@ -156,8 +147,6 @@ class _CacheCollection:
     def collect_staging(self, staging, destination):
         from daecore.inference.model.assets import ModelStageBusy, model_stage_lock
 
-        if self.only_bundles is not None and destination.parent.name not in self.only_bundles:
-            return
         if not _old_enough(staging, self.current_time, self.grace_seconds):
             return
         try:
@@ -195,10 +184,8 @@ class _CacheCollection:
         for staging, destination in staging_dirs:
             self.collect_staging(staging, destination)
 
-
         pool = (CacheCollectionReport() if self.ownership_blockers or self.absence_blockers else
                 _collect_pool(now=self.current_time, grace=self.grace_seconds,
-                              only_digests=self.released_digests if self.only_bundles is not None else None,
                               record_removal=self.record_removal))
         self.deleted_blobs += pool.deleted_blobs
         self.blob_bytes += pool.blob_bytes_removed
@@ -226,7 +213,6 @@ def collect_model_cache(
     runtime_targets: RuntimeTargets,
     now: float | None = None,
     grace_seconds: float = MODEL_CACHE_GRACE_SECONDS,
-    only_bundles: frozenset[str] | None = None,
     record_removal: RemovalRecorder | None = None,
 ) -> CacheCollectionReport:
     """Collect unreferenced bundles, scratch, and redundant optional pool copies.
@@ -243,7 +229,7 @@ def collect_model_cache(
     if read_only_model_home():
         return CacheCollectionReport(blockers=("model home is read-only",))
     current_time = time.time() if now is None else now
-    return _CacheCollection(current_time, grace_seconds, only_bundles, record_removal).run(runtime_targets)
+    return _CacheCollection(current_time, grace_seconds, record_removal).run(runtime_targets)
 
 
 def collect_model_artifacts(*, runtime_targets: RuntimeTargets):

@@ -21,12 +21,11 @@ schema cannot say, such as date order.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Literal, NotRequired, TypedDict, get_args
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, WithJsonSchema, with_config
 
 from daecore import read_vocabulary as vocabulary
-from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.link_contract import CitationStatus as CitationStatus
 from daecore.link_contract import LinkDirection as LinkDirection
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
@@ -37,8 +36,7 @@ from daecore.server.tool_inventory import KEEP_NULL
 # A null that matches records whose attribution is unknown.
 _UnknownOrName = Annotated[str | None, WithJsonSchema({'type': ['string', 'null'], **KEEP_NULL})]
 
-InspectSection = Literal[tuple(section for section in get_args(reply_contracts.InspectSection)
-                               if section not in CLASSIFIER_ONLY_SECTIONS)]
+InspectSection = reply_contracts.InspectSection
 IdPrefix = Literal[vocabulary.RECORDS]
 ActivityPrefix = Literal[vocabulary.ACTIVITY]
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
@@ -140,13 +138,10 @@ def query_type(tool: str, *, where, group, parts) -> type:
         f'{tool}_query', {key: keys[key] for key in vocabulary.REQUEST[tool]}, total=False))
 
 
-def _core_parts(tool: str) -> tuple[str, ...]:
-    return tuple(part for part in reply_contracts.include_sections(tool) if part not in CLASSIFIER_ONLY_SECTIONS)
-
-
-BrowseQuery = query_type('browse', where=vocabulary.WHERE, group=vocabulary.GROUP, parts=_core_parts('browse'))
+BrowseQuery = query_type('browse', where=vocabulary.WHERE, group=vocabulary.GROUP,
+                         parts=reply_contracts.include_sections('browse'))
 StatsQuery = query_type('fetch_stats', where=vocabulary.WHERE, group=vocabulary.GROUP,
-                        parts=_core_parts('fetch_stats'))
+                        parts=reply_contracts.include_sections('fetch_stats'))
 
 
 def _without_json_quotes(choice):

@@ -22,7 +22,6 @@ from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.time_utils import UTC_CALENDAR
 from tests._helpers.annotations import make_annotation
-from tests._helpers.labels import CONTRACT, label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.retrieval.test_unique_text_ranking import _put
 
@@ -39,10 +38,9 @@ def words(raw):
 
 
 @pytest.fixture
-def exact_population(native_text_searcher, tmp_path, monkeypatch):
+def exact_population(native_text_searcher, tmp_path):
     database = CanonicalDatabase(tmp_path / 'memory', b'e' * 32)
     database._connection()
-    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     policy = {'consent': {}, 'registry': {'workspaces': []}}
     dependencies = dict(searcher=native_text_searcher, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
@@ -431,7 +429,7 @@ def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_popul
     assert empty and seen == ['ﬃ_', 'ﬃ_']
 
 
-def test_a_new_label_restarts_the_cursor_but_a_longer_page_does_not(exact_population):
+def test_a_longer_page_continues_the_cursor_of_a_shorter_one(exact_population):
     _, database, deps = exact_population
     records = [make_record(f'anchor item {index}') for index in range(3)]
     commit_test_records(database, records)
@@ -440,14 +438,6 @@ def test_a_new_label_restarts_the_cursor_but_a_longer_page_does_not(exact_popula
     # A cursor binds the population, not the length of the page that issued it.
     rest = read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()), limits=PageLimits(2))
     assert len(rest.matches) == 2
-    query_revision, record_revision = database.query_revision(), database.record_revision()
-    put_label(database, records[0], label('decision'))
-    assert database.query_revision() == query_revision and database.record_revision() == record_revision
-    assert database.label_revision() > 0
-    # A new label changes displayed facts without changing records or recall eligibility.
-    with pytest.raises(PageError) as error:
-        read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()))
-    assert error.value.code == 'cursor_stale'
 
 
 def test_access_recheck_compares_to_the_original_binding(exact_population, monkeypatch):

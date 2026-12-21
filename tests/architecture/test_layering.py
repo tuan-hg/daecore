@@ -141,9 +141,6 @@ ALLOWED: dict[str, set[str]] = {
         "transfer",
         "workspace",
     },
-    # The capability sits below everything that reads it: one managed choice,
-    # its vocabulary and what a label means. It reaches the model only at call time.
-    "classifier": {"_atomic_file"},
     # Geometry and storage share their persisted hash recipes through chunk_identity.
     "chunking": set(),
     # Configuration declares its bounded health contract through assurance.
@@ -154,12 +151,11 @@ ALLOWED: dict[str, set[str]] = {
     "daemon": {
         "package_install",  # Runtime custody resolves portable executable layouts through the installer owner.
         "runtime_enrollment",  # A managed runtime's process-use record has one owner the installer shares.
-        "classifier",  # One managed choice owns install/remove and worker fencing.
         "(root)",  # The update proof names the package version and source it checks.
         "_atomic_file",
         "assurance",
         "home_pointer",  # Relocation records the moved home as the location.
-        "memory",  # The classifier transition executes memory's owed-transition plan.
+        "memory",  # Maintenance fences name the memory store's read type in their signatures.
         "observability",
         "operations",
         "retrieval",
@@ -183,11 +179,11 @@ ALLOWED: dict[str, set[str]] = {
     "doctor": {"assurance", "assurance_runtime", "backup"},
     # Native decoders run in bounded child processes with managed projection files.
     "document_extraction": {"_atomic_file", "subprocesses", "operation_files"},
-    "inference": {"_atomic_file", "assurance", "classifier", "observability", "storage", "subprocesses", "operation_files",
+    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "operation_files",
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     "memory": {
-        "assurance", "chunking", "classifier", "evidence_dates",
+        "assurance", "chunking", "evidence_dates",
         "observability",  # The store lease records how long each operation held it.
         "operations", "storage", "workspace", "request_deadline",  # Passive reads share the request's stop.
     },
@@ -200,7 +196,6 @@ ALLOWED: dict[str, set[str]] = {
     "retrieval": {
         "assurance",
         "chunking",  # Builds pack each file a document reader read into passages.
-        "classifier",  # What the classifier reads, and what a label means.
         "config",
         "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.
         "file_watch",  # Build and daemon observers share native handle ownership.
@@ -214,7 +209,6 @@ ALLOWED: dict[str, set[str]] = {
         "subprocesses",
     },
     "server": {
-        "classifier",  # Select the advertised application, and read what a label means.
         "agent_use",  # Immutable capabilities select registration and request-local guidance.
         "enablement",  # Frozen reads revoke on the live operator kill switch.
         "evidence_dates",  # Every read retains and renders the captured date facts.

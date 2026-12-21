@@ -70,7 +70,6 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "search": "daecore.cli.search",
     "remember": "daecore.cli.remember",
     "memory health": "daecore.cli.memory.health",
-    "memory reclassify": "daecore.cli.memory.reclassify",
     "memory rebuild-word-index": "daecore.cli.memory.rebuild_word_index",
     "memory correct": "daecore.cli.memory.correct_memory",
     "memory revert": "daecore.cli.memory.revert_correction",
@@ -82,7 +81,6 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "remove": ("", "preview"),
     "memory restore": ("", "preview"),
     "relocate": ("preview", "apply"),
-    "memory reclassify": ("preview", "apply"),
     "uninstall": ("preview", "system"),
     "sync": (
         "manual", "auto", "off",
@@ -138,8 +136,7 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
         "release-notice", "artifact-prune", "memory-store-initialize",
-        "workspace-availability", "workspace-lifecycle", "facet-labeler",
-        "classifier-installation", "name-observation",
+        "workspace-availability", "workspace-lifecycle", "name-observation",
         # Completed response writes record canonical history under their own
         # admitted operation, after the read-only tool scope has ended.
         "recall-return",
@@ -613,11 +610,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             ),
         ),
     },
-    # Labeling runs beside the daemon: each batch is one ordinary store write.
-    "memory reclassify": {
-        "preview": _READ,
-        "apply": {**_STORE_WRITE, "resource": "model-heavy"},
-    },
 })
 
 
@@ -759,7 +751,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
     background_index = {"automatic-index-build", "live-reindex-watcher", "projection-outbox"}
     background_store = {
         "due-forget-sweep",
-        "facet-labeler",
         "native-memory-sync",
         "package-convergence",
         "memory-store-initialize",
@@ -768,15 +759,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
     for name, operation_type in BACKGROUND_ENTRYPOINT_OPERATION_TYPES.items():
         initiator = background_initiator(name)
         claims = (
-            _claims(
-                (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.CANONICAL_STORE, Effect.MUTATE),
-                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-                (Authority.CONTROL_PLANE, Effect.MUTATE),
-                (Authority.KEY_MATERIAL, Effect.OBSERVE),
-            )
-            if name == 'classifier-installation'
-            else
             _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
                 (Authority.CANONICAL_STORE, Effect.MUTATE),
@@ -1306,7 +1288,7 @@ def operation_type_for_cli(args: Any) -> str:
         return _cli_variant_type('setup', 'bootstrap')
     if _DYNAMIC_SUFFIXES.get(path) == ("", "preview"):
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else base
-    if base in {"daecore.cli.store.relocate", "daecore.cli.memory.reclassify"}:
+    if base == "daecore.cli.store.relocate":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if base == "daecore.cli.sync":
         action = getattr(args, "sync_action", None)

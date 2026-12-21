@@ -38,25 +38,20 @@ class DeliveryHistoryChanged(InvalidContinuation):
     code = 'cursor_stale'
 
 
-def events_cursor(reference: str, *, offset: int, classifier_installed: bool) -> str:
+def events_cursor(reference: str, *, offset: int) -> str:
     """One opaque continuation token — never a set of caller-tunable offsets.
 
     It is bound to the record it pages, so it cannot be replayed against another one.
     """
-    return _cursor(reference, classifier_installed, events_offset=offset)
+    return _cursor(reference, events_offset=offset)
 
 
-def delivery_cursor(reference, classifier_installed, after, binding):
-    return _cursor(reference, classifier_installed, delivery_after=after, delivery_binding=binding)
+def delivery_cursor(reference, after, binding):
+    return _cursor(reference, delivery_after=after, delivery_binding=binding)
 
 
-def _cursor(reference, classifier_installed, **position):
-    payload = {
-        'v': _CURSOR_VERSION,
-        'reference': reference,
-        **position,
-        'classifier_installed': classifier_installed,
-    }
+def _cursor(reference, **position):
+    payload = {'v': _CURSOR_VERSION, 'reference': reference, **position}
     raw = json.dumps(payload, sort_keys=True, separators=(',', ':'))
     return base64.urlsafe_b64encode(raw.encode('utf-8')).decode('ascii').rstrip('=')
 

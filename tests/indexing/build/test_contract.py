@@ -113,9 +113,3 @@ def test_corpus_realization_changes_vector_reuse_identity() -> None:
 
     assert cpu.embed_compat_contract == cuda.embed_compat_contract
     assert cpu.embedding_sha256 != cuda.embedding_sha256
-
-
-def test_classifier_outputs_are_not_build_identity_axes():
-    names = {field.name for field in fields(BuildSemanticContract)}
-    assert not names & {'facet_contract_version', 'classifier_version', 'classifier_artifacts', 'tau_version'}
-    assert not hasattr(_semantic_contract(), 'facet_sha256')

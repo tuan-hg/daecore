@@ -1,6 +1,6 @@
 """The path gate closes what a content gate structurally cannot.
 
-Stage-2 is a content classifier. A mutation sandbox, an editor's local-history
+Stage-2 judges content. A mutation sandbox, an editor's local-history
 copy, or a vendored package's README are all *real prose* — admitting them is
 the correct answer to the question Stage-2 is asked. The defect would be that
 the question reaches it at all, so these are excluded BY PATH during discovery.

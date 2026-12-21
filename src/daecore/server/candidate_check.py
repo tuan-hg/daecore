@@ -31,13 +31,10 @@ def _stored_state() -> None:
 def _server_import() -> None:
     from mcp.server.mcpserver import MCPServer
 
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
 
-    for installed in (False, True):
-        server = create_application(AgentFeatures(classifier_installed=installed))
-        if not isinstance(server, MCPServer):
-            raise RuntimeError('the server factory did not build an MCP server')
+    if not isinstance(create_application(), MCPServer):
+        raise RuntimeError('the server factory did not build an MCP server')
 
 
 # Saved state first, so a key-access or schema refusal names its file before

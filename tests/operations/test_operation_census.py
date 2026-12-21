@@ -61,7 +61,7 @@ def _http_routes() -> set[str]:
 def _live_mcp_tools() -> set[str]:
     import daecore.server.application as server
 
-    app = server.create_application(server.AgentFeatures(classifier_installed=True))
+    app = server.create_application()
     direct = getattr(app, "_tools", None)
     if isinstance(direct, list):
         return {str(item) for item in direct}

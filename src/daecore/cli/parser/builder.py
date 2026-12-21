@@ -29,7 +29,7 @@ from daecore.cli.parser.visibility import (
 from daecore.command_help import summary
 
 
-def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired."""
     parser = _SuggestiveParser(prog='daecore')
     # `--version` prints `daecore.__version__`, the `_version.py` value the
@@ -61,8 +61,8 @@ def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentPars
     # --- Standalone verbs + group members (top-level order lives here) --------
     _wire_workspace_verbs(sub)
     _wire_lifecycle_verbs(sub)
-    _wire_versioning_verbs(sub, classifier_installed=classifier_installed)
-    _wire_daemon_verbs(sub, classifier_installed=classifier_installed)
+    _wire_versioning_verbs(sub)
+    _wire_daemon_verbs(sub)
     _wire_memory_root_verbs(sub)
 
     # The group parent is itself a _SuggestiveParser (parser_class propagates
@@ -74,7 +74,7 @@ def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentPars
 
     # One traversal finalizes help for every group, checks that each name is
     # classified, and refuses a leaf or bare-group route with no owned handler.
-    finalize_surface(parser, classifier_installed=classifier_installed)
+    finalize_surface(parser)
 
     # Screen routing: print_help() and the bare-invocation intercept pick a
     # designed screen by parser role — root reference, per-group screen, or

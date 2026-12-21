@@ -2,9 +2,8 @@
 
 ``inspect_evidence(id)`` resolves one exact returned id — an owned memory,
 an imported memory, or a current source-projection occurrence — and returns
-the retained evidence behind it. Owned memory exposes exact revision lineage, classifier
-posteriors, its typed history events, and its retained delivered-query
-occurrences. Source projections expose only the exact current occurrence plus
+the retained evidence behind it. Owned memory exposes exact revision lineage, its
+typed history events, and its retained delivered-query occurrences. Source projections expose only the exact current occurrence plus
 its current surrounding source context; Daecore keeps no source revision
 chain, and a reference the serving index no longer carries fails explicitly
 as stale — similar text is never substituted.
@@ -65,7 +64,6 @@ class InspectionOptions:
     cursor: str | None = None
     selections: Mapping | None = None
     show: Callable | None = None
-    classifier_installed: bool | None = None
     lineage_after: int | str | None = None
     citations_factory: Callable | None = None
     names_factory: Callable | None = None
@@ -131,20 +129,12 @@ def inspect_evidence(
 
 
 def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView:
-    """The view a continuation may resume: its classifier capability cannot have changed."""
-    from daecore.classifier.installation import installed
-    from daecore.classifier.labels import current_contract
-
-    classifier_installed = installed() if options.classifier_installed is None else options.classifier_installed
+    """The view a request, or the continuation it brought, reads."""
     delivery = decode_cursor(options.delivery_cursor) if options.delivery_cursor else (
         page if 'delivery_after' in page else {})
     if options.delivery_cursor and 'delivery_after' not in delivery:
         raise InvalidContinuation('invalid delivery position; call inspect again without a cursor')
-    if any(token and token.get('classifier_installed') is not classifier_installed for token in (page, delivery)):
-        raise InvalidContinuation('the available sections changed; call inspect again without a cursor')
     return MemoryView(
-        contract=current_contract() if classifier_installed else None,
-        classifier_installed=classifier_installed,
         events_limit=_EVENTS_PAGE_DEFAULT,
         events_offset=int(page.get('events_offset', 0) or 0),
         delivered_limit=_QUERY_OCCURRENCE_LIMIT,
@@ -200,8 +190,7 @@ class _Lanes:
                 'which is not paginated; call inspect again without '
                 'a cursor'
             )
-        return inspect_corpus_occurrence(self.index_conn, row, store=self.store, contract=self.view.contract,
-                                         classifier_installed=self.view.classifier_installed)
+        return inspect_corpus_occurrence(self.index_conn, row)
 
 
 def _require_source_consent(record) -> None:

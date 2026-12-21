@@ -269,7 +269,7 @@ def test_cli_keeps_whole_selected_passages(monkeypatch, capsys):
     assert 'pending' not in response.to_payload()
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
                         lambda _request, **_waits: response)
-    assert cmd_search(SimpleNamespace(query='query', inspect=None, focus='general', workspace=None,
+    assert cmd_search(SimpleNamespace(query='query', inspect=None, workspace=None,
                                      all_workspaces=False, result_type=None, verbose=False, json=False,
                                      include_bodies=False, cursor=None)) == 0
     rendered = capsys.readouterr().out
@@ -737,17 +737,6 @@ def _inspection_context(monkeypatch):
     monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: False)
 
 
-def _recording_inspection(monkeypatch):
-    received = {}
-
-    def inspected(value, **kwargs):
-        received.update(kwargs)
-        return {'kind': 'evidence_inspection', 'id': value, 'lane': 'source_projection', 'occurrence': {}, 'context': {}}
-
-    monkeypatch.setattr('daecore.memory.evidence_inspection.inspect_evidence', inspected)
-    return received
-
-
 @pytest.mark.parametrize('error', [MemoryQueryChanged('changed'), ReadPoolRetired('retired')], ids=['memory', 'reader'])
 def test_an_inspection_whose_reader_changed_asks_for_a_retry(monkeypatch, error):
     from daecore.server.reads import execution as read_execution
@@ -764,16 +753,3 @@ def test_a_document_waits_for_a_serving_index(monkeypatch):
     _inspection_context(monkeypatch)
     with pytest.raises(read_execution.InspectionUnavailable, match='no serving document index'):
         read_execution.execute_inspection(RetrievalRequest.inspect(doc_ref('not-indexed-yet')))
-
-
-def test_a_label_store_that_will_not_open_leaves_the_passage_readable(monkeypatch):
-    from daecore.server.reads import execution as read_execution
-
-    reference = corp_ref('unlabeled')
-    _inspection_context(monkeypatch)
-    received = _recording_inspection(monkeypatch)
-    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: 'contract')
-    monkeypatch.setattr(get_context(), 'inspection_store', _failing(RuntimeError('no store')))
-    response = read_execution.execute_inspection(RetrievalRequest.inspect(reference)).response
-    assert response.ok and response.inspection['id'] == reference
-    assert received['store'] is None

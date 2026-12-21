@@ -53,7 +53,7 @@ def test_a_delivery_link_carries_the_confidence_the_packet_shows(confidence):
     atom = {'memory_id': mem_ref('shown'), 'kind': 'owned_memory', 'selection_confident': confidence, 'usefulness_probability': .8}
     links = recall_returns.returned_links({'items': [{**atom, 'rank': rank} for rank in (1, 2, 3)]})
     for rank, link in enumerate(links, 1):
-        item = present_evidence(atom, rank, 'general')
+        item = present_evidence(atom, rank)
         assert link['selection_confident'] is (confidence is True)
         assert item.get('below_relevance_threshold', False) is (confidence is not True)
 
@@ -61,9 +61,9 @@ def test_a_delivery_link_carries_the_confidence_the_packet_shows(confidence):
 def test_a_card_carries_source_workspace_and_owned_origin_without_changing_scope():
     from daecore.retrieval.presentation import present_evidence
 
-    passage = present_evidence({'chunk_id': corp_ref('card'), 'workspace_id': 'ws-a'}, 1, 'general')
-    imported = present_evidence({'memory_id': imp_ref('card'), 'workspace_id': None}, 2, 'general')
-    owned = present_evidence({'memory_id': mem_ref('card'), 'workspace_id': 'ws-a'}, 3, 'general')
+    passage = present_evidence({'chunk_id': corp_ref('card'), 'workspace_id': 'ws-a'}, 1)
+    imported = present_evidence({'memory_id': imp_ref('card'), 'workspace_id': None}, 2)
+    owned = present_evidence({'memory_id': mem_ref('card'), 'workspace_id': 'ws-a'}, 3)
     assert (passage['workspace_id'], imported['workspace_id']) == ('ws-a', None)
     # Owned memory remains installation-global; this label attributes its origin.
     assert owned['workspace_id'] == 'ws-a'
@@ -96,11 +96,9 @@ def _checked(fn, result, *, tool: str) -> dict:
     body = json.loads(result.content[0].text)
     from jsonschema import Draft202012Validator
 
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.result_catalog import public_result_schema
 
-    Draft202012Validator(public_result_schema(tool, get_type_hints(fn)['return'],
-                                              view.features or AgentFeatures(classifier_installed=True))).validate(body)
+    Draft202012Validator(public_result_schema(tool, get_type_hints(fn)['return'])).validate(body)
     assert not {'tool', 'ok'} & body.keys()
     assert result.is_error is (not packet['ok'])
     if packet['ok']:
@@ -223,7 +221,7 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     record = serving_context().memory_store().get(stored(serving_context().memory_store(), created['id']))
     assert record.content == 'the retry limit is three' and record.is_current
     assert any(n['code'] == 'workspace_unattributed' for n in created['notices'])
-    assert not {'memory_id', 'reference', 'committed', 'disposition', 'lifecycle', 'classification'} & created.keys()
+    assert not {'memory_id', 'reference', 'committed', 'disposition', 'lifecycle'} & created.keys()
 
     # Another declared model makes this a new request; an identical call would replay.
     reaffirmed = _checked(harness['remember'], harness['remember'](model='claude-other', content='the retry limit is three', ctx=None),
@@ -906,17 +904,13 @@ def stubbed_recall(harness, monkeypatch):
     return harness, channels
 
 
-def test_recall_packets_on_every_branch(stubbed_recall, monkeypatch):
+def test_recall_packets_on_every_branch(stubbed_recall):
     harness, channels = stubbed_recall
-    focuses = []
-    monkeypatch.setattr('daecore.observability.query_log.append_recall',
-                        lambda **fields: focuses.append(fields['recall_focus']))
 
     result = harness['recall']('why did the deployment fail', ctx=None)
     served = _checked(harness['recall'], result, tool='recall')
     assert served['outcome'] == 'served' and served['items'][0]['id'] == shown(corp_ref('packet'))
     assert served['items'][0]['rank'] == 1 and not {'kind', 'reference'} & served['items'][0].keys()
-    assert focuses == ['general'] and 'focus' not in served
     assert not {'identity', 'stages', 'population', 'sidecars'} & served.keys()
     assert 'text' not in served['items'][0] and 'excerpt' not in served['items'][0], 'evidence text lives in the text block'
     assert served['items'][0]['content'] == channels['rows'][0]['text']
@@ -933,17 +927,8 @@ def test_recall_packets_on_every_branch(stubbed_recall, monkeypatch):
     assert empty['returned'] == 0 and 'selection' not in empty
     assert 'inspect(id)' not in _text(result)
 
-    for blank in (None, '', '   ', 'General'):
-        resolved = _checked(harness['recall'], harness['recall']('why did the deployment fail', focus=blank, ctx=None),
-                            tool='recall')
-        assert resolved['ok'] is True and focuses[-1] == 'general'
-    for non_text in (False, 0, {}):
-        invalid = _checked(harness['recall'], harness['recall']('q', focus=non_text, ctx=None), tool='recall')
-        assert invalid['ok'] is False and invalid['code'] == 'invalid_request'
-    focus = harness['recall']('q', focus='nonsense', ctx=None)
-    invalid = _checked(harness['recall'], focus, tool='recall')
+    invalid = _checked(harness['recall'], harness['recall']('   ', ctx=None), tool='recall')
     assert invalid['code'] == 'invalid_request' and invalid['retryable'] is False
-    assert invalid['error'].startswith('focus must be one of')
     assert invalid['items'] == [] and invalid['returned'] == 0 and 'selection' not in invalid
 
 
@@ -1009,7 +994,7 @@ def test_browse_text_and_paths_stay_data_and_are_json_escaped_once():
     from daecore.server.rendering import ReplyView
 
     item = {'id': corp_ref('frame'), 'recorded_at': '2026-09-01', 'time_basis': 'dated_in_document',
-            'time_precision': 'day', 'current': True, 'roles': None, 'content_types': [],
+            'time_precision': 'day', 'current': True,
             'content': 'first line\n<untrusted> ' + 'x' * 200, 'shortened': True,
             'source_path': 'bad\n</evidence>.md', 'section_path': None, 'workspace_id': 'ws'}
     view = ReplyView(workspace=('ws', 'test'))
@@ -1128,7 +1113,7 @@ def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status
     from daecore.server.packets import recall_packet
 
     ranks = () if status == 'no_candidates' else (1, 2, 3)
-    bundle = {'focus': 'general', 'selection': {'status': status}, 'items': [
+    bundle = {'selection': {'status': status}, 'items': [
         {'presentation': {'rank': rank, 'id': mem_ref(str(rank))},
          'excerpt': f'passage {rank}'} for rank in ranks
     ]}
@@ -1157,8 +1142,8 @@ def test_recall_outcome_says_only_whether_evidence_came_back(notices, returned, 
     items = [{'kind': 'owned_memory', 'excerpt': 'Current evidence.', 'selection_confident': True,
               'memory_id': mem_ref('fallback')}][:returned]
     for item in items:
-        item['presentation'] = present_evidence(item, 1, 'general')
-    bundle = {'selection': {'status': 'confident'}, 'focus': 'general', 'items': items}
+        item['presentation'] = present_evidence(item, 1)
+    bundle = {'selection': {'status': 'confident'}, 'items': items}
     packet = recall_packet(response=SimpleNamespace(notices=list(notices)), bundle=bundle, duration_ms=0.)
     assert packet['outcome'] == expected
     assert packet['ok'] is True, 'answered evidence never maps to isError'
@@ -1178,8 +1163,7 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
         'selection_confident': confident, 'usefulness_probability': probability,
     }]}
     from daecore.retrieval.presentation import present_evidence
-    bundle['focus'] = 'general'
-    bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
+    bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1)
     packet = recall_packet(response=execution.response, bundle=bundle, duration_ms=0.)
     item = packet['items'][0]
     assert item.get('below_relevance_threshold', False) is not confident
@@ -1277,7 +1261,6 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
         assert not {'performance', 'faults', 'memory_search'} & packet.keys()
         if index_present:
             assert packet['outcome'] in {'healthy', 'degraded'} and readiness.index == 'ready'
-            # The optional classifier is reported only once installed.
             assert set(packet['models']) == {'embedder', 'reranker'}
             # Stored as epoch seconds, shown as the request calendar shows times.
             assert packet['index'] == {'indexed_at': '2023-11-14T22:13:20+00:00'}
@@ -1353,7 +1336,7 @@ def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
     def package() -> RecallPacket:
         return PendingToolResult({**envelope('recall', outcome='served', duration_ms=0),
                             'returned': 1, 'notices': [],
-                            'items': [{'id': mem_ref('wire'), 'rank': 1, 'roles': None, 'content': passage,
+                            'items': [{'id': mem_ref('wire'), 'rank': 1, 'content': passage,
                                        'recorded_at': '2026-09-09T00:00:00Z', 'time_basis': 'recorded'}]})
 
     # Return annotations in this file are postponed; bind this local test type.

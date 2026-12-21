@@ -185,7 +185,6 @@ def test_every_tool_names_the_argument_a_malformed_request_gets_wrong(tools):
     revision = store.observe(memory.id).memory_revision
     calls = {
         'query': lambda: tools['recall']('   '),
-        'focus': lambda: tools['recall']('cache size', focus='nope'),
         'query.order': lambda: tools['browse'](query={'order': 'sideways'}),
         'query.measure': lambda: tools['fetch_stats'](query={'measure': 'most'}),
         'max_depth': lambda: tools['explore_link'](root=memory.id, max_depth=99),

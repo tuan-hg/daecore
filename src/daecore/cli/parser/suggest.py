@@ -34,7 +34,7 @@ class _SuggestiveParser(DesignedVerbParser):
 
         Invalid option values and invalid subcommands share the same argparse
         error text. Intercepting the typed action here avoids scraping that
-        text and prevents values such as ``--focus working`` from being
+        text and prevents values such as ``--type working`` from being
         diagnosed as commands.
         """
         if (

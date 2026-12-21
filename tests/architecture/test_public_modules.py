@@ -15,14 +15,6 @@ from tests.architecture import _census
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
     'daecore.operation_files': frozenset({'daecore.operation_files'}),
-    'daecore.classifier': frozenset({
-        'daecore.classifier',
-        'daecore.classifier.agent_contract',
-        'daecore.classifier.facets',
-        'daecore.classifier.inputs',
-        'daecore.classifier.installation',
-        'daecore.classifier.labels',
-    }),
     'daecore.status': frozenset({'daecore.status', 'daecore.status.memory_health', 'daecore.status.process_memory',
                                  'daecore.status.problems', 'daecore.status.snapshot', 'daecore.status.sources',
                                  'daecore.status.source_review', 'daecore.status.watch'}),
@@ -40,7 +32,6 @@ PUBLIC_MODULES = {
         'daecore.daemon.fence',
         'daecore.daemon.frozen_read_window',
         'daecore.daemon.identity',
-        'daecore.daemon.labeler',
         'daecore.daemon.maintenance',
         'daecore.daemon.maintenance.completion',
         'daecore.daemon.maintenance.decisions',
@@ -55,7 +46,6 @@ PUBLIC_MODULES = {
         'daecore.daemon.maintenance_client',
         'daecore.daemon.pidfile',
         'daecore.daemon.profile_setup',
-        'daecore.daemon.classifier_setup',
         'daecore.daemon.quiescence',
         'daecore.daemon.recovery',
         'daecore.daemon.replacement',
@@ -153,8 +143,6 @@ PUBLIC_MODULES = {
         'daecore.inference.residency',
         'daecore.inference.role_health',
         'daecore.inference.roles',
-        'daecore.inference.roles.classifier',
-        'daecore.inference.roles.classifier_artifacts',
         'daecore.inference.roles.embedding',
         'daecore.inference.roles.lora_reranker',
         'daecore.inference.sequence_budget',
@@ -402,8 +390,6 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.batch_geometry': {
         'tests/inference/test_batch_geometry.py':
             'changing VRAM and process budgets, stale readings, refused allocations and paging',
-        'tests/inference/test_classifier_batch_planning.py':
-            'per-length learning, paging, session replacement and ceiling regrowth while rows remain pending',
         'tests/inference/test_embedding_batches.py':
             'ceiling regrowth and failed regrowth through the embedding loop, with its waits shortened',
         'tests/inference/test_reranker_batches.py':
@@ -443,10 +429,6 @@ FAULT_TEST_INTERNALS = {
             'a failed receipt refresh and a source file changing during publication',
         'tests/inference/test_model_cache_ownership.py':
             'a stripe acquisition that refuses an already-held global cache guard',
-    },
-    'daecore.inference.profile.incidents': {
-        'tests/inference/test_provider_incident_concurrency.py':
-            'a failed ledger publication and overlapping writer processes',
     },
     'daecore.inference.webgpu': {
         'tests/inference/test_placement_policy.py':
@@ -1053,7 +1035,6 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
          "monkeypatch.setattr('daecore.storage.database.fs_safety.ensure_active_store_fs', f)\n"),
         ('tests/cli/test_example.py', "CODE = 'from daecore.storage.database import encrypted'\n"),
         ('src/daecore/retrieval/example.py', 'from daecore.inference.profile.circuit import note_failure\n'),
-        ('src/daecore/inference/roles/example.py', 'from daecore.inference.profile import incidents\n'),
         ('tests/server/test_example.py', "monkeypatch.setattr('daecore.inference.profile.state.active_profile', f)\n"),
         ('tests/inference/test_example.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
         ('tests/inference/test_vulkan.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
@@ -1126,7 +1107,7 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/inference/profile/example.py', 'from daecore.inference.profile.circuit import note_failure\n'),
         ('tests/memory/test_example.py', 'from daecore.memory.canonical.correction.rows import read_operation\n'),
         ('tests/inference/test_example.py', 'from daecore.inference.model.registry import RealizationGeometry\n'),
-        ('src/daecore/inference/roles/example.py', 'from daecore.inference.batch_geometry import plan_batches\n'),
+        ('src/daecore/inference/roles/example.py', 'from daecore.inference.batch_geometry import padded_length\n'),
         ('tests/inference/test_vulkan.py', 'from daecore.inference import vulkan\n'),
         ('tests/assurance/test_example.py', 'from daecore.inference.assurance_provider import placement_failure\n'),
         ('src/daecore/cli/example.py', 'from daecore.daemon import spawning\n'),

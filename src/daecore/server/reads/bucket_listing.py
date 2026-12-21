@@ -40,9 +40,9 @@ _PARTS = {'creator_client': ('created_by', 'client'), 'creator_model': ('created
 # Link condition keys that take a list of values, and the splits that read only the links a record writes.
 _LISTED_LINK_KEYS = frozenset({'status', 'resolution', 'owner'})
 _OUTGOING_SPLITS = frozenset({'link_status', 'link_resolution', 'link_target'})
-# The dimensions whose null group a condition selects: unknown authors, undated records and unscored ones.
+# The dimensions whose null group a condition selects: unknown authors and undated records.
 # A null group of any other dimension, such as memory saved outside any workspace, has no condition.
-_NULL_LISTED = frozenset({*_PARTS, *DATE_GROUPS, 'strict_label', RETURN_MONTH, RETURN_CLIENT}) - {'contributor_action'}
+_NULL_LISTED = frozenset({*_PARTS, *DATE_GROUPS, RETURN_MONTH, RETURN_CLIENT}) - {'contributor_action'}
 # The conditions a listing may write although the count already sets them, because a group's value can only
 # narrow them: the kinds read, one state, retirement or format of those allowed, days within the bounds, a part
 # of the same author or contribution, and a link condition beside or inside the count's own. Every other
@@ -57,8 +57,6 @@ _NOTES = {
     'document': 'a `document` group counts passages, so `id_prefix` is [`corp_`]',
     'link': 'a link group is one `links` condition with its values: `none` is `absent` true, and `items` 0 '
             'beside another link value adds `occurrences` min 1',
-    'label': 'a `label` group lists with `strict` false',
-    'strict_label': 'a `strict_label` group lists with `strict` true, its unscored null group `scored` false',
     'inapplicable': '`inapplicable` lists as the kinds of record that cannot carry the field',
     'measure': 'ordering by the measured number keeps only the kinds that carry it',
     'return_count': "use the count bucket's inclusive min and max, omitting max for 10+",
@@ -68,7 +66,6 @@ _NOTES = {
                      'reply condition has no listing',
 }
 _DIMENSION_NOTES = {'creator_client': 'client', 'contributor_client': 'client', 'document': 'document',
-                    'label': 'label', 'strict_label': 'strict_label',
                     **dict.fromkeys(DATE_GROUPS, 'date'), **dict.fromkeys(LINK_GROUPS, 'link'),
                     **dict.fromkeys(RETURN_COUNTS, 'return_count'), RETURN_MONTH: 'return_month', RETURN_CLIENT: 'return_client'}
 
@@ -78,10 +75,8 @@ class _Unlisted(Exception):
 
 
 def _field(name: str) -> vocabulary.Field | None:
-    """The where row ``name``, the classifier's among them: its groupings exist only when it is installed."""
-    from daecore.classifier.agent_contract import READ_FIELDS
-
-    return next((row for row in (*vocabulary.WHERE, *READ_FIELDS) if row.name == name), None)
+    """The where row ``name``, or None for a grouping that is not one."""
+    return next((row for row in vocabulary.WHERE if row.name == name), None)
 
 
 def _carriers(dimension: str) -> tuple[str, ...]:
@@ -92,7 +87,7 @@ def _carriers(dimension: str) -> tuple[str, ...]:
         return ('mem_',)
     if dimension in LINK_GROUPS:
         return vocabulary.field(vocabulary.LINK, LINK_GROUPS[dimension]).carried_by
-    row = _field(_PARTS.get(dimension, ('label' if dimension == 'strict_label' else dimension,))[0])
+    row = _field(_PARTS.get(dimension, (dimension,))[0])
     return row.carried_by if row is not None else vocabulary.KINDS
 
 
@@ -215,21 +210,6 @@ class _Listing:
             raise _Unlisted(dimension)
         self.where[count] = bounds
 
-    def labels(self, key: dict[str, Any]) -> None:
-        loose, strict = key.get('label', ...), key.get('strict_label', ...)
-        if loose is not ...:
-            if strict is not ... and strict is not None:
-                raise _Unlisted('label')  # One label condition cannot hold a label of each cut.
-            self.put('label', loose)
-            self.put('strict', False)
-            if strict is None:
-                self.put('scored', False)
-        elif strict is not None:
-            self.put('label', strict)
-            self.put('strict', True)
-        else:
-            self.put('scored', False)
-
     def links(self, values: dict[str, Any]) -> None:
         if INAPPLICABLE in values.values():
             # The link splits of one count read one link, so a kind that cannot carry any of them carries none.
@@ -296,12 +276,8 @@ def group_listing(query: dict[str, Any] | None, key: dict[str, Any] | None = Non
     try:
         if links := {dimension: value for dimension, value in key.items() if dimension in LINK_GROUPS}:
             listing.links(links)
-        if {'label', 'strict_label'} & set(key):
-            if key.get('label', '') is None:
-                raise _Unlisted('label')
-            listing.labels(key)
         for dimension, value in key.items():
-            if dimension not in LINK_GROUPS and dimension not in ('label', 'strict_label', RETURN_CLIENT):
+            if dimension not in LINK_GROUPS and dimension != RETURN_CLIENT:
                 listing.value(dimension, value)
         if RETURN_CLIENT in key:
             # The paired count or month can determine whether one reply condition suffices.

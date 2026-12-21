@@ -59,50 +59,12 @@ class Tally:
         return {'sum': self.total, 'min': self.low, 'max': self.high}[operation]
 
 
-def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) -> dict[str, Any]:
-    """Both label cuts of the whole population, side by side.
-
-    ``loose`` counts the stored recall-leaning labels; ``strict`` counts the
-    contract cut over the stored posteriors, with records lacking usable scores
-    from the current classifier reported as ``unscored`` rather than guessed.
-    """
-    loose: dict[str, int] = {}
-    strict: dict[str, int] = {}
-    unscored = 0
-    for fact in facts:
-        check_read_budget()
-        for label in dict.fromkeys(fact['facets']):
-            loose[label] = loose.get(label, 0) + 1
-        if fact['strict_facets'] is None:
-            unscored += 1
-        else:
-            for label in fact['strict_facets']:
-                strict[label] = strict.get(label, 0) + 1
-    if corpus:
-        for label, count in corpus['by_facet'].items():
-            loose[label] = loose.get(label, 0) + count
-        for label, count in corpus['by_strict_facet'].items():
-            if label is None:
-                unscored += count
-            else:
-                strict[label] = strict.get(label, 0) + count
-    return {
-        'loose': dict(sorted(loose.items())), 'strict': dict(sorted(strict.items())), 'unscored': unscored,
-        'population': len(facts) + (corpus['total'] if corpus else 0),
-        'unit': 'records carrying the label under each cut; a record can carry several',
-    }
-
-
 # What one memory fact says for each grouping it carries a value of; several values for overlapping ones.
 _FACT_VALUES: dict[str, Callable[[dict[str, Any]], list[Any]]] = {
     'id_prefix': lambda fact: [_FACT_PREFIXES[fact['type']]],
     'state': lambda fact: ['current' if fact['current'] else 'retired'],
     'retired_how': lambda fact: [fact['retired_how']],
     'source_provider': lambda fact: [fact['source_provider'] if fact['type'] != 'owned' else INAPPLICABLE],
-    # A record not labeled yet is an explicit null bucket, as a passage is.
-    'label': lambda fact: list(dict.fromkeys(fact['facets'])) or [None],
-    # A record the current classifier never scored is an explicit null bucket, like unknown attribution.
-    'strict_label': lambda fact: [None] if fact['strict_facets'] is None else list(fact['strict_facets']),
     'origin_workspace': lambda fact: list(fact['workspace_ids']),
     'named_file': lambda fact: list(fact.get('named_files', {})),
     'size': lambda fact: [fact['size']],
@@ -203,7 +165,7 @@ class _Grouping:
         # is in one bucket of each link split.
         return bool(self.contributor_dims) or (
             self.unit == 'records' and self.link_dims not in ((), ('link_items',))) or bool(
-            {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within', RETURN_CLIENT} & set(self.dimensions))
+            {'origin_workspace', 'named_file', 'recorded_within', RETURN_CLIENT} & set(self.dimensions))
 
     def _merged(self, source_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """One bucket per key: several lanes can carry one key, and their records count together."""
@@ -296,16 +258,6 @@ def _attribution(count):
     }
 
 
-def _classification(facts):
-    current = [fact for fact in facts if fact['current']]
-    return {
-        'labeled': sum(1 for fact in current if fact['labeled']),
-        'unlabeled': sum(1 for fact in current if not fact['labeled']),
-        'population': len(current),
-        'unit': 'current records whose text is labeled under the current classifier',
-    }
-
-
 def _citations(facts):
     owned = [fact for fact in facts if fact['type'] == 'owned']
     return {
@@ -335,12 +287,8 @@ def measurements(count, *, include, group_by, measure=None):
         result['measure'] = _measure(count, measure)
     if 'attribution' in include:
         result['attribution'] = _attribution(count)
-    if 'classification' in include:
-        result['classification'] = _classification(count.facts)
     if 'citations' in include:
         result['citations'] = _citations(count.facts)
-    if 'labels' in include:
-        result['labels'] = _label_report(count.facts, count.corpus)
     if group_by:
         result['groups'] = _group(count.facts, count.contributions, group_by, count.source_groups,
                                   measure[0] if measure is not None else None, unit=count.unit)

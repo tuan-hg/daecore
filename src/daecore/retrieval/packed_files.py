@@ -16,7 +16,6 @@ from pathlib import Path, PurePosixPath
 from daecore.chunk_identity import passage_content_hash
 from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
-from daecore.classifier.inputs import input_digest, label_inputs
 from daecore.documents import source_maps as maps
 from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.model import ReaderResult, SourceLocation
@@ -324,12 +323,6 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
             'content': text, 'header_length': _frame_length(packed.passage),
             'corpus_date': corpus_date, CORPUS_DATE_BASIS_KEY: basis,
         })
-    # Each passage carries the digest of the input it is labeled in: its section instance, or itself in a records file.
-    for members, label_text in label_inputs(rows, records=document.format == 'records',
-                                            document_text=result.document.text):
-        digest = input_digest(label_text)
-        for row in members:
-            row['classifier_input_digest'] = digest
     for row, packed in zip(rows, read.packed.passages, strict=True):
         if extraction is not None:
             # Where a native passage's text lies in the original file: its pages, slides, or the blocks of a part.

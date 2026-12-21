@@ -11,7 +11,6 @@ import pytest
 
 from daecore.config import load_config
 from daecore.inference import residency
-from daecore.inference.roles import classifier as classifier_role
 from daecore.operations.contract import Posture
 from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build import residency as build_residency
@@ -130,21 +129,14 @@ def _register_one(tmp_path):
 # --------------------------------------------------------------------------
 def test_offline_required_live_raises_before_any_session(tmp_path, monkeypatch):
     # THE oracle: with an offline decision under a live posture, the build must
-    # raise ResidencyEscalationRequired before workspace resolution — so neither
-    # the admission embedder nor the classifier session can load. make_embedder
-    # and the public classifier loader are booby-trapped: if the gate let execution
-    # reach them the test would see AssertionError, not the escalation.
+    # raise ResidencyEscalationRequired before workspace resolution, so the
+    # admission embedder cannot load. make_embedder is booby-trapped: if the gate
+    # let execution reach it the test would see AssertionError, not the escalation.
     cfg = _register_one(tmp_path)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _EXHAUSTED)
     monkeypatch.setattr(
         embedders, "make_embedder",
         mock.Mock(side_effect=AssertionError("embedder loaded before the gate")),
-    )
-    monkeypatch.setattr(
-        classifier_role, "load_default",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("classifier session loaded before the gate")
-        ),
     )
     with pytest.raises(residency.ResidencyEscalationRequired):
         rebuild.build_global_index(cfg, load_registry())
@@ -249,9 +241,6 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
         return _E()
 
     monkeypatch.setattr(embedders, "make_embedder", _fake_make)
-    def forbidden(*args, **kwargs):
-        raise AssertionError("classifier loaded")
-    monkeypatch.setattr(classifier_role, "load_default", forbidden)
     captures = []
     def capture(*_args, **_kwargs):
         if captures:
@@ -259,9 +248,7 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
         captures.append(1)
         return snapshot
     monkeypatch.setattr(build_residency, 'capture_build_memory', capture)
-    with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        rebuild.build_global_index(cfg, load_registry())
+    rebuild.build_global_index(cfg, load_registry())
     return events
 
 
@@ -330,7 +317,6 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
     monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _ROOMY)
     with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         rebuild.build_global_index(cfg, load_registry())
     raw = _meta(str(cfg.index_path), "residency_decision")
     assert raw is not None

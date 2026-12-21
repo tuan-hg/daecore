@@ -160,7 +160,6 @@ def build_assurance_provider_set(
         BackgroundTasksProvider,
         FolderPrivacyProvider,
         HomeFolderProvider,
-        LabelingProvider,
         LiveUpdatesProvider,
         McpContinuityProvider,
         MemoryImportsProvider,
@@ -285,8 +284,6 @@ def build_assurance_provider_set(
          "daecore.privacy-assurance-subject.v1", (resolved_home / "daecore.toml",)),
         (LiveUpdatesProvider(resolved_home, reading=service), "daecore.live-updates-assurance-subject.v1",
          (resolved_home / "watcher-state.json",)),
-        (LabelingProvider(resolved_home, reading=service), "daecore.labeling-assurance-subject.v1",
-         (resolved_home / "classifier-installation.json",)),
         (MemoryImportsProvider(resolved_home, reading=service), "daecore.memory-imports-assurance-subject.v1", ()),
         (SearchTimeoutsProvider(resolved_home, reading=service), "daecore.search-timeouts-assurance-subject.v1", ()),
     ):

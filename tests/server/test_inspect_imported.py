@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
+from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
@@ -54,7 +54,7 @@ def _pieces(config) -> dict:
 
 
 def _payload(store, reference):
-    return inspect_evidence(reference, store=store, options=InspectionOptions(classifier_installed=False))
+    return inspect_evidence(reference, store=store)
 
 
 def _reply(config, reference, include=()) -> dict:

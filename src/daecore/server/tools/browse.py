@@ -91,18 +91,10 @@ def _read_context(workspaces, ctx):
 
 
 def _read_store(filters, linked):
-    from daecore.classifier.labels import current_contract
-
-    # Document links include citations from memory. Passage labels alone are optional.
-    requires_memory = filters.wants_memory or filters.origin_workspace is not None
-    if requires_memory or linked:
+    # Document links include citations from memory.
+    if filters.wants_memory or filters.origin_workspace is not None or linked:
         return get_context().memory_store(prepare=False)
-    if current_contract() is None:
-        return None
-    try:
-        return get_context().memory_store(prepare=False)
-    except Exception:  # noqa: BLE001 - passages still read without optional labels
-        return None
+    return None
 
 
 def _lanes(filters, *, linked: bool, reported: bool = False, support: bool = False, names: bool = False):

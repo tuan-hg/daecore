@@ -135,7 +135,7 @@ def sources():
 
 def status(*, verbose=False):
     from daecore.cli.commands.status import render_status
-    from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+    from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from tests._helpers.recovery_gallery import DISPLAY_HOME, recovery_gallery
     from tests._helpers.status import status_snapshot
 
@@ -164,10 +164,10 @@ def status(*, verbose=False):
     operations = {'recent': [], 'gaps': False, 'active': None,
                   'last': {'daecore.cli.update': {'outcome': 'succeeded', 'recorded_at': None}}}
     roles = tuple({'role': role, 'model_id': model_id, 'state': 'ready'} for role, model_id in (
-        ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID), ('classifier', CLASSIFIER_MODEL_ID)))
+        ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID)))
     gpu = {'provider': 'CUDAExecutionProvider'}
     profile = {'mode': 'cuda', 'roles': {job: gpu for job in (
-        'corpus_embedding', 'query_embedding', 'reranking', 'bulk_classification')}}
+        'corpus_embedding', 'query_embedding', 'reranking')}}
     # Figures measured on a reference installation with three agent apps open, on its 8 GiB GPU.
     memory = {'total': {'processes': 6, 'measured_processes': 6, 'enumerated': True,
                         'private_bytes': 459 << 20, 'measured_bytes': 459 << 20},
@@ -625,9 +625,9 @@ def progress():
         with term.Progress('Indexing files', 2000, stream=sys.stdout) as bar:
             bar.update(2000)
         flow.finish('complete', title='Workspace ready', detail='2,000 files indexed')
-    with term.task('Loading classifier', stream=sys.stdout):
+    with term.task('Loading reranker', stream=sys.stdout):
         pass
-    with term.Progress('Reclassifying memory', 4, stream=sys.stdout) as bar:
+    with term.Progress('Rebuilding the word index', 4, stream=sys.stdout) as bar:
         bar.update(4)
 
 
@@ -672,7 +672,7 @@ def live():
         time.sleep(1.5)
         for label in ('Saving the previous index for recovery',
                       'Verifying hardware and preparing acceleration support',
-                      'Preparing classifier — Checking files and running a model test'):
+                      'Preparing reranker — Checking files and running a model test'):
             term.step('info', label, stream=sys.stdout)
             time.sleep(2.5)
         with term.Progress('Rebuilding the search index', 400, stream=sys.stdout) as bar:
@@ -680,7 +680,7 @@ def live():
                 bar.update(done)
                 time.sleep(0.15)
         flow.finish('complete', title='Updated')
-    with term.task('Loading classifier', stream=sys.stdout):
+    with term.task('Loading reranker', stream=sys.stdout):
         time.sleep(2)
 
 
@@ -801,16 +801,6 @@ def restore_plan():
     with term.lifecycle(f'Previewing restore from {checkpoint}', stream=sys.stdout) as flow:
         term.review(*_restore_review(plan), stream=sys.stdout)
         flow.finish('complete', title='Preview only', detail='nothing was replaced')
-
-
-def reclassify():
-    """`daecore memory reclassify`: what --dry-run finds owed, then a run that labels it all."""
-    from daecore.cli.commands.memory.reclassify import _show_labeled, _show_owed
-
-    _show_owed(SimpleNamespace(memories=42, passages=1310, inputs=1290, retrying=0, due=1352))
-    with term.Progress('Labeling memories and documents', 1352, stream=sys.stdout) as bar:
-        bar.update(1352)
-    _show_labeled(1290, SimpleNamespace(memories=0, passages=0, inputs=0, retrying=0, due=0), complete=True)
 
 
 def rebuild_word_index():
@@ -1105,7 +1095,7 @@ def help_all():
 
 def help_pages():
     """Each command's `--help` page, for every command some help lists; the root page has its own
-    screens. A page that `--all` or an installed classifier changes follows in that form too."""
+    screens. A page that `--all` changes follows in that form too."""
     import io
 
     from daecore.cli.parser.visibility import (
@@ -1128,21 +1118,16 @@ def help_pages():
         page.help_all = show_all
         page.print_help(file=stream)
 
-    plain = dict(pages(build_parser(classifier_installed=False)))
-    classified = dict(pages(build_parser(classifier_installed=True)))
-    for command, page in plain.items():
-        seen = set()
-        for installed in (False, True):
-            for show_all in (False, True):
-                source = classified[command] if installed else page
-                text = io.StringIO()
-                rendered(source, show_all, text)
-                if text.getvalue() in seen:
-                    continue
-                seen.add(text.getvalue())
-                term.header(f'daecore {" ".join(command)} --help' + (' --all' if show_all else '')
-                            + (' · with the classifier installed' if installed else ''))
-                rendered(source, show_all)
+    for command, page in pages(build_parser()):
+        shown = None
+        for show_all in (False, True):
+            text = io.StringIO()
+            rendered(page, show_all, text)
+            if text.getvalue() == shown:
+                continue
+            shown = text.getvalue()
+            term.header(f'daecore {" ".join(command)} --help' + (' --all' if show_all else ''))
+            rendered(page, show_all)
 
 
 SCREENS = {'front': render_front_door,
@@ -1165,7 +1150,7 @@ SCREENS = {'front': render_front_door,
            'version-notice': version_notice,
            # One screen for each command the screens above leave out.
            'remember': remember, 'correct': correct, 'revert': revert, 'backup': backup,
-           'reclassify': reclassify, 'rebuild-word-index': rebuild_word_index,
+           'rebuild-word-index': rebuild_word_index,
            'refresh': refresh, 'restart': restart, 'enable': enable, 'disable': disable,
            'relocate': relocate, 'relocate-waiting': relocate_waiting, 'relocate-renamed': relocate_renamed,
            'relocate-rename-refused': relocate_rename_refused,

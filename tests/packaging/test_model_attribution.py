@@ -1,9 +1,8 @@
-"""The shipped package attributes every model a default installation downloads, with its license.
+"""The shipped package attributes every model it downloads, with its license.
 
 Publication step A1 requires the package to name the license of each model
 artifact it fetches at runtime; the root NOTICE is that attribution and the
-project's license-files list ships it with every distribution. The optional classifier is
-left out: nothing a person sees reveals it unless it is installed (ruled 2026-11-22).
+project's license-files list ships it with every distribution.
 """
 import re
 from pathlib import Path

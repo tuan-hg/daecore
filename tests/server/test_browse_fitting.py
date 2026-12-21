@@ -26,7 +26,7 @@ def _page(bodies, **item):
 
     def project(count):
         return {
-            'items': [{'id': ids[index], 'recorded_at': '2026-10-07', 'time_basis': 'recorded', 'roles': None,
+            'items': [{'id': ids[index], 'recorded_at': '2026-10-07', 'time_basis': 'recorded',
                        'content': bodies[index][:240], **item} for index in range(count)],
             'full_text': [{'id': ids[index], 'content': bodies[index]} for index in range(count)],
             'cursor': f'after-{count}' if count < len(bodies) else None, 'order': 'newest_first',

@@ -58,7 +58,6 @@ LAYERS = {
             'daecore.daemon.relocation.recovery',
             'daecore.daemon.relocation.retirement',
         ),
-        'labeling': ('daecore.daemon.labeler',),
         'update_transaction': (
             'daecore.daemon.update.model_evidence',
             'daecore.daemon.update.artifacts',
@@ -80,7 +79,6 @@ LAYERS = {
             'daecore.daemon.handover_steps', 'daecore.daemon.refresh',
             'daecore.daemon.relocation', 'daecore.daemon.relocation.coordinator',
             'daecore.daemon.profile_setup',
-            'daecore.daemon.classifier_setup',
         ),
         'retrieval_client': ('daecore.daemon.retrieval_client',),
         'services': (
@@ -306,7 +304,7 @@ def test_imports_point_down_the_layers(package):
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
         ('daecore.inference.model.cache', 'daecore.inference.sessions.model_worker', 'deferred'),
         ('daecore.inference.sessions.startup_trim', 'daecore.inference.residency', 'deferred'),
-        ('daecore.inference.roles.classifier', 'daecore.inference.model_status', 'string'),
+        ('daecore.inference.roles.embedding', 'daecore.inference.model_status', 'string'),
         ('daecore.storage.native', 'daecore.storage.index.lexical', 'deferred'),
         ('daecore.storage.database.fs_probe', 'daecore.storage.index.errors', 'module'),
         ('daecore.storage.database.encrypted', 'daecore.storage.index', 'deferred'),

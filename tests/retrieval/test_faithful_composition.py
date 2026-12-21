@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.classifier.labels import FOCUS_VALUES
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import evidence_reference
 from daecore.server import packet_contracts
@@ -99,14 +98,13 @@ def test_overflow_preserves_every_identity_with_fair_word_allowance(monkeypatch)
     assert fuller_reads(packet) == [()]
 
 
-@pytest.mark.parametrize('focus', FOCUS_VALUES)
-def test_default_budget_preserves_twenty_long_passages_and_their_framing(focus):
+def test_default_budget_preserves_twenty_long_passages_and_their_framing():
     items = [_item(index, f'Evidence {index}. ' + 'alpha beta & <gamma>\n' * 220) for index in range(20)]
     for index, item in enumerate(items):
         item['source_path'] = f'docs/{"long-source-name-" * 7}{index}.md'
         item['provenance'] = [{'id': corp_ref(f'other-{index}'), 'source_path': 'notes/source.md'}]
-    bundle = _compose(items, focus=focus)
-    assert bundle == _compose(items, focus=focus)
+    bundle = _compose(items)
+    assert bundle == _compose(items)
     assert bundle['budget']['evidence_bytes_used'] <= composer.RESPONSE_BUDGET_BYTES
     assert bundle['budget']['shortened_atoms'] > 0
     assert [evidence_reference(item) for item in bundle['items']] == [evidence_reference(item) for item in items]
@@ -151,18 +149,6 @@ def test_a_short_later_result_stays_whole_and_the_cli_keeps_every_passage_whole(
     whole = _compose(items, bounded=False)
     assert [packed['excerpt'] for packed in whole['items']] == [source['text'] for source in items]
     assert whole['budget']['policy_id'] == 'whole-passages'
-
-
-def test_focus_only_changes_cues_and_every_selected_identity_remains():
-    items = [_item(0, 'first'), _item(1, 'second')]
-    baseline = None
-    for focus in FOCUS_VALUES:
-        bundle = _compose(items, focus=focus)
-        evidence = [(evidence_reference(item), item['excerpt'], item['rank']) for item in bundle['items']]
-        baseline = evidence if baseline is None else baseline
-        assert evidence == baseline
-    with pytest.raises(ValueError, match='focus'):
-        _compose(items, focus='rationale')
 
 
 @pytest.mark.parametrize('text', ['identifier' * 1000, '\u8fd9\u662f\u4e00\u6bb5\u6ca1\u6709\u7a7a\u683c\u7684\u8bc1\u636e' * 1000, '<&>' * 1000],

@@ -274,14 +274,13 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
 
 
 _AUTOMATIC_EVENTS = frozenset({
-    MemoryEventType.CLASSIFIED, MemoryEventType.RESTAMPED,
     MemoryEventType.ARRIVED, MemoryEventType.HOLD_CREATED, MemoryEventType.HOLD_RELEASED,
     MemoryEventType.HOLD_REVALIDATION_FAILED,
 })
 
 
 def _canceled_bookkeeping(store, later, deadline, exclusions):
-    """Prove the closure of canceled descendants instead of exempting labels."""
+    """Prove the closure of canceled descendants instead of exempting them."""
     pending = store.database.corrections_named_by(later)
     pending.extend(store.database.canceled_correction_ids())
     pending.extend(exclusions.cancellations)

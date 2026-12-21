@@ -9,7 +9,6 @@ from datetime import datetime
 from typing import Any
 
 from daecore.memory.canonical import (
-    _facet_labels,
     _imported_files,
     _mirrors,
     _name_history,
@@ -18,7 +17,6 @@ from daecore.memory.canonical import (
     _returns,
     _rows,
 )
-from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical._revisions import require_write_time
 from daecore.memory.canonical.correction import winners as correction_winners
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
@@ -540,29 +538,6 @@ class RecordReads:
 
     def name_reviews(self, record_ids):
         return _name_history.reviews(self._connection(), record_ids)
-
-    def facet_labels(self, digests: Iterable[bytes], *, contract: str) -> dict[bytes, StoredLabel]:
-        """The labels stored for these inputs under ``contract``; an unlabeled input is absent."""
-        return _facet_labels.read(self._connection(), digests, contract=contract)
-
-    def facet_label_count(self) -> int:
-        """All retained derived labels, including superseded inference contracts."""
-        return int(self._connection().execute('SELECT COUNT(*) FROM facet_labels').fetchone()[0])
-
-    def owed_memory_inputs(self, *, contract: str, now: datetime, limit: int) -> list[tuple[str, bytes]]:
-        """Records whose input still lacks a label under ``contract`` and is due for an attempt."""
-        return _facet_labels.owed_records(self._connection(), contract=contract, now=now, limit=limit)
-
-    def owed_memory_digests(self, *, contract: str) -> dict[bytes, int]:
-        """Each memory input still lacking a label under ``contract``, with its record count."""
-        return _facet_labels.owed_record_inputs(self._connection(), contract=contract)
-
-    def facet_label_retries(self, *, contract: str) -> dict[bytes, datetime]:
-        """When each input that failed under ``contract`` may be attempted again."""
-        return _facet_labels.retries(self._connection(), contract=contract)
-
-    def label_revision(self) -> int:
-        return _facet_labels.revision(self._connection())
 
     def dates_changed_by_undo(self, canceled):
         return correction_winners.dates_changed_by_undo(self._connection(), canceled)

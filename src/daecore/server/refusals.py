@@ -141,7 +141,6 @@ _STEPS: dict[str, NextStep] = {
     'content_publication_changed': NextStep('Repeat the read to obtain current evidence.', _AGENT),
     'file_checks_unavailable': NextStep('Retry after the next file scan completes.', _AGENT),
     'links_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
-    'labels_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
     'document_too_large': NextStep('This document view cannot fit in a reply: inspect one of its passages '
                                    'instead.', _AGENT),
     'inspection_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),

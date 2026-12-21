@@ -143,7 +143,7 @@ from tests.server._auth_support import ticket_header_bytes
 from daecore.server.reads import execution as read_execution
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 import daecore.server.application as server
-app_server = server.create_application(server.AgentFeatures(classifier_installed=True))
+app_server = server.create_application()
 from daecore.server.lifecycle import get_context, close_serving
 
 home = Path(sys.argv[1])

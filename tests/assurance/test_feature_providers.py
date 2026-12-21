@@ -139,20 +139,18 @@ def test_campaign_hashing_does_not_block_writers_or_include_later_bytes(tmp_path
     assert provider.identity_digest(health) != plan.identity_digest
 
 
-def test_model_provider_does_not_count_optional_classifier_as_required_model() -> None:
+def test_model_provider_fails_while_a_required_model_is_missing() -> None:
     from daecore.inference.assurance_provider import (
         ModelInferenceProvider,
         ModelInventory,
     )
 
     inventory = ModelInventory(
-        configured_models=3,
+        configured_models=2,
         required_models=2,
         required_ready_models=1,
-        ready_models=2,
-        artifact_ready_models=2,
-        classifier_ready=True,
-        classifier_installed=True,
+        ready_models=1,
+        artifact_ready_models=1,
         valid_policy=True,
         identity_digest="a" * 64,
         work_bytes=1,
@@ -176,13 +174,11 @@ def test_model_campaign_provider_requires_functional_execution() -> None:
     )
 
     inventory = ModelInventory(
-        configured_models=3,
+        configured_models=2,
         required_models=2,
         required_ready_models=2,
-        ready_models=3,
-        artifact_ready_models=3,
-        classifier_ready=True,
-        classifier_installed=True,
+        ready_models=2,
+        artifact_ready_models=2,
         valid_policy=True,
         identity_digest="a" * 64,
         work_bytes=1,
@@ -190,7 +186,7 @@ def test_model_campaign_provider_requires_functional_execution() -> None:
     provider = ModelInferenceProvider(
         object(),
         inventory_supplier=lambda: inventory,
-        execution_supplier=lambda _inventory: ModelExecutionReport(3, 1),
+        execution_supplier=lambda _inventory: ModelExecutionReport(2, 1),
     )
 
     result = provider.observe_campaign(_health(provider.provider_id), None)
@@ -626,8 +622,7 @@ def test_only_checks_of_files_written_from_outside_watch_them(tmp_path, monkeypa
     }
 
     assert watching == {
-        "background.labeling.provider", "host.integrations.provider", "index.retrieval.provider",
-        "runtime.settings.provider",
+        "host.integrations.provider", "index.retrieval.provider", "runtime.settings.provider",
     }
 
 

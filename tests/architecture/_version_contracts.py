@@ -207,13 +207,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='fail-soft-reset', disposition='current',
-        test_owner='tests/inference/test_provider_incidents.py', rows={
-            'src/daecore/inference/profile/incidents.py:_SCHEMA':
-                'inference.provider-circuits',
-        },
-    ),
-    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_memory_budget.py', rows={
             'src/daecore/inference/_memory_state.py:_SCHEMA':
@@ -425,8 +418,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility=None, disposition='source-sync',
         test_owner=None, rows={
-            'src/daecore/classifier/installation.py:INSTALLATION_SCHEMA_VERSION':
-                'inference.classifier-installation',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',
             'src/daecore/corpus_pause.py:SCHEMA_VERSION': 'server.watcher-state',
@@ -520,12 +511,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='evaluation-artifact', compatibility='frozen-artifact',
         disposition='retrieval-evaluation', test_owner=None, rows={
-            'src/daecore/inference/roles/classifier_artifacts.py:ARTIFACT_METADATA_SCHEMA_VERSION':
-                'classifier.artifact-metadata',
-            'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_METADATA_SCHEMA_VERSION':
-                'classifier.gliclass-metadata',
-            'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_PREPROCESSING_SCHEMA':
-                'classifier.preprocessing',
             'src/daecore/retrieval/build/metrics.py:BUILD_METRICS_SCHEMA_VERSION':
                 'evaluation.candidate-build-metrics',
         },
@@ -559,12 +544,10 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/config/authority.py:_GLOBAL_TABLE_SCHEMA': 'field schema registry',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
-    'src/daecore/memory/canonical/_facet_labels.py:LABEL_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_RECORD_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_QUERY_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_WITHDRAWAL_REVISION_KEY': 'field name for the count-snapshot withdrawal counter',
-    'src/daecore/memory/canonical/store_schema.py:_CONTRACT_CHECK': 'SQL check expression',
     'src/daecore/memory/records/contracts.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/memory/records/revisions.py:REVISION_DIGITS': 'token width; the prefix names the format',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
@@ -594,7 +577,6 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.encryption-assurance-subject.v2': 'assurance-maintenance',
     'daecore.folder-assurance-subject.v1': 'assurance-maintenance',
     'daecore.host-assurance.v4': 'assurance-maintenance',
-    'daecore.labeling-assurance-subject.v1': 'assurance-maintenance',
     'daecore.live-updates-assurance-subject.v1': 'assurance-maintenance',
     'daecore.memory-assurance-subject.v2': 'assurance-maintenance',
     'daecore.memory-imports-assurance-subject.v1': 'assurance-maintenance',
@@ -679,7 +661,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='assurance-maintenance', rows={
         "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,
         "src/daecore/backup/checkpoint/provider.py:default:provider_version='2'": 1,
-        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 8,
+        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 7,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='2'": 2,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='3'": 1,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='5'": 1,
@@ -721,9 +703,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
-        "src/daecore/inference/roles/classifier_artifacts.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
-        "src/daecore/inference/roles/classifier_artifacts.py:constructor:revision='53b5e08867ff92abd5515a267184fdfbe83a9708'": 1,
-        "src/daecore/inference/roles/classifier_artifacts.py:default:classifier_version=''": 1,
         "src/daecore/inference/roles/lora_reranker.py:constructor:revision='f037e4840872b0cc83ce995e14b7fec52d3c4dde'": 1,
         "src/daecore/inference/model/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
         "src/daecore/inference/profile/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
@@ -750,12 +729,6 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     ),
     'src/daecore/storage/index/_diagnostic_records.py:reader:schema_version=1': LiteralExclusion(
         1, 'positive schema ordinal recorded by a past verifier, not a version-specific index reader',
-    ),
-    "src/daecore/server/reads/_exact_population.py:writer:classifier_version='classifier_version'": LiteralExclusion(
-        1, 'SQL column alias, not a serialized classifier version',
-    ),
-    "src/daecore/server/reads/_exact_population.py:writer:tau_version='tau_version'": LiteralExclusion(
-        1, 'SQL column alias, not a serialized threshold version',
     ),
     'src/daecore/observability/usage.py:reader:version=0': LiteralExclusion(
         1, 'uninitialized SQLite database sentinel',

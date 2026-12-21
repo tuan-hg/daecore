@@ -47,20 +47,6 @@ def test_inspection_distinguishes_colliding_ids_and_keeps_unrecognized_labels():
     assert '### unknown-label' in text and 'kept' in text
 
 
-def test_inspection_explains_pending_and_unavailable_labels_without_inventing_a_type():
-    record = make_record('exact evidence')
-    for state, reason in [('pending', 'pending'), ('unavailable', 'unavailable (no classifier is staged)'),
-                          (None, 'unknown (labels could not be read)')]:
-        payload = {'id': record.id, 'lane': 'owned_memory', 'record': {
-            **record.to_dict(), 'current': True, 'revision_identity': record.correction_revision_identity,
-            'memory_revision': observation_fixture(record).memory_revision,
-            'governance': 'owned', 'classification': state, 'content_types': None,
-        }}
-        shown = render_inspection_markdown(payload)
-        assert f'- classification: {reason}' in shown
-        assert 'content_types' not in shown and record.content in shown
-
-
 def test_markdown_inspection_prints_every_expanded_body_whole():
     root = make_record('The current wording.')
     prior = make_record('Earlier wording.\n\n    Indentation stays exact.\n' + 'large body\n' * 4000)

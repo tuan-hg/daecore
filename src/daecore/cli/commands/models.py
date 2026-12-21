@@ -25,10 +25,8 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     prepares through the same function, so all produce the same on-disk state
     for the same fault; a failure names ``rerun``. Exit codes: 0 when every configured role was delivered,
     byte-verified, and functionally probed; 4 when a documented degradation
-    stands (no supported reranker accelerator, or the classifier could not
-    stage — fusion-only search / unavailable labeling); 1 when a required
-    component failed. A failed embedder stops the run; a hard reranker
-    failure still prepares the classifier before exiting 1. Probing runs on
+    stands (no supported reranker accelerator, so fusion-only search); 1 when
+    a required component failed. A failed embedder stops the run. Probing runs on
     EVERY invocation, even when the bytes already
     verify: byte identity cannot prove a session still constructs after a
     runtime change, and update prepares through the new runtime for exactly
@@ -79,7 +77,6 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     # resolve bundles through the same status/registry authority, so what is
     # shown is what is staged. A provable shortfall refuses here, before any
     # download starts; an unknown size is reported as unknown, never invented.
-    from daecore.classifier.installation import installed
     from daecore.inference.model_preparation import preparation_plan
 
     plan = preparation_plan(config)
@@ -140,7 +137,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
             flow.stage(
                 'resolved',
                 'Resolving model bundles',
-                detail=f'{embedder} · {reranker}' + (' · classifier' if installed() else ''),
+                detail=f'{embedder} · {reranker}',
             )
             flow.stage(
                 'preflight',

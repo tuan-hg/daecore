@@ -202,9 +202,6 @@ class ToResultContractTests(unittest.TestCase):
             'also_in',
             'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
             'section_path', 'type', 'title', 'score',
-            # The exact input a label belongs to; labels attach once the
-            # selection is final, so ranking never sees them.
-            'classifier_input_digest',
             # Coordinate provenance — origin channel plus its derived
             # governance coordinate; read by the evidence contract.
             'origin', 'origin_subtype', 'governance',

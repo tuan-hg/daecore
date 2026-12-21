@@ -28,8 +28,8 @@ SRC = ROOT / 'src'
 _TRUTH_PROBE = r"""
 import json, sys
 import anyio
-from daecore.server.application import _CACHE_HINTS, AgentFeatures, create_application
-mcp = create_application(AgentFeatures(classifier_installed=True))
+from daecore.server.application import _CACHE_HINTS, create_application
+mcp = create_application()
 
 low = mcp._lowlevel_server
 modern = low.get_capabilities(protocol_version='2026-07-28')
@@ -139,8 +139,8 @@ def altered(self, *args, **kwargs):
         self._lowlevel_server._request_handlers.pop('prompts/list')
 MCPServer.__init__ = altered
 try:
-    from daecore.server.application import AgentFeatures, create_application
-    mcp = create_application(AgentFeatures(classifier_installed=True))
+    from daecore.server.application import create_application
+    mcp = create_application()
 except RuntimeError as error:
     assert sys.argv[1] == 'inaccessible' and 'capabilities' in str(error), error
 else:

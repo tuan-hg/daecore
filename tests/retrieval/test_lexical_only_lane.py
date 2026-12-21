@@ -3,7 +3,7 @@
 When the embedder cannot be loaded there is no query embedding, but the
 lexical lane is untouched and the index is intact. Both retrieval entry points
 must serve BM25-only results: `hybrid_search` (corpus-only recall) and
-`fused_channel_search` — the DEFAULT path, since facet recall federates memory
+`fused_channel_search` — the DEFAULT path, since recall federates memory
 unless the caller opts out.
 
 Drives a real on-disk index through `storage`, so the None embedding travels
@@ -102,7 +102,7 @@ class LexicalOnlyLaneTests:
         assert lexical_only, "a vocabulary-matching query must still answer from BM25 alone"
 
     def test_fused_channel_search_serves_bm25_without_an_embedding(self):
-        # The default facet recall federates memory, so this — not
+        # Recall federates memory by default, so this — not
         # hybrid_search — is the path an ordinary recall takes.
         from daecore.retrieval.selection import ChunkSelection
 

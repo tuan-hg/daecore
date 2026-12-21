@@ -294,15 +294,7 @@ def _dispatch() -> int:
             result = handlers._build_command_handlers()[command](delegated_args)
             context.cli_exit_code = result
             return result
-    from daecore.classifier.installation import ClassifierInstallationError, installed
-
-    try:
-        classifier_visible = installed()
-    except (OSError, ClassifierInstallationError):
-        # Help grants no capability. Keep diagnosis callable when state is damaged;
-        # the command's owning boundary still reads the record strictly.
-        classifier_visible = False
-    parser = parser_builder.build_parser(classifier_installed=classifier_visible)
+    parser = parser_builder.build_parser()
     bare_rc = _designed_bare_screens(parser, argv)
     if bare_rc is not None:
         return bare_rc
@@ -481,11 +473,9 @@ def _maybe_capture_drift(args) -> None:
 
     Any CLI run is an activation opportunity, so a
     drift that appeared while the daemon was down (an external `pipx upgrade`, a
-    manual index swap) is noticed on the next command of any kind. Index axes
-    only — reading the classifier would unseal the encrypted store on every
-    command; the daemon boot pass owns the full three-axis snapshot.
+    manual index swap) is noticed on the next command of any kind.
     Watermark-gated (skips when a fresh snapshot exists) and never raises into
-    dispatch. Update owns convergence, and serve captures all drift axes after
+    dispatch. Update owns convergence, and serve captures drift after
     boot. Neither may run background recovery before its own coordinator.
     Doctor itself is read-only and only reports drift.
     """

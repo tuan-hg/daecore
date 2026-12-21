@@ -34,7 +34,7 @@ def _intent():
     begin_maintenance_manifest(
         lease=attempt.lease,
         intent=intent,
-        operation_journal_kind="classifier-promotion",
+        operation_journal_kind="component-promotion",
         operation_journal_id="promotion-test",
         daemon_was_running=True,
         operation_binding=policy_binding_for(_OPERATION_TYPE),

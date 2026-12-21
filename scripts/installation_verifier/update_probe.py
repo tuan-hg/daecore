@@ -48,15 +48,7 @@ def _provenance(state):
     return None if state is None else _digest({key: getattr(state, key) for key in _PROVENANCE})
 
 
-def _classifier_installed():
-    """The recorded choice, read as a file: a predecessor may keep its reader elsewhere."""
-    from daecore import paths
-
-    record = paths.home() / 'classifier-installation.json'
-    return record.is_file() and json.loads(record.read_text(encoding='utf-8'))['installed'] is True
-
-
-def snapshot(*, probe_models=False, verify_vectors=True, expected_additions=None):
+def snapshot(*, verify_vectors=True, expected_additions=None):
     from daecore.storage.index.generations import GenerationLeaseHeldError
 
     # Update starts the daemon before returning. Its initial maintenance can
@@ -64,14 +56,14 @@ def snapshot(*, probe_models=False, verify_vectors=True, expected_additions=None
     deadline = time.monotonic() + 30
     while True:
         try:
-            return _snapshot(probe_models=probe_models, verify_vectors=verify_vectors, expected_additions=expected_additions)
+            return _snapshot(verify_vectors=verify_vectors, expected_additions=expected_additions)
         except GenerationLeaseHeldError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.2)
 
 
-def _snapshot(*, probe_models, verify_vectors, expected_additions=None):
+def _snapshot(*, verify_vectors, expected_additions=None):
     from daecore.config import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.daemon.update.state import read_pending_update_state, read_update_state
@@ -247,8 +239,7 @@ def _snapshot(*, probe_models, verify_vectors, expected_additions=None):
         pointer = read_pointer(config.index_path)
         selection = profile.load_state_strict()
         result = {
-            "schema": 5,
-            "classifier_installed": _classifier_installed(),
+            "schema": 6,
             "maintenance_active": read_maintenance_status().active,
             "memory_records": len(records),
             "memory_events": len(events),
@@ -301,27 +292,6 @@ def _snapshot(*, probe_models, verify_vectors, expected_additions=None):
             "active_profile": profile.active_profile().profile.profile_id,
             "profile_mode": profile.active_profile().profile.mode,
         }
-        if probe_models:
-            from daecore.inference.roles import classifier
-
-            placements = []
-            for role in (profile.ModelRole.BULK_CLASSIFICATION,) if result["classifier_installed"] else ():
-                instance = classifier.load_default(role=role)
-                if instance is None:
-                    raise RuntimeError("the installed classifier is unavailable")
-                instance.classify(
-                    "A verified synthetic mechanism preserves accepted memory during an update."
-                )
-                wanted = profile.active_profile().profile.placement(role)
-                placements.append(
-                    {
-                        "role": role.value,
-                        "expected_provider": wanted.provider,
-                        "actual_provider": instance._lead_provider,
-                    }
-                )
-                instance.release()
-            result["classifier_placements"] = placements
         if expected_additions:
             from collections import Counter
 

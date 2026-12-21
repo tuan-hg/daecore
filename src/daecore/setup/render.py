@@ -19,7 +19,6 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from daecore.agent_use.constitution import render_constitution
-from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
 from daecore.relay_payload import RelayCommand
 from daecore.relay_support.spawn_broker import find_executable
@@ -43,7 +42,6 @@ class RenderParams:
     mcp_command: str
     mcp_json_args: str
     daecore_command: str
-    features: AgentFeatures = CORE_FEATURES
     native_selection: RelayCommand | None = None
 
     @cached_property
@@ -89,7 +87,6 @@ def build_render_params(
     daecore_version: str,
     daemon_port: int = SetupConfig.daemon_port,
     codex_approval_mode: str = SetupConfig.codex_approval_mode,
-    features: AgentFeatures | None = None,
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values.
 
@@ -98,10 +95,8 @@ def build_render_params(
     rendered into every Daecore tool block in the Codex config.toml
     template. Omitted values use `SetupConfig`'s catalogue defaults.
     """
-    from daecore.classifier.installation import installed
     from daecore.daemon import runtime
 
-    features = features if features is not None else AgentFeatures(classifier_installed=installed())
     try:
         selection = runtime.selected_native_relay()
     except runtime.RuntimeCustodyError as exc:
@@ -117,7 +112,6 @@ def build_render_params(
         mcp_command=mcp_command,
         mcp_json_args=mcp_json_args,
         daecore_command=_daecore_cli_command(),
-        features=features,
         native_selection=selection,
     )
 
@@ -303,7 +297,7 @@ def render(template: str, params: RenderParams) -> str:
                 render_compact_capability_summary,
             )
 
-            return render_compact_capability_summary(build_adoption_snapshot(features=params.features))
+            return render_compact_capability_summary(build_adoption_snapshot())
         if name not in mapping:
             return match.group(0)  # leave unknown placeholders intact
         return mapping[name]

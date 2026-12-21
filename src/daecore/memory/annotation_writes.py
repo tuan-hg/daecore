@@ -118,7 +118,7 @@ def annotate_record(
     The note is current state on the record, named by its own id; no event
     records it. A note identical in text to one already there is reported
     ``unchanged``; a distinct addition at four notes is refused, never
-    evicting an existing note. Content, facet confidence, and ranking are
+    evicting an existing note. Content and ranking are
     untouched.
     """
     content = _note_content(content)

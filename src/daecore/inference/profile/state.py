@@ -174,6 +174,12 @@ class ActiveProfile:
             return None
         return PROFILE_STATE_DIAGNOSIS if self.provenance == "corrupt" else PROFILE_STATE_REPAIR
 
+    @property
+    def suspect(self) -> dict[str, dict[str, str]] | None:
+        """The recorded degradation markers by scope, or None when nothing is suspect."""
+        markers = (self.record.suspect or {}) if self.record is not None else {}
+        return {scope: dict(marker) for scope, marker in markers.items()} or None
+
 
 def state_path(home: Path | None = None) -> Path:
     return (home if home is not None else paths.home()) / STATE_FILENAME

@@ -1,21 +1,15 @@
 """HTTP health reports which models are actually resident."""
 from types import SimpleNamespace
 
-import pytest
-
 from daecore.server import lifecycle, model_residency
 from tests._helpers.reranking import RerankerSession
 from tests._helpers.serving_index import create_index
 
 
-@pytest.mark.parametrize('installed', [False, True])
-def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch, configuration_authority, installed):
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(installed)
+def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch):
     from daecore.inference import profile, providers
     from daecore.inference.model import assets, registry
-    from daecore.inference.roles import classifier, lora_reranker
+    from daecore.inference.roles import lora_reranker
 
     base, read = health
     create_index(base)
@@ -37,10 +31,9 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(classifier, 'load_default', lambda **_kwargs: None)
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())
     def query_residency(snapshot):
-        return {name: snapshot['model_residency'][name] for name in ('embedder', 'reranker', 'searcher')}
+        return snapshot['model_residency']
 
     assert query_residency(read()) == {'embedder': False, 'reranker': False, 'searcher': False}
     serving.searcher(allow_build=False)
@@ -60,8 +53,3 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
     assert query_residency(warmed) == {
         'embedder': True, 'reranker': True, 'searcher': True,
     }
-    # Recall warm-up never loads the classifier; only the labeler holds it.
-    if installed:
-        assert warmed['model_residency']['classifier'] is False
-    else:
-        assert 'classifier' not in warmed['model_residency']

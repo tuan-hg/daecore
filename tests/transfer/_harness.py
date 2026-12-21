@@ -117,7 +117,6 @@ class TransferHomes:
             # the installed package instead of the source tree.
             'PYTHONPATH': os.environ.get('DAECORE_TRANSFER_TEST_PYTHONPATH', str(SRC)),
         })
-        env.pop('DAECORE_CLASSIFIER_DIR', None)
         env.pop('DAECORE_DAEMON_URL', None)
         env.pop('DAECORE_CRASHPOINT', None)
         return env

@@ -112,18 +112,7 @@ def _source_readers(kind: EvidenceKind, readers: ExitStack) -> _InspectionReader
     index = readers.enter_context(get_context().inspection_index())
     if index is None and kind is EvidenceKind.DOCUMENT:
         raise InspectionUnavailable('no serving document index is available; retry when indexing is ready')
-    opened = _InspectionReaders(index=index)
-    if kind is EvidenceKind.CORPUS:
-        # Corpus labels share the canonical store. An unavailable label
-        # store leaves these display fields unknown; the passage still reads.
-        from daecore.classifier.labels import current_contract
-
-        if current_contract() is not None:
-            try:
-                opened.store = readers.enter_context(get_context().inspection_store())
-            except Exception:  # noqa: BLE001 -- optional display enrichment
-                opened.store = None
-    return opened
+    return _InspectionReaders(index=index)
 
 
 def visible_evidence(kind: EvidenceKind, index) -> dict | None:

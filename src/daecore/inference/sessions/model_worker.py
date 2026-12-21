@@ -247,10 +247,6 @@ def _handle_worker_request(
         return _session_memory(message, sessions)
 
 
-    if operation == "device_capacity":
-        return _device_capacity(message, sessions)
-
-
     if operation == "release_session":
         return _release_session(message, sessions)
 
@@ -367,23 +363,6 @@ def _session_memory(message, sessions):
     return None if reading is None else asdict(reading)
 
 
-def _device_capacity(message, sessions):
-    required = {"request_id", "operation", "provider", "model_path"}
-    if set(message) != required:
-        raise ValueError("Model worker device-capacity request has unexpected fields")
-    provider = _validate_providers([message["provider"]])[0]
-    model_path = Path(str(message["model_path"]))
-    if not model_path.is_absolute() or model_path.suffix.casefold() != ".onnx":
-        raise ValueError("Model path must name an absolute ONNX file")
-    from daecore.inference.memory_budget import MEMORY_BUDGET
-
-    capacity = MEMORY_BUDGET.observe(provider)
-    return {
-        'capacity': asdict(capacity),
-        'estimate_bytes': MEMORY_BUDGET.estimate(provider, model_path, adapter=capacity.adapter),
-    }
-
-
 def _release_session(message, sessions):
     required = {"request_id", "operation", "session_id"}
     if set(message) != required:
@@ -417,11 +396,6 @@ def _worker_for(providers) -> _WorkerClient:
 def _model_key(model_path) -> str:
     """The model a worker session runs, as recovery tells one model from another."""
     return str(Path(model_path).resolve())
-
-
-def construction_admitted(provider: str, model_path) -> bool:
-    """Whether ``provider``'s worker would admit a new session of this model now; starts nothing."""
-    return _worker_for([provider]).recovery.construction_due(_model_key(model_path))
 
 
 def recovery_snapshot(provider: str, model_path=None):
@@ -787,34 +761,6 @@ def create_resident_session(
     )
 
 
-def device_capacity(provider: str, model_path: Path):
-    """The serving worker's capacity for a model it does not hold, and the
-    model's learned construction cost there.
-
-    Like a session's ``device_memory``, this reads the executor's device,
-    never the caller's DXGI budget or CUDA runtime, and starts no worker.
-    Returns ``(Capacity, estimate_bytes)``, or ``None`` when the request has
-    no measurement allowance left or the reply is malformed; worker and
-    admission failures propagate to the caller.
-    """
-    from daecore.inference.memory_budget import Capacity
-
-    budget = request_budget()
-    if budget is not None and budget.wait_remaining <= 0:
-        return None
-    result, _generation = _worker_for([provider]).request(
-        'device_capacity', {'provider': provider, 'model_path': str(model_path)},
-        timeout_sec=NATIVE_OPERATION_SECONDS, start=False, provider=provider,
-    )
-    try:
-        estimate = result['estimate_bytes']
-        if estimate is not None and (type(estimate) is not int or estimate < 0):
-            return None
-        return Capacity(**result['capacity']), estimate
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def restart_model_workers() -> None:
     """Stop both workers and forget their recovery, as a new process would.
 
@@ -832,9 +778,7 @@ __all__ = [
     "WorkerSession",
     "ModelWorkerCrashed",
     "ModelWorkerError",
-    "construction_admitted",
     "create_resident_session",
-    "device_capacity",
     "recovery_snapshot",
     "restart_model_workers",
 ]

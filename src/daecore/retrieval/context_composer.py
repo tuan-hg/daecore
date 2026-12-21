@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
-from daecore.classifier.inputs import input_digest, memory_input
-from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_PROFILES, FOCUS_VALUES, attach_label
 from daecore.memory.correction import first_recorded_at
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.records.annotations import annotation_previews
@@ -22,7 +20,7 @@ from daecore.memory.records.origin_rights import (
     mirrored_header_length,
 )
 from daecore.memory.search import MemorySearchHit
-from daecore.retrieval.presentation import focus_map, present_evidence
+from daecore.retrieval.presentation import present_evidence
 from daecore.stage_timings import stage
 from daecore.time_utils import Calendar
 
@@ -87,7 +85,6 @@ def _memory_item(hit: MemorySearchHit, *, pipeline: str) -> dict[str, Any]:
         'score': hit.score,
         'score_kind': score_kind,
         'linked_memory_ids': list(record.linked_memory_ids),
-        'classifier_input_digest': input_digest(memory_input(record.content)),
         'annotations_summary': annotation_previews(record),
         **facts,
         'evidence': {
@@ -166,7 +163,6 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'channel': 'corpus',
         'kind': 'source_projection',
         'chunk_id': result.get('chunk_id'),
-        'classifier_input_digest': result.get('classifier_input_digest'),
         'origin': result.get('origin'),
         'origin_subtype': result.get('origin_subtype'),
         'governance': result.get('governance'),
@@ -327,23 +323,18 @@ def _pack_passages(items: list[dict], budget: int | None, first_rank: int) -> li
 def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,
-    focus: str = DEFAULT_FOCUS, bounded: bool = True, calendar: Calendar | None = None,
-    labels: Mapping[bytes, Any] | None = None, first_rank: int = 1,
+    bounded: bool = True, calendar: Calendar | None = None, first_rank: int = 1,
 ) -> dict[str, Any]:
     """Render all selected identities in input order, without choosing evidence.
 
     MCP bounds excerpts to its response allowance. The CLI requests complete
     passages, with the same identities, order and presentation metadata.
-    ``calendar`` shows the items' times. ``labels`` maps input fingerprints to
-    the classifier's stored labels; they describe the selected items and
-    never change which are selected or their order. ``first_rank`` is the rank
-    of the first item: a later page of one ranking continues its numbers, so
-    its items are excerpts as every rank past the whole ones is.
+    ``calendar`` shows the items' times. ``first_rank`` is the rank of the first
+    item: a later page of one ranking continues its numbers, so its items are
+    excerpts as every rank past the whole ones is.
     """
     from daecore.retrieval.prefix_selection import MAX_SELECTED
 
-    if focus not in FOCUS_PROFILES:
-        raise ValueError(f'focus must be one of {", ".join(FOCUS_VALUES)}')
     if len(selected) > MAX_SELECTED or selection.get('depth') != len(selected):
         raise ValueError('composition requires the selector\'s bounded complete prefix')
     identities = [item.get('search_text_id') or item.get('memory_id') or item.get('chunk_id') for item in selected]
@@ -358,15 +349,11 @@ def compose_context_bundle(
         atom['rank'] = rank
         for key in ('text', 'content', 'header_length'):
             atom.pop(key, None)
-        attach_label(atom, labels)
-        atom['presentation'] = present_evidence(atom, rank, focus, calendar=calendar)
-    reading_map = focus_map(delivered, focus)
+        atom['presentation'] = present_evidence(atom, rank, calendar=calendar)
     context = memory_context or {}
     return {
         'query': query,
-        'focus': focus,
         'items': delivered, 'selection': dict(selection),
-        'focus_map': reading_map,
         'budget': {
             'policy_id': CONTEXT_BUDGET_POLICY_ID if bounded else 'whole-passages', 'response_bytes': budget,
             'evidence_bytes_used': evidence_size(delivered),

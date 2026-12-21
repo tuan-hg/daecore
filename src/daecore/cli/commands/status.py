@@ -23,10 +23,8 @@ from daecore.status.snapshot import STATUS_SCHEMA_VERSION, STATUS_TIMES, build_s
 _LAST_UPDATE = 'daecore.cli.update'
 _LAST_BACKUP = 'daecore.cli.store.backup'
 # Each model's jobs in the execution profile, and their short names on screen.
-_MODEL_JOBS = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': ('reranking',),
-               'classifier': ('bulk_classification',)}
-_JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking': 'reranking',
-         'bulk_classification': 'labeling'}
+_MODEL_JOBS = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': ('reranking',)}
+_JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking': 'reranking'}
 # Execution profiles that place models on a GPU, and where each runtime provider runs.
 _GPU_MODES = {mode for mode in runtime_modes() if runtime_install_plan(mode).provider != CPU_PROVIDER}
 
@@ -541,12 +539,6 @@ def _workspace_here(workspace, dot) -> str:
     return f'{workspace.name} {dot} {state}'
 
 
-def _labeling_shown(labeling) -> bool:
-    """Only work waiting, retrying or failed needs a reader's eye."""
-    owed = labeling.get('owed') or {}
-    return labeling['state'] == 'failed' or bool(owed.get('inputs') or owed.get('retrying'))
-
-
 def _inventory_notes(section, totals: str, *, settings, stream) -> None:
     """Beneath its block: why its totals are missing, or how old the earlier ones shown are."""
     if section is None or not section['error']:
@@ -649,7 +641,7 @@ def _render_tool_errors(usage, dot, *, verbose, stream):
 
 def _render_models(snapshot, dot, stream):
     """Each local model's identity, state and where it runs."""
-    labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
+    labels = {'embedder': 'Embedding', 'reranker': 'Reranking'}
     profile = snapshot.daemon.execution_profile or {}
     rows = []
     for model in snapshot.models.roles:
@@ -658,20 +650,6 @@ def _render_models(snapshot, dot, stream):
                      f"{model.get('model_id') or 'identity unavailable'} {dot} {model['state']} {dot} "
                      f"{_placement(jobs, profile.get('mode'))}"))
     term.panel('Local models', rows, stream=stream)
-
-
-def _render_labeling(labeling, dot, stream):
-    if labeling is None or not _labeling_shown(labeling):
-        return
-    owed = labeling.get('owed') or {}
-    detail = labeling['state']
-    if owed.get('inputs') is not None:
-        detail += f" {dot} {term.count(owed['inputs'], 'text')} remaining"
-        if owed.get('retrying'):
-            detail += f" {dot} {owed['retrying']:,} waiting to retry"
-    if labeling.get('detail'):
-        detail += f" {dot} {labeling['detail']}"
-    term.panel('Labeling', [('background', detail)], stream=stream)
 
 
 def _render_memory(snapshot, dot, *, verbose, stream):
@@ -810,7 +788,6 @@ def render_status(snapshot, *, verbose=False, stream=None):
     _render_tool_errors(snapshot.tool_usage, dot, verbose=verbose, stream=stream)
     if verbose and snapshot.models:
         _render_models(snapshot, dot, stream)
-    _render_labeling(snapshot.daemon.labeling, dot, stream)
     _render_memory(snapshot, dot, verbose=verbose, stream=stream)
     _render_workspaces(snapshot, dot, verbose=verbose, stream=stream)
     if verbose:

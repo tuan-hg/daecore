@@ -25,7 +25,7 @@ class Result(TypedDict):
 
 @pytest.mark.parametrize('extra', ['root', 'entry'])
 def test_generated_schema_and_runtime_reject_unknown_typed_fields_but_preserve_opaque_data(extra):
-    value = {'items': [{'id': 'an exact reference'}], 'metadata': {'roles': None, 'properties': {'content': 'Exact text.'}}}
+    value = {'items': [{'id': 'an exact reference'}], 'metadata': {'note': None, 'properties': {'content': 'Exact text.'}}}
     before = deepcopy(value)
     schema = Draft202012Validator(result_schema(Result))
     schema.validate(value)
@@ -48,15 +48,15 @@ def test_schema_generation_preserves_examples_and_does_not_expose_shared_mutable
 
 
 def test_public_names_rename_server_fields_and_leave_stored_data_exact():
-    stored = {'by': 'user', 'roles': ['mine'], 'origin_subtype': 'kept', 'code': 'files_mentioned_uncited',
+    stored = {'by': 'user', 'origin_subtype': 'kept', 'code': 'files_mentioned_uncited',
               'current': False, 'retired': True, 'file': 'literal/file', 'heading': 'literal heading'}
     reply = {'neighbors': [{'id': 'mem_1', 'closeness': 0.5}], 'notices': [{'code': 'files_mentioned_uncited'}],
-             'error': {'by': 'agent'}, 'items': [{'origin': 'authored', 'origin_subtype': 'cli', 'roles': None},
+             'error': {'by': 'agent'}, 'items': [{'origin': 'authored', 'origin_subtype': 'cli'},
                                                 {'origin': 'imported', 'origin_subtype': 'codex'}],
              'metadata': deepcopy(stored)}
     assert public_names(reply, 'remember') == {
         'related_memories': [{'id': 'mem_1', 'similarity': 0.5}], 'notices': [{'code': 'files_mentioned_uncited'}],
-        'error': {'action_by': 'agent'}, 'items': [{'origin': 'authored', 'client': 'cli', 'labels': None},
+        'error': {'action_by': 'agent'}, 'items': [{'origin': 'authored', 'client': 'cli'},
                                                    {'origin': 'imported', 'source_provider': 'codex'}],
         'metadata': stored}
     # A passage's own `source` survives beside how its file was discovered.

@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 
-from daecore.classifier.inputs import input_digest, memory_input
 from daecore.memory.canonical.store_schema import RECORD_COLUMNS
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from tests._helpers.operation_authority import offline_store_operation
@@ -137,8 +136,7 @@ def raw_record_values(record: MemoryRecord) -> tuple:
                 if key not in ('invalid_at', 'closed_by', 'superseded_by', 'succession')}
     values = {**payload, 'payload': json.dumps(document, sort_keys=True), 'state_revision': 1,
               'route_state': route.state if route else None,
-              'route_incarnation_id': route.target_incarnation_id if route else None,
-              'classifier_input_digest': input_digest(memory_input(payload['content']))}
+              'route_incarnation_id': route.target_incarnation_id if route else None}
     return tuple(values.get(column) for column in RECORD_COLUMNS)
 
 

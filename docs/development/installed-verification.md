@@ -370,10 +370,9 @@ invalidates the plan, and the verifier does not bypass that refusal.
 
 ### Moving memories between devices
 
-After the timing measurements and classifier checks, the release profile
-moves memories between two encrypted homes on the same machine. Import pauses
-the service and updates the search index, so this check runs on its own
-before uninstall.
+After the timing measurements, the release profile moves memories between two
+encrypted homes on the same machine. Import pauses the service and updates the
+search index, so this check runs on its own before uninstall.
 
 Both installed commands must refuse to run without a terminal. The verifier
 then calls the installed export and import functions with answers for the

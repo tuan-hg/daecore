@@ -255,10 +255,6 @@ def _finish_execution(config, journal: update_journal.Journal, timings, *, resta
     update_completion.complete_order(journal, completion)
     result = update_completion.terminal_result(journal, completion, timings)
     update_protocol.write_record(journal.directory / "result.json", result)
-    if result['status'] == 'committed':
-        from daecore.daemon.labeler import report_labeling
-
-        report_labeling(config)
     if result['status'] == 'committed' and completion.order is not None:
         # Without this record the next update only stays offline and tests
         # its models in full; it never revokes this success. A record left

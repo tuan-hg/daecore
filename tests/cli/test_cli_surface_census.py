@@ -84,9 +84,7 @@ def test_top_level_dispatch_table_matches_the_registered_verbs(routes):
 
 def test_every_hidden_route_declares_how_its_spelling_is_discovered(routes):
     """Hiding is not secrecy: an unreachable recovery route is a contract bug."""
-    # Every conditionally hidden command must also have a discovery owner.
-    variants = (*routes, *command_routes(build_parser(classifier_installed=False)))
-    hidden = {r.spelling: r for r in hidden_invocable_routes(variants)}
+    hidden = {r.spelling: r for r in hidden_invocable_routes(routes)}
     assert set(_RECOVERY_DISCLOSURE) == set(hidden), (
         'disclosure table and hidden routes disagree; missing='
         f'{sorted(set(hidden) - set(_RECOVERY_DISCLOSURE))} stale='
@@ -136,7 +134,7 @@ def test_option_value_errors_are_not_filtered_as_command_suggestions(capsys):
     import pytest
 
     with pytest.raises(SystemExit):
-        build_parser(classifier_installed=True).parse_args(['search', 'needle', '--focus', 'working'])
+        build_parser().parse_args(['search', 'needle', '--type', 'working'])
     rendered = capsys.readouterr().err
     assert 'invalid choice' in rendered
     assert 'unknown command' not in rendered

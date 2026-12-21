@@ -121,8 +121,6 @@ def warm(monkeypatch, request):
         serving_context(), 'cold_component', lambda: None if harness.ready else 'recall-path',
     )
     monkeypatch.setattr(serving_context(), 'warmed_posture', lambda: readiness.POSTURE_FULL)
-    # Classifier warmth is deliberately noncritical background work; keeping it
-    # out means no test pays for (or hangs on) a real ONNX session open.
     # A parked warm thread must never outlive its test.
     request.addfinalizer(harness.release.set)
     return harness
@@ -509,7 +507,7 @@ def test_readiness_middleware_is_registered_on_the_real_server():
 
     assert any(
         isinstance(item, tool_requests.ToolRequestMiddleware)
-        for item in server.create_application(server.AgentFeatures(classifier_installed=True)).middleware
+        for item in server.create_application().middleware
     )
 
 

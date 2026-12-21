@@ -165,13 +165,11 @@ DURATION_RESERVE_BYTES = 16
 class BrowseItem(MemoryReadFacts, RecallReturnFacts, total=False):
     id: str
     memory_revision: str
-    roles: list[str] | None
     recorded_at: str | None
     time_basis: str
     time_precision: str
     invalid_at: str | None
     replaced_by: str | None
-    content_types: list[str] | None
     content: str
     shortened: bool
     workspace_id: str | None
@@ -180,7 +178,6 @@ class BrowseItem(MemoryReadFacts, RecallReturnFacts, total=False):
     section_path: str | None
     source_provider: str | None
     created_by: dict[str, Any]
-    classification: str | None
     citations: int
     named_file: str
     named_file_match: FileNameMatch
@@ -232,9 +229,7 @@ class StatsPacket(ToolPacket):
     totals: NotRequired[dict[str, int]]
     measure: NotRequired[dict[str, Any]]
     attribution: NotRequired[dict[str, Any]]
-    classification: NotRequired[dict[str, Any]]
     citations: NotRequired[dict[str, Any]]
-    labels: NotRequired[dict[str, Any]]
     links: NotRequired[dict[str, Any]]
     groups: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]

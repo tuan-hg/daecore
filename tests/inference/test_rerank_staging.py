@@ -140,8 +140,8 @@ class SingleCopyStagingTests:
 
     Downloading through the global hub cache left every blob on disk twice —
     once as a cache blob, once as the flat staged copy — even though nothing
-    ever reads the bundle through the hub. Across the reranker and classifier
-    bundles that duplicate ran to gigabytes.
+    ever reads the bundle through the hub. Across the release bundles that
+    duplicate ran to gigabytes.
     """
 
     @pytest.fixture(autouse=True)

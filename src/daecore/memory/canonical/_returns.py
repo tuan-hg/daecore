@@ -11,7 +11,7 @@ from daecore.time_utils import format_time
 # Everything an occurrence may store. Its payload is saved whole, so a field
 # outside this set, query text above all, is refused rather than kept.
 OCCURRENCE_FIELDS = frozenset({
-    'schema_version', 'occurrence_id', 'created_at', 'focus', 'requester', 'retrieval_identity',
+    'schema_version', 'occurrence_id', 'created_at', 'requester', 'retrieval_identity',
 })
 # A result counts as a distinct return only at these ranks, and only this long
 # after the memory's previous distinct return.
@@ -107,12 +107,11 @@ def record(conn, *, response_id, committed_at, occurrence, links):
     counted = _distinct_returns(conn, links, delivered_at=delivered_at)
     conn.execute(
         'INSERT INTO query_occurrences ('
-        'occurrence_id, focus, created_at, requester, '
+        'occurrence_id, created_at, requester, '
         'retrieval_identity, response_id, schema_version, payload'
-        ') VALUES (?,?,?,?,?,?,?,?)',
+        ') VALUES (?,?,?,?,?,?,?)',
         (
             str(occurrence['occurrence_id']),
-            occurrence.get('focus'),
             str(occurrence['created_at']),
             occurrence.get('requester'),
             occurrence.get('retrieval_identity'),
@@ -229,7 +228,6 @@ def delivery_page(conn, record_id, *, limit, after):
         occurrence = json.loads(row['payload'])
         out.append({
             'occurrence_id': occurrence.get('occurrence_id'),
-            'focus': occurrence.get('focus'),
             'created_at': occurrence.get('created_at'),
             'requester': occurrence.get('requester'),
             'retrieval_identity': occurrence.get('retrieval_identity'),

@@ -70,14 +70,11 @@ class RecordFacts:
     time_basis: str
     time_precision: str
     current: bool
-    roles: tuple[str, ...] | None
-    content_types: tuple[str, ...] | None
     workspace_id: str | None = None
     source_path: str | None = None
     section_path: str | None = None
     source_provider: str | None = None
     created_by: Creator | None = None
-    classification: str | None = None
     citations: int | None = None
     invalid_at: str | None = None
     memory_revision: str | None = None
@@ -173,9 +170,7 @@ class CompleteStatsRead(_StatsRead):
     totals: dict
     measure: NotRequired[dict]
     attribution: NotRequired[dict]
-    classification: NotRequired[dict]
     citations: NotRequired[dict]
-    labels: NotRequired[dict]
     links: NotRequired[dict]
     groups: NotRequired[dict]
     cursor: NotRequired[str]

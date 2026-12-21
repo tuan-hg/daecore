@@ -543,15 +543,3 @@ def test_a_transition_left_pending_after_update_is_reported_unfinished(
 def test_programmatic_install_cannot_skip_model_preparation(apply_install_plan):
     with pytest.raises(ValueError, match="setup cannot skip: models"):
         apply_install_plan(skip=frozenset({"models"}))
-
-
-
-@pytest.mark.parametrize('already_installed', [False, True])
-def test_setup_never_changes_the_classifier_choice(apply_install_plan, already_installed):
-    from daecore.classifier.installation import publish_installation, read_installation
-
-    before = publish_installation(True) if already_installed else read_installation()
-    _, result = apply_install_plan()
-    assert result.exit_code == 0
-    assert read_installation() == before
-    assert '[classifier]' not in (home() / 'daecore.toml').read_text(encoding='utf-8')

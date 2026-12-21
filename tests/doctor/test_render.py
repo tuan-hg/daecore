@@ -400,7 +400,7 @@ def test_every_problem_doctor_reports_names_what_to_do(reason):
 
 @pytest.mark.parametrize('reason', [
     'acceleration_declined', 'acceleration_hardware_unavailable', 'continuity_shadow_pending',
-    'decoder_level_unmanaged', 'host_model_evidence_unused', 'labeling_not_installed', 'memory_not_initialized',
+    'decoder_level_unmanaged', 'host_model_evidence_unused', 'memory_not_initialized',
     'operator_disabled', 'operator_interrupted', 'recovery_not_yet_applicable', 'storage_not_initialized',
 ])
 def test_a_choice_or_a_normal_state_names_no_fix(reason):

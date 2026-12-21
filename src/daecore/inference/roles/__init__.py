@@ -1,1 +1,1 @@
-"""The three model roles: the classifier, the embedder, and the reranker."""
+"""The two model roles: the embedder and the reranker."""

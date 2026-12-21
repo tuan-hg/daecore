@@ -590,12 +590,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'agent_runtime': STR,
             'agent_session': STR,
             'channel_status': DICT,
-            # A default focus carries no evidence of caller intent.
-            'recall_focus': STR,
-            'focus_explicit': BOOL,
-            # What the delivered packet surfaced: strict-role cue counts and
-            # why its next calls point at inspect.
-            'strict_role_inventory': DICT,
+            # Why the delivered packet's next calls point at inspect.
             'inspection_hint_reasons': LIST,
         },
         events={'query_recorded': _schema()},

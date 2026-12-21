@@ -78,9 +78,10 @@ def _serve(directory: Path, tell) -> None:
         enforce_read_only_model_opens,
         suppress_staging_progress,
     )
+    from daecore.server.application import create_application
     from daecore.server.frozen_reads import FrozenReads
     from daecore.server.lifecycle import serving_lifetime
-    from daecore.server.transport import agent_application, serve_http
+    from daecore.server.transport import serve_http
 
     manifest = read_maintenance_manifest()
     if manifest is None or manifest.operation_journal_id != directory.name or manifest.frozen_identity is None:
@@ -100,7 +101,7 @@ def _serve(directory: Path, tell) -> None:
             raise ProofFailed(readiness.detail or 'the models did not finish loading')
         serving.prepare_frozen_reads(timeout=CALL_SECONDS)
         serving.update_window = _ProofWindow(FrozenReads.open(serving, _capability(config, manifest)))
-        mcp = agent_application()
+        mcp = create_application()
         with socket.create_server((HOST, 0)) as listener:
             port = listener.getsockname()[1]
             write_pidfile(directory / CREDENTIAL, running_record(

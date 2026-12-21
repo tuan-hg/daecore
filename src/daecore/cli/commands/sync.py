@@ -15,7 +15,7 @@ from daecore.sync.result import (
 
 
 def _pin_accepted_gpu_reserve() -> None:
-    """Native import can classify on the GPU even when no corpus refresh runs.
+    """Native import can use the GPU even when no corpus refresh runs.
 
     A failure refuses the action: settings repaired while it runs must not let
     a later import start model work without the operator's reserve.

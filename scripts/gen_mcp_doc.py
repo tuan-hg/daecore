@@ -13,28 +13,18 @@ PAGE = ROOT / 'docs' / 'reference' / 'mcp-tools.md'
 
 
 def render_results() -> str:
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
     from daecore.server.result_catalog import result_catalog
 
-    profiles = {}
-    for installed in (False, True):
-        features = AgentFeatures(classifier_installed=installed)
-        app = create_application(features)
-        catalog = result_catalog({tool.name: tool.fn for tool in app._tool_manager.list_tools()}, features,
-                                 include_schemas=True)
-        profiles[catalog['profile']] = catalog
-    return json.dumps({'profiles': profiles},
+    functions = {tool.name: tool.fn for tool in create_application()._tool_manager.list_tools()}
+    return json.dumps(result_catalog(functions, include_schemas=True),
                       ensure_ascii=False, indent=2, sort_keys=True) + '\n'
 
 
 def registered_tools():
-    from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
 
-    mcp = create_application(AgentFeatures(classifier_installed=False))
-
-    return asyncio.run(mcp.list_tools())
+    return asyncio.run(create_application().list_tools())
 
 
 def render(tools=None) -> str:
@@ -65,7 +55,7 @@ def render(tools=None) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Refuse a stale page without writing it.')
-    parser.add_argument('--results', action='store_true', help='Generate the public result schemas for both feature profiles.')
+    parser.add_argument('--results', action='store_true', help='Generate the public result schemas.')
     parser.add_argument('--output', type=Path, help='Destination for a result-schema export; generated JSON is not tracked.')
     args = parser.parse_args(argv)
     if args.results != (args.output is not None):

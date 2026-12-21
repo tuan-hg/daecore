@@ -11,15 +11,13 @@ from daecore.transfer.contracts import TransferRefusal
 
 
 def _native_local_event_types() -> frozenset[str]:
-    """Legitimate source custody and classification events that stay local."""
+    """Legitimate source custody events that stay local."""
     from daecore.memory.records.contracts import MemoryEventType
 
     return frozenset({
         MemoryEventType.HOLD_CREATED.value,
         MemoryEventType.HOLD_RELEASED.value,
         MemoryEventType.HOLD_REVALIDATION_FAILED.value,
-        MemoryEventType.RESTAMPED.value,
-        MemoryEventType.CLASSIFIED.value,
     })
 
 
@@ -28,8 +26,8 @@ def _owned_state_event_types() -> frozenset[str]:
 
     Creation, correction, citation and deliberate assertions establish
     authored state. The importing device needs their history to preserve provenance
-    and know what an undo may change. Classifier stamps stay local, as do custody
-    holds; a held row refuses the whole read anyway. Delivery records are not
+    and know what an undo may change. Custody holds stay local; a held row
+    refuses the whole read anyway. Delivery records are not
     events and stay on the device that wrote them.
     """
     from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType

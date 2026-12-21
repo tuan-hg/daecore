@@ -20,8 +20,7 @@ def test_apple_silicon_selects_metal_automatically_and_explicitly(machine):
     assert profile.resolve_requested('metal', snapshot).profile == selected
     assert profile.supported_modes(snapshot) == ('auto', 'cpu', 'metal')
     assert selected.placement(profile.ModelRole.QUERY_EMBEDDING).provider == hardware.CPU_PROVIDER
-    for role in (profile.ModelRole.CORPUS_EMBEDDING, profile.ModelRole.RERANKING,
-                 profile.ModelRole.BULK_CLASSIFICATION):
+    for role in (profile.ModelRole.CORPUS_EMBEDDING, profile.ModelRole.RERANKING):
         assert selected.placement(role).provider == hardware.WEBGPU_PROVIDER
 
 
@@ -110,7 +109,7 @@ def test_cross_process_identity_uses_the_probed_platform(monkeypatch):
 
 
 def test_model_selection_keeps_metal_and_vulkan_apart(monkeypatch):
-    from daecore.inference.roles import classifier_artifacts, lora_reranker
+    from daecore.inference.roles import lora_reranker
 
     spec = next(iter(lora_reranker.RERANK_BUNDLE_SPECS.values()))
     monkeypatch.setattr(runtime_contracts, 'sys', SimpleNamespace(platform='linux'))
@@ -124,8 +123,6 @@ def test_model_selection_keeps_metal_and_vulkan_apart(monkeypatch):
     assert metal.onnx_file == vulkan.onnx_file
     assert vulkan.packaged_graph_sha256 and not metal.packaged_graph_sha256
     assert spec.serving_identity(metal)['sha256'] != spec.serving_identity(vulkan)['sha256']
-    selected = classifier_artifacts.CLASSIFIER_BUNDLE.realization_for(hardware.WEBGPU_PROVIDER)
-    assert selected.key == 'gliclass-fp32-metal' and selected.geometry.max_rows == 1
     assert runtime_contracts.provider_label(hardware.WEBGPU_PROVIDER) == 'Metal'
     # A recorded Vulkan snapshot stays Vulkan even when displayed on a Mac.
     assert runtime_contracts.provider_label(hardware.WEBGPU_PROVIDER, mode='vulkan') == 'Vulkan'

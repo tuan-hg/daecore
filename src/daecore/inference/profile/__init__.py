@@ -1,11 +1,10 @@
-"""Execution-profile authority for the three release-fixed model roles.
+"""Execution-profile authority for the release-fixed model roles.
 
 One deep module answers, for install, update, indexing, watched-file deltas,
-query embedding, reranking, classification, health, Doctor, repair, and
-status alike: which release-registered profile is active, where each role
-executes, which embedding pairings are compatible, what is pending or
-suspect, and how a broken state is repaired. Product callers ask this
-authority instead of inferring behavior from
+query embedding, reranking, health, Doctor, repair, and status alike: which
+release-registered profile is active, where each role executes, which embedding
+pairings are compatible, what is pending or suspect, and how a broken state is
+repaired. Product callers ask this authority instead of inferring behavior from
 ``onnxruntime.get_available_providers()`` or first-provider-wins ordering.
 
 Interface map (each name re-exported here):
@@ -18,9 +17,7 @@ Interface map (each name re-exported here):
   operating record, its fail-safe interpretation (:func:`active_profile`,
   :func:`placement`), and activation/pending/suspect writers.
 - degradation:   :mod:`~daecore.inference.profile.circuit` — the one bounded
-  retry/circuit-breaker policy shared by accelerated sessions — and
-  :mod:`~daecore.inference.profile.incidents`, the classifier roles'
-  per-provider incident circuits.
+  retry/circuit-breaker policy shared by accelerated sessions.
 """
 from __future__ import annotations
 
@@ -52,19 +49,6 @@ from daecore.inference.profile.contracts import (
     ProfileStateError,
     Resolution,
     RolePlacement,
-)
-from daecore.inference.profile.incidents import (
-    BLOCKED,
-    CLOSED,
-    HALF_OPEN,
-    OPEN,
-    USE_CAMPAIGN,
-    USE_PRIMARY,
-    Decision,
-    ProviderCircuits,
-    circuits_for,
-    default_circuits,
-    reset_provider_circuits_for_tests,
 )
 from daecore.inference.profile.registry import (
     COMPATIBILITY_CONTRACTS,
@@ -162,37 +146,6 @@ def select_update_target(accelerator, profile_record, pre_python):
     )
 
 
-def effective_suspect(
-    active: ActiveProfile, *, home: Path | None = None, provider_circuits: dict | None = None,
-) -> dict[str, dict[str, str]] | None:
-    """Combine raw profile markers with the active classifier ledger's truth.
-
-    Classifier degradation is never copied into the operating record. An
-    incident on an inactive provider cannot degrade a selected CPU profile.
-    """
-    classifier_roles = (ModelRole.BULK_CLASSIFICATION,)
-    scopes = {role.value for role in classifier_roles}
-    markers = {
-        scope: dict(marker)
-        for scope, marker in (active.record.suspect or {}).items()
-        if scope not in scopes
-    } if active.record is not None else {}
-    from daecore.classifier.installation import installed
-
-    if not installed(home):
-        return markers or None
-    snapshot = circuits_for(home).snapshot_all() if provider_circuits is None else provider_circuits
-    for role in classifier_roles:
-        placement = active.profile.placement(role)
-        entry = snapshot.get(f'{role.value}:{placement.provider}', {})
-        degradation = entry.get('degradation')
-        if placement.provider != CPU_PROVIDER:
-            degradation = snapshot.get('ledger', {}).get('degradation') or degradation
-        if degradation is not None:
-            markers[role.value] = dict(degradation)
-    return markers or None
-
-
 def activation_proven(home: Path | None = None) -> bool:
     """Whether the operating record holds a passing provider-and-model proof:
     acceleration finished and no role or profile marked suspect."""
@@ -201,7 +154,7 @@ def activation_proven(home: Path | None = None) -> bool:
         record is not None
         and record.verification.get('result') == 'pass'
         and record.acceleration_unfinished is None
-        and effective_suspect(active_profile(home), home=home) is None
+        and active_profile(home).suspect is None
     )
 
 
@@ -217,13 +170,9 @@ def status_snapshot(
     ``include_live=False`` drops the process-local breaker block for callers
     outside the daemon, whose breaker history is not the serving truth.
     """
-    from daecore.classifier.installation import installed
-
-    classifier_installed = installed(home)
     active = active_profile(home)
     record = active.record
-    provider_circuits = circuits_for(home).snapshot_all() if classifier_installed else {}
-    result = {
+    return {
         "active_profile": active.profile.profile_id,
         "label": active.profile.label,
         "mode": active.profile.mode,
@@ -251,20 +200,9 @@ def status_snapshot(
             else None
         ),
         "pending": dict(record.pending) if record and record.pending else None,
-        "suspect": effective_suspect(active, home=home, provider_circuits=provider_circuits),
+        "suspect": active.suspect,
         "live": breaker_snapshots() if include_live else None,
-        # Provider incident circuits are durable (they survive restarts), so
-        # they render for every caller, daemon or not — from the ledger of
-        # the home this snapshot describes.
-        "provider_circuits": provider_circuits,
     }
-    if not classifier_installed:
-        role = ModelRole.BULK_CLASSIFICATION.value
-        for key in ('roles', 'suspect', 'live', 'provider_circuits'):
-            if isinstance(result.get(key), dict):
-                result[key] = {name: value for name, value in result[key].items()
-                               if name != role and not name.startswith(role + ':')}
-    return result
 
 
 def realization_chain(role: ModelRole, realization: str) -> tuple[str, ...] | None:
@@ -371,7 +309,6 @@ __all__ = [
     "record_from_payload",
     "clear_suspect",
     "distribution_for_mode",
-    "effective_suspect",
     "get_compatibility_contract",
     "realization_chain",
     "get_profile",
@@ -393,27 +330,16 @@ __all__ = [
     "status_snapshot",
     "supported_modes",
     "write_activation",
-    "BLOCKED",
-    "CLOSED",
-    "HALF_OPEN",
     "LATCH_AFTER_CONSECUTIVE_FAILURES",
     "LATCHED_RETRY_CAP_SECONDS",
     "LATCHED_RETRY_SECONDS",
-    "OPEN",
     "RETRY_COOLDOWN_SECONDS",
-    "USE_CAMPAIGN",
-    "USE_PRIMARY",
     "BreakerSnapshot",
-    "Decision",
-    "ProviderCircuits",
     "ResidencyRefused",
     "breaker_snapshot",
     "breaker_snapshots",
-    "circuits_for",
-    "default_circuits",
     "note_failure",
     "note_success",
     "reset_breakers_for_tests",
-    "reset_provider_circuits_for_tests",
     "should_attempt",
 ]

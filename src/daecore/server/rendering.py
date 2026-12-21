@@ -12,14 +12,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from daecore.agent_use.features import AgentFeatures, current_features
-from daecore.classifier.agent_contract import CLASSIFIER_ONLY_PATHS, CLASSIFIER_ONLY_SECTIONS
 from daecore.server.reply_contracts import (
     EMPTY_READ_LISTS,
     EVIDENCE_FIELDS,
     FAILURE_DETAIL_FIELDS,
     INTERNAL_FIELDS,
-    omit_fields,
 )
 
 # One evidence boundary for every reply that returns stored text, at most 100
@@ -55,7 +52,6 @@ class ReplyView:
     workspace_names: Mapping[str, str] | None = None
     inspection: Any = None
     calendar: Any = None
-    features: AgentFeatures | None = None
     publication_ticket: bool | None = None
     # A walk keeps names stable across pages. Candidate fitting extends its
     # own copy before the page and its continuation are accepted together.
@@ -66,12 +62,11 @@ _PLAIN = ReplyView()
 
 
 def capture_view(view: ReplyView | None = None) -> ReplyView:
-    """Freeze capabilities and delivery framing before crossing a thread boundary."""
+    """Freeze the delivery framing before crossing a thread boundary."""
     from daecore.memory.publication import current_stamp
 
     view = view or _PLAIN
-    return replace(view, features=view.features if view.features is not None else current_features(),
-                   publication_ticket=view.publication_ticket if view.publication_ticket is not None else current_stamp() is not None)
+    return replace(view, publication_ticket=view.publication_ticket if view.publication_ticket is not None else current_stamp() is not None)
 
 
 def reply_view(workspaces, workspace_ids, *, names=None, **fields) -> ReplyView:
@@ -100,7 +95,7 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
 
     view = view or _PLAIN
     if not packet['ok']:
-        return _selected_features(_failure(packet, view), packet['tool'], view)
+        return _failure(packet, view)
     tool = packet['tool']
     omitted = EMPTY_READ_LISTS.get(tool, ())
     writes = tool in write_audit_tools()
@@ -133,7 +128,7 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     line = _evidence_line(packet)
     if line is not None:
         body['evidence_policy'] = line
-    return _selected_features(body, tool, view)
+    return body
 
 
 def detail_units(packet: dict, view: ReplyView, body: dict):
@@ -358,25 +353,6 @@ def final_disclosure(body: dict, packet: dict) -> dict:
     return body
 
 
-def _selected_features(body: dict, tool: str, view: ReplyView) -> dict:
-    """Omit classifier presentation at known contract paths, never inside user data."""
-    if view.features is None or view.features.classifier_installed:
-        return body
-    shown = omit_fields(dict(body), CLASSIFIER_ONLY_PATHS.get(tool, ()))
-    if tool in {'recall', 'recent_context', 'browse'} and 'record_facts' in shown:
-        shown['record_facts'] = [row for row in shown['record_facts'] if set(row) != {'id'}]
-    if isinstance(shown.get('more'), list):
-        shown['more'] = [key for key in shown['more'] if key not in CLASSIFIER_ONLY_SECTIONS]
-        if not shown['more']:
-            shown.pop('more')
-    if 'notices' in shown:
-        shown['notices'] = [notice for notice in shown['notices']
-                            if notice.get('code') not in {'labels_unavailable', 'classification_unavailable'}]
-        if not shown['notices']:
-            shown.pop('notices')
-    return shown
-
-
 def _item_workspace(item: dict, view: ReplyView) -> dict:
     """``item`` naming its workspaces by public name: its own, saying nothing
     when that is the workspace the reply names or, with none named, when it has
@@ -440,8 +416,7 @@ def _projected(packet: dict, view: ReplyView) -> dict:
                                calendar=view.calendar, body=view.body)
     if tool == 'fetch_stats':
         return stats_view(packet, include=view.include, workspace_names=view.workspace_names or {})
-    return browse_view(packet, include=view.include,
-                       classifier_installed=view.features is None or view.features.classifier_installed)
+    return browse_view(packet, include=view.include)
 
 
 def _evidence_line(packet: dict) -> str | None:

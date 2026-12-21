@@ -463,7 +463,7 @@ def test_one_models_failing_construction_never_retires_a_worker_serving_another(
     """A model that never served in this worker failing again on a fresh
     session is that model's problem: the shared worker keeps serving the
     other model, and only the failing model waits before trying again. On the
-    CPU worker, a failing classifier leaves the query embedder serving."""
+    CPU worker, a failing reranker leaves the query embedder serving."""
     now = [1000.]
     client, counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_creates=(2, 3), provider=provider)
     serving = worker.WorkerSession(tmp_path / 'serving.onnx', providers=[provider])

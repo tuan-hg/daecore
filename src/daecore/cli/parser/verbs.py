@@ -162,7 +162,7 @@ def _wire_lifecycle_verbs(sub):
     )
 
 
-def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
+def _wire_versioning_verbs(sub):
     """Update, daemon restart & diagnostics: update,
     restart, enable, status, doctor."""
     update_p = _command(sub, 'update')
@@ -178,17 +178,6 @@ def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
              'damaged files and test each model. With GPU acceleration a running '
              'Daecore stops for the repair and then starts again. Not allowed '
              'with --source',
-    )
-    # The optional classifier is experimental: no help shows its switch until it is
-    # installed, though the options still work when typed.
-    update_p.add_argument(
-        '--classifier', choices=('install', 'remove'),
-        help=('Install or remove optional classifier labels and tools; requires --models'
-              if classifier_installed else argparse.SUPPRESS),
-    )
-    update_p.add_argument(
-        '--yes', action='store_true',
-        help='Approve classifier removal without prompting' if classifier_installed else argparse.SUPPRESS,
     )
     _command(sub, 'restart')
 
@@ -243,7 +232,7 @@ def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
     doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 
 
-def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
+def _wire_daemon_verbs(sub):
     """Daemon and ad-hoc search: serve, search."""
     serve_p = sub.add_parser(
         'serve',
@@ -293,9 +282,6 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
         metavar='REF',
         help='Inspect one exact mem_, imp_ or corp_ result, or a doc_ file or heading',
     )
-    from daecore.classifier.labels import FOCUS_VALUES
-    if classifier_installed:
-        search_p.add_argument('--focus', choices=FOCUS_VALUES, default=None, help='Highlight a role without changing result order')
     search_scope = search_p.add_mutually_exclusive_group()
     _workspace_option(search_scope, 'Workspace name or NAME@SUFFIX; repeat to include more workspaces',
                       action='append')

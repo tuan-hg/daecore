@@ -10,7 +10,6 @@ from daecore.documents.excerpts import unframed_text
 from daecore.memory.canonical import recall_returns
 from daecore.memory.canonical.query_projection import records_phrase_query, records_word_query
 from daecore.memory.filter_sql import (
-    label_filter_sql,
     memory_size_sql,
     range_sql,
     read_memory_size,
@@ -77,33 +76,6 @@ def passage_body(row) -> str:
     return passage_body({'text': row['content'], 'header_length': row['header_length']})
 
 
-def _label_columns(contract: str | None, *, alias: str = 'label') -> str:
-    fields = {'input_digest': 'label_input_digest', 'content_types': 'content_types',
-              'posteriors': 'facet_posteriors', 'classifier_version': 'classifier_version',
-              'tau_version': 'tau_version'}
-    return ', '.join(f"{alias + '.' + column if contract is not None else 'NULL'} AS {name}"
-                     for column, name in fields.items())
-
-
-def _label_join(input_expr: str, contract: str | None, *, database: str) -> tuple[str, list[Any]]:
-    if contract is None:
-        return '', []
-    return (f' LEFT JOIN {database}.facet_labels label '
-            f'ON label.input_digest = {input_expr} AND label.contract = ?', [contract])
-
-
-def corpus_relation(contract: str | None, *, membership: bytes | None = None) -> tuple[str, list[Any]]:
-    relation = ('search_occurrences c' if membership is None else
-                'daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id')
-    params = [] if membership is None else [membership]
-    if contract is not None:
-        relation += ' JOIN chunks ch ON ch.id = c.id'
-        join, values = _label_join('ch.classifier_input_digest', contract, database='canonical_memory')
-        relation += join
-        params.extend(values)
-    return relation, params
-
-
 @dataclass(frozen=True)
 class MemoryColumns:
     """What a read of memory rows carries beside what every row has."""
@@ -156,12 +128,10 @@ class MemoryPopulation:
         selected = self._selected(columns, database)
         page_facts = ''.join(f', f.{name}' for name in columns.return_fields)
         selected += ''.join(f', page.{name}' for name in columns.return_fields)
-        label_join, label_params = _label_join('rec.classifier_input_digest', self.snapshot.label_contract,
-                                               database=database)
-        # The limit bounds the choice of the page and the read of its rows, either side of the label join.
+        # The limit bounds both the choice of the page and the read of its rows.
         bound = '' if limit is None else ' LIMIT ?'
         bounds = [] if limit is None else [limit]
-        params = [*params, *bounds, *label_params, *bounds]
+        params = [*params, *bounds, *bounds]
         # Text hits arrive unordered, so the page is chosen by its keys alone and
         # only its rows read their JSON columns. Bounding both orderings keeps each
         # sort to the page's rows.
@@ -171,7 +141,7 @@ class MemoryPopulation:
             f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
             f'SELECT {selected} '
             f'FROM page {retirement_join}'
-            f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
+            f'CROSS JOIN {database}.records rec ON rec.id = page.id '
             f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
         )
         return conn.execute(sql, tuple(params))
@@ -183,8 +153,7 @@ class MemoryPopulation:
 
         consent = self.snapshot.policy['consent']
         eligibility, eligible_params = canonical_selection_sql(consent, database=database)
-        selected, params = memory_filter_sql(self.filters, database=database,
-                                             contract=self.snapshot.label_contract)
+        selected, params = memory_filter_sql(self.filters, database=database)
         clauses = [f'({eligibility})', selected]
         params = [*eligible_params, *params]
         if self.filters.links is not None:
@@ -264,7 +233,7 @@ class MemoryPopulation:
         extra = f', {retired_how_sql(database=database)} AS retired_how' if columns.retirement else ''
         extra += f', {memory_size_sql()} AS size' if columns.size else ''
         return (f'{"rec.document AS payload, " if columns.payload else ""}{_STORED_BODY if columns.body else ""}'
-                f'{_MEMORY_COLUMNS}, {_label_columns(self.snapshot.label_contract)}{citations}{extra}')
+                f'{_MEMORY_COLUMNS}{citations}{extra}')
 
 
 def stored_body(row) -> str | None:
@@ -355,7 +324,7 @@ def recorded_clauses(alias: str, recorded, *, by_words: bool) -> tuple[list[str]
     return clauses, params
 
 
-def corpus_predicate(filters: Filters, selection, *, contract: str | None = None) -> tuple[list[str], list[Any]]:
+def corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]]:
     """The WHERE clauses a corpus page and its statistics share, over alias ``c``."""
     from daecore.retrieval.selection import ChunkSelection
 
@@ -368,12 +337,6 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
         dated, dated_params = recorded_clauses('c', filters.recorded, by_words=filters.query is not None)
         clauses.extend(dated)
         params.extend(dated_params)
-    label_clauses, label_params = label_filter_sql(
-        filters, input_expr='(SELECT classifier_input_digest FROM chunks WHERE id = c.id)',
-        contract=contract, database='canonical_memory',
-    )
-    clauses.extend(label_clauses)
-    params.extend(label_params)
     if filters.origin_workspace is not None:
         clauses.append('c.workspace_id = ?')
         params.append(filters.origin_workspace)
@@ -388,24 +351,26 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
 
 
 def corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tuple[str, str] | None, limit: int | None, membership: bytes | None = None,
-                 calendar: Calendar = UTC_CALENDAR, contract: str | None = None):
+                 calendar: Calendar = UTC_CALENDAR):
     """Ordered passage rows whose text the caller reads with ``hydrate_text_rows``."""
     conn = searcher.conn
     direction = 'DESC' if order == 'newest_first' else 'ASC'
     # A passage orders by its document's date; one known only by when its
     # revision was first indexed comes after every date.
     key = sort_key_sql('c', descending=direction == 'DESC', calendar=calendar)
-    clauses, predicate_params = corpus_predicate(filters, selection, contract=contract)
+    clauses, predicate_params = corpus_predicate(filters, selection)
     params: list[Any] = [*predicate_params]
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
         clauses.append(f'({key}, c.id) {comparison} (?, ?)')
         params.extend(after)
-    relation, relation_params = corpus_relation(contract, membership=membership)
-    params = [*relation_params, *params]
+    relation = 'search_occurrences c'
+    if membership is not None:
+        relation = f'daecore_matches(?) m CROSS JOIN {relation} ON c.atom_id=m.atom_id'
+        params = [membership, *params]
     page_sql = (
-        f'SELECT c.id, {key} AS recorded_key, c.timeline_at, c.timeline_basis, c.timeline_precision, '
-        f'{_label_columns(contract)} FROM {relation} '
+        f'SELECT c.id, {key} AS recorded_key, c.timeline_at, c.timeline_basis, c.timeline_precision '
+        f'FROM {relation} '
         f'WHERE {" AND ".join(clauses)} ORDER BY recorded_key {direction}, c.id {direction}'
     )
     if limit is not None:
@@ -415,9 +380,7 @@ def corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tup
         return conn.execute(
             f'WITH page AS MATERIALIZED ({page_sql}) '
             'SELECT c.id, c.content_ref, c.content_length, c.header_length, c.source, c.source_path, '
-            'c.section_path, c.workspace_id, '
-            'page.label_input_digest, page.content_types, page.facet_posteriors, '
-            'page.classifier_version, page.tau_version, c.corpus_state, '
+            'c.section_path, c.workspace_id, c.corpus_state, '
             'page.timeline_at, page.timeline_basis, page.timeline_precision, page.recorded_key, '
             f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
             f'ORDER BY page.recorded_key {direction}, page.id {direction}',

@@ -711,7 +711,7 @@ def _stage_body_members(
                     if mapping[item.record_id] not in withheld:
                         require_local_native_event(item.event_type.value, item.record_id)
                     continue
-                # Authored history crosses. Classifier work stays on its
+                # Authored history crosses. Custody holds stay on their
                 # installation, as do delivery records, which are not events.
                 if not owned_event_transfers(item):
                     continue

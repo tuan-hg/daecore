@@ -78,7 +78,7 @@ def _problems(text: str, pages, groups, root) -> list[str]:
 
 
 def _surface():
-    root = build_parser(classifier_installed=True)
+    root = build_parser()
     routes = command_routes(root)
     pages = {route.path: help_parser(route) for route in routes}
     return pages, {route.path for route in routes if route.kind is RouteKind.GROUP}, root

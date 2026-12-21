@@ -81,7 +81,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'restore': VisibilityClass.INTERNAL,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
-    'reclassify': VisibilityClass.OPERATOR,
     'rebuild-word-index': VisibilityClass.INTERNAL,
     'correct': VisibilityClass.OPERATOR,
     'revert': VisibilityClass.OPERATOR,
@@ -106,11 +105,6 @@ class DiscoveryKind(str, Enum):
     CALLER = 'caller'
     """A production caller invokes the route; no human types it."""
 
-    FEATURE = 'feature'
-    """The route belongs to an optional feature that is not installed, where it can
-    only refuse; installing the feature moves it into normal help."""
-
-
 @dataclass(frozen=True, slots=True)
 class RecoveryDisclosure:
     """Where a command hidden from normal help is nevertheless discoverable.
@@ -127,12 +121,6 @@ class RecoveryDisclosure:
 
 
 _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
-    'memory reclassify': RecoveryDisclosure(
-        DiscoveryKind.FEATURE,
-        'Hidden from every help while the optional classifier is absent; installing it moves the command '
-        'into normal help.',
-        owner='cli/parser/surface.py', evidence="'reclassify': VisibilityClass.INTERNAL",
-    ),
     'refresh': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Source-state, publication, and configuration findings print the '

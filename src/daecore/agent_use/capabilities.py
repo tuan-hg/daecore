@@ -17,8 +17,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
-from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
-
 # The compact summary shares the MCP instruction block with the constitution
 # identity and procedure and the common routes. The summary carries only what
 # changes behaviour: each callable family's trigger and its tool names.
@@ -378,7 +376,6 @@ def _require_feature_owned_guidance(feature_declarations: tuple[Any, ...]) -> No
 
 def build_adoption_snapshot(
     *,
-    features: AgentFeatures = CORE_FEATURES,
     resolve_install_intent: bool = False,
     home_dir: Path | str | None = None,
     registered_mcp_tools: Iterable[str] | None = None,
@@ -459,7 +456,6 @@ def build_adoption_snapshot(
             operation_type
             for ref in capability.entrypoint_refs
             if ref.startswith("cli:")
-            if features.classifier_installed or ref != "cli:memory reclassify"
             for operation_type in cli_operations[ref.removeprefix("cli:")]
         }
         capability_operator_operations[declaration.capability_id] = tuple(

@@ -87,9 +87,6 @@
  "daecore.inference.providers": [
   "_cuda_dlls_preloaded"
  ],
- "daecore.inference.roles.classifier": [
-  "_SessionReplaced"
- ],
  "daecore.inference.roles.embedding": [
   "_RoleEncoder"
  ],

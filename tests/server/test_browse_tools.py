@@ -15,17 +15,11 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
 from tests._helpers.deadlines import use_read_clock
 from tests._helpers.evidence_ids import shown, stored
-from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label, remember_labeled
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._helpers.replies import rendered, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
-
-
-@pytest.fixture(autouse=True)
-def staged_classifier(monkeypatch):
-    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
 
 
 def _ctx(name: str):
@@ -224,7 +218,7 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     assert by_id[population.a]['created_by'] == {'client': population.codex_client, 'model': 'claude-test'}
     # An import has the tool it came from, never an author.
     assert 'created_by' not in by_id[population.e] and by_id[population.e]['source_provider'] == 'codex'
-    assert by_id[population.d]['citations'] == 1 and by_id[population.d]['classification'] == 'pending'
+    assert by_id[population.d]['citations'] == 1
     assert all(item['current'] for item in packet['items'])
     recorded = [item['recorded_at'] for item in packet['items']]
     assert recorded == sorted(recorded, reverse=True), 'newest_first'
@@ -278,9 +272,6 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
     ({'contributed_by': {'action': 'cited'}}, {'d'}),
     ({'recorded_from': '2999-01-01'}, set()),
     ({'recorded_to': '2999-01-01'}, {'a', 'b', 'd', 'e'}),
-    ({'label': 'observation', 'strict': False}, set()),
-    ({'label': 'trap', 'strict': False}, set()),
-    ({'label': 'observation'}, set()),
     ({'source_provider': 'codex'}, {'e'}),
 ])
 def test_closed_filters_select_exactly(population, filters, expected):
@@ -303,9 +294,6 @@ def test_an_unknown_origin_workspace_is_refused_without_repeating_it(population)
     ({'contributed_by': {'action': {}}}, 'invalid_filter'),
     ({'created_by': {}}, 'invalid_filter'),
     ({'recorded_from': 'yesterday'}, 'invalid_filter'),
-    ({'label': 'trap', 'strict': 'yes'}, 'invalid_filter'),
-    ({'scored': 'yes'}, 'invalid_filter'),
-    ({'scored': False, 'label': 'decision'}, 'invalid_filter'),
     ({'origin_workspace': 'no-such-workspace'}, 'invalid_filter'),
 ])
 def test_invalid_filters_refuse_before_any_read(population, filters, code):
@@ -402,14 +390,12 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
 @pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
 def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(population, tool_name, caplog):
     conn = population.store.database._connection()
-    record = population.store.get(stored(population.store, population.a))
-    put_label(population.store, record, label('decision'))
     conn.execute('PRAGMA ignore_check_constraints=ON')
-    conn.execute('UPDATE facet_labels SET content_types=? WHERE contract=?', ('not-json', CONTRACT))
+    conn.execute('UPDATE records SET payload=? WHERE id=?', ('not-json', stored(population.store, population.a)))
     conn.execute('PRAGMA ignore_check_constraints=OFF')
     conn.commit()
     packet = _call(population.tools[tool_name], workspaces='all',
-                   query={'where': MEMORY_ONLY, **({'reports': ['labels']} if tool_name == 'fetch_stats' else {})})
+                   query={'where': MEMORY_ONLY, **({'reports': ['citations']} if tool_name == 'fetch_stats' else {})})
     assert not packet['ok'] and packet['code'] == 'metadata_unavailable'
     assert any(record.exc_info is not None for record in caplog.records)
 
@@ -418,37 +404,6 @@ def test_recent_context_does_not_offer_retry_for_a_malformed_cursor(population):
     packet = _call(population.tools['recent_context'], cursor='not-a-cursor')
     assert not packet['ok'] and packet['code'] == 'invalid_cursor'
     assert packet['retryable'] is False
-
-
-def test_browse_cursor_refuses_after_label_arrival_changes_its_population(population):
-    records = [population.store.remember(f'Unclassified population member {index}.').record
-               for index in range(PAGE_SIZE)]
-    filters = {'id_prefix': ['mem_'], 'scored': False}
-    browse = population.tools['browse']
-    first = _call(browse, query={'where': filters}, workspaces='all')
-    assert len(first['items']) == PAGE_SIZE and first['cursor']
-    database = population.store.database
-    query_revision, record_revision, label_revision = (database.query_revision(), database.record_revision(),
-                                                      database.label_revision())
-    put_label(population.store, records[0], label('decision'))
-    assert database.query_revision() == query_revision and database.record_revision() == record_revision
-    assert database.label_revision() > label_revision
-    stale = _call(browse, query={'where': filters}, workspaces='all', cursor=first['cursor'])
-    assert stale['code'] == 'cursor_stale' and stale['items'] == []
-
-
-def test_stats_and_browse_agree_on_current_contract_membership(population):
-    older = remember_labeled(population.store, 'the cache ttl is ninety seconds',
-                             content_types=['decision'], contract=OLD_CONTRACT).record
-    sound = remember_labeled(population.store, 'the queue depth is forty', content_types=['decision']).record
-    stats = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['classification']}, workspaces='all')
-    assert stats['classification'] == {
-        'labeled': 1, 'unlabeled': 5, 'population': 6,
-        'unit': 'current records whose text is labeled under the current classifier'}
-    by_id = {item['id']: item for item in _call(population.tools['browse'], workspaces='all')['items']}
-    assert (by_id[shown(older.id)]['classification'], by_id[shown(sound.id)]['classification']) == (
-        'pending', 'complete')
-    assert by_id[shown(older.id)]['roles'] is None and by_id[shown(older.id)]['content_types'] is None
 
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
@@ -467,7 +422,7 @@ def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeyp
     packet = _call(population.tools['fetch_stats'], query={'where': {**MEMORY_ONLY, **extra_filters}, 'reports': ['snapshot']}, workspaces='all')
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
-    assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
+    assert not {'totals', 'attribution', 'citations', 'groups'} & set(packet), 'no partial numbers'
     assert 'memory_store_revision' in packet['snapshot']
     monkeypatch.setattr(exact, 'fetch_stats', fetch)
     next_call = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['snapshot']}, workspaces='all')
@@ -654,29 +609,24 @@ def test_a_multibyte_aggregate_is_bounded_in_bytes_not_characters():
 
 def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     stats = population.tools['fetch_stats']
-    packet = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
+    packet = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'snapshot']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
     assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1}
     # Only owned memory has an author: the import is inapplicable, not unknown.
     assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 0, 'inapplicable': 1}
     assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 0, 'inapplicable': 1}
     assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned records of the population with at least one citation'}
-    assert packet['classification'] == {
-        'labeled': 0, 'unlabeled': 4, 'population': 4,
-        'unit': 'current records whose text is labeled under the current classifier'}
-    assert packet['labels'] == {'loose': {}, 'strict': {}, 'unscored': 4, 'population': 4,
-                                'unit': 'records carrying the label under each cut; a record can carry several'}
     assert isinstance(packet['snapshot']['memory_store_revision'], int) and 'groups' not in packet
 
-    retired = _call(stats, query={'where': {**MEMORY_ONLY, 'state': 'all'}, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
+    retired = _call(stats, query={'where': {**MEMORY_ONLY, 'state': 'all'}, 'reports': ['attribution', 'citations', 'snapshot']}, workspaces='all')
     assert retired['totals']['records'] == 5
     assert retired['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 1}
 
-    by_type = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['id_prefix']}, workspaces='all')
+    by_type = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'snapshot'], 'group': ['id_prefix']}, workspaces='all')
     assert by_type['groups'] == {'dimensions': ['id_prefix'], 'overlapping': False, 'buckets': [
         {'key': {'id_prefix': 'mem_'}, 'records': 3}, {'key': {'id_prefix': 'imp_'}, 'records': 1}]}
 
-    contributors = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['contributor_client', 'contributor_model']}, workspaces='all')
+    contributors = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'snapshot'], 'group': ['contributor_client', 'contributor_model']}, workspaces='all')
     buckets = {(bucket['key']['contributor_client'], bucket['key']['contributor_model']): bucket['records']
                for bucket in contributors['groups']['buckets']}
     assert contributors['groups']['overlapping'] is True
@@ -685,16 +635,16 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert buckets[(None, None)] == 1, 'the imported record with no events remains in an unknown bucket'
     assert (population.codex_client, 'gpt-test') in buckets and ('claude-code', 'gpt-test') not in buckets
 
-    action = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['contributor_action', 'id_prefix']}, workspaces='all')
+    action = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'snapshot'], 'group': ['contributor_action', 'id_prefix']}, workspaces='all')
     keyed = {(b['key']['contributor_action'], b['key']['id_prefix']): b['records'] for b in action['groups']['buckets']}
     assert keyed[('created', 'mem_')] == 3 and keyed[('annotated', 'mem_')] == 1 and keyed[('cited', 'mem_')] == 1
     assert ('created', 'imp_') not in keyed, 'a record installed without events has no contributions'
     assert keyed[(None, 'imp_')] == 1, 'missing events cannot silently drop a record from grouping'
 
-    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['label', 'state', 'id_prefix']})['code'] == 'group_cardinality'
-    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['colour']})['code'] == 'invalid_group'
-    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['corroboration_count']})['code'] == 'invalid_group'
-    assert _call(stats, query={'where': {'state': 'nope'}, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')['code'] == 'invalid_filter'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'snapshot'], 'group': ['creator_client', 'state', 'id_prefix']})['code'] == 'group_cardinality'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'snapshot'], 'group': ['colour']})['code'] == 'invalid_group'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'snapshot'], 'group': ['corroboration_count']})['code'] == 'invalid_group'
+    assert _call(stats, query={'where': {'state': 'nope'}, 'reports': ['attribution', 'citations', 'snapshot']}, workspaces='all')['code'] == 'invalid_filter'
 
 
 def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(population):
@@ -709,78 +659,6 @@ def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(populat
     # Only the link counts need the index; the notice names what is missing.
     assert [notice['code'] for notice in memory['notices']] == ['links_unavailable']
 
-
-def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(population):
-    """Stored labels are the recall-leaning cut; strict judges the stored posteriors by
-    the pinned classifier's contract thresholds and cannot judge what it never stamped."""
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    browse, stats = population.tools['browse'], population.tools['fetch_stats']
-    thresholds = CLASSIFIER_BUNDLE.contract_tau
-    low = {role: 0.05 for role in thresholds}
-    strong = remember_labeled(population.store,
-        'the release gate is the smoke suite', content_types=['decision'],
-        facet_posteriors={**low, 'decision': thresholds['decision'] + 0.01},
-        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
-    ).record
-    broad = remember_labeled(population.store,
-        'the deploy window opens at nine', content_types=['decision'],
-        facet_posteriors={**low, 'decision': thresholds['decision'] - 0.01},
-        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
-    ).record
-    foreign = remember_labeled(population.store,
-        'the rollback path was measured under another model', content_types=['decision'],
-        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other', contract=OLD_CONTRACT,
-    ).record
-
-    assert _ids(_call(browse, query={'where': {'label': 'decision'}}, workspaces='all')) == {shown(strong.id)}
-    assert _ids(_call(browse, query={'where': {'label': 'observation'}}, workspaces='all')) == {shown(broad.id)}
-    loose = _call(browse, query={'where': {'label': 'decision', 'strict': False}}, workspaces='all')
-    assert _ids(loose) == {shown(strong.id), shown(broad.id)}
-    assert shown(foreign.id) not in _ids(loose)
-
-    report = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels']}, workspaces='all')
-    assert report['labels']['loose'] == {'decision': 2}
-    assert report['labels']['strict'] == {'decision': 1, 'observation': 1} and report['labels']['unscored'] == 5
-    by_strict = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels'], 'group': ['strict_label']}, workspaces='all')['groups']['buckets']
-    assert {b['key']['strict_label']: b['records'] for b in by_strict} == {'decision': 1, 'observation': 1, None: 5}
-    by_loose = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels'], 'group': ['label']}, workspaces='all')['groups']['buckets']
-    assert {b['key']['label']: b['records'] for b in by_loose} == {'decision': 2, None: 5}
-    narrowed = _call(stats, query={'where': {**MEMORY_ONLY, 'label': 'decision'}, 'reports': ['labels']}, workspaces='all')
-    assert narrowed['totals']['records'] == 1 and narrowed['labels']['strict'] == {'decision': 1}
-
-
-def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
-    """``scored`` is the strict cut's own precondition, so the unscored remainder
-    ``fetch_stats`` counts is listable rather than only countable."""
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    browse, stats = population.tools['browse'], population.tools['fetch_stats']
-    low = {role: 0.05 for role in CLASSIFIER_BUNDLE.contract_tau}
-    scored = remember_labeled(population.store,
-        'the release gate is the smoke suite', content_types=['observation'], facet_posteriors=low,
-        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
-    ).record
-    foreign = remember_labeled(population.store,
-        'the rollback path was measured under another model', content_types=['decision'],
-        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other', contract=OLD_CONTRACT,
-    ).record
-    partial = population.store.remember('the cache warms in under a minute').record
-
-    assert _ids(_call(browse, query={'where': {'scored': True}}, workspaces='all')) == {shown(scored.id)}
-    listed = _call(browse, query={'where': {'scored': False}}, workspaces='all')
-    assert _ids(listed) == {shown(foreign.id), shown(partial.id), population.a, population.b, population.d, population.e}
-    # A label under an older contract is pending under the current one.
-    by_id = {item['id']: item for item in listed['items']}
-    assert by_id[shown(foreign.id)]['classification'] == 'pending'
-    report = _call(stats, query={'where': {**MEMORY_ONLY, 'scored': False}, 'reports': ['classification', 'labels']}, workspaces='all')
-    assert report['totals']['records'] == len(_ids(listed)) == report['labels']['unscored']
-    assert report['labels']['strict'] == {}
-    assert _call(stats, query={'where': {**MEMORY_ONLY, 'scored': True}, 'reports': ['classification', 'labels']}, workspaces='all')['labels']['unscored'] == 0
-    loose = _call(browse, query={'where': {'scored': False, 'label': 'decision', 'strict': False}}, workspaces='all')
-    assert _ids(loose) == set()
-    contradiction = _call(browse, query={'where': {'scored': False, 'label': 'decision'}}, workspaces='all')
-    assert contradiction['code'] == 'invalid_filter' and 'strict: false' in contradiction['error']
 
 def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
     """Stored times omit the fraction at a whole second; the day bound and the order
@@ -943,7 +821,7 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
     counted = _call(tools['fetch_stats'], ctx=_ctx('Codex'))
     assert counted['complete'] is False, counted
     assert 'resolves to no workspace' in counted['reason']
-    assert not {'totals', 'classification', 'citations'} & set(counted), 'no partial numbers'
+    assert not {'totals', 'citations'} & set(counted), 'no partial numbers'
     listed = _call(tools['browse'], ctx=_ctx('Codex'))
     (notice,) = [notice for notice in listed.get('notices') or [] if notice['code'] == 'corpus_workspace_unresolved']
     assert '; enabled workspaces: test;' in notice['message'], 'the names a request could select instead'
@@ -1112,7 +990,7 @@ def test_running_service_observes_project_links_changed_in_another_process(popul
 MEMORY_DIMENSIONS = [
     'id_prefix', 'state', 'retired_how', 'recorded_within', 'week', 'month', 'year', 'creator_client',
     'creator_model', 'contributor_client', 'contributor_model', 'contributor_action', 'source_provider',
-    'origin_workspace', 'size', 'lineage_members', 'label', 'strict_label',
+    'origin_workspace', 'size', 'lineage_members',
 ]
 
 
@@ -1122,7 +1000,6 @@ def test_every_memory_group_alone_and_in_pairs_lists_back_exactly_what_it_counte
     from daecore.server.reads.bucket_listing import group_listing
 
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
-    remember_labeled(population.store, 'the deploy window is Tuesday', content_types=['decision'])
     where = {**MEMORY_ONLY, 'state': 'all'}
     wrong, listed_groups = [], 0
     for group in [[dimension] for dimension in MEMORY_DIMENSIONS] + list(map(list, combinations(MEMORY_DIMENSIONS, 2))):
@@ -1132,10 +1009,9 @@ def test_every_memory_group_alone_and_in_pairs_lists_back_exactly_what_it_counte
             key = bucket['key']
             found = group_listing({'where': where, 'group': group}, key)
             if found is None:
-                # Nothing selects a record with no label, workspace or contribution, or a label of each cut.
+                # Nothing selects a record with no workspace or contribution.
                 nulls = {dimension for dimension, value in key.items() if value is None}
-                if not ({'label', 'origin_workspace', 'contributor_action'} & nulls
-                        or key.get('strict_label', None) is not None and 'label' in key):
+                if not {'origin_workspace', 'contributor_action'} & nulls:
                     wrong.append((group, key, 'no listing'))
                 continue
             listed = _call(browse, query={**found[0], 'include': ['totals']}, workspaces='all')
@@ -1150,7 +1026,7 @@ def test_every_memory_group_alone_and_in_pairs_lists_back_exactly_what_it_counte
                 wrong.append((group, key, found[0], listed['totals']['records'], bucket['records']))
             listed_groups += 1
     assert not wrong, wrong[:5]
-    assert listed_groups > 500, listed_groups
+    assert listed_groups > 400, listed_groups
 
 
 def test_a_measured_count_offers_the_listing_of_what_it_measured(population):

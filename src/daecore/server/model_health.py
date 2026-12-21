@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 _GROUPS = {'embedder': ('corpus_embedding', 'query_embedding'),
-           'reranker': ('reranking',),
-           'classifier': ('bulk_classification',)}
+           'reranker': ('reranking',)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,16 +73,14 @@ def _outcomes(evidence, calendar) -> dict[str, Any]:
 
 def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
     """Every model's health entry, and the notices naming why any is not ready."""
-    from daecore.classifier.installation import visible
     from daecore.inference.failures import accelerator_message
-    from daecore.inference.profile import ModelRole, active_profile, effective_suspect
+    from daecore.inference.profile import ModelRole, active_profile
     from daecore.inference.role_health import ROLE_HEALTH
     from daecore.inference.sessions.model_worker import recovery_snapshot
-    from daecore.model_ids import CLASSIFIER_MODEL_ID
     from daecore.time_utils import calendar as process_calendar
 
     active = active_profile()
-    suspect = effective_suspect(active) or {}
+    suspect = active.suspect or {}
     calendar = process_calendar()
     workers = {}
     models, notices, named = {}, [], set()
@@ -104,19 +101,14 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
         notices.append({'code': 'execution_profile_degraded',
                         'message': active.detail or 'A model provider is marked degraded.',
                         'action': 'Run daecore doctor for the affected provider and repair.'})
-    # The optional classifier is reported only once installed, so nothing reveals it otherwise.
-    classifier_shown = visible()
     for group, roles in _GROUPS.items():
-        if group == 'classifier' and not classifier_shown:
-            continue
         placements = [active.profile.placement(ModelRole(role)) for role in roles]
         evidence = {placement.role.value: ROLE_HEALTH.evidence(placement.role) for placement in placements}
         failures = [(placement.role.value, failure) for placement in placements
                     if (failure := evidence[placement.role.value].failure_on(placement.provider)) is not None]
         serving_by = {role: evidence[role].success.provider if evidence[role].success else None for role in roles}
         entry = {
-            # Named as status names it; the profile keys the classifier by its bundle.
-            'model': CLASSIFIER_MODEL_ID if group == 'classifier' else placements[0].model_id,
+            'model': placements[0].model_id,
             'configured_routes': {placement.role.value: placement.provider for placement in placements},
             'serving_routes': serving_by,
             'configured_realizations': {placement.role.value: placement.realization for placement in placements},

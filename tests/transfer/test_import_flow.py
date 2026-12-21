@@ -16,39 +16,6 @@ def test_corpus_only_history_is_admitted(homes) -> None:
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
 
 
-def test_document_labels_stay_local_when_adding_saved_memories(homes) -> None:
-    from contextlib import closing
-
-    from daecore.classifier.inputs import input_digest, memory_input
-    from daecore.config import load_config
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.labels import CONTRACT, label, put_label
-    from tests.transfer._harness import canonical_mutation
-
-    def labeled(digests, role):
-        with closing(MemoryStore(load_config())) as store, canonical_mutation():
-            for digest in digests:
-                put_label(store, digest, label(role))
-
-    seeded = homes.seed_source(imported=False)
-    sent = [input_digest(memory_input(record.content)) for record in seeded['records']]
-    with homes.as_source():
-        labeled(sent, 'decision')
-    homes.prepare_destination()
-    with homes.as_destination():
-        # Labels of the destination's own document sections hold no memory.
-        labeled([input_digest(memory_input('A destination corpus section.'))], 'procedure')
-
-    exported, outcome = homes.move()
-
-    assert exported.ok, exported.detail
-    assert outcome.ok is True, outcome.to_dict()
-    assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
-    with homes.as_destination(), closing(MemoryStore(load_config(), create=False, recovery_ro=True)) as store:
-        # The received text is owed and labeled again here.
-        assert store.facet_labels(sent, contract=CONTRACT) == {}
-
-
 def test_populated_device_keeps_its_connected_agent_memory_and_approves_exact_counts(homes):
     from tests.transfer._harness import OWNED_CONTENTS, TransferHomes
 

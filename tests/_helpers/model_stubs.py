@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
-from daecore.inference.roles import classifier
 from daecore.retrieval import embedders
 from tests._helpers.chunk_geometry import FakeEmbedder, character_geometry
 
@@ -28,7 +27,6 @@ def model_free_release_stack(*, geometry=None, monkeypatch=None, embedder=None):
         replacements = (
             (embedders, 'embedder_providers', ['CPUExecutionProvider']),
             (embedders, 'make_embedder', embedder if embedder is not None else FakeEmbedder()),
-            (classifier, 'load_default', None),
             (passage_geometry, 'passage_geometry_for_config', resolved_geometry),
             (passage_geometry, 'stage_embedder_bundle', bundle),
             (passage_geometry, 'resolve_staged_embedder_bundle', bundle),

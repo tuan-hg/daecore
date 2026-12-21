@@ -1711,7 +1711,7 @@ def finish_uninstall(code: int, seed: Path | None, removal: list[str] | None) ->
 
 
 _HELP = frozenset({'-h', '--help'})
-_UPDATE_IN_RUNTIME = frozenset({'--models', '--classifier'})
+_UPDATE_IN_RUNTIME = frozenset({'--models'})
 _SETUP_IN_RUNTIME = frozenset({'--check', '--guide', '--refresh-templates', '--accelerator'})
 #: The one sentence every surface says before setup: this launcher, status, doctor and memory health.
 NOT_SET_UP = 'Daecore is not set up yet'

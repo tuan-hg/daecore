@@ -79,14 +79,6 @@ class MemoryEventType(str, Enum):
     CORRECTION_PARTICIPANT = 'correction_participant'
     # The original target's timeline position after undo. Its participant slot identifies the canceled decision.
     CANCELED_CORRECTION = 'canceled_correction'
-    # Emitted when a record's routing facets are re-derived from its
-    # existing content (classifier re-stamp); declared types are preserved
-    # as provenance so the rewrite of routing authority is audited.
-    RESTAMPED = 'restamped'
-    # Emitted when a free-form owned write receives its first classifier
-    # stamp after the canonical commit. Classifier-owned fields only; the
-    # body's updated time, authorship and citations are untouched.
-    CLASSIFIED = 'classified'
     # Marks one participant's restoration by an undo.
     # The winner disposition and complete proof determine its restored state.
     # Repeating a completed undo is a replay/refusal, never a redo.

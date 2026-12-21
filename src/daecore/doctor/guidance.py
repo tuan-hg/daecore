@@ -86,8 +86,6 @@ _REASON_ACTIONS = {
         "Free disk space, let any other check finish, or make sure your account owns Daecore's temporary check "
         "folder and no program holds its files; then run `daecore doctor` again."
     ),
-    "classifier_model_unavailable": _MODEL_REPAIR_ACTION,
-    "labeling_incomplete": "Run `daecore status` to see why labeling failed and what waits to try again.",
     "live_updates_degraded": "Run `daecore status` to see what is paused or behind and what each needs.",
     "native_memory_items_skipped": (
         "Fix what each detail names, such as saving a note as UTF-8; Daecore syncs a file again once it changes, "

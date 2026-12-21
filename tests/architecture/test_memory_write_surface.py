@@ -22,7 +22,7 @@ from daecore.memory.store import MemoryStore
 from daecore.memory.writes import MemoryWriter
 from tests.architecture import _census
 
-# Names retired by the atomic-restamp pass. Each was a whole-table writer, a
+# Retired write names. Each was a whole-table writer, a
 # private alias for one, or a caller-supplied predicate/patch callback that
 # could change a record without emitting its history event.
 RETIRED_WRITE_SURFACE = (

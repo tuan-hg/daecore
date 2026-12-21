@@ -1,12 +1,9 @@
 """Markdown for memory content, annotations, deliveries and file notices."""
 from __future__ import annotations
 
-import json
-
 from daecore.evidence_dates import date_label
 
 from .history import body_lines, correction_lines, event_lines, retirement_lines
-from .presentation import label_lines
 
 
 def memory_lines(payload, shown):
@@ -16,7 +13,6 @@ def memory_lines(payload, shown):
         *retirement_lines(payload, shown),
         *_continuity(record),
         *_annotations((payload.get('annotations') or {}).get('active') or [], shown),
-        *_posteriors(record),
         *_deliveries(payload.get('delivered_queries') or {}),
         *_missing_names(payload.get('code_references') or {}),
         *correction_lines(payload, shown),
@@ -37,7 +33,6 @@ def _content(payload, record):
         f"- origin: `{record['origin']}"
         + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
         + f"` governance=`{record['governance']}`",
-        *label_lines(record),
         f'- {date_label(record, str)}',
         '',
         '## Content',
@@ -80,21 +75,6 @@ def _annotations(annotations, shown):
     return lines
 
 
-def _posteriors(record):
-    lines = []
-    posteriors = record.get('facet_posteriors')
-    if posteriors:
-        lines += [
-            '## Posteriors',
-            '',
-            '```json',
-            json.dumps(posteriors, indent=2, sort_keys=True),
-            '```',
-            '',
-        ]
-    return lines
-
-
 def _deliveries(delivered):
     lines = []
     rows = delivered.get('rows') or []
@@ -109,7 +89,7 @@ def _deliveries(delivered):
         lines += [f"## Delivered queries ({delivered.get('total', 0)} retained)", '']
         for row in rows:
             distinct = ' (distinct return)' if row.get('counted') else ''
-            details = ' '.join(f'{key}=`{row[key]}`' for key in ('focus', 'occurrence_id', 'retrieval_identity',
+            details = ' '.join(f'{key}=`{row[key]}`' for key in ('occurrence_id', 'retrieval_identity',
                                                                  'score_kind') if row.get(key) is not None)
             lines.append(
                 f"- `{row.get('created_at')}` rank {row.get('final_rank')}{distinct} "

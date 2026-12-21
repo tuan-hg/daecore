@@ -199,27 +199,5 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
         requested_mode='cpu', requested_source='explicit',
         current_runtime=None, runtime_version='1.24.4',
         runtime_distribution='onnxruntime',
-        profile_suspect=profile.effective_suspect(profile.active_profile()) is not None,
-    )
-
-
-def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, monkeypatch, configuration_authority):
-    from daecore.classifier.installation import publish_installation
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    # Only an installed classifier's faults can degrade the selected profile.
-    publish_installation(True)
-    selected = profile.get_profile('cuda-hybrid.r3')
-    profile.write_activation(
-        requested_mode='cuda', requested_source='explicit', profile=selected,
-        runtime_target=None, onnx_runtime_version='1.24.4', selection_reason='test', verification_detail='test',
-    )
-    record = profile.load_state_strict()
-    assert record.suspect is None
-    kwargs = dict(target_profile=selected, requested_mode='cuda', requested_source='explicit',
-                  current_runtime=None, runtime_version='1.24.4', runtime_distribution='onnxruntime-gpu')
-    assert not embedding_transition.profile_record_needs_rewrite(record, **kwargs, profile_suspect=False)
-    profile.default_circuits().note_incident(profile.ModelRole.BULK_CLASSIFICATION, 'CUDAExecutionProvider', 'native fault')
-    assert embedding_transition.profile_record_needs_rewrite(
-        record, **kwargs, profile_suspect=profile.effective_suspect(profile.active_profile()) is not None,
+        profile_suspect=profile.active_profile().suspect is not None,
     )

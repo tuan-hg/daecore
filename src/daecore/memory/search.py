@@ -60,8 +60,7 @@ def score_memory(
     Returns None when the record is structurally ineligible (closed revision
     without ``include_retired``) or shares no term with the query; a query
     with no terms matches nothing. The score is the fraction of query terms
-    the record matches — a pure relevance quantity with no classifier
-    contribution.
+    the record matches.
     """
     # Closed revisions are excluded from normal recall. Historical lookup opts in
     # so a query can find an older revision and resolve its successor chain.

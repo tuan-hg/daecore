@@ -631,7 +631,7 @@ def test_a_decision_before_the_first_incoming_event_follows_existing_history(hom
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         target = store.remember('A target that will be forgotten.').record
         staged = make_record('A replacement that never became current.', pending_winner_for=target.id)
-        store.database.commit_record_events([staged], [MemoryEvent(staged.id, MemoryEventType.RESTAMPED)])
+        store.database.commit_record_events([staged], [MemoryEvent(staged.id, MemoryEventType.HOLD_RELEASED)])
         store.database.commit_erasure({target.id: target.incarnation_id}, erasure_generation=0)
         store.remember('A later independent entry.')
         (decision,) = [m.data for k, m in store.database.iter_transfer_snapshot(retained_event=owned_event_transfers)

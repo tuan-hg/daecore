@@ -64,7 +64,7 @@ def test_remember_creates_a_record_with_request_provenance(name, subtype):
     packet = write('A durable observation with known authorship.', name)
     assert packet['ok'] and packet['outcome'] == 'created'
     assert packet['id'].startswith('mem_')
-    assert 'lifecycle' not in packet and 'classification' not in packet
+    assert 'lifecycle' not in packet
     records = get_context().memory_store().list_records()
     assert len(records) == 1
     record = records[0]
@@ -102,12 +102,11 @@ def test_text_an_unfinished_correction_holds_is_refused_with_its_own_code():
     assert 'finish that correction or use different content' in packet['error']
 
 
-def test_success_is_compact_and_says_nothing_about_classification():
+def test_success_is_compact():
     packet = write('A coherent decision ' * 80, 'Codex CLI')
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
-    assert 'classification' not in body and 'reclassify' not in body
-    for absent in ('lifecycle', 'classification', 'async', 'WAL', 'recall shows the first', 'length:'):
+    for absent in ('lifecycle', 'async', 'WAL', 'recall shows the first', 'length:'):
         assert absent not in packet
     assert 'recall shows the first' not in body and 'length:' not in body
 
@@ -451,40 +450,6 @@ def test_explicit_recall_finds_current_memory_and_changes_nothing(monkeypatch):
     assert store.get(record.id).to_dict() == before.to_dict()
 
 
-def test_recall_serves_a_fresh_memory_without_running_the_classifier(monkeypatch):
-    """A fresh write is recalled at once with its roles unknown, not absent;
-    recall neither loads a classifier nor waits for a label."""
-    from daecore.inference.roles import classifier as classifier_module
-    from daecore.memory.index_projection import record_to_chunk
-
-    classifier_calls = []
-
-    def no_model(*_args, **_kwargs):
-        # Record the attempt and assert afterward, so a caller that catches
-        # the failure cannot hide it.
-        classifier_calls.append('classifier loader')
-        raise AssertionError('recall must not load or run the classifier')
-
-    monkeypatch.setattr(classifier_module, 'load_default', no_model)
-    # The test publishes the record itself; keep the worker from publishing it too.
-    monkeypatch.setattr(OutboxDrainer, 'start', lambda _drainer: None)
-    serving = get_context()
-    store = serving.memory_store()
-    packet = write('We chose nightly cache rebuilds to bound restore time.', 'codex-cli')
-    record = store.get(stored(store, packet['id']))
-    base = serving.config().index_path
-    create_index(base)
-    with closing(connections.open_db(base)) as conn:
-        chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=[0.0] * 768, now_epoch=1)
-        conn.commit()
-    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
-    monkeypatch.setattr(serving, 'embed', lambda _query: (_ for _ in ()).throw(RuntimeError('no embedder')))
-    body = shown_packet(recall.recall('nightly cache rebuilds', focus='decision', workspaces='all'))
-    (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
-    assert item['roles'] is None and 'focus_strength' not in item
-    assert classifier_calls == []
-
-
 @pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'replace', 'merge', 'revert'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(operation):
@@ -593,7 +558,7 @@ def test_a_neighbor_opening_is_bounded_in_rendered_bytes_in_any_script(long_text
 
 
 @pytest.mark.parametrize('ready', [True, False, 'first signal failed'])
-def test_only_the_search_worker_wakes_early_after_a_committed_save(monkeypatch, manual_memory_projection, ready):
+def test_the_search_worker_wakes_once_and_early_when_the_lookup_has_the_vector(monkeypatch, manual_memory_projection, ready):
     from daecore.memory.records.contracts import memory_id
 
     serving = get_context()
@@ -611,12 +576,10 @@ def test_only_the_search_worker_wakes_early_after_a_committed_save(monkeypatch, 
 
     notify = serving.notify_projection
 
-    def deliver(*, index, labels):
-        if labels:
-            order.append(('labels', True))
-        elif ready == 'first signal failed':
+    def deliver(*, early=False):
+        if early and ready == 'first signal failed':
             raise OSError('wake failed')
-        return notify(index=index, labels=labels)
+        return notify(early=early)
 
     monkeypatch.setattr(serving, 'probe_similar_memory', probe)
     monkeypatch.setattr(OutboxDrainer, 'notify', lambda self: order.append(('index', True)))
@@ -628,6 +591,6 @@ def test_only_the_search_worker_wakes_early_after_a_committed_save(monkeypatch, 
 
     assert order[0] == ('lookup', True)
     assert [name for name, _ in order[1:]] == (
-        ['index', 'finished', 'labels'] if ready is True else ['finished', 'labels', 'index'])
+        ['index', 'finished'] if ready is True else ['finished', 'index'])
     assert write('Saved before its related memories are looked up.')['retry']['replayed']
-    assert order.count(('index', True)) == order.count(('labels', True)) == 1
+    assert order.count(('index', True)) == 1

@@ -46,9 +46,8 @@ class MemoryWait:
     minute is over. ``seconds`` bounds the wait for one model, counted from
     its first refusal, and defaults to three of those minutes. ``None`` lets a
     required model wait for memory until its check passes or the person stops
-    the command, which only a run with someone at the terminal asks for; the
-    optional classifier and a refusal that is not about memory keep the
-    default bound. The check is tried again every ``interval`` seconds.
+    the command, which only a run with someone at the terminal asks for; a
+    refusal that is not about memory keeps the default bound. The check is tried again every ``interval`` seconds.
     """
 
     seconds: float | None = 180.0
@@ -76,14 +75,12 @@ class PrepareResult:
 
     ``state`` is the worst per-role outcome: a run in which any requested
     component failed is ``failed``, one serving a documented degraded posture
-    (reranker without a supported accelerator, classifier unavailable) is
-    ``degraded``, and only a run with every role verified and probed is
-    ``ready``.
+    (reranker without a supported accelerator) is ``degraded``, and only a run
+    with every role verified and probed is ``ready``.
     """
 
     roles: tuple[RolePrepareOutcome, ...]
     cache: CacheCollectionReport | None = None
-    classifier_requested: bool = False
 
     @property
     def state(self) -> str:
@@ -97,7 +94,7 @@ class PrepareResult:
     def servable(self) -> bool:
         """Each requested role prepared once, every one ready but the
         reranker, which may serve its documented degraded posture."""
-        expected = {'embedder', 'reranker'} | ({'classifier'} if self.classifier_requested else set())
+        expected = {'embedder', 'reranker'}
         return (len(self.roles) == len(expected)
                 and {outcome.role for outcome in self.roles} == expected
                 and all(outcome.state == PREPARE_READY
@@ -137,16 +134,6 @@ def _probe_reranker(instance, *, batch_size: int | None = None) -> None:
         math.isfinite(float(score)) for score in scores
     ):
         raise RuntimeError('reranker functional probe returned invalid scores')
-
-
-def _probe_classifier(instance) -> None:
-    """Classify one text and require a finite probability for every facet."""
-    from daecore.inference.roles.classifier import FACETS
-
-    posteriors = instance.classify('Daecore model readiness probe.').posteriors
-    # A range check also refuses NaN and infinities.
-    if set(posteriors) != set(FACETS) or not all(0.0 <= float(value) <= 1.0 for value in posteriors.values()):
-        raise RuntimeError('classifier functional probe returned invalid posteriors')
 
 
 def prepare_embedder(model_id: str) -> None:
@@ -256,49 +243,6 @@ def prepare_reranker(model_id: str):
             f'reranker {accelerator_label(required)} placement probe: {reason}'
         )
     return identity
-
-
-def prepare_classifier() -> None:
-    """Deliver the classifier bundle, probe its placements and classify once.
-
-    The probe chain is the active profile's bulk-classification placement
-    filtered to the providers registered for this exact artifact (the
-    asynchronous write path's CPU realization is the same graph's registered
-    floor). Once those probe processes have exited, the daemon's own loader
-    serves one classification on the CPU realization and releases its
-    session. CPU is the floor every placement falls back to, so this check
-    neither consults nor credits the accelerators' incident circuits and
-    cannot fall back unnoticed; the placement probes prove the accelerated
-    graph. Raises on staging, probe or classification failure; the CALLER
-    decides whether that is a failure or the documented deterministic-stamping
-    degradation — this function never swallows the evidence."""
-    from daecore.inference.placement import placement_failure
-    from daecore.inference.providers import bulk_classifier_providers
-    from daecore.inference.roles.classifier import load_for_preparation
-    from daecore.inference.roles.classifier_artifacts import (
-        filter_classifier_providers,
-        stage_classifier_bundle,
-    )
-
-    quiet_hub_download()
-    staged = stage_classifier_bundle()
-    providers = filter_classifier_providers(bulk_classifier_providers())
-    reason = placement_failure(staged / 'model.onnx', providers)
-    if reason is not None:
-        raise RuntimeError(f'classifier functional probe: {reason}')
-    if providers != ['CPUExecutionProvider']:
-        reason = placement_failure(
-            staged / 'model.onnx', ['CPUExecutionProvider'],
-        )
-        if reason is not None:
-            raise RuntimeError(f'classifier CPU write-path probe: {reason}')
-    classifier = load_for_preparation(providers=['CPUExecutionProvider'])
-    if classifier is None:
-        raise RuntimeError('classifier functional probe: the staged bundle does not load')
-    try:
-        _probe_classifier(classifier)
-    finally:
-        classifier.release()
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,15 +450,14 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     refusal raises ``ValueError`` before any network use — callers surface it
     as a failure with the offending id. Per-role outcomes never collapse into
     a blanket success: a failed embedder fails the run and stops it (nothing
-    downstream can serve without one); a hard reranker failure fails the run
-    but the classifier still executes; a provider-gated reranker or an
-    unstageable classifier degrades the run.
+    downstream can serve without one); a hard reranker failure fails the run;
+    a provider-gated reranker degrades it.
 
     ``observe`` customizes progress presentation only: ``observe(role,
     detail)`` must return a context manager entered around that role's work,
     whose value is called with the final :class:`RolePrepareOutcome` before
-    exit. No exception escapes into the observer — classification into
-    outcomes happens here, once. When that value has a ``waiting`` method it
+    exit. No exception escapes into the observer: outcomes are decided here,
+    once. When that value has a ``waiting`` method it
     also receives the refusal behind each wait below.
 
     A check refused for memory, or because other model work holds the queue,
@@ -533,7 +476,6 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     bound. ``require_mapping`` receives the probed reranker's identities and
     raises when no packaged relevance mapping reads its scores; retrieval owns
     that catalog, so it arrives bound the same way."""
-    from daecore.classifier.installation import installed
     from daecore.inference.failures import AcceleratorError, memory_refusal
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
@@ -542,10 +484,6 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     observe = observe or _null_observe
     wait = memory_wait or MemoryWait()
     bounded = wait.seconds if wait.seconds is not None else MemoryWait().seconds
-    classifier_requested = installed()
-
-    def result_for(outcomes, *, cache=None):
-        return PrepareResult(tuple(outcomes), cache=cache, classifier_requested=classifier_requested)
     embedder = str(config.embedder_model)
     reranker = str(config.reranker_model)
     model_policy.check_model_allowed(
@@ -561,13 +499,13 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
         from daecore.inference.model.assets import bundle_ready
 
         try:
-            bundle = _role_bundles(embedder, reranker)[('embedder', 'reranker', 'classifier').index(role)]
+            bundle = _role_bundles(embedder, reranker)[('embedder', 'reranker').index(role)]
             return bundle is not None and bundle_ready(bundle) and retry_with_every_file(exc)
         except Exception as failed:  # noqa: BLE001 - the model's own failure is the one to report
             stderr_note(f'daecore: the {role} check could not be tried again: {failed}')
             return False
 
-    def _run(role: str, detail: str, work, classify_failure, *, optional=False) -> RolePrepareOutcome:
+    def _run(role: str, detail: str, work, failed_outcome) -> RolePrepareOutcome:
         with observe(role, detail) as report:
             # The wait is measured from the first refusal: the download before
             # it can take minutes and must not use the wait up.
@@ -581,9 +519,8 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
                 except Exception as exc:  # noqa: BLE001 — the outcome record carries the evidence
                     if isinstance(exc, AcceleratorError) and exc.temporary:
                         refused_at = wait.clock() if refused_at is None else refused_at
-                        # Only memory a person can free, for a model Daecore
-                        # cannot run without, is worth a wait without a limit.
-                        limit = wait.seconds if exc.capacity_refused and not optional else bounded
+                        # Only memory a person can free is worth a wait without a limit.
+                        limit = wait.seconds if exc.capacity_refused else bounded
                         waiting = limit is None or wait.clock() - refused_at < limit
                     if waiting:
                         announce = getattr(report, 'waiting', None)
@@ -593,8 +530,8 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
                         retried = retrying = True
                     else:
                         try:
-                            outcome = classify_failure(exc)
-                        except Exception:  # noqa: BLE001 — a broken classifier must not
+                            outcome = failed_outcome(exc)
+                        except Exception:  # noqa: BLE001 — a broken callback must not
                             # mask the original failure or leave `outcome` unbound
                             outcome = RolePrepareOutcome(
                                 role, PREPARE_FAILED, f'{detail}: {exc}'
@@ -623,9 +560,9 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
         ),
     )
     if result.state == PREPARE_FAILED:
-        return result_for(outcomes)
+        return PrepareResult(tuple(outcomes))
 
-    def _classify_reranker(exc: Exception) -> RolePrepareOutcome:
+    def _reranker_outcome(exc: Exception) -> RolePrepareOutcome:
         from daecore.inference.providers import rerank_providers
 
         # Only an accelerator can be missing; a CPU reranker that cannot be
@@ -638,17 +575,8 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
             )
         return RolePrepareOutcome('reranker', PREPARE_FAILED, f'{reranker}: {exc}')
 
-    _run('reranker', reranker, lambda: require_mapping(prepare_reranker(reranker)), _classify_reranker)
-    if classifier_requested:
-        # Daecore runs without its optional classifier, so this check never
-        # waits without a limit: it degrades once the bounded wait is over.
-        _run(
-            'classifier', 'classifier', prepare_classifier,
-            lambda exc: RolePrepareOutcome('classifier', PREPARE_DEGRADED,
-                                           f'check failed ({exc}); labeling is degraded'),
-            optional=True,
-        )
-    prepared = result_for(outcomes)
+    _run('reranker', reranker, lambda: require_mapping(prepare_reranker(reranker)), _reranker_outcome)
+    prepared = PrepareResult(tuple(outcomes))
     if prepared.state == PREPARE_FAILED:
         return prepared
 
@@ -662,18 +590,13 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     def _publish_ownership() -> None:
         from daecore.inference.model.assets import bundle_ready
 
-        embed, rerank, classifier_bundle = _role_bundles(embedder, reranker)
+        embed, rerank = _role_bundles(embedder, reranker)
         bundles = []
         if by_role['embedder'].state == PREPARE_READY and embed is not None:
             bundles.append(embed)
         # Keep the release bundle leased while any resident role may use it.
         if rerank is not None and bundle_ready(rerank):
             bundles.append(rerank)
-        if classifier_requested and (
-            by_role['classifier'].state == PREPARE_READY
-            or bundle_ready(classifier_bundle)
-        ):
-            bundles.append(classifier_bundle)
         record_runtime_lease(
             bundles,
             preserve_existing=any(
@@ -689,8 +612,8 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
             PREPARE_DEGRADED,
             f'model ownership was not recorded ({exc}); cache collection skipped',
         ))
-        return result_for(
-            outcomes,
+        return PrepareResult(
+            tuple(outcomes),
             cache=CacheCollectionReport(
                 blockers=('model ownership was not recorded; collection skipped',),
             ),
@@ -701,19 +624,17 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
         cache = CacheCollectionReport(
             errors=(exception_text.reason(exc),),
         )
-    return result_for(outcomes, cache=cache)
+    return PrepareResult(tuple(outcomes), cache=cache)
 
 
 def _role_bundles(embedder: str, reranker: str) -> tuple:
-    """The managed bundles serving these models: the embedder's, the
-    reranker's when the release registers one, and the classifier's."""
+    """The managed bundles serving these models: the embedder's, and the
+    reranker's when the release registers one."""
     from daecore.inference.model.registry import embed_bundle
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(reranker)
-    return (embed_bundle(embedder), spec.managed_bundle() if spec is not None else None,
-            CLASSIFIER_BUNDLE.managed_bundle())
+    return embed_bundle(embedder), spec.managed_bundle() if spec is not None else None
 
 
 def lease_prepared_models(config) -> bool:
@@ -727,10 +648,6 @@ def lease_prepared_models(config) -> bool:
     from daecore.inference.model.cache import record_runtime_lease
 
     bundles = _role_bundles(str(config.embedder_model), str(config.reranker_model))
-    from daecore.classifier.installation import installed
-
-    if not installed():
-        bundles = bundles[:2]
     if any(bundle is None for bundle in bundles):
         return False
     try:
@@ -752,7 +669,6 @@ __all__ = [
     "RolePrepareOutcome",
     "lease_prepared_models",
     "preparation_plan",
-    "prepare_classifier",
     "prepare_embedder",
     "prepare_models",
     "prepare_reranker",

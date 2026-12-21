@@ -12,9 +12,6 @@ from tests._helpers.memory_capacity import capacity
 
 @pytest.mark.parametrize('measured', [None, 1000])
 def test_capture_uses_manifest_external_tensors_until_an_executor_reports(monkeypatch, measured):
-    def forbidden(*args, **kwargs):
-        raise AssertionError("classifier provider resolved")
-    monkeypatch.setattr("daecore.inference.providers.bulk_classifier_providers", forbidden)
     observed, estimates = [], []
     def observe(provider):
         observed.append(provider)

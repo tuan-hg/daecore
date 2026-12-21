@@ -7,7 +7,6 @@ from typing import get_type_hints
 import pytest
 from jsonschema import Draft202012Validator
 
-from daecore.agent_use.features import AgentFeatures
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.records.citations import CitationInput
@@ -38,7 +37,7 @@ def _view(tools, correction_id, **arguments):
     """One reply of the tool, which must be a reply the published contract accepts."""
     inspect = tools['inspect']
     reply = rendered(inspect(id=correction_id, **arguments))
-    schema = public_result_schema('inspect', get_type_hints(inspect)['return'], AgentFeatures(classifier_installed=False))
+    schema = public_result_schema('inspect', get_type_hints(inspect)['return'])
     Draft202012Validator(schema).validate(reply)
     return reply
 

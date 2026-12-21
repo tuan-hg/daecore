@@ -10,9 +10,8 @@ compacts an input schema whose normalized JSON exceeds 5,000 bytes, first by
 removing every argument description
 (`codex-rs/tools/src/json_schema/compaction.rs`, checked 2026-09-26). Past
 either limit the model may lose part of the contract without any error. We conservatively count the complete published
-schema, including fields a host might remove, on the larger profile with
-the optional classifier installed. These are size checks, not proof of what
-an installed host displays.
+schema, including fields a host might remove. These are size checks, not proof
+of what an installed host displays.
 
 No host sends MCP tools to its model in strict tool mode (checked 2026-10-28:
 Codex and VS Code Copilot send `strict: false`, Claude Code sets it only for
@@ -28,7 +27,6 @@ import inspect
 import json
 import re
 
-from daecore.agent_use.features import AgentFeatures
 from daecore.server.application import create_application
 from daecore.server.tool_inventory import KEEP_NULL, PUBLIC_MCP_TOOL_NAMES
 from daecore.server.tools._arguments import WORK_NAMING, Workspaces
@@ -168,14 +166,13 @@ def test_null_is_offered_only_where_it_means_something():
 
 
 def test_only_arguments_without_a_default_are_required():
-    for installed in (False, True):
-        application = create_application(AgentFeatures(classifier_installed=installed))
-        functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
-        for tool in asyncio.run(application.list_tools()):
-            parameters = inspect.signature(functions[tool.name]).parameters
-            required = {name for name in tool.input_schema['properties']
-                        if parameters[name].default is inspect.Parameter.empty}
-            assert set(tool.input_schema.get('required', ())) == required, (tool.name, installed)
+    application = create_application()
+    functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
+    for tool in asyncio.run(application.list_tools()):
+        parameters = inspect.signature(functions[tool.name]).parameters
+        required = {name for name in tool.input_schema['properties']
+                    if parameters[name].default is inspect.Parameter.empty}
+        assert set(tool.input_schema.get('required', ())) == required, tool.name
 
 
 def test_annotations_tell_a_host_which_tools_change_memory():

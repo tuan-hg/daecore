@@ -11,8 +11,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, NotRequired, TypedDict, get_args
 
-from daecore.agent_use.features import AgentFeatures, current_features
-from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.evidence_dates import ContentDate
 from daecore.memory.canonical.recall_returns import RecallReturnCounts, RecallReturnFacts
 from daecore.memory.name_state import FileNameMatch
@@ -43,7 +41,7 @@ RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revisi
 # final rendering and the generated result schemas apply these tables once.
 PUBLIC_FIELD_NAMES = {
     'neighbors': 'related_memories', 'closeness': 'similarity', 'outgoing': 'outgoing_links',
-    'roles': 'labels', 'continuation': 'cursor', 'invalid_at': 'retired_at', 'by': 'action_by',
+    'continuation': 'cursor', 'invalid_at': 'retired_at', 'by': 'action_by',
     'selection': 'relevance', 'of': 'root',
     'file': 'source_path', 'heading': 'section_path',
 }
@@ -129,29 +127,10 @@ def public_schema_names(schema: dict) -> dict:
     return schema
 
 
-def omit_fields(value, paths):
-    """Copy only the named structural paths, leaving opaque values alone."""
-    def remove(node, path):
-        head, *tail = path
-        if head == '[]':
-            return [remove(item, tail) for item in node] if isinstance(node, list) else node
-        if not isinstance(node, dict) or head not in node:
-            return node
-        copied = dict(node)
-        if tail:
-            copied[head] = remove(node[head], tail)
-        else:
-            copied.pop(head)
-        return copied
-
-    for path in paths:
-        value = remove(value, path)
-    return value
-
-MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'hashes', 'bodies', 'provenance', 'code_references']
-PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']
+MemorySection = Literal['events', 'delivered_queries', 'lineage', 'hashes', 'bodies', 'provenance', 'code_references']
+PassageSection = Literal['context', 'hashes', 'occurrence']
 BrowseSection = Literal['record_facts', 'link_counts', 'full_text', 'totals']
-StatsSection = Literal['attribution', 'classification', 'citations', 'labels', 'links', 'snapshot']
+StatsSection = Literal['attribution', 'citations', 'links', 'snapshot']
 InspectSection = Literal[tuple(dict.fromkeys((*get_args(MemorySection), *get_args(PassageSection))))]
 
 
@@ -190,19 +169,15 @@ def detail_policy(tool: str, reference: str | None = None) -> DetailPolicy | Non
     return {'fetch_stats': STATS_DETAIL, 'browse': BROWSE_DETAIL}.get(tool)
 
 
-def include_sections(tool: str, reference: str | None = None, *,
-                     features: AgentFeatures | None = None) -> tuple[str, ...]:
-    """The sections a contract accepts; without features, every section."""
+def include_sections(tool: str, reference: str | None = None) -> tuple[str, ...]:
+    """The sections a contract accepts."""
     policy = detail_policy(tool, reference)
-    sections = policy.sections if policy is not None else ()
-    if features is not None and not features.classifier_installed:
-        return tuple(name for name in sections if name not in CLASSIFIER_ONLY_SECTIONS)
-    return sections
+    return policy.sections if policy is not None else ()
 
 
 def validate_include(tool: str, include, reference: str | None = None, *, key: str = 'include') -> frozenset[str]:
     """The requested optional parts of a reply; ``key`` is the name the caller wrote them under."""
-    allowed = include_sections(tool, reference, features=current_features())
+    allowed = include_sections(tool, reference)
     if include is None:
         return frozenset()
     valid = (isinstance(include, list) and all(isinstance(name, str) for name in include)
@@ -321,7 +296,6 @@ class _EvidenceView(TypedDict):
     id: str
     # Left out on request, and on a memory's later pages.
     content: NotRequired[str]
-    roles: list[str] | None
     recorded_at: str | None
     time_basis: str
 
@@ -357,7 +331,6 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, RecallReturnFacts
     created_at: str
     first_recorded_at: str
     updated_at: str
-    classification: str
     invalid_at: str
     origin_workspaces: list[str]
     origin_workspaces_total: int
@@ -368,7 +341,6 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, RecallReturnFacts
     notes: list[dict[str, Any]]
     events: dict[str, Any]
     delivered_queries: dict[str, Any]
-    scores: dict[str, Any]
     lineage: dict[str, Any]
     hashes: dict[str, Any]
     bodies: dict[str, str]
@@ -423,7 +395,6 @@ class PassageInspectionView(_EvidenceView, total=False):
     context: PassageContext
     hashes: dict[str, Any]
     occurrence: dict[str, Any]
-    scores: dict[str, Any]
     more: list[str]
 
 
@@ -497,7 +468,6 @@ class BrowseItemView(MemoryDecisionFacts, RecallReturnCounts, total=False):
     recorded_at: str | None
     time_basis: str
     time_precision: str
-    roles: list[str] | None
     content: str
     shortened: bool
     annotations: NoteDisclosure
@@ -522,7 +492,6 @@ class BrowseItemView(MemoryDecisionFacts, RecallReturnCounts, total=False):
 
 class BrowseRecordFacts(RecallReturnFacts, total=False):
     id: str
-    classification: str | None
     citations: int
 
 
@@ -557,9 +526,7 @@ class StatsView(TypedDict, total=False):
     complete: bool
     reason: str
     attribution: dict[str, Any]
-    classification: dict[str, Any]
     citations: dict[str, Any]
-    labels: dict[str, Any]
     links: dict[str, Any]
     snapshot: dict[str, Any]
     more: list[str]

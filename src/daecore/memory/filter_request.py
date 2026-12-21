@@ -10,14 +10,14 @@ from typing import Any
 
 from daecore import read_vocabulary as vocabulary
 from daecore.link_contract import DEFAULT_LINK_KINDS, WRITTEN_KINDS
-from daecore.memory.filtering import FIELDS, FilterError, Filters
+from daecore.memory.filtering import FilterError, Filters
 from daecore.storage.index.text_match import QueryError, QueryLimits, compile_query
 from daecore.time_utils import UTC_CALENDAR, Calendar, DateSelection, civil_date
 
 # The field that only shapes another's condition, by the field it shapes.
-_PARTS = {row.part_of: row for row in FIELDS if row.part_of is not None}
+_PARTS = {row.part_of: row for row in vocabulary.WHERE if row.part_of is not None}
 # The two day fields bound one span, first day then last; both are read where the first stands.
-_FIRST_DAY, _LAST_DAY = (row.name for row in FIELDS if row.shape == 'day')
+_FIRST_DAY, _LAST_DAY = (row.name for row in vocabulary.WHERE if row.shape == 'day')
 
 
 def _text(value: Any, name: str, *, limit: int = 200) -> str:
@@ -272,27 +272,17 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
         return Filters()
     if not isinstance(raw, dict):
         raise FilterError('invalid_filter', 'the selection must be an object')
-    unknown = set(raw) - {row.name for row in FIELDS}
+    unknown = set(raw) - {row.name for row in vocabulary.WHERE}
     if unknown:
         raise FilterError('invalid_filter', 'unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
     written = _Written(raw, resolve_workspace, calendar)
-    for row in FIELDS:
+    for row in vocabulary.WHERE:
         if row.part_of is None:
             written.read(row)
-    _refuse_a_strict_label_of_unscored_records(written.values)
     compiled = Filters(public=written.public, **written.values)
     _refuse_a_selection_no_kind_can_meet(compiled, raw)
     _refuse_a_retirement_of_current_memory(compiled)
     return compiled
-
-
-def _refuse_a_strict_label_of_unscored_records(values: Mapping[str, Any]) -> None:
-    if values.get('scored') is False and 'label' in values and values.get('strict', True):
-        raise FilterError(
-            'invalid_filter',
-            'scored: false cannot combine with a label under the strict cut, which only scored records '
-            'can match; use strict: false to match unscored records by their stored labels',
-        )
 
 
 def _refuse_a_selection_no_kind_can_meet(compiled: Filters, raw: Mapping[str, Any]) -> None:
@@ -300,7 +290,7 @@ def _refuse_a_selection_no_kind_can_meet(compiled: Filters, raw: Mapping[str, An
         return
     # A condition leaves out every kind the request reads; name it and the kinds that could meet it.
     name = compiled.excluded_by(compiled.id_prefix[0])
-    carriers = next((row.carried_by for row in FIELDS if row.name == name), ('mem_',))
+    carriers = next((row.carried_by for row in vocabulary.WHERE if row.name == name), ('mem_',))
     raise FilterError(
         'invalid_filter',
         f'{name} can hold only for {" and ".join(carriers)} records, and id_prefix '

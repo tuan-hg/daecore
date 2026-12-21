@@ -18,8 +18,8 @@ from daecore.inference.hardware import CPU_PROVIDER
 # elements, whatever the sequence length. The proof bounds what a CPU node
 # moves, not what it is called: every tensor it reads or writes must be a
 # tiny integer/bool vector, or one float scalar. The scalar allowance exists
-# because a graph that derives its attention scale from a dimension (the
-# release classifier's DeBERTa encoder) carries that one number through
+# because a graph that derives its attention scale from a dimension carries
+# that one number through
 # Cast, Mul, and Sqrt on CPU beside the shape math it came from; an
 # activation always has more than one element, so a float vector of any
 # size still reads as provider fallback. An operator-name list would pass a

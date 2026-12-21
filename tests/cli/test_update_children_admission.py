@@ -118,7 +118,7 @@ def test_durable_maintenance_intent_refuses_real_children(
 
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
-        operation='daecore.cli.memory.reclassify.apply',
+        operation='daecore.cli.store.relocate.apply',
     )
     assert attempt.lease is not None
     try:

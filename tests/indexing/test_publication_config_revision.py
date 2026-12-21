@@ -85,7 +85,6 @@ def _build(config, **options):
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         return rebuild.build_global_index(config, load_registry(), **options)
 
 
@@ -440,7 +439,6 @@ def test_a_daemon_started_on_the_recovery_copy_publishes_the_repaired_policy(tmp
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ), gens.generation_lease(started_on_copy.index_path):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         result = rebuild_while_leased(started_on_copy, load_registry())
 
     assert 'publication_incomplete' not in result
@@ -475,7 +473,6 @@ def test_scoped_workspace_build_rechecks_the_revision(tmp_path):
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
     ):
-        os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         result = rebuild.build_workspace_index(
             load_config(), load_registry(), 'ws-a', precommit_validator=edit_config,
         )

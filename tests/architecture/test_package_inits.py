@@ -21,7 +21,6 @@ PURPOSE_ONLY = (
     'backup',
     'backup/checkpoint',
     'chunking',
-    'classifier',
     'cli/commands/retrieval',
     'cli/commands/update',
     'daemon',

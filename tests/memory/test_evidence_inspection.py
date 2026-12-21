@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.classifier.inputs import input_digest
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.evidence_inspection import (
     InspectionOptions,
@@ -17,29 +16,11 @@ from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref, doc_ref
-from tests._helpers.labels import CONTRACT, label, remember_labeled
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
 from tests._helpers.records import make_record
 
-_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
-
-
-@pytest.fixture(autouse=True)
-def staged_classifier(monkeypatch, configuration_authority):
-    from daecore.classifier.installation import publish_installation
-
-    publish_installation(True)
-    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-
-
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
-    return remember_labeled(store,
-        content, content_types=list(types), facet_posteriors=posteriors,
-        classifier_version='test-clf', tau_version='test-tau', **kw,
-    ).record
+pytestmark = pytest.mark.usefixtures('configuration_authority')
 
 
 def _config(root):
@@ -80,7 +61,6 @@ def _index_conn(tmp_path):
             # Every stored passage has its place in its file; rows given without one keep the order written.
             row = {'position': index, **original}
             content = row.pop('content')
-            row['classifier_input_digest'] = input_digest(content)
             row['content_ref'] = conn.payloads.stage(content.encode('utf-8')).hex()
             row['content_length'] = len(content)
             for name in schema.CHUNK_DIGEST_COLUMNS:
@@ -106,9 +86,9 @@ def _append_audit_events(store, record_id, count):
     ])
 
 
-def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path):
+def test_owned_memory_inspection_exposes_lineage_and_events(tmp_path):
     store = MemoryStore(_config(tmp_path))
-    record = _remember_typed(store, 'inspectable memory', ['decision'])
+    record = store.remember('inspectable memory').record
     payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
@@ -118,9 +98,6 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert not {'memory_id', 'reference', 'kind', 'evidence_refs'} & payload['record'].keys()
     assert payload['record']['provenance'] == {}
     assert payload['record']['content'] == 'inspectable memory'
-    assert payload['record']['facet_posteriors']['decision'] == pytest.approx(0.95)
-    assert payload['record']['classifier_version'] == 'test-clf'
-    assert payload['record']['tau_version'] == 'test-tau'
     assert payload['delivered_queries'] == {
         'total': 0,
         'returned': 0,
@@ -180,8 +157,8 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     from daecore.memory.correction import supersede_record
 
     store = MemoryStore(_config(tmp_path))
-    original = _remember_typed(store, 'stale durable claim', ['decision'])
-    winner = _remember_typed(store, 'current durable claim', ['decision'])
+    original = store.remember('stale durable claim').record
+    winner = store.remember('current durable claim').record
     result = supersede_record(
         store,
         original.id,
@@ -215,7 +192,7 @@ def test_inspection_is_read_only(tmp_path, canonical_store_authority):
     from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
     store = MemoryStore(_config(tmp_path))
-    record = _remember_typed(store, 'read only proof', ['constraint'])
+    record = store.remember('read only proof').record
     annotate_record(store, record.id, content='A separate note.', author=MemoryAuthor(client='test'),
         expected_revisions=reviewed_revisions(store, record.id),
     )
@@ -242,7 +219,7 @@ def test_events_paginate_through_an_opaque_continuation(tmp_path):
         InvalidContinuation,
     )
     store = MemoryStore(_config(tmp_path))
-    record = _remember_typed(store, 'paginated events', ['decision'])
+    record = store.remember('paginated events').record
     _append_audit_events(store, record.id, _EVENTS_PAGE_DEFAULT + 5)
 
     first = inspect_evidence(record.id, store=store)['events']
@@ -276,8 +253,8 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path, _index_c
         InvalidContinuation,
     )
     store = MemoryStore(_config(tmp_path))
-    paged = _remember_typed(store, 'record with many events', ['decision'])
-    other = _remember_typed(store, 'an unrelated record', ['decision'])
+    paged = store.remember('record with many events').record
+    other = store.remember('an unrelated record').record
     _append_audit_events(store, paged.id, _EVENTS_PAGE_DEFAULT + 5)
 
     token = inspect_evidence(paged.id, store=store)['events']['continuation']
@@ -298,11 +275,11 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path, _index_c
 
     with pytest.raises(InvalidContinuation, match='different pagination layout'):
         inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
-            {'v': 99, 'reference': paged.id, 'events_offset': 10, 'classifier_installed': True},
+            {'v': 99, 'reference': paged.id, 'events_offset': 10},
         )))
     with pytest.raises(InvalidContinuation, match='different pagination layout'):
         inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
-            {'reference': paged.id, 'events_offset': 10, 'classifier_installed': True},
+            {'reference': paged.id, 'events_offset': 10},
         )))
 
     # A source passage or document has no pages, so a token for one would be ignored without a word.
@@ -366,11 +343,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
         },
     ])
 
-    stored = label('decision', posteriors={'decision': .9}, classifier_version='clf-x', tau_version='tau-x')
-    digest = input_digest('exact occurrence text')
-    store = SimpleNamespace(get=lambda _: None, facet_labels=lambda digests, *, contract:
-                            {digest: stored} if digest in digests and contract == CONTRACT else {})
-    payload = inspect_evidence(target_id, index_conn=conn, store=store)
+    payload = inspect_evidence(target_id, index_conn=conn)
 
     assert payload['lane'] == 'source_projection'
     assert payload['id'] == target_id
@@ -379,7 +352,6 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     assert not {'chunk_id', 'reference', 'kind'} & occurrence.keys()
     assert occurrence['content'] == 'exact occurrence text'
     assert occurrence['identities']['passage_content_hash'] == 'a1' * 32
-    assert occurrence['facet_posteriors'] == {'decision': 0.9}
     assert payload['lineage'] is None
     sibling_ids = [s['id'] for s in payload['context']['siblings']]
     assert sibling_ids == [sibling_id]
@@ -507,7 +479,7 @@ def test_source_context_never_mixes_equal_paths_from_other_workspaces(_index_con
 
 def test_stale_reference_fails_explicitly_without_substitution(tmp_path, _index_conn):
     store = MemoryStore(_config(tmp_path))
-    _remember_typed(store, 'a very similar body', ['decision'])
+    store.remember('a very similar body')
     conn = _index_conn([
         {
             'id': corp_ref('chunk-live'), 'content': 'a very similar body',
@@ -523,7 +495,7 @@ def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _ind
     from daecore.storage.index.chunk_projection import memory_chunk_id
 
     store = MemoryStore(_config(tmp_path))
-    record = _remember_typed(store, 'projected memory body', ['decision'])
+    record = store.remember('projected memory body').record
     # The projection row id comes from the production minter, so this pins the
     # shape memory_chunk_id actually writes rather than one it used to.
     projected_id = memory_chunk_id(record.id)
@@ -542,35 +514,6 @@ def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _ind
 
 
 
-def test_absent_inspection_hides_historical_classifier_events_without_erasing_them(tmp_path, monkeypatch):
-    from contextlib import closing
-
-    from daecore.memory import evidence_inspection
-    from daecore.memory.evidence_inspection import InvalidContinuation
-    from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import MemoryEvent
-
-    with closing(MemoryStore(_config(tmp_path))) as store:
-        record = _remember_typed(store, 'The same text in both capability states.', ['decision'])
-        append_historical_events(store, [
-            MemoryEvent(record.id, MemoryEventType.CLASSIFIED, reason='historical classifier'),
-            MemoryEvent(record.id, MemoryEventType.RESTAMPED, reason='historical restamp'),
-            MemoryEvent(record.id, MemoryEventType.REINFORCED, reason='real retained history'),
-        ])
-        before = [event.to_dict() for event in store.subject_events_for_record(record.id)]
-        monkeypatch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 2)
-        full = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=True))
-        absent = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False))
-        assert full['record']['content'] == absent['record']['content'] == record.content
-        assert 'facet_posteriors' in full['record']
-        assert not {'classification', 'content_types', 'facet_posteriors', 'classifier_version', 'tau_version'} & absent['record'].keys()
-        assert {event['event_type'] for event in absent['events']['rows']} == {'created', 'reinforced'}
-        assert absent['events']['total'] == 2
-        assert [event.to_dict() for event in store.subject_events_for_record(record.id)] == before
-        with pytest.raises(InvalidContinuation, match='available sections changed'):
-            inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False, cursor=full['events']['continuation']))
-
-
 @pytest.mark.parametrize('hide', ['still_pending', 'another_saved_instance', 'not_consented'])
 def test_a_successor_this_read_may_not_show_is_neither_named_nor_read(tmp_path, monkeypatch, hide):
     from dataclasses import replace
@@ -581,8 +524,8 @@ def test_a_successor_this_read_may_not_show_is_neither_named_nor_read(tmp_path, 
     from daecore.operations.runtime import operation_scope
 
     store = MemoryStore(_config(tmp_path))
-    original = _remember_typed(store, 'stale durable claim', ['decision'])
-    winner = _remember_typed(store, 'current durable claim', ['decision'])
+    original = store.remember('stale durable claim').record
+    winner = store.remember('current durable claim').record
     with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
         supersede_record(store, original.id, CorrectionRequest(
             reason='corrected by test',
@@ -655,11 +598,3 @@ def test_only_an_interrupted_context_read_stops_the_inspection(_index_conn, code
             inspect_evidence(record_id, index_conn=failing)
     else:
         assert inspect_evidence(record_id, index_conn=failing)['context'] == {'unavailable': True}
-
-
-def test_a_passage_shows_no_labels_without_a_classifier(_index_conn):
-    record_id = corp_ref('unlabeled')
-    conn = _index_conn([{'id': record_id, 'content': 'A source occurrence.', 'source': 'docs', 'source_path': 'a.md'}])
-    options = InspectionOptions(classifier_installed=False)
-    occurrence = inspect_evidence(record_id, index_conn=conn, options=options)['occurrence']
-    assert not {'classification', 'content_types', 'facet_posteriors', 'classifier_version', 'tau_version'} & set(occurrence)

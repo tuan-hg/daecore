@@ -22,7 +22,6 @@ from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterator
 from typing import Any
 
-from daecore.classifier.inputs import input_digest, memory_input
 from daecore.documents.links import WrittenLink, written_links
 from daecore.documents.text import normalize_document_text
 from daecore.memory.records.contracts import ANNOTATIONS_KEY
@@ -83,7 +82,6 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'title': None,
         'type': 'memory',
         'metadata': None,
-        'classifier_input_digest': input_digest(memory_input(record.content)),
         'workspace_id': record.workspace_id,
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,

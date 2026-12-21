@@ -181,7 +181,7 @@ def test_screen_is_armed_from_the_published_schema() -> None:
     """The accepted set is the schema clients are served, not a second list."""
     import daecore.server.application as srv
 
-    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    app = srv.create_application()
     tools = {tool.name: tool for tool in asyncio.run(app.list_tools())}
     assert app.tool_arguments.schemas, 'hardening did not arm the screen'
     assert set(app.tool_arguments.schemas) == set(tools)
@@ -200,7 +200,7 @@ def test_a_caller_with_an_older_description_can_rebuild_the_call_from_the_refusa
     import daecore.server.application as srv
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    app = srv.create_application()
     served = {tool.name: tool.input_schema for tool in asyncio.run(app.list_tools())}
     middleware = tool_requests.ToolRequestMiddleware(app.tool_arguments)
 

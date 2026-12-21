@@ -98,14 +98,12 @@ def test_search_request_round_trips_every_supported_selector(tmp_path) -> None:
     request = RetrievalRequest.search(
         'why is the daemon slow?',
         workspaces=['daecore@abcdefgh'],
-        focus='decision',
         id_prefix=['corp_'],
         cwd=str(tmp_path),
     )
 
     assert RetrievalRequest.from_payload(request.to_payload()) == request
     assert request.workspaces == ('daecore@abcdefgh',)
-    assert request.focus == 'decision'
     assert request.id_prefix == ('corp_',)
 
 
@@ -486,7 +484,7 @@ def test_a_search_period_is_two_inclusive_days_in_order(tmp_path, bounds, proble
         RetrievalRequest(mode='inspect', reference='mem_x', recorded_from='2026-10-01')
 
 
-@pytest.mark.parametrize('field', ['mode', 'id_prefix', 'focus', 'workspaces'])
+@pytest.mark.parametrize('field', ['mode', 'id_prefix', 'workspaces'])
 def test_malformed_request_fields_raise_the_wire_contract_error(tmp_path, field):
     payload = RetrievalRequest.search('query', cwd=str(tmp_path)).to_payload()
     payload[field] = {'unexpected': []}

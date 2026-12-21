@@ -95,8 +95,6 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
         text, shortened = excerpt(match.body, match.first_span, 240)
         item = {'id': match.id, 'recorded_at': shown_time(facts.recorded_at, facts.time_precision, calendar),
                 'time_basis': facts.time_basis, 'time_precision': facts.time_precision, 'current': facts.current,
-                'roles': list(facts.roles) if facts.roles is not None else None,
-                'content_types': list(facts.content_types) if facts.content_types is not None else None,
                 'content': text, 'shortened': shortened,
                 'workspace_id': facts.workspace_id}
         if match.id.startswith(SOURCES):
@@ -114,7 +112,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                     item['last_returned_by_recall'] = shown_time(item['last_returned_by_recall'], 'instant', calendar)
                 item.update(created_by={'client': creator.client if creator else None,
                                         'model': creator.model if creator else None},
-                            classification=facts.classification, citations=facts.citations)
+                            citations=facts.citations)
             # A retired revision says when it stopped being current and what replaced it.
             if not facts.current:
                 item.update(invalid_at=shown_time(facts.invalid_at, 'instant', calendar),

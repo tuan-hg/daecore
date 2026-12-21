@@ -58,7 +58,7 @@ def _pending_links(snapshot, access):
     # An imported file's queued publication also changes the links its document carries.
     return bool(snapshot.database._connection().execute(
         'SELECT EXISTS (SELECT 1 FROM projection_outbox p JOIN record_queries r ON r.id=p.record_id '
-        f"WHERE p.op IN ('upsert', 'links', 'classify') AND {eligible}) "
+        f"WHERE p.op IN ('upsert', 'links') AND {eligible}) "
         'OR EXISTS (SELECT 1 FROM imported_file_publications WHERE attempts < ?)',
         (*parameters, MAX_PROJECTION_ATTEMPTS),
     ).fetchone()[0])

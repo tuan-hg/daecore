@@ -224,7 +224,6 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, "make_embedder", return_value=FakeEmbedder(dim=768, value=1.0)
     ):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         rebuild.build_global_index(
             cfg,
             load_registry(),

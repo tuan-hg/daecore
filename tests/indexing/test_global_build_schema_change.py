@@ -1,14 +1,12 @@
 """Schema changes reuse only verified inference and keep source history."""
 from __future__ import annotations
 
-import os
 from unittest import mock
 
 import numpy as np
 import pytest
 
 from daecore.config import load_config
-from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, metadata, schema
 from daecore.storage.index.pointer import read_pointer
@@ -37,7 +35,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     root = tmp_path / "repo-a"
     _make_workspace(
         root, doc_name="freeform.md",
-        body="# Notes\n\n" + ("Free-form notes with enough body for the classifier to stamp. " * 40) + "\n",
+        body="# Notes\n\n" + ("Free-form notes with enough body to fill a passage. " * 40) + "\n",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
     _sync_stanzas()
@@ -50,10 +48,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
     def _build():
-        with mock.patch.dict(os.environ), \
-             mock.patch.object(embedders, "make_embedder", return_value=_RecordingEmbedder()), \
-             mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):
-            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
+        with mock.patch.object(embedders, "make_embedder", return_value=_RecordingEmbedder()):
             return rebuild.build_global_index(cfg, load_registry())
 
     revision_columns = "id, qrel_target_id, source_uid, revision_occurrence_id, passage_content_hash, updated_at"
@@ -94,8 +89,6 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     conn = connections.open_db(cfg.index_path)
     try:
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
-        assert metadata.get_meta(conn, "facet_contract_version") is None
-        assert metadata.get_meta(conn, "facet_semantic_sha256") is None
         assert metadata.get_meta(conn, 'projection_identity_schema') is None
         assert not {'projection_version', 'geometry_version'} & {
             row[1] for row in conn.execute('PRAGMA table_info(chunks)')}

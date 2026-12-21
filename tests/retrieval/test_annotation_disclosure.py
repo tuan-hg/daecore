@@ -20,7 +20,7 @@ def _bundle(items):
     return composer.compose_context_bundle('What is the decision?', with_recording_dates(items), selection={
         'policy': 'relevance-threshold', 'status': 'confident', 'depth': len(items),
         'calibration_id': 'a' * 64, 'estimated_precision': .8,
-    }, focus='general')
+    })
 
 
 def _item(index: int, notes: list[str]) -> dict:
@@ -193,7 +193,7 @@ def test_a_top_note_dropped_before_details_were_trimmed_returns_with_the_room_th
 
 
 def test_spare_room_never_shows_a_lower_note_while_a_top_note_is_left_out():
-    items = [{**_item(index, [_HEAVY * 480 if index < 10 else 'small note']),
+    items = [{**_item(index, [_HEAVY * 500 if index < 10 else 'small note']),
               'text': 'A meaningful passage. ' * 250} for index in range(20)]
     packet = packaged(_bundle(items))
     shown = [len(block.get('items', ())) for block in _blocks(packet)]

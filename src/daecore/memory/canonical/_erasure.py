@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from itertools import batched
 
 from daecore.memory.canonical import (
-    _facet_labels,
     _name_history,
     _returns,
     _rows,
@@ -312,10 +311,6 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
     erased.update(_missing_references(conn, routes))
     conn.executemany('DELETE FROM daecore_meta WHERE key=?',
                      (('import_observation:' + instance,) for instance in target_map.values()))
-    if erased - present:
-        # A missing target can still have derived rows, but no remaining text
-        # proves their keys. Rebuild derived labels after the erasure instead.
-        _facet_labels.purge(conn)
 
     published_routes = publishable_successions(
         routes,
@@ -382,47 +377,8 @@ def _delete_history(conn, batch, counts):
             counts.events_deleted += max(0, cursor.rowcount)
 
 
-def _classifier_digest(row):
-    from daecore.classifier.inputs import input_digest, memory_input
-
-    payload = json.loads(row['payload'])
-    content = row['content']
-    if not isinstance(payload, dict) or not isinstance(content, str):
-        raise ValueError('erased input cannot be established')
-    if payload.get('content') != content:
-        raise ValueError('erased input cannot be established')
-    digest = input_digest(memory_input(content))
-    if bytes(row['classifier_input_digest']) != digest:
-        raise ValueError('erased input fingerprint disagrees with its text')
-    return digest
-
-
 def _delete_records(conn, present_batch, target_map):
     present_placeholders = ','.join('?' for _ in present_batch)
-    erased_inputs, unknown_input = _label_inputs(conn, present_batch, present_placeholders)
-    _delete_instances(conn, present_batch, target_map, present_placeholders)
-    if unknown_input:
-        # A damaged row cannot prove which derived labels must go.
-        _facet_labels.purge(conn)
-    else:
-        _facet_labels.delete_inputs(conn, erased_inputs)
-
-
-def _label_inputs(conn, present_batch, present_placeholders):
-    erased_inputs = []
-    unknown_input = False
-    for row in conn.execute(
-        f'SELECT content, payload, classifier_input_digest FROM records WHERE id IN ({present_placeholders})',
-        present_batch,
-    ):
-        try:
-            erased_inputs.append(_classifier_digest(row))
-        except (TypeError, ValueError):
-            unknown_input = True
-    return erased_inputs, unknown_input
-
-
-def _delete_instances(conn, present_batch, target_map, present_placeholders):
     conn.execute(
         'DELETE FROM records '
         f'WHERE id IN ({present_placeholders}) AND ('

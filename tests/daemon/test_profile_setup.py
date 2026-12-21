@@ -156,8 +156,7 @@ def test_cpu_seed_builds_and_managed_retry_finishes_publication(environment, mon
     state = SimpleNamespace(active_profile='cpu.r4', requested_mode='cpu', requested_source='explicit',
                             pending=None, acceleration_unfinished=None, verification={'result': 'pass'})
     monkeypatch.setattr(profile, 'load_state_strict', lambda: state)
-    monkeypatch.setattr(profile, 'active_profile', lambda: object())
-    monkeypatch.setattr(profile, 'effective_suspect', lambda _: None)
+    monkeypatch.setattr(profile, 'active_profile', lambda: SimpleNamespace(suspect=None))
     probes, transitions, reconciled, publications = [], [], [], []
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *a, **kw: probes.append(kw['python_executable']) or (True, 'verified'))

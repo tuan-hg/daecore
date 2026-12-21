@@ -26,12 +26,6 @@ def _where(query, key):
     # A record saved in two workspaces, or naming two files, is in each one's group.
     ({'origin_workspace': 'alpha'}, {'origin_workspace': 'beta'}),
     ({'named_file': 'src/a.py'}, {'named_file': 'src/b.py'}),
-    # A label condition and another label's group, or the other cut's.
-    ({'label': 'decision'}, {'label': 'observation'}),
-    ({'label': 'decision', 'strict': False}, {'strict_label': 'decision'}),
-    # A loose label beside a strict one, and an unlabeled record, have no single label condition.
-    ({}, {'label': 'decision', 'strict_label': 'observation'}),
-    ({}, {'label': None}),
     # A null no condition selects.
     ({}, {'origin_workspace': None}),
     ({}, {'contributor_action': None}),
@@ -62,10 +56,6 @@ def test_a_group_the_count_s_own_condition_cannot_hold_has_no_listing(where, key
     ({'contributed_by': {'action': 'created', 'from': '2026-11-01'}}, {'contributor_client': 'codex'},
      {'contributed_by': {'action': 'created', 'from': '2026-11-01', 'client': 'codex', 'exact': True}}),
     ({'created_by': {'client': 'codex', 'exact': True}}, {'creator_client': None}, {'created_by': {'client': None}}),
-    ({'scored': False}, {'label': 'decision'}, {'scored': False, 'label': 'decision', 'strict': False}),
-    ({}, {'label': 'decision', 'strict_label': None}, {'label': 'decision', 'strict': False, 'scored': False}),
-    ({}, {'strict_label': 'decision'}, {'label': 'decision', 'strict': True}),
-    ({}, {'strict_label': None}, {'scored': False}),
     ({'id_prefix': ['mem_', 'imp_', 'corp_']}, {'source_provider': 'inapplicable'}, {'id_prefix': ['mem_', 'corp_']}),
     ({'links': [{'kind': 'cites'}]}, {'link_kind': 'none'}, {'links': [{'kind': 'cites'}, {'absent': True}]}),
     ({'last_returned_by_recall': {'from': '1601-01-04'}}, {'last_returned_by_recall_month': '1601-01'},
@@ -95,12 +85,12 @@ def test_a_calendar_group_at_either_end_lists_within_the_dates_a_filter_accepts(
     assert all(civil_date(day) for day in days)
 
 
-BASES = [{}, {'size': '<500'}, {'origin_workspace': 'alpha'}, {'label': 'decision'}, {'recorded_within': 'past_week'},
+BASES = [{}, {'size': '<500'}, {'origin_workspace': 'alpha'}, {'recorded_within': 'past_week'},
          {'named_file': 'src/a.py'}, {'source_provider': 'codex'}, {'times_returned_by_recall': {'max': 7}}, {'contains': 'pool'},
-         {'returned_by_recall': {'client': None}}, {'dated': True}, {'scored': True}, {'strict': False, 'label': 'decision'}]
-KEYS = [{'size': '<500'}, {'size': '8000+'}, {'origin_workspace': 'beta'}, {'label': 'observation'},
+         {'returned_by_recall': {'client': None}}, {'dated': True}]
+KEYS = [{'size': '<500'}, {'size': '8000+'}, {'origin_workspace': 'beta'},
         {'recorded_within': 'past_month'}, {'named_file': 'src/b.py'}, {'source_provider': 'claude'},
-        {'times_returned_by_recall': '5-9'}, {'recall_returns_to_client': 'codex'}, {'strict_label': 'decision'}, {'week': '2026-11-16'},
+        {'times_returned_by_recall': '5-9'}, {'recall_returns_to_client': 'codex'}, {'week': '2026-11-16'},
         {'creator_client': 'codex', 'state': 'current'}, {'link_kind': 'cites', 'link_items': '0'}]
 
 

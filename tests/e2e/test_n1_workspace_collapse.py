@@ -34,7 +34,6 @@ def _isolated_home(tmp_path, monkeypatch, controlled_embedder):
     home = tmp_path / "daecore-home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("DAECORE_HOME", str(home))
-    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     # Stop git identity-derivation from reaching out to the real daecore repo
     # when a fixture repo has no .git of its own (keeps ids path-derived &
     # deterministic per test). Not strictly required but avoids surprises.

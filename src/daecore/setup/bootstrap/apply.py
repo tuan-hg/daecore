@@ -195,8 +195,7 @@ class _InstallApplication:
             )
         if name == 'models' and outcome.rc == exit_codes.PARTIAL:
             # PARTIAL (4) is the preparation command's documented supported
-            # degradation (no reranker accelerator, classifier unstageable):
-            # search serves fusion order and stamping stays deterministic.
+            # degradation (no reranker accelerator): search serves fusion order.
             # The embedder — the only bundle later steps require — verified,
             # so dependants proceed and the note carries the honest state.
             return StepResult(

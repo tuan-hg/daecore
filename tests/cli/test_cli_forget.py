@@ -353,9 +353,7 @@ def test_filter_preview_reports_exact_impact_without_approval(cli, tmp_path, cap
     assert cli.store.get(record.id) is not None
 
 
-@pytest.mark.parametrize('extra', [dict(filter='{"label":"decision"}'), dict(filter='{"strict":false}'),
-                                  dict(filter='{"scored":true}'),
-                                  dict(filter='{}'), dict(filter='{"state":"all","state":"current"}'),
+@pytest.mark.parametrize('extra', [dict(filter='{"colour":"red"}'), dict(filter='{}'), dict(filter='{"state":"all","state":"current"}'),
                                   dict(filter='@missing-filter.json'), dict(filter='[]')])
 def test_filter_input_errors_are_machine_readable_and_leave_no_request(cli, capsys, extra):
     _remember(cli.store, 'not approved')

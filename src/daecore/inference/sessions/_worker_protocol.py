@@ -134,7 +134,7 @@ def _worker_failure(request_id, exc, *, provider='GPU', operation='inference'):
         response.update(code=exc.code, fault_kind='queue', detail=str(exc)[:2000], queue_fault=exc.to_payload())
     else:
         stage = {'create_session': 'construction', 'run_session': 'execution', 'session_memory': 'memory',
-                 'device_capacity': 'memory', 'release_session': 'release'}.get(operation, 'unknown')
+                 'release_session': 'release'}.get(operation, 'unknown')
         response.update(native_failure(exc, provider=provider, operation=operation,
                                        evidence=FailureEvidence(stage=stage)).to_payload())
     return response
