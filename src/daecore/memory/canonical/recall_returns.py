@@ -37,7 +37,7 @@ class RecallReturnSummary(TypedDict):
 
 
 def _links_sql(database: str, memory_ids_sql: str) -> str:
-    """First-page deliveries for a trusted selection of visible saved IDs."""
+    """Deliveries at ranks 1–20 for a trusted selection of visible saved IDs."""
     if database not in ('main', 'canonical_memory'):
         raise ValueError('unknown canonical database')
     # MCP writes "unknown" when its host declares no client. The stored delivery still keeps that spelling.
@@ -51,7 +51,7 @@ def _links_sql(database: str, memory_ids_sql: str) -> str:
 
 
 def replies_sql(*, database: str = 'main', memory_ids_sql: str) -> str:
-    """One row per saved memory and first-page reply. Its caller owns visibility."""
+    """One row per saved memory and qualifying delivery. The caller owns visibility."""
     links = _links_sql(database, memory_ids_sql)
     return ('SELECT memory_id, occurrence_id, returned_at, requester, SUM(counted) AS distinct_returns '
             f'FROM ({links}) GROUP BY memory_id, occurrence_id')

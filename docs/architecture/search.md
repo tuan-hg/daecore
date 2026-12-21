@@ -18,7 +18,7 @@ The route a relevance search takes, which the sections below follow:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/search-dark.svg">
-  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 45 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Without usable scores, up to 10 return unconfirmed." width="914">
+  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 45 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Within that limit, recall can include up to 2 close matches and offer up to 3 more on request. Without usable scores, up to 10 return unconfirmed." width="914">
 </picture>
 
 ## Start with an evidence question
@@ -230,9 +230,12 @@ from your use.
 
 With suitable reranker scores and matching calibration data, the selector converts
 each score into an estimated probability that the passage is useful evidence. It
-keeps results from the top until one falls below 75%, within a ceiling of 20.
+first takes results from the top until one falls below 75%, within a ceiling of 20.
+These results have at least 75% estimated relevance. The selector fills a short
+selection to 3 if that many candidates exist. It can then include close
+matches, returning at most 20 ranked items.
 
-| Situation | What returns |
+| Situation | Starting results |
 |---|---|
 | Scores and calibration are usable | The leading results at 75% or higher, up to 20 |
 | Fewer than three clear 75% | The first three, with the weaker ones marked below the threshold |
@@ -240,17 +243,51 @@ keeps results from the top until one falls below 75%, within a ceiling of 20.
 | No usable calibrated scores | Up to ten results in the existing order, marked unconfirmed |
 | The same, and the query embedder did not run | Up to three, marked unconfirmed |
 
-Scores are unusable when calibration is unavailable or incompatible, the ranking
-lacks the required healthy scores, or reranking is turned off. Then nothing
-estimates relevance, and the reply names reranking turned off apart from a
-failure, since turning it off is your choice. When the query embedder did not run,
-keyword matching alone found the candidates, so the list stays short. Search does
-not invent filler to reach a target size.
+Scores are unusable when calibration is unavailable or incompatible, ranking
+is degraded or reranking is turned off. The reply distinguishes a deliberate
+choice to turn off reranking from a failure.
 
 The minimum of three keeps a reply from shrinking to one result when the top score
-improves, and the ceiling of 20 limits context size. A strong leading result cannot
-carry a weak one past that minimum. A saved memory below the confidence threshold
-can appear in a reply without adding a distinct return.
+improves, and the ceiling of 20 limits context size.
+
+**Close matches.** In automatic mode, Daecore can include results just below
+the threshold when their scores stay close together.
+
+- The first reply includes up to 2 close matches. Each carries
+  `below_relevance_threshold: true` in MCP.
+- If more close matches remain, `recall` can offer up to 3 more on request.
+  The starting results, automatic additions and optional matches together
+  stay within the first 20 ranks. Fixed counts and unconfirmed rankings skip
+  this check. CLI search caps the selected list at 10. It offers no extra page.
+
+In this example, the first reply shows six results. The agent can request
+ranks 7–9 together if the first six leave a question open.
+
+| Rank | Estimated usefulness | Delivery | Reason |
+|:---:|:---:|:---:|:---:|
+| 1 | 96% | First reply | Meets the 75% threshold |
+| 2 | 89% | First reply | Meets the threshold |
+| 3 | 82% | First reply | Meets the threshold |
+| 4 | 76% | First reply | Meets the threshold |
+| 5 | 74% | First reply | First close match |
+| 6 | 72% | First reply | Second close match |
+| 7 | 71% | Optional page | First additional match |
+| 8 | 68% | Optional page | Second additional match |
+| 9 | 65% | Optional page | Third additional match |
+| 10 | 41% | Excluded | Optional page full |
+
+**The five-point rule** applies only after Daecore selects the starting results.
+Each additional result must score at least 50% and drop by at most 5 percentage
+points from the result just above it. Daecore stops at the first result that
+fails either check.
+
+Here, the rule starts at rank 5. The score falls from 76% to 74%, only two
+points, so Daecore includes it. Even with room on the optional page, Daecore
+would stop at rank 10. The score falls 24 points from 65% to 41%, below the
+50% minimum.
+
+To request the optional page, pass [`expansion.cursor`](../reference/mcp-results.md#recall-pages)
+as `cursor` with the original search arguments.
 
 The 75% figure is a selection threshold, not a measure of accuracy. The estimate
 describes passage relevance under the labeling rules used to fit the mapping. It
@@ -264,19 +301,16 @@ a generic conversion that can be carried over to unrelated scores. A different
 model or provider cannot borrow it.
 
 Reranking scores at most 45 candidates, or 25 on a device too slow for all 45
-within the time limit. With valid calibration, recall keeps the
-leading candidates with at least 75% estimated relevance, returning at most 20
-ranked items. It fills a short selection to 3 if that many candidates exist.
-Unconfirmed selection returns up to 10 eligible candidates, retaining a valid
-reranker's order when one exists and using fusion order otherwise. When the query
-embedder did not run, so keyword matching alone found them, it returns up to 3.
-It applies no additional relevance cutoff. Unconfirmed replies can add a
-[recall return](memory.md#recall-returns). CLI search caps the selected list at 10.
+within the time limit. Unconfirmed selection returns up to 10 eligible
+candidates, retaining a valid reranker's order when one exists and using
+fusion order otherwise. When the query embedder did not run, so keyword
+matching alone found them, it returns up to 3. Unconfirmed replies can
+add a [recall return](memory.md#recall-returns).
 
-The MCP `recall` request has no result-count argument. A longer query does not
-request more results. When more ranked candidates met the threshold, the reply
-includes a cursor for the [next page](../reference/mcp-results.md#recall-pages).
-Use an exact listing or count when you need every matching record in the store.
+MCP `recall` has no result-count argument. A top-level `cursor` continues
+through qualifying results beyond rank 20. An `expansion.cursor` opens the
+optional close matches. Both reuse the original ranking.
+See [recall pages](../reference/mcp-results.md#recall-pages) for an example.
 
 The composer then fits the selected passages into the response budget. For MCP,
 the first ten results arrive whole when space permits and each later one as an
@@ -303,7 +337,7 @@ from 3 to 20.
   shows fewer only when fewer were found.
 - Results below 75% fill the remaining places and keep their mark. An
   unconfirmed ranking shows the full number too, still marked unconfirmed.
-- The number is a cutoff, so the reply has no cursor. It still counts the
+- The number is a cutoff, so the reply has no cursor or expansion. It still counts the
   results past the number that met the threshold.
 - `daecore search` shows at most 10, even when the number is higher.
 

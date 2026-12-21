@@ -1,20 +1,4 @@
-"""Later pages of one recall.
-
-A recall shows at most twenty results. When more candidates cleared the
-relevance bar, those left out are kept in the serving process in their ranked
-order, for a bounded time, and the reply carries a cursor naming them and
-where the next page starts. A cursor page shows the next of them after
-checking each again: a memory is read from the store as it is now, so its
-revision, notes and correction facts are current, and a source passage must
-still be indexed in a workspace the request reads. A result that fails the
-check is left out and counted. No search runs for a cursor page and nothing
-is ranked again, so each page repeats what the first reply said about how
-the results were found and ranked, such as a ranking cut short.
-
-What is kept never changes, so reading a page changes nothing: a cursor sent
-again reads its page again, and a reply lost or withdrawn on its way out
-loses no results.
-"""
+"""Continue a recall from a held ranking, rechecking visibility on every read."""
 from __future__ import annotations
 
 import math
@@ -36,7 +20,7 @@ _RANKED_FACTS = ('score', 'score_kind', 'fused_rank', 'hybrid_rank', 'rerank_sco
 
 @dataclass(slots=True)
 class RankedTail:
-    """The qualifying results one recall did not show, in ranked order, kept unchanged."""
+    """The qualifying remainder or the optional close matches, never both."""
 
     id: str
     request: str
@@ -55,13 +39,7 @@ class RankedTail:
 
 @dataclass(slots=True)
 class TailPage:
-    """One reply's part of its recall's ranked tail.
-
-    ``cursor`` is what the reply shows, named before the reply is fitted so its
-    bytes are counted. A first reply's ``keep`` stores the tail its cursor
-    names, and is called only once the reply exists, so a refused reply keeps
-    nothing. A later page has nothing to keep.
-    """
+    """Fit the cursor before publishing it. Replaying it never consumes the held results."""
 
     cursor: str | None
     selected: list[dict[str, Any]] = field(default_factory=list)
@@ -70,6 +48,7 @@ class TailPage:
     selection: dict[str, Any] = field(default_factory=dict)
     ranking: dict[str, Any] | None = None
     notices: tuple[dict[str, Any], ...] = ()
+    expansion_count: int = 0
     _tail: RankedTail | None = None
     _size: int = 0
     _cache: ContinuationCache | None = None
@@ -95,11 +74,7 @@ def _cursor(tail: RankedTail, position: int, rank: int, now: str) -> str:
 def first_page(request, tail: list[dict[str, Any]], *, selection: dict[str, Any], ranking: dict[str, Any] | None,
                cache: ContinuationCache, dates: DateSelection | None = None,
                notices: list[dict[str, Any]] = ()) -> TailPage:
-    """The hold a first reply takes on the qualifying results past its limit.
-
-    No cursor is promised for a tail that cannot be kept; the reply then says
-    its limit was reached, as it does without one.
-    """
+    """Offer a page only when its candidates fit the continuation cache."""
     from daecore.server.reads.link_walks import read_instant
 
     if not tail:
@@ -107,17 +82,19 @@ def first_page(request, tail: list[dict[str, Any]], *, selection: dict[str, Any]
     kept = RankedTail(id=secrets.token_hex(16), request=request_digest(request), candidates=list(tail),
                       selection=dict(selection), ranking=ranking, dates=dates,
                       notices=tuple(dict(notice) for notice in notices))
+    expansion = len(tail) if tail[0].get('selection_confident') is False else 0
+    if expansion:
+        kept.selection['status'] = 'low_confidence_best_available'
     size = retained_size(kept)
     if not cache.can_retain(size):
         return TailPage(None)
-    return TailPage(_cursor(kept, 0, MAX_SELECTED + 1, read_instant()), _tail=kept, _size=size, _cache=cache)
+    rank = selection['depth'] + 1 if expansion else MAX_SELECTED + 1
+    return TailPage(_cursor(kept, 0, rank, read_instant()), expansion_count=expansion,
+                    _tail=kept, _size=size, _cache=cache)
 
 
 def next_page(request, cursor: str, *, scope, cache: ContinuationCache) -> TailPage:
-    """The results a cursor names that still hold, up to a full page, and the cursor for what follows.
-
-    ``scope`` is the workspace selection the request resolves to now, or None when it reads no documents.
-    """
+    """Skip items that no longer hold in the current scope and count each omission."""
     try:
         payload = decode_cursor(cursor, kind=CURSOR_KIND, frozen_time=True)
     except PageError as exc:
@@ -148,8 +125,7 @@ def _page_selection(selection: dict[str, Any], selected: list[dict[str, Any]]) -
 
 
 def _still_held(scope, candidates: list[dict[str, Any]], dates):
-    """Check candidates in order until a page is full: those that still hold, how many did not
-    and how many were examined."""
+    """Check only the remaining capacity so no visible candidate is skipped."""
     selected: list[dict[str, Any]] = []
     left_out = examined = 0
     # Each check reads a batch no longer than the page still needs, so a
@@ -157,17 +133,7 @@ def _still_held(scope, candidates: list[dict[str, Any]], dates):
     while examined < len(candidates) and len(selected) < MAX_SELECTED:
         batch = candidates[examined:examined + MAX_SELECTED - len(selected)]
         examined += len(batch)
-        memories = current_memories([item for item in batch if item['channel'] != 'corpus'])
-        locations = page_locations(scope, [item['chunk_id'] for item in batch if item['channel'] == 'corpus'],
-                                   {row['search_text_id'] for row in memories.values() if row.get('search_text_id')}, dates)
-        for item in batch:
-            if item['channel'] == 'corpus':
-                chunk = item['chunk_id']
-                fresh = {**item, 'also_in': locations[chunk]} if chunk in locations else None
-            else:
-                fresh = memories.get(item['memory_id'])
-                if fresh is not None and (other := locations.get(fresh.get('search_text_id'))):
-                    fresh['also_in'] = other
+        for fresh in _refresh_batch(scope, batch, dates):
             if fresh is None:
                 left_out += 1
             else:
@@ -175,56 +141,74 @@ def _still_held(scope, candidates: list[dict[str, Any]], dates):
     return selected, left_out, examined
 
 
+def _refresh_batch(scope, batch, dates):
+    memories = current_memories([item for item in batch if item['channel'] != 'corpus'])
+    chunks = [item['chunk_id'] for item in batch if item['channel'] == 'corpus']
+    texts = {row['search_text_id'] for row in memories.values() if row.get('search_text_id')}
+    locations = page_locations(scope, chunks, texts, dates)
+    for item in batch:
+        if item['channel'] == 'corpus':
+            chunk = item['chunk_id']
+            yield {**item, 'also_in': locations[chunk]} if chunk in locations else None
+        else:
+            yield _visible_memory(memories.get(item['memory_id']), locations)
+
+
+def _visible_memory(fresh, locations):
+    if fresh is not None and (other := locations.get(fresh.get('search_text_id'))):
+        fresh['also_in'] = other
+    return fresh
+
+
 def page_locations(scope, chunk_ids: list[str], memory_texts: set[str], dates):
-    """Return still-visible passage IDs and other files for both kinds of ranked text in one snapshot.
-
-    A registry or index that cannot be read is no answer about any passage:
-    the page is refused and can be read again, where an empty answer would
-    leave them all out. A saved memory's other files are optional, so a page
-    of memories alone is served without them instead.
-    """
-    from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.retrieval.selection import ChunkSelection
-    from daecore.server.scoping import WorkspaceRegistryUnavailable
-
-    if not (chunk_ids or memory_texts) or scope is None:
+    """Other files are optional for memories. A passage requires a readable index."""
+    if scope is None or not (chunk_ids or memory_texts):
         return {}
-    if scope.reason == 'registry_unreadable':
-        if not chunk_ids:
-            return {}
-        raise WorkspaceRegistryUnavailable()
-    if not scope.workspace_ids:
-        return {}
-    searcher = get_context().query_searcher()
+    searcher = _page_searcher(scope, chunk_ids)
     if searcher is None:
-        if not chunk_ids:
-            return {}
-        raise RetrievalStateChanged('the search index is not available')
+        return {}
+    from daecore.retrieval.selection import ChunkSelection
+
     readable = ChunkSelection.corpus() & scope.predicate()
     if dates is not None:
         readable &= ChunkSelection.recorded_between(dates)
     with searcher.read_snapshot(workspace_ids=scope.workspace_ids, include_memory=False):
-        rows = []
-        if chunk_ids:
-            rows.extend(searcher.conn.execute(
-                "SELECT c.id, c.atom_id, c.workspace_id, p.source_path FROM search_occurrences c "
-                f"JOIN chunks p ON p.id=c.id WHERE {readable.sql} "
-                f"AND c.id IN ({','.join('?' * len(chunk_ids))})", (*readable.parameters, *chunk_ids)))
-        if memory_texts:
-            rows.extend(searcher.conn.execute(
-                'SELECT text_sha256, atom_id, NULL, NULL FROM search_atoms '
-                f"WHERE text_sha256_bytes IN ({','.join('?' * len(memory_texts))})",
-                tuple(bytes.fromhex(digest) for digest in memory_texts)))
+        rows = _location_rows(searcher.conn, readable, chunk_ids, memory_texts)
         reader = searcher.result_rows
         return {key: reader.other_locations(atom, readable, ws, path) for key, atom, ws, path in rows}
 
 
-def current_memories(candidates: list[dict[str, Any]]):
-    """Each of these memories as the store holds it now, by id.
+def _page_searcher(scope, chunk_ids):
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.scoping import WorkspaceRegistryUnavailable
 
-    A memory is left out when it is gone, retired, no longer consented or no
-    longer the text that was ranked.
-    """
+    if scope.reason == 'registry_unreadable':
+        if chunk_ids:
+            raise WorkspaceRegistryUnavailable()
+        return None
+    if not scope.workspace_ids:
+        return None
+    searcher = get_context().query_searcher()
+    if searcher is None and chunk_ids:
+        raise RetrievalStateChanged('the search index is not available')
+    return searcher
+
+
+def _location_rows(conn, readable, chunk_ids, memory_texts):
+    if chunk_ids:
+        yield from conn.execute(
+            "SELECT c.id, c.atom_id, c.workspace_id, p.source_path FROM search_occurrences c "
+            f"JOIN chunks p ON p.id=c.id WHERE {readable.sql} "
+            f"AND c.id IN ({','.join('?' * len(chunk_ids))})", (*readable.parameters, *chunk_ids))
+    if memory_texts:
+        yield from conn.execute(
+            'SELECT text_sha256, atom_id, NULL, NULL FROM search_atoms '
+            f"WHERE text_sha256_bytes IN ({','.join('?' * len(memory_texts))})",
+            tuple(bytes.fromhex(digest) for digest in memory_texts))
+
+
+def current_memories(candidates: list[dict[str, Any]]):
+    """Read current revisions, excluding retired, inaccessible or changed text."""
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import record_is_consented
     from daecore.memory.read_facts import MemoryRead

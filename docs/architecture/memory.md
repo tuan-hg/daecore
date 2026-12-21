@@ -311,10 +311,15 @@ The first page of `inspect` shows three facts for each saved memory:
 | `times_returned_by_recall` | How many such replies listed it. A reply that listed it twice counts once. |
 | `distinct_returns` | How many confident replies listed its exact current wording as a confident result at ranks 1 through 10, at least 24 hours after its previous distinct return. |
 
-A completed first-page reply from recall or command-line search counts, even
-when its results were unconfirmed; command-line search returns at most ten.
-Cursor pages and exact reads such as `browse` and `inspect` add nothing. The
-return is recorded after the reply is written, so an interrupted recording can
+A delivered result at ranks 1 through 20 counts, even when its relevance is
+unconfirmed. Command-line search returns at most ten. An
+[optional expansion](../reference/mcp-results.md#recall-pages) counts only
+when Daecore sends the additional results. Offering the page adds nothing.
+Those extra matches are below the confidence threshold, so they never add
+a distinct return. Results after rank 20 and exact reads such as `browse`
+and `inspect` add nothing to these totals.
+
+Daecore records the return after writing the reply. An interrupted recording can
 leave a gap. Earlier versions recorded only confident replies, and earlier
 distinct returns keep the spacing rules in effect at the time. A delivery tells
 you what Daecore wrote, not whether the app used it.

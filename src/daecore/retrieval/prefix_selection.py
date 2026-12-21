@@ -1,8 +1,4 @@
-"""Return a strong prefix of the final ranking, with a small explicit fallback.
-
-The score mapping estimates passage relevance, not query answerability or agent
-use. One realization-specific threshold selects an unchanged prefix.
-"""
+"""Select a ranked prefix and separate close matches from confident results."""
 from __future__ import annotations
 
 import hashlib
@@ -18,13 +14,13 @@ from daecore.digests import is_sha256
 
 MAX_SELECTED = 20
 FALLBACK_RESULTS = 3
-# Without calibrated reranker scores nothing estimates relevance, so the
-# fusion order is shown deeper, marked unconfirmed and never padded. This is
-# outside the calibrated policy: FALLBACK_RESULTS stays its healthy minimum,
-# and caps the list when the query embedder did not run, so keyword matching
-# alone found the candidates.
+# Keyword-only fallback stays at three even when the reranker is unavailable.
 UNCONFIRMED_RESULTS = 10
 MIN_RESULT_USEFULNESS = 0.75
+EXTENSION_FLOOR = 0.50
+MAX_ADJACENT_DROP = 0.05
+AUTOMATIC_EXTRA = 2
+OPTIONAL_EXTRA = 3
 FIXED_DEPTHS = (3, 5, 10, 20)
 SELECTOR_POLICY = 'relevance-threshold'
 
@@ -37,12 +33,18 @@ def selector_policy_sha256() -> str:
         'minimum_usefulness': MIN_RESULT_USEFULNESS, 'minimum_results': FALLBACK_RESULTS,
         'maximum_results': MAX_SELECTED, 'order': 'unchanged-prefix',
         'confidence': 'per-item-threshold', 'empty': 'no-candidates',
+        'extension': {'anchor': 'after-minimum', 'floor': EXTENSION_FLOOR, 'adjacent_drop': MAX_ADJACENT_DROP,
+                      'automatic': AUTOMATIC_EXTRA, 'optional': OPTIONAL_EXTRA},
     }
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def _finite(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _valid_coefficients(pair) -> bool:
+    return isinstance(pair, tuple) and len(pair) == 2 and all(map(_finite, pair)) and pair[0] > 0
 
 
 def calibrated_probability(score: float, *, coefficients: tuple[float, float]) -> float:
@@ -82,8 +84,7 @@ class Calibration:
             raise ValueError('calibration identity is incomplete')
         if self.policy_sha256 != selector_policy_sha256():
             raise ValueError('calibration belongs to a different selector policy')
-        if (not isinstance(self.coefficients, tuple) or len(self.coefficients) != 2
-                or not all(_finite(value) for value in self.coefficients) or self.coefficients[0] <= 0):
+        if not _valid_coefficients(self.coefficients):
             raise ValueError('calibration requires a finite positive slope and finite intercept')
 
     def probability(self, score: float) -> float:
@@ -103,7 +104,7 @@ class Calibration:
             'schema', 'policy', 'binding', 'data_sha256', 'coefficients', 'policy_sha256',
         }:
             raise ValueError('invalid calibration receipt fields')
-        if type(payload['schema']) is not int or payload['schema'] != 3 or payload['policy'] != SELECTOR_POLICY:
+        if not _valid_mapping_version(payload):
             raise ValueError('unsupported calibration receipt')
         try:
             return cls(
@@ -114,6 +115,18 @@ class Calibration:
             raise ValueError('malformed calibration receipt') from exc
 
 
+def _valid_mapping_version(payload):
+    return type(payload['schema']) is int and payload['schema'] == 3 and payload['policy'] == SELECTOR_POLICY
+
+
+def _catalog_entries(payload):
+    if not isinstance(payload, dict) or set(payload) != {'schema', 'calibrations'}:
+        raise ValueError('invalid calibration catalog')
+    if type(payload['schema']) is not int or payload['schema'] != 1:
+        raise ValueError('invalid calibration catalog')
+    return payload['calibrations']
+
+
 @dataclass(frozen=True)
 class CalibrationCatalog:
     """Release mappings for distinct, exactly bound serving realizations."""
@@ -121,12 +134,11 @@ class CalibrationCatalog:
     calibrations: tuple[Calibration, ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.calibrations, tuple) or not self.calibrations or any(
-            not isinstance(value, Calibration) for value in self.calibrations
-        ):
+        if not isinstance(self.calibrations, tuple) or not self.calibrations:
             raise ValueError('a calibration catalog requires measured mappings')
-        bindings = [value.binding for value in self.calibrations]
-        if len(set(bindings)) != len(bindings):
+        if not all(isinstance(value, Calibration) for value in self.calibrations):
+            raise ValueError('a calibration catalog requires measured mappings')
+        if len({value.binding for value in self.calibrations}) != len(self.calibrations):
             raise ValueError('duplicate calibration binding')
 
     def for_binding(self, binding: CalibrationBinding) -> Calibration | None:
@@ -140,11 +152,10 @@ class CalibrationCatalog:
 
     @classmethod
     def from_payload(cls, payload: object) -> CalibrationCatalog:
-        if (not isinstance(payload, dict) or set(payload) != {'schema', 'calibrations'}
-                or type(payload['schema']) is not int or payload['schema'] != 1
-                or not isinstance(payload['calibrations'], list)):
+        entries = _catalog_entries(payload)
+        if not isinstance(entries, list):
             raise ValueError('invalid calibration catalog')
-        return cls(tuple(Calibration.from_payload(value) for value in payload['calibrations']))
+        return cls(tuple(Calibration.from_payload(value) for value in entries))
 
 
 class CalibrationRejectedError(ValueError):
@@ -192,6 +203,7 @@ class SelectedPrefix:
     # None means the limit did not bind; zero means it bound without a
     # confirmed qualifying tail in this candidate pool. Never a store count.
     omitted_qualifying: int | None = None
+    expansion: tuple[dict, ...] = ()
 
     @property
     def confident(self) -> bool:
@@ -204,13 +216,85 @@ class SelectedPrefix:
         }
 
 
+def _descending(values) -> bool:
+    return all(a >= b for a, b in zip(values, values[1:], strict=False))
+
+
+def _probability(value) -> bool:
+    return _finite(value) and 0 <= value <= 1
+
+
 def prefix_depth(probabilities: list[float]) -> int:
-    """Count the qualifying prefix; the caller applies the minimum delivery size."""
-    if (not all(_finite(p) and 0 <= p <= 1 for p in probabilities)
-            or any(a < b for a, b in zip(probabilities, probabilities[1:], strict=False))):
+    """Count the confident prefix. Neither minimum fill nor expansion earns confidence."""
+    if not all(map(_probability, probabilities)) or not _descending(probabilities):
         raise ValueError('selection requires descending probabilities within zero and one')
-    return next((rank for rank, p in enumerate(probabilities[:MAX_SELECTED])
-                 if p < MIN_RESULT_USEFULNESS), min(MAX_SELECTED, len(probabilities)))
+    return next((i for i, p in enumerate(probabilities[:MAX_SELECTED]) if p < MIN_RESULT_USEFULNESS),
+                min(MAX_SELECTED, len(probabilities)))
+
+
+def _extension_end(probabilities, start):
+    end = min(len(probabilities), start + AUTOMATIC_EXTRA + OPTIONAL_EXTRA)
+    for i in range(start, end):
+        # Absorb roundoff from the logistic mapping at the inclusive five-point boundary.
+        if probabilities[i] < EXTENSION_FLOOR or probabilities[i - 1] - probabilities[i] > MAX_ADJACENT_DROP + 1e-15:
+            return i
+    return end
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionDepths:
+    """Exclusive ends of the confident, delivered and optionally available prefixes."""
+
+    qualified: int
+    delivered: int
+    available: int
+
+
+def selection_depths(probabilities: list[float], *, fixed: bool = False) -> SelectionDepths:
+    """Use the same decision for serving and measurement, after the caller's limit."""
+    qualified = prefix_depth(probabilities)
+    capped = probabilities[:MAX_SELECTED]
+    if fixed:
+        return SelectionDepths(qualified, len(capped), len(capped))
+    base = min(len(capped), max(FALLBACK_RESULTS, qualified))
+    end = _extension_end(capped, base)
+    return SelectionDepths(qualified, min(end, base + AUTOMATIC_EXTRA), end)
+
+
+def _calibrated(ranked, calibration, limit, fixed):
+    probabilities = [calibration.probability(item['rerank_score']) for item in ranked[:limit]]
+    depths = selection_depths(probabilities, fixed=fixed)
+    qualified, depth, end = depths.qualified, depths.delivered, depths.available
+    items = tuple({**ranked[i], 'usefulness_probability': probabilities[i], 'selection_confident': i < qualified}
+                  for i in range(end))
+    omitted = None
+    if qualified == limit:
+        omitted = sum(calibration.probability(item['rerank_score']) >= MIN_RESULT_USEFULNESS for item in ranked[limit:])
+    return SelectedPrefix(
+        items[:depth], 'confident' if qualified else 'low_confidence_best_available',
+        calibration.identity, math.fsum(probabilities[:depth]) / depth, omitted, items[depth:],
+    )
+
+
+def _ranking_failure(configured, healthy, calibration_error, calibration):
+    if not configured:
+        return 'reranker_not_configured'
+    if not healthy:
+        return 'ranking_degraded'
+    if calibration_error:
+        return 'calibration_rejected'
+    if calibration is None:
+        return 'calibration_unavailable'
+    return None
+
+
+def _score_failure(ranked, binding, calibration):
+    if binding != calibration.binding:
+        return 'calibration_rejected'
+    scores = [item.get('rerank_score') for item in ranked]
+    if not all(map(_finite, scores)) or not _descending(scores):
+        return 'ranking_invalid'
+    return None
 
 
 def select_prefix(
@@ -219,54 +303,17 @@ def select_prefix(
     limit: int = MAX_SELECTED, fixed: bool = False, reranker_configured: bool = True,
     lexical_only: bool = False,
 ) -> SelectedPrefix:
-    """Select without sorting, mutating inputs or trusting partial rerank scores.
-
-    A reader may request a lower delivery ceiling within the qualified policy;
-    this changes neither the score mapping nor the relevance threshold. With
-    reranking turned off, fusion order is served by design, which is named
-    apart from a reranker that should have served and did not. An unconfirmed
-    selection of candidates that keyword matching alone found (``lexical_only``)
-    returns only the fallback size.
-
-    A ``fixed`` limit is the number the user chose: that many return whenever
-    that many were found, whatever their estimated relevance and even when it is
-    unconfirmed. Each item still says whether it met the threshold.
-    """
+    """Keep order and per-item confidence. Fixed counts bypass adaptive delivery."""
     if type(limit) is not int or not FALLBACK_RESULTS <= limit <= MAX_SELECTED:
         raise ValueError(f'selection limit must be between {FALLBACK_RESULTS} and {MAX_SELECTED}')
-    fewest = limit if fixed else FALLBACK_RESULTS
     if not ranked:
         return SelectedPrefix((), 'no_candidates')
-    status = None
-    if not reranker_configured:
-        status = 'reranker_not_configured'
-    elif not healthy:
-        status = 'ranking_degraded'
-    elif calibration_error:
-        status = 'calibration_rejected'
-    elif calibration is None:
-        status = 'calibration_unavailable'
-    elif binding != calibration.binding:
-        status = 'calibration_rejected'
-    scores = [item.get('rerank_score') for item in ranked]
-    if status is None and (
-        not all(_finite(score) for score in scores)
-        or any(a < b for a, b in zip(scores, scores[1:], strict=False))
-    ):
-        status = 'ranking_invalid'
-    if status is not None:
-        depth = fewest if lexical_only else max(fewest, UNCONFIRMED_RESULTS)
-        return SelectedPrefix(tuple({**item, 'usefulness_probability': None, 'selection_confident': False}
-                                    for item in ranked[:min(limit, depth)]), status)
-    probabilities = [calibration.probability(score) for score in scores[:limit]]
-    selected = prefix_depth(probabilities)
-    confident = selected > 0
-    depth = min(len(ranked), max(fewest, selected))
-    return SelectedPrefix(
-        tuple({**item, 'usefulness_probability': probabilities[i],
-               'selection_confident': i < selected} for i, item in enumerate(ranked[:depth])),
-        'confident' if confident else 'low_confidence_best_available',
-        calibration.identity, math.fsum(probabilities[:depth]) / depth,
-        (sum(calibration.probability(score) >= MIN_RESULT_USEFULNESS
-             for score in scores[limit:]) if selected == limit else None),
-    )
+    status = _ranking_failure(reranker_configured, healthy, calibration_error, calibration)
+    if status is None:
+        status = _score_failure(ranked, binding, calibration)
+    if status is None:
+        return _calibrated(ranked, calibration, limit, fixed)
+    depth = FALLBACK_RESULTS if lexical_only else UNCONFIRMED_RESULTS
+    count = limit if fixed else min(limit, depth)
+    return SelectedPrefix(tuple({**item, 'usefulness_probability': None, 'selection_confident': False}
+                                for item in ranked[:count]), status)

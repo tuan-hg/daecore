@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,11 +25,15 @@ from daecore.server.reads.degradation import (
     SearchFaults,
     embed_query_or_degrade,
 )
+from daecore.server.reads.inspection_readers import (
+    InspectionUnavailable,
+    open_readers,
+    visible_evidence,
+    workspace_root,
+)
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import (
     WorkspaceRegistryUnavailable,
-    load_registry_or_none,
-    require_registry,
     resolve_workspace_selection,
 )
 from daecore.time_utils import (
@@ -41,10 +45,6 @@ from daecore.time_utils import (
 )
 
 CLI_RESULT_LIMIT = 10
-
-
-class InspectionUnavailable(RuntimeError):
-    """The requested inspection snapshot cannot currently be served."""
 
 
 @dataclass(slots=True)
@@ -154,17 +154,7 @@ def execute_search(
     result_limit: int = MAX_SELECTED, selection_calendar: Calendar | None = None,
     display_calendar: Calendar | None = None, continuations=None,
 ) -> RetrievalExecution:
-    """Run one current-state relevance request through the fused authority.
-
-    ``selection_calendar`` resolves the request's dates and ``display_calendar``
-    shows the reply's times; each is UTC unless the caller passes one. With
-    ``continuations``, the qualifying results past the limit are held there
-    for a cursor.
-
-    ``result_limit`` is the most this caller shows. A number the user fixed in
-    the settings is shown instead, up to that, and is a cutoff: nothing past it
-    is held for a cursor.
-    """
+    """Fixed settings cap the caller's result limit and disable both kinds of continuation."""
     from daecore.inference.execution import inference_request
 
     # MCP and HTTP supply their execution deadlines. Direct internal callers
@@ -190,17 +180,7 @@ def execute_search(
 
 def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
                     display_calendar: Calendar | None = None) -> RetrievalExecution:
-    """Read the next page of the results an earlier search ranked and held.
-
-    No search runs and nothing is ranked again: each held result is checked
-    as it stands now, and one that no longer holds is left out and counted.
-    """
-    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
-    from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.server.reads.continuations import CursorRestart
-    from daecore.server.reads.recall_pages import next_page
-    from daecore.storage.database import ReadPoolRetired
-
+    """Recheck the held candidates in their original order without a new search."""
     if request.mode != 'search':
         raise ValueError('continue_search requires search mode')
     run = _SearchRun(
@@ -210,16 +190,7 @@ def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
     )
     try:
         selection = _corpus_selection(run)
-        try:
-            page = next_page(request, cursor, scope=selection, cache=continuations)
-        except CursorRestart as exc:
-            raise run.ended(code=exc.code, error=str(exc), field=exc.field) from exc
-        # A page changes nothing kept, so after either refusal the same cursor reads this page again.
-        except WorkspaceRegistryUnavailable as exc:
-            raise run.ended(code=exc.code, error=str(exc)) from exc
-        except (MemoryQueryChanged, MemoryStoreReadError, RetrievalStateChanged, ReadPoolRetired) as exc:
-            raise run.ended(code='retrieval_changed', retryable=True,
-                            error='Evidence changed during this request; retry with the same cursor.') from exc
+        page = _read_held(run, cursor, selection, continuations)
         memory_context = _no_memory(attempted=bool(request.memory_prefixes))
         bundle = _composed_bundle(run, page.selected, page.selection, memory_context, first_rank=page.first_rank)
         items = _public_items(bundle)
@@ -236,6 +207,24 @@ def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
                                   memory_context=memory_context, corpus_selection=selection, stages={}, page=page)
     except _SearchEnded as ended:
         return ended.execution
+
+
+def _read_held(run, cursor, selection, continuations):
+    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.reads.continuations import CursorRestart
+    from daecore.server.reads.recall_pages import next_page
+    from daecore.storage.database import ReadPoolRetired
+
+    try:
+        return next_page(run.request, cursor, scope=selection, cache=continuations)
+    except CursorRestart as exc:
+        raise run.ended(code=exc.code, error=str(exc), field=exc.field) from exc
+    except WorkspaceRegistryUnavailable as exc:
+        raise run.ended(code=exc.code, error=str(exc)) from exc
+    except (MemoryQueryChanged, MemoryStoreReadError, RetrievalStateChanged, ReadPoolRetired) as exc:
+        raise run.ended(code='retrieval_changed', retryable=True,
+                        error='Evidence changed during this request; retry with the same cursor.') from exc
 
 
 def _search(run: _SearchRun) -> RetrievalExecution:
@@ -336,11 +325,7 @@ def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempte
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     request = run.request
-    period = None
-    if dates is not None:
-        from daecore.retrieval.selection import ChunkSelection
-
-        period = ChunkSelection.recorded_between(dates)
+    period = _ranked_period(dates)
     try:
         return _RankedChannels(*search_channels(
             run.query,
@@ -352,11 +337,7 @@ def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempte
             memory_prefixes=request.memory_prefixes,
             period=period,
         ))
-    except (ServingWarming, ExecutionQueueLockError):
-        # The request adapter publishes the same retryable refusal as startup
-        # admission. Cold resources do not mean a search found no evidence. A
-        # model-queue lock fault reaches the operator as itself: no index or
-        # model failed.
+    except (ServingWarming, ExecutionQueueLockError, SchemaMismatchError, EmbedderMismatchError):
         raise
     except QueryWindowExceeded as exc:
         # The reranker's window can end before the embedder's, as code and
@@ -367,21 +348,26 @@ def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempte
     except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolRetired) as exc:
         raise run.ended(code='retrieval_changed', retryable=True,
                         error='Evidence changed during this request; retry the search.') from exc
-    except (SchemaMismatchError, EmbedderMismatchError):
-        # An unusable index is a fault that makes Daecore unavailable, never a
-        # degraded channel; the request adapter returns the index-fault refusal.
-        raise
     except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
-        # A fault in the shared index leaves neither channel with ranked candidates.
-        stderr_note(
-            'daecore: derived retrieval index unavailable; '
-            f'serving available channels ({exception_text.reason(exc)})',
-        )
-        return _RankedChannels(
-            [], None, {},
-            corpus_index_fault=CORPUS_INDEX_UNAVAILABLE if corpus_attempted else None,
-            memory_index_fault=MEMORY_INDEX_UNAVAILABLE if request.memory_prefixes else None,
-        )
+        return _index_unavailable(exc, corpus_attempted, request.memory_prefixes)
+
+
+def _ranked_period(dates):
+    from daecore.retrieval.selection import ChunkSelection
+
+    return ChunkSelection.recorded_between(dates) if dates is not None else None
+
+
+def _index_unavailable(exc, corpus_attempted, memory_prefixes):
+    stderr_note(
+        'daecore: derived retrieval index unavailable; '
+        f'serving available channels ({exception_text.reason(exc)})',
+    )
+    return _RankedChannels(
+        [], None, {},
+        corpus_index_fault=CORPUS_INDEX_UNAVAILABLE if corpus_attempted else None,
+        memory_index_fault=MEMORY_INDEX_UNAVAILABLE if memory_prefixes else None,
+    )
 
 
 def _no_memory(*, attempted: bool, **facts) -> dict[str, Any]:
@@ -439,6 +425,10 @@ def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embeddin
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
         context = _memory_unavailable('memory_context_unavailable', 'memory retrieval raised; see the daemon log',
                                       cause=exc)
+    return _hydration_status(context, ranked, query_embedding)
+
+
+def _hydration_status(context, ranked, query_embedding):
     context['attempted'] = True
     if ranked.memory_index_fault:
         context['degraded'] = True
@@ -462,9 +452,7 @@ def _prepared_memory(ranked: _RankedChannels) -> dict[str, Any]:
 
 
 def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context: dict[str, Any], faults: SearchFaults):
-    """The qualifying prefix of the candidates, why calibration was refused, if it was, the
-    qualifying candidates the limit left out, in their ranked order, and whether every candidate of a
-    full ranking qualified, so that more may qualify than were ranked."""
+    """Separate qualifying overflow from optional expansion after the selected prefix."""
     from daecore.retrieval.context_composer import context_items
     from daecore.retrieval.prefix_selection import (
         CalibrationRejectedError,
@@ -491,7 +479,9 @@ def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context:
         # matching alone found the candidates.
         lexical_only=faults.embedder is not None,
     )
-    # The selector counted them; they follow its limit in the order it read.
+    # A close-match offer ends by rank 20, before a qualifying overflow could begin.
+    if prefix.expansion:
+        return prefix, calibration_error, list(prefix.expansion), False
     tail = [{**item, 'usefulness_probability': calibration.probability(item['rerank_score']),
              'selection_confident': True}
             for item in candidates[run.result_limit:run.result_limit + (prefix.omitted_qualifying or 0)]]
@@ -653,156 +643,17 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     return output
 
 
-def _inspection_workspace_root(config, workspace_id: str | None) -> str | None:
-    """Resolve a stored relative source path's base without probing source files.
-
-    Never borrow the daemon's working directory for a different workspace.
-    The root is registered location metadata, not a freshness or access claim.
-    """
-    if not getattr(config, 'is_global', False):
-        if (getattr(config, 'workspace_id', None) or None) != (workspace_id or None):
-            return None
-        root = getattr(config, 'repo_root', None)
-        return str(root) if root is not None else None
-    if not workspace_id:
-        return None
-    # Access was checked before inspection. A later registry read can only
-    # enrich the location; it cannot authorize another workspace's root.
-    registry = load_registry_or_none()
-    workspace = registry.get(workspace_id) if registry is not None else None
-    if workspace is None or workspace.disabled or workspace.availability != 'available':
-        return None
-    return workspace.root_path
-
-
-def _visible_passages(config) -> tuple[str, tuple]:
-    """Current source passages accessible by either full or shortened id."""
-    current = 'SELECT id FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL'
-    if not getattr(config, 'is_global', False):
-        return current, ()
-    registry = require_registry()
-    enabled = sorted(entry.workspace_id for entry in registry.workspaces if not entry.disabled)
-    if not enabled:
-        return current + ' AND 0', ()
-    return current + f" AND workspace_id IN ({','.join('?' * len(enabled))})", tuple(enabled)
-
-
-def _inspection_document_scope(conn, config, *, projects=None):
-    """Exact-handle reads share one admitted document population."""
-    from daecore.memory.consent import consent_state
-    from daecore.memory.policy import consented_source_ids
-
-    roots = {}
-    if getattr(config, 'is_global', False):
-        from daecore.workspace.project_links import ProjectView
-
-        projects = projects if projects is not None else ProjectView(require_registry())
-        enabled = [entry.workspace_id for entry in projects.registered.values() if not entry.disabled]
-        roots = projects.roots()
-    else:
-        enabled = [str(row[0]) for row in conn.execute("SELECT DISTINCT workspace_id FROM documents WHERE origin='corpus'")]
-    return enabled, roots, tuple(consented_source_ids(consent_state()))
-
-
-def _visible_documents(conn, config) -> tuple[str, tuple]:
-    """Exact document handles follow passage access and imported-source consent."""
-    from daecore.storage.index.link_view import IndexLinkView
-
-    enabled, roots, imports = _inspection_document_scope(conn, config)
-    return IndexLinkView(conn, enabled, roots=roots, imports=imports).document_selection()
-
-
-@dataclass(slots=True)
-class _InspectionReaders:
-    """The read-only boundaries one inspection opened for its evidence kind."""
-
-    store: Any = None
-    index: Any = None
-    support_index: Any = None
-    project_names: dict[str, str] | None = None
-
-    def citations(self, reader):
-        from daecore.storage.index.citation_reading import IndexCitationView
-
-        registry = load_registry_or_none()
-        if registry is None:
-            return None
-        projects = reader.project_view(registry)
-        self.project_names = projects.labels
-        if self.support_index is not None:
-            enabled, roots, imports = _inspection_document_scope(self.support_index, get_context().config(), projects=projects)
-            return IndexCitationView(self.support_index, (*enabled, *imports), roots=roots)
-        return None
-
-
-def _memory_readers(readers: ExitStack) -> _InspectionReaders:
-    """The store, with source support when the index can give it.
-
-    Source support is optional to the exact canonical read. A missing index
-    is disclosed by the shared support projection.
-    """
-    opened = _InspectionReaders(store=readers.enter_context(get_context().inspection_store()))
-    try:
-        from daecore.server.reads.links import optional_support_index
-
-        opened.support_index = readers.enter_context(optional_support_index())
-    except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments
-        opened.support_index = None
-    return opened
-
-
-def _source_readers(kind: EvidenceKind, readers: ExitStack) -> _InspectionReaders:
-    """The published index, with the store only for a passage's optional labels.
-
-    Never construct a searcher here. Its first-access path may start a
-    rebuild. Inspection reads only the already-published generation: through
-    a reader an open searcher lends, or the read-only boundary.
-    """
-    index = readers.enter_context(get_context().inspection_index())
-    if index is None and kind is EvidenceKind.DOCUMENT:
-        raise InspectionUnavailable('no serving document index is available; retry when indexing is ready')
-    opened = _InspectionReaders(index=index)
-    if kind is EvidenceKind.CORPUS:
-        # Corpus labels share the canonical store. An unavailable label
-        # store leaves these display fields unknown; the passage still reads.
-        from daecore.classifier.labels import current_contract
-
-        if current_contract() is not None:
-            try:
-                opened.store = readers.enter_context(get_context().inspection_store())
-            except Exception:  # noqa: BLE001 -- optional display enrichment
-                opened.store = None
-    return opened
-
-
-def _visible_evidence(kind: EvidenceKind, index) -> dict | None:
-    """Per kind, what this request may name, so hidden evidence can be neither read nor ambiguous."""
-    if kind is EvidenceKind.CORPUS:
-        return {EvidenceKind.CORPUS: _visible_passages(get_context().config())}
-    if kind is EvidenceKind.DOCUMENT:
-        return {EvidenceKind.DOCUMENT: _visible_documents(index, get_context().config())}
-    return None
-
-
 def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | str | None = None,
                        sections: frozenset[str] | None = None, bodies_after: str = '',
                        bodies_limit: int | None = None, delivery_cursor: str | None = None,
                        first_page: bool = True) -> RetrievalExecution:
-    """Resolve one exact typed reference without models, logs, or mutation.
-
-    ``show`` renders the times the inspection's sentences name; an MCP reply
-    passes its calendar's, and the HTTP protocol keeps stored text. An MCP
-    page names the ``sections`` it shows and the bodies it can hold; the
-    defaults read everything.
-    """
+    """Read one exact reference with the request's calendar, sections and paging limits."""
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
 
     from daecore.agent_use.features import current_features
-    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
     from daecore.memory.name_support import current_name_support
-    from daecore.storage.database import DB_ERRORS, ReadPoolRetired, is_database_interruption
 
     reference = request.reference or ''
     kind = require_kind(
@@ -811,45 +662,50 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
         operation='evidence inspection',
     ).kind
     with ExitStack() as readers:
-        memory_kind = kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}
-        opened = _memory_readers(readers) if memory_kind else _source_readers(kind, readers)
+        opened = open_readers(kind, readers)
         features = current_features()
-        try:
-            payload = inspect_evidence(
-                reference,
-                store=opened.store,
-                index_conn=opened.index,
-                options=InspectionOptions(
-                    include_bodies=request.include_bodies,
-                    cursor=request.cursor,
-                    show=show,
-                    classifier_installed=features.classifier_installed if features is not None else None,
-                    lineage_after=lineage_after,
-                    sections=sections,
-                    bodies_after=bodies_after,
-                    bodies_limit=bodies_limit,
-                    delivery_cursor=delivery_cursor,
-                    first_page=first_page,
-                    citations_factory=opened.citations,
-                    names_factory=current_name_support,
-                    selections=_visible_evidence(kind, opened.index),
-                ),
+        with _inspection_failures():
+            options = InspectionOptions(
+                include_bodies=request.include_bodies,
+                cursor=request.cursor,
+                show=show,
+                classifier_installed=features.classifier_installed if features is not None else None,
+                lineage_after=lineage_after,
+                sections=sections,
+                bodies_after=bodies_after,
+                bodies_limit=bodies_limit,
+                delivery_cursor=delivery_cursor,
+                first_page=first_page,
+                citations_factory=opened.citations,
+                names_factory=current_name_support,
+                selections=visible_evidence(kind, opened.index),
             )
-        except (MemoryQueryChanged, ReadPoolRetired) as exc:
-            raise InspectionUnavailable('Memory or its reader generation changed; retry the inspection.') from exc
-        except MemoryStoreReadError as exc:
-            raise InspectionUnavailable(str(exc)) from exc
-        except DB_ERRORS as exc:
-            if is_database_interruption(exc):
-                raise
-            raise InspectionUnavailable('The evidence could not be read. Retry the inspection.') from exc
+            payload = inspect_evidence(reference, store=opened.store, index_conn=opened.index, options=options)
         if kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']
-            occurrence['workspace_root'] = _inspection_workspace_root(
+            occurrence['workspace_root'] = workspace_root(
                 get_context().config(), occurrence.get('workspace_id'),
             )
     return RetrievalExecution(request=request, response=RetrievalResponse.success_inspection(request, payload),
                               project_names=opened.project_names)
+
+
+@contextmanager
+def _inspection_failures():
+    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
+    from daecore.storage.database import DB_ERRORS, ReadPoolRetired, is_database_interruption
+
+    try:
+        yield
+    except (MemoryQueryChanged, ReadPoolRetired) as exc:
+        raise InspectionUnavailable('Memory or its reader generation changed; retry the inspection.') from exc
+    except MemoryStoreReadError as exc:
+        raise InspectionUnavailable(str(exc)) from exc
+    except DB_ERRORS as exc:
+        if is_database_interruption(exc):
+            raise
+        raise InspectionUnavailable('The evidence could not be read. Retry the inspection.') from exc
+
 
 
 def execute_retrieval(request: RetrievalRequest) -> RetrievalExecution:

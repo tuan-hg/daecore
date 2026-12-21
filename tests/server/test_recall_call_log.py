@@ -61,9 +61,15 @@ def test_the_row_carries_the_selection_its_counts_and_the_stage_times(recall_bou
     assert facts['query_forms'] == 2
     assert facts['degraded'] is False, 'a full reply is whole coverage'
 
-    # Nothing clears the bar: the best three are served, none of them counted as qualified.
-    _ranked(monkeypatch, [0.] * 5)
+    # Below the extension floor, the minimum still applies.
+    _ranked(monkeypatch, [-.1] * 5)
     facts = _facts(tool, 'deployment rollback', id_prefix=['corp_'])
     assert (facts['selection'], facts['records_read'], facts['qualified']) == ('low_confidence_best_available', 3, 0)
     assert 'left_out' not in facts and facts['stages'] == {}
     assert 'query_forms' not in facts
+
+    _ranked(monkeypatch, [0.] * 9)
+    extended = _facts(tool, 'deployment rollback', id_prefix=['corp_'])
+    assert (extended['selection'], extended['records_read'], extended['qualified']) == (
+        'low_confidence_best_available', 5, 0)
+    assert 'left_out' not in extended

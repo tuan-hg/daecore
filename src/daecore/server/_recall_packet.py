@@ -54,21 +54,10 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, field
 @stage('reply')
 def recall_packet(*, response, bundle: dict, duration_ms: float, index_building: bool = False, notices=(),
                   next_calls=(), view: ReplyView | None = None,
-                  calendar: Calendar | None = None, cursor: str | None = None) -> RecallPacket:
-    """Only agent-useful facts; diagnostics remain with the execution/health owners.
-
-    ``next_calls`` are recall's own suggestions, which lead the reply's
-    ``next`` list. ``cursor`` continues to the ranked results this reply
-    leaves out. Both bounds are fitted to the reply ``view`` renders, since
-    that is what the agent receives, with note dates shown by ``calendar``.
-    """
-    from daecore.server.notices import tool_notice
-
+                  calendar: Calendar | None = None, cursor: str | None = None, expansion_count: int = 0) -> RecallPacket:
+    """Include the actual cursor offer when sizing the reply."""
     view = capture_view(view)
-    notices = [dict(notice) for notice in (*response.notices, *notices)]
-    if index_building and not bundle['items'] and not any(n['code'] == 'source_index_building' for n in notices):
-        notices.append(tool_notice('source_index_building'))
-
+    notices = _reply_notices(response, notices, index_building and not bundle['items'])
     clock = calendar or view.calendar or UTC_CALENDAR
     items = [_recall_item(atom, clock) for atom in bundle['items']]
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
@@ -81,11 +70,28 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         **({'selection': selection} if selection else {}),
         'items': items, 'notices': notices,
     }
-    if cursor is not None:
-        packet['continuation'] = cursor
+    _offer_page(packet, cursor, expansion_count)
     if next_calls:
         packet['next'] = list(next_calls)
     return _RecallFitter(packet, bundle, view).fit()
+
+
+def _offer_page(packet, cursor, count):
+    if cursor is None:
+        return
+    if count:
+        packet['expansion'] = {'available': count, 'cursor': cursor}
+    else:
+        packet['continuation'] = cursor
+
+
+def _reply_notices(response, notices, building):
+    from daecore.server.notices import tool_notice
+
+    result = [dict(notice) for notice in (*response.notices, *notices)]
+    if building and not any(n['code'] == 'source_index_building' for n in result):
+        result.append(tool_notice('source_index_building'))
+    return result
 
 
 def _recall_item(atom, clock):
@@ -156,72 +162,76 @@ class _RecallFitter:
 
 def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], previews: list[dict | None],
                   view: ReplyView | None) -> None:
-    """Give the evidence what the metadata leaves of the whole response bound.
-
-    Evidence is the passage text and the notes shown with it, which start
-    from ``previews``. The composer packed the passages to the full bound, so
-    whatever the metadata and the notes take is given back in this order:
-
-    1. notes on the results ranked below the whole ones, lowest rank first;
-    2. passage text, shortened from the lowest ranks as the composer packs;
-    3. notes on the whole ranks, lowest rank first, once passage text has
-       no more to give.
-
-    So a note on a top result is shown before any lower result keeps excerpt
-    text. A note is shown whole or left out, with its memory still counting
-    it. Each shortened passage says so with its original length, and no
-    identity is dropped. The composed bundle itself is left as it was.
-    """
+    """Trim later notes, then excerpts, then leading notes, preserving every identity."""
     from daecore.retrieval.context_composer import (
         RESPONSE_BUDGET_BYTES,
         WHOLE_RANKS,
         CompositionBudgetExceeded,
-        evidence_size,
-        fit_excerpts,
     )
     from daecore.server.rendering import trim_note_preview
 
-    items = [item for _atom, item in delivered]
-    # By rank, not position: a later page of one ranking holds no whole rank.
+    items = _restore_previews(delivered, previews)
     whole = [item for item in items if item['rank'] <= WHOLE_RANKS]
     later = [item for item in items if item['rank'] > WHOLE_RANKS]
-    for item, preview in zip(items, previews, strict=True):
-        if preview is not None:
-            item['annotations'] = deepcopy(preview)
-
-    def composed():
-        # An excerpt the composer did not shorten is the passage itself.
-        return [{'excerpt': atom['excerpt'], 'excerpt_exact': atom.get('excerpt_exact', True),
-                 'original_length': atom.get('original_length', len(atom['excerpt']))} for atom, _item in delivered]
-
-    def excess(passages):
-        for passage, item in zip(passages, items, strict=True):
-            item.pop('content', None)
-            item.pop('shortened', None)
-            item.pop('original_chars', None)
-            if not passage['excerpt_exact']:
-                item['shortened'] = True
-                item['original_chars'] = passage['original_length']
-            item['content'] = passage['excerpt']
-        return recall_delivery_size(packet, view, automatic=False) + limits.DURATION_RESERVE_BYTES - RESPONSE_BUDGET_BYTES
-
-    passages = composed()
-    # Each pass drops a note or strictly shrinks the passage text, so the loop ends.
-    while (over := excess(passages)) > 0:
-        # A dropped note frees at most its own size, so the reply is measured
-        # again only once the notes dropped could have made room.
-        freed = 0
-        while freed < over and (note := trim_note_preview(later)) is not None:
-            freed += _delivery_note_size(note)
-        if freed:
+    passages = _composed_passages(delivered)
+    while True:
+        _place_passages(passages, items)
+        used = recall_delivery_size(packet, view, automatic=False) + limits.DURATION_RESERVE_BYTES
+        if used <= RESPONSE_BUDGET_BYTES:
+            return
+        over = used - RESPONSE_BUDGET_BYTES
+        if _trim_later_notes(later, over):
             continue
         try:
-            evidence = evidence_size(passages, content_size=_delivery_content_size)
-            if evidence <= 0:
-                raise CompositionBudgetExceeded('required recall metadata exceeds the response budget')
-            fit_excerpts(passages, evidence - over, content_size=_delivery_content_size)
+            _shrink_excerpts(passages, over)
         except CompositionBudgetExceeded:
             if trim_note_preview(whole) is None:
                 raise
             # A failed fit leaves some passages already shortened.
-            passages = composed()
+            passages = _composed_passages(delivered)
+
+
+def _restore_previews(delivered, previews):
+    items = [item for _atom, item in delivered]
+    for item, preview in zip(items, previews, strict=True):
+        if preview is not None:
+            item['annotations'] = deepcopy(preview)
+    return items
+
+
+def _composed_passages(delivered):
+    return [{'excerpt': atom['excerpt'], 'excerpt_exact': atom.get('excerpt_exact', True),
+             'original_length': atom.get('original_length', len(atom['excerpt']))} for atom, _item in delivered]
+
+
+def _place_passages(passages, items):
+    for passage, item in zip(passages, items, strict=True):
+        item.pop('content', None)
+        item.pop('shortened', None)
+        item.pop('original_chars', None)
+        if not passage['excerpt_exact']:
+            item['shortened'] = True
+            item['original_chars'] = passage['original_length']
+        item['content'] = passage['excerpt']
+
+
+def _trim_later_notes(later, over):
+    from daecore.server.rendering import trim_note_preview
+
+    freed = 0
+    while freed < over and (note := trim_note_preview(later)) is not None:
+        freed += _delivery_note_size(note)
+    return freed
+
+
+def _shrink_excerpts(passages, over):
+    from daecore.retrieval.context_composer import (
+        CompositionBudgetExceeded,
+        evidence_size,
+        fit_excerpts,
+    )
+
+    evidence = evidence_size(passages, content_size=_delivery_content_size)
+    if evidence <= 0:
+        raise CompositionBudgetExceeded('required recall metadata exceeds the response budget')
+    fit_excerpts(passages, evidence - over, content_size=_delivery_content_size)

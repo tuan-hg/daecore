@@ -1,4 +1,4 @@
-"""A recall's cursor reads on through the results its search ranked at or above the bar."""
+"""Qualifying overflow and optional close matches reuse one recall ranking."""
 from __future__ import annotations
 
 import json
@@ -93,7 +93,9 @@ def test_a_fixed_result_count_is_a_cutoff_with_no_next_page(ask, monkeypatch):
 
 def test_a_fixed_result_count_shows_weaker_results_and_marks_them(ask, monkeypatch):
     _ranked(monkeypatch, [2.] + [0.] * 11)
-    assert [item['rank'] for item in ask()['items']] == [1, 2, 3]
+    automatic = ask()
+    assert [item['rank'] for item in automatic['items']] == [1, 2, 3, 4, 5]
+    assert automatic['expansion']['available'] == 3
 
     _fix_results(monkeypatch, 8)
     reply = ask()
@@ -101,6 +103,7 @@ def test_a_fixed_result_count_shows_weaker_results_and_marks_them(ask, monkeypat
         (rank, rank > 1) for rank in range(1, 9)]
     # The threshold left nothing out, so nothing is reported as missing.
     assert _notice(reply, 'recall_limit_reached') is None and 'cursor' not in reply
+    assert 'expansion' not in reply
     assert not [call for call in reply.get('next', ()) if call['tool'] == 'browse']
 
 
@@ -424,3 +427,122 @@ def test_a_cursor_page_that_reaches_the_agent_ends_a_run_of_search_timeouts(ask,
 
     assert ask(cursor=first['cursor'])['items']
     assert search_timeouts()['count'] == 0
+
+
+def test_optional_expansion_is_one_low_confidence_page_without_a_second_search(ask, monkeypatch):
+    from daecore.server.reads import execution
+
+    _ranked(monkeypatch, [2., 1.5, 1.15, 1.05, 1., .92, .82, .75, .70], text=PASSAGE)
+    first = ask()
+    assert first['returned'] == 5
+    assert [item.get('below_relevance_threshold', False) for item in first['items']] == [False] * 3 + [True] * 2
+    assert 'cursor' not in first and first['expansion']['available'] == 3
+    assert _notice(first, 'recall_limit_reached') is None
+    cursor = first['expansion']['cursor']
+    monkeypatch.setattr(execution, 'search_channels', lambda *_a, **_kw: pytest.fail('repeated search'))
+    assert ask('unrelated question', cursor=cursor)['error']['code'] == 'invalid_cursor'
+    more = ask(cursor=cursor)
+    assert [item['rank'] for item in more['items']] == [6, 7, 8]
+    assert _ids(first) + _ids(more) == [shown(corp_ref(str(i))) for i in range(8)]
+    assert all(item['below_relevance_threshold'] for item in more['items'])
+    assert more['relevance'] == 'low_confidence'
+    assert 'expansion' not in more and 'cursor' not in more
+    assert ask(cursor=cursor)['items'] == more['items']
+    facts = _facts(ask.tool, QUESTION, id_prefix=['corp_'], cursor=cursor)
+    assert (facts['qualified'], facts['records_read']) == (0, 3)
+
+
+def test_expansion_preserves_absolute_excerpt_ranks_with_long_multibyte_text(ask, monkeypatch):
+    passage = 'Report {rank}. ' + '確認' * 950
+    _ranked(monkeypatch, [1.15] * 12 + [1.05] * 10, text=passage)
+    first = ask()
+    assert first['returned'] == 14 and first['expansion']['available'] == 3
+    last = ask(cursor=first['expansion']['cursor'])
+    assert [item['rank'] for item in last['items']] == [15, 16, 17]
+    assert 'cursor' not in last and 'expansion' not in last
+    for item in first['items'][12:] + last['items']:
+        assert item['below_relevance_threshold'] and item['shortened']
+        assert 0 < len(item['content'].encode()) <= 500
+        assert passage.format(rank=item['rank'] - 1).startswith(item['content'])
+
+
+def test_optional_page_keeps_low_confidence_and_rechecks_scope(ask, monkeypatch):
+    _ranked(monkeypatch, [.6] * 10)
+    first = ask()
+    assert first['relevance'] == 'low_confidence' and first['returned'] == 5
+    assert any(call['tool'] == 'browse' for call in first['next'])
+    monkeypatch.setattr(recall_pages, 'page_locations', lambda *_: {})
+    empty = ask(cursor=first['expansion']['cursor'])
+    assert empty['outcome'] == 'empty' and empty['returned'] == 0
+    assert _notice(empty, 'ranked_results_left_out')
+    assert 'cursor' not in empty and 'expansion' not in empty
+
+
+def test_expansion_unavailable_without_a_hold_or_in_fixed_mode(ask, monkeypatch):
+    _ranked(monkeypatch, [.6] * 12)
+    monkeypatch.setattr(serving_context(), 'continuations', ContinuationCache(max_bytes=1))
+    first = ask()
+    assert first['returned'] == 5 and 'expansion' not in first
+    _fix_results(monkeypatch, 4)
+    fixed = ask()
+    assert fixed['returned'] == 4 and 'expansion' not in fixed and 'cursor' not in fixed
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_only_delivered_expansion_memories_count_and_none_earn_distinct_credit(served):  # noqa: F811
+    import asyncio
+    from types import SimpleNamespace
+
+    from daecore.read_vocabulary import RECORDS
+    from daecore.retrieval.context_composer import context_items
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.retrieval.prefix_selection import SELECTOR_POLICY
+    from daecore.server.reads.execution import continue_search, execute_search
+    from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
+    from tests._helpers.memory_revisions import reviewed_targets, tool_revision_arguments
+    from tests.server import test_recall_support as support
+
+    tools, base, store = served
+    noted = support._remember(store, base, 'The installer checks the deployment.')
+    retired = support._remember(store, base, 'The installer needs an initial restart.')
+    request = RetrievalRequest.search('installer', workspaces='all', id_prefix=RECORDS)
+    ranked = execute_search(request)
+    tail = [dict(item, usefulness_probability=.7, selection_confident=False)
+            for item in context_items(ranked.corpus_results, ranked.memory_context)
+            if item.get('memory_id') in (noted, retired)]
+    assert len(tail) == 2
+    cache = serving_context().continuations
+    selection = dict(policy=SELECTOR_POLICY, status='confident', depth=5,
+                     calibration_id='a' * 64, estimated_precision=.85)
+    offer = recall_pages.first_page(request, tail, selection=selection, ranking=ranked.response.ranking, cache=cache)
+    offer.keep()
+    assert offer.expansion_count == 2 and selection['status'] == 'confident'
+    assert support.shown_packet(tools['annotate_memory'](
+        model='test-model', id=noted, content='Only on Windows.', **tool_revision_arguments(noted)))['ok']
+    assert support.shown_packet(tools['correct_memory'](
+        operation='retire', targets=reviewed_targets(store, [retired]), model='test-model',
+        correction_reason='Restart is no longer required.'))['ok']
+
+    page = continue_search(request, offer.cursor, continuations=cache)
+    assert page.page.left_out == 1
+    item, = page.bundle['items']
+    assert item['memory_id'] == noted and item['rank'] == 6
+    assert item['annotations_summary'][0]['content'] == 'Only on Windows.'
+    write = ResponseWrite()
+    ctx = SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}), request_id=7))
+    reply = tools['recall']('installer', workspaces='all', cursor=offer.cursor, ctx=ctx)
+    text = reply.content[0].text
+    visible, = json.loads(text)['items']
+    assert (visible['id'], visible['rank'], visible['below_relevance_threshold']) == (shown(noted), 6, True)
+    frame = {'jsonrpc': '2.0', 'id': 7, 'result': {'content': [{'type': 'text', 'text': text}]}}
+    write.append(json.dumps(frame).encode())
+    facts = store.database.recall_return_facts([noted, retired])
+    assert all(row['times_returned_by_recall'] == 0 for row in facts.values())
+    asyncio.run(write.finish())
+    occurrence = store.delivered_query('occ_' + write.response_id.removeprefix('resp_'))
+    link, = occurrence['links']
+    assert (link['memory_id'], link['final_rank'], link['counted']) == (noted, 6, False)
+    facts = store.database.recall_return_facts([noted, retired])
+    assert (facts[noted]['times_returned_by_recall'], facts[noted]['distinct_returns']) == (1, 0)
+    assert facts[retired]['times_returned_by_recall'] == 0

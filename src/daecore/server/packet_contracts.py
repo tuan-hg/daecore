@@ -130,6 +130,11 @@ class EvidenceItem(PresentedEvidence):
     content: str
 
 
+class RecallExpansion(TypedDict):
+    available: int
+    cursor: str
+
+
 class RecallPacket(ToolPacket):
     returned: int
     selection: NotRequired[str]
@@ -139,6 +144,7 @@ class RecallPacket(ToolPacket):
     metadata_omitted: NotRequired[bool]
     # Continues to the ranked results at or above the relevance bar that this reply leaves out.
     continuation: NotRequired[str]
+    expansion: NotRequired[RecallExpansion]
     next: NotRequired[list[NextCall]]
 
 

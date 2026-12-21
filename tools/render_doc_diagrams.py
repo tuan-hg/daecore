@@ -1,12 +1,4 @@
-"""Draw the documentation's diagrams as light and dark SVG files in the brand palette.
-
-Each diagram is a hand-placed set of boxes on a column grid and the arrows between
-them, so its layout stays as designed. Pages embed both files in a <picture> that
-follows the reader's theme, with the alt text defined here. Run with the development Python:
-
-    python tools/render_doc_diagrams.py          # write assets/diagrams/
-    python tools/render_doc_diagrams.py --check  # fail if a file is out of date
-"""
+"""Render the documentation diagrams in light and dark SVG, or verify them with --check."""
 import argparse
 import ast
 import html
@@ -20,11 +12,7 @@ OUTPUT = ROOT / 'assets' / 'diagrams'
 
 
 def constant(module: str, name: str) -> float:
-    """A module-level number from Daecore's source, read as text so this tool needs no install.
-
-    Diagrams quote limits through this, so a changed value leaves the committed files stale until they are
-    drawn again, and the check fails.
-    """
+    """Read a numeric limit from source without importing the product."""
     text = (ROOT / 'src' / 'daecore' / module).read_text(encoding='utf-8')
     match = re.search(rf'^{name}\s*=\s*([0-9.]+)\s*$', text, re.MULTILINE)
     if match is None:
@@ -67,12 +55,7 @@ class Diagram:
     box: int = WIDTH
 
     def node(self, name, col, row, lines, kind='step'):
-        """A box at a grid column and row. The first line is its title; `code` lines are set in monospace.
-
-        Kinds: step, accent (the step that matters most), end (where the flow starts or finishes) and
-        quiet (an alternative or side path, drawn dashed). Boxes in one row take the height of the tallest,
-        with their text centred, so arrows between them run straight.
-        """
+        """Keep boxes on each row equally tall so their connecting arrows stay level."""
         y = 28 + row * ROW
         self.nodes[name] = dict(x=24 + col * (self.box + GAP), y=y, w=self.box, lines=lines, kind=kind)
         neighbours = [n for n in self.nodes.values() if n['y'] == y]
@@ -82,10 +65,7 @@ class Diagram:
         return self
 
     def edge(self, a, b, label=None, kind='solid', via=None):
-        """An arrow from a to b. Kinds: solid and dashed run left to right; down, up and left say the
-        direction; back returns from a's bottom to b's bottom beneath both. A solid, dashed or left arrow
-        turns halfway between a and b unless `via` names two grid columns: it then turns in the gap
-        between them, so it can pass the boxes in between."""
+        """Route via the gap between the named columns when a direct arrow would cross a box."""
         self.edges.append((a, b, label, kind, via))
         return self
 
@@ -93,6 +73,14 @@ class Diagram:
         """A dashed frame around boxes, labelled at its top, or at its bottom where arrows enter from above."""
         self.groups.append((label, names, pad, below))
         return self
+
+    def _frame(self, names, pad, below):
+        members = [self.nodes[name] for name in names]
+        x0 = min(n['x'] for n in members) - pad
+        y0 = min(n['y'] for n in members) - pad - (0 if below else 14)
+        x1 = max(n['x'] + n['w'] for n in members) + pad
+        y1 = max(n['y'] + n['h'] for n in members) + pad + (14 if below else 0)
+        return x0, y0, x1, y1
 
     def svg(self, theme):
         c = THEMES[theme]
@@ -102,11 +90,7 @@ class Diagram:
         top = min(n['y'] for n in boxes) - 28
         parts = []
         for label, names, pad, below in self.groups:
-            members = [self.nodes[name] for name in names]
-            x0 = min(n['x'] for n in members) - pad
-            y0 = min(n['y'] for n in members) - pad - (0 if below else 14)
-            x1 = max(n['x'] + n['w'] for n in members) + pad
-            y1 = max(n['y'] + n['h'] for n in members) + pad + (14 if below else 0)
+            x0, y0, x1, y1 = self._frame(names, pad, below)
             top, right, bottom = min(top, y0 - 12), max(right, x1 + 12), max(bottom, y1 + 12)
             parts.append(f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="10" fill="none" '
                          f'stroke="{c["group"]}" stroke-width="1.25" stroke-dasharray="4 4"/>')
@@ -192,35 +176,50 @@ class Diagram:
 
 
 def diagrams() -> list[Diagram]:
-    """Every diagram, with the page that embeds it. Each box restates what that page says."""
-    lane = int(constant('retrieval/channel_fusion.py', 'LANE_DEPTH'))
+    """Every diagram, with the page that embeds it."""
+    return [
+        _system_diagram(), _search_diagram(), _candidates_diagram(), _ingest_diagram(),
+        _corrections_diagram(), _stores_diagram(), _restore_diagram(), _moving_diagram(),
+        _sync_diagram(), _saving_diagram(), _updating_diagram(), _keys_diagram(),
+    ]
+
+
+def _search_diagram() -> Diagram:
     pool = int(constant('retrieval/channel_fusion.py', 'RERANK_MAX'))
     useful = round(constant('retrieval/prefix_selection.py', 'MIN_RESULT_USEFULNESS') * 100)
     floor = int(constant('retrieval/prefix_selection.py', 'FALLBACK_RESULTS'))
     ceiling = int(constant('retrieval/prefix_selection.py', 'MAX_SELECTED'))
     unconfirmed = int(constant('retrieval/prefix_selection.py', 'UNCONFIRMED_RESULTS'))
+    automatic = int(constant('retrieval/prefix_selection.py', 'AUTOMATIC_EXTRA'))
+    optional = int(constant('retrieval/prefix_selection.py', 'OPTIONAL_EXTRA'))
     search = Diagram(
         'search', 'docs/architecture/search.md',
         f'A question is scoped to the workspace documents and all memory, searched by meaning and by words, '
         f'fused into one order of up to {pool} candidates. The reranker scores the full list or a shorter prefix '
         f'when time allows. With calibrated scores, results at {useful}% or higher are kept, up to {ceiling}, '
-        f'with a minimum of {floor} when available. Without usable scores, up to {unconfirmed} return unconfirmed.')
+        f'with a minimum of {floor} when available. Within that limit, recall can include up to {automatic} close '
+        f'matches and offer up to {optional} more on request. Without usable scores, up to {unconfirmed} return unconfirmed.')
     search.node('q', 0, 1, ['Question', 'workspace files', '+ all memory'], 'end')
     search.node('meaning', 1, 0.25, ['Meaning search', 'query embedding'])
     search.node('words', 1, 1.75, ['Word search', 'keyword index'])
     search.node('fusion', 2, 1, ['Fusion', 'one shared order,', f'up to {pool} candidates'])
     search.node('rerank', 3, 1, ['Rerank', 'all or the top part', 'when time allows'])
-    search.node('keep', 4, 0.25, [f'Keep if ≥ {useful}%', 'likely to be useful,', f'{floor} to {ceiling} results'],
-                'accent')
-    search.node('fallback', 4, 1.75, [f'Return up to {unconfirmed}', 'no usable scores,', 'marked unconfirmed'],
-                'quiet')
-    search.node('reply', 5, 1, ['Reply', 'evidence with ids,', 'sources, notices'], 'end')
+    search.node('keep', 4, 0.25, ['Select in order', f'≥ {useful}% and up to', f'{automatic} close matches'], 'accent')
+    search.node('fallback', 4, 1.75, ['Unconfirmed', 'no usable scores,', f'up to {unconfirmed} results'], 'quiet')
+    search.node('reply', 5, 0.25, ['First reply', f'{floor} to {ceiling} results', 'when available'], 'end')
+    search.node('more', 5, 1.75, ['Optional read', f'up to {optional} more,', 'same ranking'], 'accent')
+    search.edge('reply', 'more', 'if offered', 'down')
     for a, b in (('q', 'meaning'), ('q', 'words'), ('meaning', 'fusion'),
                  ('words', 'fusion'), ('fusion', 'rerank'), ('rerank', 'keep'), ('keep', 'reply'),
                  ('fallback', 'reply')):
         search.edge(a, b)
     search.edge('rerank', 'fallback', kind='dashed')
+    return search
 
+
+def _candidates_diagram() -> Diagram:
+    lane = int(constant('retrieval/channel_fusion.py', 'LANE_DEPTH'))
+    pool = int(constant('retrieval/channel_fusion.py', 'RERANK_MAX'))
     forms = int(constant('retrieval/searcher.py', '_QUERY_VARIANT_MAX'))
     ladder = literal('retrieval/dense.py', '_HEAD_LADDER')
     head_max = int(constant('retrieval/dense.py', 'HEAD_MAX'))
@@ -250,7 +249,10 @@ def diagrams() -> list[Diagram]:
         candidates.edge(a, b)
     candidates.group('Meaning lane', ['scan', 'head', 'rescore'])
     candidates.group('Word lane', ['terms', 'index', 'bm25'])
+    return candidates
 
+
+def _system_diagram() -> Diagram:
     grace = int(constant('daemon/attachments.py', 'FINAL_DETACH_GRACE_SEC'))
     system = Diagram(
         'system', 'docs/architecture/README.md',
@@ -284,7 +286,10 @@ def diagrams() -> list[Diagram]:
     system.group('One service per installation', ['tools', 'memory', 'search', 'indexing'])
     system.group('Encrypted stores', ['store', 'index'])
     system.group('Child processes of the service', ['decoder', 'models'], below=True)
+    return system
 
+
+def _ingest_diagram() -> Diagram:
     ingest = Diagram(
         'ingest', 'docs/architecture/documents.md',
         'The path of one file into the index. An edit, a sweep, a build or daecore sync marks an eligible file due, '
@@ -309,7 +314,10 @@ def diagrams() -> list[Diagram]:
                  ('pack', 'commit'), ('commit', 'indexed'), ('commit', 'left'), ('commit', 'retry')):
         ingest.edge(a, b)
     ingest.edge('read', 'reused', kind='down')
+    return ingest
 
+
+def _stores_diagram() -> Diagram:
     stores = Diagram(
         'stores', 'docs/architecture/storage.md',
         'Your workspace files, agent memory files and saved memory are the sources of truth, and the index is '
@@ -337,7 +345,10 @@ def diagrams() -> list[Diagram]:
     stores.edge('agents', 'memory', 'synced copy', 'down').edge('memory', 'checkpoint', kind='down')
     stores.edge('verify', 'rejected', 'if it fails', 'down').edge('served', 'previous', kind='up')
     stores.group('Sources of truth', ['files', 'agents', 'memory'])
+    return stores
 
+
+def _corrections_diagram() -> Diagram:
     corrections = Diagram(
         'corrections', 'docs/architecture/memory.md',
         'An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the '
@@ -351,7 +362,10 @@ def diagrams() -> list[Diagram]:
                      'quiet')
     corrections.edge('old', 'fix').edge('fix', 'new').edge('new', 'history', kind='down')
     corrections.edge('fix', 'old', 'undo: revert_correction', 'back')
+    return corrections
 
+
+def _restore_diagram() -> Diagram:
     restore = Diagram(
         'restore', 'docs/architecture/storage.md',
         'Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is '
@@ -368,7 +382,10 @@ def diagrams() -> list[Diagram]:
                  ('rebuild', 'open')):
         restore.edge(a, b)
     restore.edge('replace', 'rollback', kind='down').edge('rebuild', 'rollback', kind='down')
+    return restore
 
+
+def _moving_diagram() -> Diagram:
     moving = Diagram(
         'moving', 'docs/moving.md',
         'On this device, export saves your memories to an encrypted file and shows a six-word code once; keep '
@@ -386,7 +403,10 @@ def diagrams() -> list[Diagram]:
         moving.edge(a, b)
     moving.group('This device', ['export'])
     moving.group('Other device', ['import', 'preview', 'added', 'link'])
+    return moving
 
+
+def _sync_diagram() -> Diagram:
     sync = Diagram(
         'sync', 'docs/usage.md',
         'Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a '
@@ -398,6 +418,10 @@ def diagrams() -> list[Diagram]:
     sync.node('search', 3, 0.5, ['Searchable', 'as agent memory,', 'in every workspace'], 'end')
     sync.node('gone', 2, 2, ['Disconnect', 'removes the copy;', 'files stay'], 'quiet')
     sync.edge('files', 'consent').edge('consent', 'copy').edge('copy', 'search').edge('copy', 'gone', kind='down')
+    return sync
+
+
+def _saving_diagram() -> Diagram:
     shown = int(constant('server/reads/write_reply.py', 'RELATED_SHOWN'))
     cosine = constant('server/reads/write_reply.py', 'RELATED_MIN_COSINE')
     saving = Diagram(
@@ -417,7 +441,10 @@ def diagrams() -> list[Diagram]:
     saving.node('retry', 3, 2, ['Retried', 'if the index fails;', 'the save stands'], 'quiet')
     saving.edge('remember', 'commit').edge('commit', 'saved').edge('saved', 'publish').edge('publish', 'ranked')
     saving.edge('saved', 'inspect', kind='down').edge('publish', 'retry', kind='down').edge('saved', 'related', kind='down')
+    return saving
 
+
+def _updating_diagram() -> Diagram:
     updating = Diagram(
         'updating', 'docs/usage.md',
         'Daecore prepares and verifies the new runtime. It tests a real search when the installation can serve '
@@ -432,7 +459,10 @@ def diagrams() -> list[Diagram]:
     updating.node('keep', 3, 2, ['Keep the old one', 'previous runtime', 'stays selected'], 'quiet')
     updating.edge('update', 'prepare').edge('prepare', 'verify').edge('verify', 'test').edge('test', 'switch')
     updating.edge('test', 'keep', 'if it fails', 'down')
+    return updating
 
+
+def _keys_diagram() -> Diagram:
     keys = Diagram(
         'keys', 'docs/privacy-and-security.md',
         "One master key per installation, kept in the operating system's key store under your user account: "
@@ -450,7 +480,7 @@ def diagrams() -> list[Diagram]:
     keys.edge('store', 'master').edge('master', 'memory', 'a key each', 'down')
     for name in ('index', 'checkpoints', 'staging', 'queries'):
         keys.edge('master', name, kind='down')
-    return [system, search, candidates, ingest, corrections, stores, restore, moving, sync, saving, updating, keys]
+    return keys
 
 
 def rendered() -> dict[Path, bytes]:

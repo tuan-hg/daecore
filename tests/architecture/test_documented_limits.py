@@ -15,9 +15,13 @@ from daecore.retrieval.dense import coarse_head
 from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
 from daecore.retrieval.lexical import MAX_TERMS, RANK_DEPTH
 from daecore.retrieval.prefix_selection import (
+    AUTOMATIC_EXTRA,
+    EXTENSION_FLOOR,
     FALLBACK_RESULTS,
+    MAX_ADJACENT_DROP,
     MAX_SELECTED,
     MIN_RESULT_USEFULNESS,
+    OPTIONAL_EXTRA,
     UNCONFIRMED_RESULTS,
 )
 from daecore.retrieval.reranking import PARTIAL_RERANK_CANDIDATES
@@ -72,6 +76,10 @@ def _minutes(interval) -> str:
     ('search.md', f'The minimum of {_spelled(FALLBACK_RESULTS)} keeps a reply'),
     ('search.md', f'the ceiling of {MAX_SELECTED} limits context size'),
     ('search.md', f'The {THRESHOLD} figure is a selection threshold'),
+    ('search.md', f'must score at least {EXTENSION_FLOOR:.0%} and drop by at most '
+                  f'{MAX_ADJACENT_DROP * 100:g} percentage points'),
+    ('search.md', f'first reply includes up to {AUTOMATIC_EXTRA} close matches'),
+    ('search.md', f'can offer up to {OPTIONAL_EXTRA} more on request'),
     ('../reference/mcp-results.md', f'configuration files of at most {MAX_CODE_BYTES // 2**20} MiB'),
 ])
 def test_guide_states_the_limit_in_force(guide, statement):

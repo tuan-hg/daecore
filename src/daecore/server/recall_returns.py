@@ -19,12 +19,7 @@ class ReturnedRecall:
 
 
 def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
-    """Every delivered result in its final visible order, with what recording it needs.
-
-    Each link keeps the rank the composer gave its item, so a cursor page's
-    results stay at the ranks they were shown at, from 21. The store decides
-    which results count as distinct returns when it records them.
-    """
+    """Preserve displayed ranks and confidence. The store decides which returns count."""
     return tuple(
         {
             "memory_id": evidence_reference(atom),

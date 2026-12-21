@@ -192,11 +192,30 @@ passage text remains to shorten. A note is shown whole or not at all.
 
 ### Recall pages
 
-Recall returns at most twenty results per page. When more ranked results met the
-relevance threshold, the reply carries `cursor`, and its `recall_limit_reached`
-notice counts them ("at least" when every ranked candidate qualified). With a
-[fixed number of results](../architecture/search.md#set-a-fixed-number) there
-are no later pages, and the notice counts the results left out.
+Automatic recall can offer one of two ways to continue. Pass the indicated
+value as `cursor` with the same query and filters. Neither runs a new search.
+
+| Field in the reply | What the agent can read next |
+|---|---|
+| `cursor` | More results that met the relevance threshold, from rank 21 in pages of up to twenty excerpts. The `recall_limit_reached` notice counts these results. |
+| `expansion.cursor` | One optional page of up to three lower-confidence matches within ranks 1–20. Use it when the first reply leaves a gap these matches could fill. |
+
+For example, a reply with six results might include this field.
+
+```json
+{"expansion": {"available": 3, "cursor": "…"}}
+```
+
+For a search about a deployment policy, the follow-up would be
+`recall(query="deployment policy", cursor="…")`. Use the actual token from
+the reply. The agent gets only the additional matches, starting at rank 7.
+Each carries `below_relevance_threshold: true`. A nonempty expansion has
+`relevance: "low_confidence"` even if the first reply contained strong matches.
+
+The [automatic selection rules](../architecture/search.md#choose-how-much-to-return)
+determine which matches are close. A [fixed count](../architecture/search.md#set-a-fixed-number)
+disables both offers. A limit notice counts qualifying matches omitted,
+with “at least” when every candidate in a full ranking qualified.
 
 When a device has time to rerank only part of the candidate list, the
 `ranking_partial` notice gives the number scored and the number available.
@@ -204,14 +223,12 @@ Selection and paging use only the scored candidates in that case. If even
 the shorter pass cannot finish, `rerank_time_limited` means the results retain
 their first-stage order and their relevance is unconfirmed.
 
-- Sending the cursor back with the same arguments returns the next ones, ranked
-  from 21 and each an excerpt. No search runs again.
 - Each held result is checked as it stands at that moment. A memory is read
   again, so its revision and notes are current, and a passage must still be
   indexed in a workspace the request reads.
 - A memory that was retired or is no longer readable, or a passage no longer
   indexed there, is left out and counted in a `ranked_results_left_out` notice.
-  The page fills from the results after it.
+  The page can fill only from the candidates held for that offer.
 - The last page carries `ranked_results_exhausted` and no cursor.
 - Reading a page changes nothing held, so a cursor sent again, for example after
   a lost reply, reads its page again.

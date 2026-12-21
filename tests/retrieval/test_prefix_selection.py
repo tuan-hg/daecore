@@ -62,9 +62,10 @@ def test_every_qualified_depth_is_preserved_with_a_three_item_minimum(depth):
 
 
 @pytest.mark.parametrize('count', [1, 2, 3, 10, 50])
-def test_weak_evidence_returns_at_most_three_without_confidence(count):
+def test_nearby_weak_evidence_extends_the_minimum_without_confidence(count):
     result = select_prefix(_rows([.7] * count), calibration=_calibration(), binding=BINDING, healthy=True)
-    assert len(result.items) == min(3, count)
+    assert len(result.items) == min(5, count)
+    assert len(result.expansion) == max(0, min(3, count - 5))
     assert result.status == 'low_confidence_best_available'
     assert result.estimated_precision == pytest.approx(.7)
     assert not any(item['selection_confident'] for item in result.items)
@@ -88,7 +89,8 @@ def test_healthy_selection_stops_at_twenty():
 def test_a_lower_ceiling_keeps_the_threshold_and_fallback(calibrated):
     calibration = _calibration() if calibrated else None
     for probabilities, expected_depth, omitted in (
-        ([.7] * 30, 3, None),
+        ([.7] * 30, 5, None),
+        ([.49] * 30, 3, None),
         ([.9] * 9 + [.7] * 21, 9, None),
         ([.9] * 10 + [.8] * 12 + [.7] * 8, 10, 12),
     ):
@@ -146,7 +148,8 @@ def test_limit_disclosure_counts_only_the_qualified_candidate_tail(qualified, to
     rows = _rows([.8] * qualified + [.7] * (total - qualified))
     selected = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True)
     assert selected.omitted_qualifying == omitted
-    assert [row['id'] for row in selected.items] == list(range(max(3, min(20, qualified))))
+    expected = 5 if qualified == 0 else min(20, qualified)
+    assert [row['id'] for row in selected.items] == list(range(expected))
     assert 'omitted_qualifying' not in selected.metadata(), 'disclosure is kept apart from the selection metadata'
     degraded = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=False)
     assert degraded.omitted_qualifying is None
@@ -342,3 +345,43 @@ def test_policy_identity_does_not_read_source_bytes(monkeypatch):
     monkeypatch.setattr(Path, 'read_bytes', lambda _: pytest.fail('runtime policy depends on a source file'))
     selector.selector_policy_sha256.cache_clear()
     assert selector.selector_policy_sha256() == expected
+
+
+def test_close_matches_extend_delivery_without_extending_confidence():
+    p = [.95, .87, .76, .74, .72, .71, .68, .65, .64]
+    rows = _rows(p)
+    before = json.dumps(rows)
+    result = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True)
+    assert [a['id'] for a in result.items] == list(range(5))
+    assert [a['id'] for a in result.expansion] == [5, 6, 7]
+    assert [a['selection_confident'] for a in result.items + result.expansion] == [True] * 3 + [False] * 5
+    assert result.estimated_precision == pytest.approx(sum(p[:5]) / 5)
+    assert result.omitted_qualifying is None
+    assert json.dumps(rows) == before
+
+
+@pytest.mark.parametrize('scores,shown,held', [
+    ([.96, .89, .82, .76, .74, .72, .71, .68, .65, .41], 6, 3),
+    ([.93, .90, .82, .74, .74, .74], 3, 0),
+    ([.99, .80, .76, .73, .65, .64], 4, 0),
+    ([.70, .59, .54, .51, .49, .49], 4, 0),
+    ([.70, .60, .55, .50, .50, .50, .50, .50], 5, 3),
+    ([.81] * 16 + [.76] + [.74] * 10, 19, 1),
+    ([.76] * 19 + [.74] * 10, 20, 0),
+    ([.76] * 20 + [.74] * 10, 20, 0),
+])
+def test_extension_stops_at_first_gap_floor_or_total_limit(scores, shown, held):
+    result = select_prefix(_rows(scores), calibration=_calibration(), binding=BINDING, healthy=True)
+    assert (len(result.items), len(result.expansion)) == (shown, held)
+    assert [a['id'] for a in result.items + result.expansion] == list(range(shown + held))
+    assert result.confident == (scores[0] >= .75)
+    assert all(a['selection_confident'] is False for a in result.expansion)
+
+
+def test_extension_respects_explicit_and_unconfirmed_depths():
+    args = dict(calibration=_calibration(), binding=BINDING)
+    rows = _rows([.73] * 24)
+    fixed = select_prefix(rows, **args, healthy=True, limit=4, fixed=True)
+    fault = select_prefix(rows, **args, healthy=False)
+    assert (len(fixed.items), fixed.expansion) == (4, ())
+    assert (len(fault.items), fault.expansion) == (10, ())
