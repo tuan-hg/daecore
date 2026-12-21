@@ -23,6 +23,7 @@ from daecore.file_read import (
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
     TraversalIncompleteError,
+    TraversalReport,
     WalkOutcome,
     WalkRules,
     resolved_logical_path,
@@ -59,16 +60,7 @@ def _removed(path: Path) -> bool:
 
 
 class NameScanWalk:
-    """One workspace's name scan in two parts, so it can share its walk with the survey.
-
-    Making it checks the root and opens the scan's record; ``rules`` are the walks the scan needs, discovery's
-    and one for each declared folder, and ``finish`` takes their outcomes, in the same order, reads the declared
-    files, checks what the walks saw and publishes the result. ``scan_workspace`` runs one alone, and
-    ``scan_with_survey`` beside a survey in one walk.
-
-    ``verify_current`` binds a long walk to the caller's current registry, policy and index generation. A
-    complete result observes the filesystem over its recorded interval; it is not an atomic filesystem snapshot.
-    """
+    """Share discovery with a survey and publish only under the original scan authority."""
 
     def __init__(self, conn, *, root: Path, workspace_id: str, policy_hash: str, declared_sources=(),
                  ignore_patterns=(), discovery_enabled=True, boot_id: str, cancelled=None, verify_current=None,
@@ -110,7 +102,10 @@ class NameScanWalk:
         except (OSError, ValueError) as exc:
             self.failure = exc
             return
-        if discovery_enabled:
+        self._prepare_walks()
+
+    def _prepare_walks(self) -> None:
+        if self.discovery_enabled:
             self.rules.append(WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS, preserve_aliases=True,
                                         cancelled=self._cancelled, directory_prune_reason=self._prune_directory,
                                         keep_file=self._keep_file))
@@ -123,8 +118,10 @@ class NameScanWalk:
                 self.rules.append(walk.rules)
 
     def _cancelled(self) -> bool:
-        """Whether the scan is cancelled; once one of its walks sees it, every later check does."""
-        if not self.latched and self.cancelled is not None and self.cancelled():
+        # Once any walk sees cancellation the entire scan must stop.
+        if self.latched or self.cancelled is None:
+            return self.latched
+        if self.cancelled():
             self.latched = True
         return self.latched
 
@@ -163,9 +160,7 @@ class NameScanWalk:
             self.excluded.add((relative, 'intrinsic'))
             return 'physical path is intrinsically excluded'
         if is_linked_worktree(self.root / (self.ignore.excluded_ancestor(actual) or actual)):
-            # Like `.git`, it never held this workspace's files, so skipping
-            # it, or an alias into it, hides nothing from the check for names
-            # that have gone.
+            # A separate worktree cannot establish absence in this workspace.
             return 'linked worktree'
         if self._ignored(relative, actual, is_dir=True):
             self._hidden_entry(relative, actual, is_dir=True)
@@ -177,13 +172,7 @@ class NameScanWalk:
         return False
 
     def _visit(self, path: Path, *, declared=False) -> None:
-        """Observe one file, reading ordinary work in the workspace as what it is.
-
-        A file removed since it was listed is not there now. One that changed
-        while it was read is read once more; if it is still changing, it stays
-        out of the inventory and the coverage says so, which keeps this scan
-        from finding a name that file could hold missing but lets it finish.
-        """
+        """Retry a changed file once, then keep its possible names out of absence proofs."""
         self._check_cancelled()
         try:
             try:
@@ -219,104 +208,120 @@ class NameScanWalk:
         if not declared and self._ignored(relative, actual, is_dir=False):
             self._hidden_entry(relative, actual, is_dir=False)
             return
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode):
-            raise FileChangedError('visited file is no longer regular')
-        stamp = regular_file_stamp(info)
-        signature = json.dumps((self.recipe, str(resolved), stamp), separators=(',', ':'))
-        state, digest, tokens = 'not_code', None, EMPTY_TOKENS
-        if code_file(actual):
-            if info.st_size > MAX_CODE_BYTES:
-                state = 'oversized'
-            else:
-                # Timestamps can be restored by editors and copy tools.
-                # Reuse tokenization only after checking the actual bytes.
-                data, observed = read_regular_observation(path, max_bytes=MAX_CODE_BYTES, root=self.root)
-                if observed != stamp or regular_file_stamp(path.stat()) != stamp:
-                    raise FileChangedError('file changed between inventory and read')
-                self.files_read += 1
-                digest = hashlib.sha256(data).hexdigest()
-                cached = self.writer.cached(relative)
-                if cached is None and actual != relative:
-                    cached = self.writer.cached(actual)
-                if cached is not None and cached.signature == signature and cached.content_digest == digest:
-                    state, tokens = cached.code_state, cached.tokens
-                else:
-                    words = code_tokens(data)
-                    state = 'binary' if words is None else 'tokens'
-                    tokens = EMPTY_TOKENS if words is None else encode_tokens(words)
-        item = InventoryFile(relative, signature, state, digest, tokens)
-        if (code_file(relative) or code_file(actual)) and item.code_state != 'tokens':
+        item = self._inventory_file(path, resolved, relative, actual)
+        self._record(item, actual)
+        if declared:
+            self.hidden.discard((relative, actual, 'file'))
+
+    def _record(self, item: InventoryFile, actual: str) -> None:
+        relative = item.path
+        if item.code_state != 'tokens' and (code_file(relative) or code_file(actual)):
             self.excluded.add((relative, item.code_state))
         self.writer.put(item)
         if actual != relative:
             self.writer.put(replace(item, path=actual))
-        if declared:
-            self.hidden.discard((relative, actual, 'file'))
 
-    def finish(self, outcomes: Sequence[WalkOutcome]) -> NameScan:
-        """Read the declared files, check that nothing the scan rests on changed, and publish the result.
+    def _signature(self, resolved: Path, stamp: tuple[int, ...]) -> str:
+        return json.dumps((self.recipe, str(resolved), stamp), separators=(',', ':'))
 
-        ``outcomes`` are those of the walks in ``rules``, in the same order. A cancelled scan is recorded as
-        unfinished and raises ``InterruptedError``.
-        """
+    def _inventory_file(self, path: Path, resolved: Path, relative: str, actual: str) -> InventoryFile:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise FileChangedError('visited file is no longer regular')
+        stamp = regular_file_stamp(info)
+        signature = self._signature(resolved, stamp)
+        if not code_file(actual):
+            return InventoryFile(relative, signature, 'not_code', None, EMPTY_TOKENS)
+        if info.st_size > MAX_CODE_BYTES:
+            return InventoryFile(relative, signature, 'oversized', None, EMPTY_TOKENS)
+
+        # A rewrite can restore size and timestamp. Only reuse tokens after hashing the checked bytes.
+        data, observed = read_regular_observation(path, max_bytes=MAX_CODE_BYTES, root=self.root)
+        if observed != stamp or regular_file_stamp(path.stat()) != stamp:
+            raise FileChangedError('file changed between inventory and read')
+        self.files_read += 1
+        return self._tokenize(relative, actual, signature, data)
+
+    def _tokenize(self, relative: str, actual: str, signature: str, data: bytes) -> InventoryFile:
+        digest = hashlib.sha256(data).hexdigest()
+        cached = self.writer.cached(relative)
+        if cached is None and actual != relative:
+            cached = self.writer.cached(actual)
+        if cached is not None and (cached.signature, cached.content_digest) == (signature, digest):
+            return InventoryFile(relative, signature, cached.code_state, digest, cached.tokens)
+        words = code_tokens(data)
+        if words is None:
+            return InventoryFile(relative, signature, 'binary', digest, EMPTY_TOKENS)
+        return InventoryFile(relative, signature, 'tokens', digest, encode_tokens(words))
+
+    def _only_removed(self, report: TraversalReport) -> bool:
+        unlisted = [issue for issue in report.issues if issue.affects_completeness]
+        if not unlisted:
+            return False
+        return all(issue.reason.startswith('unreadable') and _removed(self.root / issue.rel_path)
+                   for issue in unlisted)
+
+    def _check_discovery(self, outcome: WalkOutcome) -> None:
+        report = outcome.result().report
+        if not report.complete and not self._only_removed(report):
+            raise TraversalIncompleteError(report)
+        self.excluded.update((issue.rel_path, issue.reason) for issue in report.issues
+                             if issue.reason.startswith(('resolves outside', 'directory alias cycle')))
+
+    def _verify_hidden(self) -> None:
+        for relative, actual, kind in tuple(self.hidden):
+            self._check_cancelled()
+            path = self.root / relative
+            try:
+                mode = path.stat().st_mode
+            except FileNotFoundError:
+                self.hidden.discard((relative, actual, kind))
+                continue
+            matches_type = stat.S_ISDIR(mode) if kind == 'directory' else stat.S_ISREG(mode)
+            if resolved_logical_path(path).relative_to(self.resolved_root).as_posix() != actual or not matches_type:
+                raise FileChangedError('ignored entry changed type or target during scan')
+
+    def _verify_authority(self) -> None:
         from daecore.workspace.filesystem import root_identity
 
+        if not self.ignore.coverage_unchanged():
+            raise FileChangedError('ignore inputs changed during scan')
+        if root_identity(self.root) != self.identity:
+            raise FileChangedError('workspace or index authority changed during scan')
+        if self.verify_current is not None and not self.verify_current():
+            raise FileChangedError('workspace or index authority changed during scan')
+
+    def _coverage(self, outcomes: Sequence[WalkOutcome]) -> NameCoverage:
+        if self.failure is not None:
+            raise self.failure
+        if self.discovery_enabled:
+            self._check_discovery(outcomes[0])
+        # Declared exceptions apply after discovery, in declaration order.
+        for walk, index in self.declared:
+            walk.finish(outcomes[index] if index is not None else None)
+            for path in walk.members:
+                self._visit(path, declared=True)
+        self._check_cancelled()
+        self._verify_hidden()
+        self._verify_authority()
+        declarations = tuple(sorted((source.path, bool(source.files), bool(self.declared_case),
+                                     PatternList('\n'.join(source.files),
+                                                 ignore_case=bool(self.declared_case)).matching_rules)
+                                    for source in self.declared_sources))
+        return NameCoverage(self.identity, self.recipe, self.discovery_enabled, declarations,
+                            self.ignore.coverage_rules(), tuple(sorted(self.excluded)), tuple(sorted(self.hidden)))
+
+    def finish(self, outcomes: Sequence[WalkOutcome]) -> NameScan:
+        """Record incomplete attempts before propagating cancellation to the round."""
         if self.initial_error:
             return self.writer.finish(finished_at=self.clock(), coverage_hash=None, error=self.initial_error,
                                       files_read=0)
         coverage, error = None, None
         try:
-            if self.failure is not None:
-                raise self.failure
-            if self.discovery_enabled:
-                result = outcomes[0].result()
-                unlisted = [issue for issue in result.report.issues if issue.affects_completeness]
-                # A folder removed after its parent listed it could not be opened, and holds nothing now.
-                if not result.report.complete and not (unlisted and all(
-                        issue.reason.startswith('unreadable') and _removed(self.root / issue.rel_path)
-                        for issue in unlisted)):
-                    raise TraversalIncompleteError(result.report)
-                self.excluded.update((issue.rel_path, issue.reason) for issue in result.report.issues
-                                     if issue.reason.startswith(('resolves outside', 'directory alias cycle')))
-            # Declared files are read after discovery's, in stanza order, as when each declaration was walked alone.
-            for walk, index in self.declared:
-                walk.finish(outcomes[index] if index is not None else None)
-                for path in walk.members:
-                    self._visit(path, declared=True)
-            self._check_cancelled()
-            for relative, actual, kind in tuple(self.hidden):
-                self._check_cancelled()
-                path = self.root / relative
-                try:
-                    mode = path.stat().st_mode
-                except FileNotFoundError:
-                    # An ignored entry removed during the scan hides nothing.
-                    self.hidden.discard((relative, actual, kind))
-                    continue
-                if (resolved_logical_path(path).relative_to(self.resolved_root).as_posix() != actual
-                        or not (stat.S_ISDIR(mode) if kind == 'directory' else stat.S_ISREG(mode))):
-                    raise FileChangedError('ignored entry changed type or target during scan')
-            if not self.ignore.coverage_unchanged():
-                raise FileChangedError('ignore inputs changed during scan')
-            if root_identity(self.root) != self.identity or (self.verify_current is not None
-                                                              and not self.verify_current()):
-                raise FileChangedError('workspace or index authority changed during scan')
-            declarations = tuple(sorted((source.path, bool(source.files), bool(self.declared_case),
-                                         PatternList('\n'.join(source.files),
-                                                     ignore_case=bool(self.declared_case)).matching_rules)
-                                        for source in self.declared_sources))
-            # Publication identity remains on the scan and is checked by readers.
-            # History continuity depends on the actual traversal/matching inputs,
-            # not a new publication or comments in otherwise identical rules.
-            coverage = NameCoverage(self.identity, self.recipe, self.discovery_enabled, declarations,
-                                    self.ignore.coverage_rules(), tuple(sorted(self.excluded)),
-                                    tuple(sorted(self.hidden)))
+            coverage = self._coverage(outcomes)
         except (OSError, ValueError) as exc:
-            if isinstance(exc, InterruptedError) or (isinstance(exc, TraversalIncompleteError)
-                                                    and exc.report.error == 'TraversalCancelled'):
-                # A cancelled round stops here, whichever walk saw it: this workspace's scan is recorded as
-                # unfinished, and the round ends instead of going on to check names with it.
+            stopped = isinstance(exc, TraversalIncompleteError) and exc.report.error == 'TraversalCancelled'
+            if stopped or isinstance(exc, InterruptedError):
                 self.writer.finish(finished_at=self.clock(), coverage_hash=None, error='InterruptedError',
                                    files_read=self.files_read)
                 raise InterruptedError('name scan cancelled') from exc
@@ -328,22 +333,14 @@ class NameScanWalk:
 
 @runtime_survey_storage()
 def scan_workspace(conn, **options) -> NameScan:
-    """Cache one scan and publish completion only with unchanged authority.
-
-    ``options`` are ``NameScanWalk``'s.
-    """
+    """Cache one scan and publish completion only with unchanged authority."""
     scan = NameScanWalk(conn, **options)
     return scan.finish(walk_shared(scan.root, scan.rules, containment_root=scan.root) if scan.rules else ())
 
 
 @runtime_survey_storage()
 def scan_with_survey(scan: NameScanWalk, survey: SurveyWalk) -> tuple[NameScan, Survey]:
-    """Observe a workspace's names and survey its files with one walk of its folders.
-
-    Each keeps its own rules, limits and record, and a limit, cancellation or failure in one ends that one
-    alone. The name scan is finished first, so its record is written whatever the survey met; a cancelled
-    scan still raises ``InterruptedError``.
-    """
+    """Share one walk while keeping failures separate and finishing the name scan first."""
     if resolved_logical_path(scan.root) != survey.root:
         raise ValueError('a name scan and a survey share a walk only of the same workspace root')
     rules = [*scan.rules, *survey.rules]
