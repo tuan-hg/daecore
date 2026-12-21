@@ -1,15 +1,15 @@
-"""Build residency from the same live capacities that admit native batches.
-
-Planning is advisory until the executor rechecks capacity under its lease.
-Unknown evidence keeps the selected placement and permits one row. Only a
-measured shortfall can send an eligible build through the offline fence.
-"""
+"""Plan build residency and reclaim startup RAM from warm CUDA workers."""
 from __future__ import annotations
 
+import ctypes
+import sys
 from dataclasses import asdict, dataclass
 from enum import Enum
 
+from daecore.inference.hardware import CUDA_PROVIDER
 from daecore.inference.memory_budget import Capacity
+from daecore.inference.profile import ModelRole
+from daecore.inference.role_health import ROLE_HEALTH
 
 
 class BuildClass(str, Enum):
@@ -82,6 +82,17 @@ def host_memory_shortfall_mb(decision: ResidencyDecision) -> float | None:
     return decision.host_shortfall_mb
 
 
+def _build_placement(build_class, short, unknown):
+    if short:
+        if build_class is BuildClass.DELTA:
+            return ResidencyMode.SEQUENTIAL, 'delta-memory-pressure', 'The incremental build keeps its placement under memory pressure.'
+        return (ResidencyMode.OFFLINE_REQUIRED, 'memory-insufficient',
+                'The live memory budget is below the requirement for one model and its batch.')
+    if unknown:
+        return ResidencyMode.SEQUENTIAL, 'capacity-unknown', 'Capacity is unknown; the build keeps its placement and attempts one row at a time.'
+    return ResidencyMode.SEQUENTIAL, 'sequential-fit', 'The live budget fits the embedder and one executing batch.'
+
+
 def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> ResidencyDecision:
     """Pure residency choice; never infer a CPU placement from memory pressure."""
     target = memory.embedder_target
@@ -90,16 +101,7 @@ def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> Re
     short = any(capacity.known and memory.needs(host=host) is not None
                 and memory.needs(host=host) > capacity.available_bytes
                 for capacity, host in legs)
-    mode, rule, reason = (ResidencyMode.SEQUENTIAL, 'sequential-fit',
-                          'The live budget fits the embedder and one executing batch.')
-    if short:
-        if build_class is BuildClass.DELTA:
-            rule, reason = 'delta-memory-pressure', 'The incremental build keeps its placement under memory pressure.'
-        else:
-            mode, rule, reason = (ResidencyMode.OFFLINE_REQUIRED, 'memory-insufficient',
-                                  'The live memory budget is below the requirement for one model and its batch.')
-    elif unknown:
-        rule, reason = 'capacity-unknown', 'Capacity is unknown; the build keeps its placement and attempts one row at a time.'
+    mode, rule, reason = _build_placement(build_class, short, unknown)
     overrides = {'sequential': ResidencyMode.SEQUENTIAL, 'offline': ResidencyMode.OFFLINE_REQUIRED}
     override = override if override in overrides else None
     if override is not None:
@@ -122,3 +124,34 @@ def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> Re
         host_shortfall_mb=shortfall, capacity_unknown=unknown,
         batch_cap=1 if unknown or short else None, pressure=unknown or short,
     )
+
+
+def empty_working_set(handle: int) -> bool:
+    """Use the owned Windows process handle, never a potentially recycled PID."""
+    trim = ctypes.WinDLL('kernel32').K32EmptyWorkingSet
+    trim.argtypes = [ctypes.c_void_p]
+    trim.restype = ctypes.c_int
+    return bool(trim(handle))
+
+
+def _cuda_generation(role: ModelRole) -> int | None:
+    evidence = ROLE_HEALTH.evidence(role)
+    success = evidence.success
+    if success is None or success.provider != CUDA_PROVIDER:
+        return None
+    if success.session is None or evidence.failure_on(CUDA_PROVIDER) is not None:
+        return None
+    return success.session[1]
+
+
+def trim_warmed_cuda_worker() -> bool:
+    """Only a worker that ran both search models can return its startup pages."""
+    if sys.platform != 'win32':
+        return False
+    generation = _cuda_generation(ModelRole.QUERY_EMBEDDING)
+    if generation is None or generation != _cuda_generation(ModelRole.RERANKING):
+        return False
+
+    from daecore.inference.sessions.startup_trim import trim_idle_worker
+
+    return trim_idle_worker(generation, empty_working_set)

@@ -126,8 +126,9 @@ LAYERS = {
         ),
         'providers': ('daecore.inference.accelerator', 'daecore.inference.providers', 'daecore.inference.cuda_scorer',
                       'daecore.inference.vulkan_scorer'),
-        'model': ('daecore.inference.model', 'daecore.inference.model_fallback', 'daecore.inference.residency'),
+        'model': ('daecore.inference.model', 'daecore.inference.model_fallback'),
         'sessions': ('daecore.inference.sessions',),
+        'residency': ('daecore.inference.residency',),
         'roles': ('daecore.inference.roles',),
         'flows': (
             'daecore.inference.assurance',
@@ -193,18 +194,29 @@ def _rank(package: str, module: str) -> int | None:
     return placed[0] if placed is not None else None
 
 
+def _local_ranks(package, modules):
+    for name in modules:
+        if _within(package, name) and (rank := _rank(package, name)) is not None:
+            yield name, rank
+
+
 def _upward(package: str, edges) -> list[str]:
-    """Imports between two layered modules of ``package`` that go up; an unlayered module fails the other check."""
+    """Report upward imports. The coverage check separately catches unlayered modules."""
     problems = []
-    for source, targets in edges.items():
-        source_rank = _rank(package, source) if _within(package, source) else None
-        if source_rank is None:
-            continue
-        for target, kinds in targets.items():
-            target_rank = _rank(package, target) if _within(package, target) else None
-            if target_rank is not None and target_rank > source_rank:
-                problems.append(f'{source} imports {target} ({", ".join(sorted(kinds))}), above its layer')
+    for source, source_rank in _local_ranks(package, edges):
+        targets = edges[source]
+        for target, target_rank in _local_ranks(package, targets):
+            if target_rank > source_rank:
+                kinds = ", ".join(sorted(targets[target]))
+                problems.append(f'{source} imports {target} ({kinds}), above its layer')
     return sorted(problems)
+
+
+def test_residency_can_only_reach_the_idle_trim_in_sessions():
+    targets = _import_graph.import_graph().edges['daecore.inference.residency']
+    package = 'daecore.inference.sessions'
+    reached = {name: kinds for name, kinds in targets.items() if _within(package, name)}
+    assert reached == {package: {'deferred'}, f'{package}.startup_trim': {'deferred'}}
 
 
 @pytest.mark.parametrize('package', sorted(LAYERS))
@@ -293,6 +305,7 @@ def test_imports_point_down_the_layers(package):
         ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
         ('daecore.inference.model.cache', 'daecore.inference.sessions.model_worker', 'deferred'),
+        ('daecore.inference.sessions.startup_trim', 'daecore.inference.residency', 'deferred'),
         ('daecore.inference.roles.classifier', 'daecore.inference.model_status', 'string'),
         ('daecore.storage.native', 'daecore.storage.index.lexical', 'deferred'),
         ('daecore.storage.database.fs_probe', 'daecore.storage.index.errors', 'module'),
