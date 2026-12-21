@@ -56,30 +56,45 @@ def required_tests() -> list[str]:
     return sorted(required)
 
 
+def _check_case(name, phases, cases):
+    if phases != [['setup', 'passed'], ['call', 'passed'], ['teardown', 'passed']]:
+        raise ValueError(f'incomplete or unsuccessful Relay case: {name}')
+    if Path(name.partition('::')[0]).name in {'test_bootstrap.py', *INSTALLATION_TESTS}:
+        return
+    _check_pair(name, cases)
+
+
+def _check_pair(name, cases):
+    match = re.fullmatch(r'(.+)\[(reference|candidate)(-.*)?\]', name)
+    if not match:
+        raise ValueError(f'missing paired Relay comparison: {name}')
+    for arm in ('reference', 'candidate'):
+        if f'{match[1]}[{arm}{match[3] or ""}]' not in cases:
+            raise ValueError(f'missing paired Relay comparison: {name}')
+
+
 def check_cases(result: dict, *, required: list[str] | None = None) -> None:
     """Check every function, paired comparison and pytest phase for this release."""
     cases = result.get('cases')
     if not isinstance(cases, dict) or result.get('collected') != sorted(cases):
         raise ValueError('test results differ from the collected Relay cases')
-    if required is None:
-        required = required_tests()
-    if not required or sorted({name.partition('[')[0] for name in cases}) != required:
-        raise ValueError('expected all comparison, installation and portability tests')
+    _check_collection(cases, required_tests() if required is None else required)
     for name, phases in cases.items():
-        if phases != [['setup', 'passed'], ['call', 'passed'], ['teardown', 'passed']]:
-            raise ValueError(f'incomplete or unsuccessful Relay case: {name}')
-        if Path(name.partition('::')[0]).name in {'test_bootstrap.py', *INSTALLATION_TESTS}:
-            continue
-        match = re.fullmatch(r'(.+)\[(reference|candidate)(-.*)?\]', name)
-        if not match or any(f'{match[1]}[{arm}{match[3] or ""}]' not in cases for arm in ('reference', 'candidate')):
-            raise ValueError(f'missing paired Relay comparison: {name}')
+        _check_case(name, phases, cases)
+
+
+def _check_collection(cases, required):
+    functions = {name.partition('[')[0] for name in cases}
+    if not required or sorted(functions) != required:
+        raise ValueError('expected all comparison, installation and portability tests')
 
 
 def installed_core() -> str:
     """Measure the active interpreter's actual Core package, including the native library."""
     spec = util.find_spec('daecore_core')
     package = Path(metadata.distribution('daecore-core').locate_file('daecore_core'))
-    if spec is None or not spec.origin or not (package / '__init__.py').samefile(spec.origin):
+    origin = getattr(spec, 'origin', None)
+    if not origin or not (package / '__init__.py').samefile(origin):
         raise ValueError('the installed Core is shadowed')
     return runtime_digest({
         file.relative_to(package.parent).as_posix(): archive_identity(file)[1]
@@ -92,16 +107,18 @@ def core_identity(path: Path, origin: str) -> dict:
     digest = archive_identity(path)[1]
     members = {name: hashlib.sha256(data).hexdigest() for name, data in build_release.residue.wheel_members(path)
                if name.startswith('daecore_core/')}
-    if ('daecore_core/__init__.py' not in members
-            or not any(re.fullmatch(r'daecore_core/_native\.[^/]+\.(so|pyd)', name) for name in members)
-            or archive_identity(path)[1] != digest):
+    native = any(re.fullmatch(r'daecore_core/_native\.[^/]+\.(so|pyd)', name) for name in members)
+    if 'daecore_core/__init__.py' not in members or not native:
+        raise ValueError('missing or changed Core payload')
+    if archive_identity(path)[1] != digest:
         raise ValueError('missing or changed Core payload')
     return {'origin': origin, 'filename': path.name, 'sha256': digest, 'runtime': runtime_digest(members)}
 
 
 def read_json(path: Path, expected: str | None = None) -> dict:
     size, digest = archive_identity(path)
-    if size > MAX_METADATA_BYTES or (expected is not None and digest != expected):
+    mismatch = expected is not None and digest != expected
+    if size > MAX_METADATA_BYTES or mismatch:
         raise ValueError('wrong Relay receipt size or digest')
     result = read_release_receipt(path)
     if not isinstance(result, dict) or archive_identity(path)[1] != digest:
@@ -111,8 +128,8 @@ def read_json(path: Path, expected: str | None = None) -> dict:
 
 def require_entries(folder: Path, names: set[str]) -> None:
     info = folder.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0)
-            or {p.name for p in folder.iterdir()} != names):
+    plain = stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+    if not plain or {p.name for p in folder.iterdir()} != names:
         raise ValueError(f'expected exactly {sorted(names)} in {folder.name}')
 
 
@@ -126,8 +143,9 @@ def compare_run(result: dict, system: str, core: dict, wheel: build_release.Arch
         'system': system, 'wheel': wheel.filename, 'sha256': wheel.sha256, 'core': core['runtime'],
         'installed': build_release.runtime_identity(wheel.runtime),
     }
-    if (not isinstance(result, dict) or result.keys() != expected.keys() | {'collected', 'cases'}
-            or any(result[key] != value for key, value in expected.items())):
+    if not isinstance(result, dict) or result.keys() != expected.keys() | {'collected', 'cases'}:
+        raise ValueError('the installed app, Core or platform differs from the comparison')
+    if any(result[key] != value for key, value in expected.items()):
         raise ValueError('the installed app, Core or platform differs from the comparison')
     check_cases(result, required=required)
 
@@ -174,6 +192,23 @@ def check_platform(folder: Path, pin: str, system: str, core: dict, manifest: di
     return path, receipt
 
 
+def _baseline_inputs(path):
+    inputs = {}
+    size = 0
+    # The archive reader rejects links, duplicate names and escaping paths.
+    # Keep only the native build inputs, never extract or run older scripts.
+    for name, data in build_release.residue.sdist_members(path):
+        if name.startswith('relay/') or name in {
+            'scripts/relay_artifact.py', 'scripts/relay_build_hook.py', 'scripts/relay_bundle.py',
+            'src/daecore/_release/core.lock', 'src/daecore/relay.py', 'pyproject.toml',
+        }:
+            size += len(data)
+            if size > MAX_METADATA_BYTES:
+                raise ValueError('baseline Relay inputs exceed the size limit')
+            inputs[name] = data
+    return inputs
+
+
 @dataclass(frozen=True)
 class PreviousRelease:
     """Verify a baseline without executing its code or borrowing the candidate's files."""
@@ -183,19 +218,7 @@ class PreviousRelease:
 
     @classmethod
     def read(cls, path: Path, tests: list[str]) -> PreviousRelease:
-        inputs = {}
-        size = 0
-        # The archive reader rejects links, duplicate names and escaping paths.
-        # Keep only the native build inputs, never extract or run older scripts.
-        for name, data in build_release.residue.sdist_members(path):
-            if name.startswith('relay/') or name in {
-                'scripts/relay_artifact.py', 'scripts/relay_build_hook.py', 'scripts/relay_bundle.py',
-                'src/daecore/_release/core.lock', 'src/daecore/relay.py', 'pyproject.toml',
-            }:
-                size += len(data)
-                if size > MAX_METADATA_BYTES:
-                    raise ValueError('baseline Relay inputs exceed the size limit')
-                inputs[name] = data
+        inputs = _baseline_inputs(path)
         if not {'relay/Cargo.toml', 'relay/Cargo.lock', 'relay/src/main.rs', 'scripts/relay_artifact.py',
                 'scripts/relay_build_hook.py', 'scripts/relay_bundle.py', 'pyproject.toml'} <= inputs.keys():
             raise ValueError('incomplete baseline Relay sources')
@@ -211,8 +234,9 @@ class PreviousRelease:
 def check_wheel(path: Path, receipt: dict, system: str, core: dict, manifest: dict, source: str,
                 *, previous: PreviousRelease | None = None):
     """Recheck the platform against the common app, including when a tag reuses a CI build."""
-    if (receipt.keys() != {'source_sha256', 'core', 'native_sha256', 'comparison'}
-            or receipt['source_sha256'] != source or receipt['core'] != core):
+    if receipt.keys() != {'source_sha256', 'core', 'native_sha256', 'comparison'}:
+        raise ValueError('wrong shared source or Core in the Relay receipt')
+    if receipt['source_sha256'] != source or receipt['core'] != core:
         raise ValueError('wrong shared source or Core in the Relay receipt')
     wheel = build_release.read_wheel(path, manifest['package']['version'])
     compare_run(receipt['comparison'], system, core, wheel, required=previous.tests if previous else None)
@@ -235,7 +259,7 @@ def check_build(path: Path, wheel: build_release.ArchiveContents, target: str, n
     )
 
 
-def core_set(folder: Path, origin: str) -> dict[str, dict]:
+def _core_wheels(folder: Path, origin: str):
     wheels = {runner: release_run.profile_wheel(folder, runner) for runner in release_run.PROFILE_RUNNERS}
     expected = {wheel.name for wheel in wheels.values()}
     if len(expected) != len(wheels):
@@ -243,6 +267,11 @@ def core_set(folder: Path, origin: str) -> dict[str, dict]:
     if origin == 'locked' and (folder / 'core-source.json').is_file():
         expected.add('core-source.json')
     require_entries(folder, expected)
+    return wheels
+
+
+def core_set(folder: Path, origin: str) -> dict[str, dict]:
+    wheels = _core_wheels(folder, origin)
     identities = {runner: core_identity(path, origin) for runner, path in wheels.items()}
     lock = lock_runtime.core_lock_text(list(wheels.values()), lock_runtime.core_requirement(), require_all_platforms=True)
     if any(archive_identity(path)[1] != identities[runner]['sha256'] for runner, path in wheels.items()):
@@ -281,10 +310,17 @@ _FIELDS = frozenset({'builder_contract', 'manifest_version', 'source', 'package'
 
 def _require_shape(bundle: dict, contract: str, evidence: str) -> None:
     """One source archive, all three platforms and the evidence this kind of bundle carries."""
-    if (bundle.keys() != _FIELDS | {evidence} or bundle['builder_contract'] != contract
-            or bundle['manifest_version'] != 2 or bundle['source']['dirty'] is not False
-            or set(bundle[evidence]) != set(TARGETS) or set(bundle['artifacts']) != {'sdist', *TARGETS.values()}):
-        raise ValueError('expected one source archive and all three installed platforms')
+    problem = 'expected one source archive and all three installed platforms'
+    if bundle.keys() != _FIELDS | {evidence} or bundle['builder_contract'] != contract:
+        raise ValueError(problem)
+    if bundle['manifest_version'] != 2 or bundle['source']['dirty'] is not False:
+        raise ValueError(problem)
+    _require_platforms(bundle, evidence, problem)
+
+
+def _require_platforms(bundle, evidence, problem):
+    if set(bundle[evidence]) != set(TARGETS) or set(bundle['artifacts']) != {'sdist', *TARGETS.values()}:
+        raise ValueError(problem)
 
 
 def _control(bundle: dict) -> tuple[dict, str]:
@@ -314,9 +350,10 @@ def _verify_archive(control: dict, packages: Path, *, tests: list[str] | None = 
     previous = None if tests is None else PreviousRelease.read(packages / archive, tests)
     inputs = previous.inputs if previous else relay_distribution.inputs(ROOT)
     sdist = build_release.read_sdist(packages / archive, version, relay_inputs=inputs)
-    if (build_release.artifact_record(sdist) != artifacts['sdist']
-            or len(sdist.runtime) != control['runtime_payload']['member_count']
-            or build_release.runtime_identity(sdist.runtime) != control['runtime_payload']['identity']):
+    payload = control['runtime_payload']
+    if build_release.artifact_record(sdist) != artifacts['sdist']:
+        raise ValueError('source archive differs from the verified build')
+    if len(sdist.runtime) != payload['member_count'] or build_release.runtime_identity(sdist.runtime) != payload['identity']:
         raise ValueError('source archive differs from the verified build')
     if previous is None:
         build_release.require_runtime_payload('source archive', sdist.runtime)
@@ -338,24 +375,38 @@ def _verify_platform(bundle: dict, system: str, wheel: build_release.ArchiveCont
         raise ValueError(f'the {system} wheel differs from the source archive')
 
 
+def _reference_tests(reference, baseline):
+    problem = 'invalid reference for the shared build'
+    if reference.keys() != {'wheel', 'release', 'tests'} or reference['release']['production_eligible'] is not False:
+        raise ValueError(problem)
+    tests = reference['tests']
+    if not isinstance(tests, list) or not tests:
+        raise ValueError(problem)
+    if baseline:
+        return tests
+    if tests != required_tests():
+        raise ValueError(problem)
+    return None
+
+
+def _require_locked_cores(receipts, previous):
+    cores = [item['core'] for item in receipts.values()]
+    if any(core['origin'] != 'locked' for core in cores):
+        raise ValueError('a release requires the locked Core on all three platforms')
+    core_lock = previous.core_lock if previous else lock_runtime.CORE_LOCK.read_text(encoding='utf-8')
+    locked = release_run.CORE_HASH.findall(core_lock)
+    if sorted(core['sha256'] for core in cores) != sorted(locked):
+        raise ValueError('the installed Core wheels differ from core.lock')
+
+
 def verify(bundle: dict, packages: Path, *, baseline: bool = False) -> None:
     """Reproduce the source and platform checks without rebuilding any distribution."""
     _require_shape(bundle, CONTRACT_NAME, 'receipts')
-    reference = bundle['reference']
-    if (reference.keys() != {'wheel', 'release', 'tests'} or reference['release']['production_eligible'] is not False
-            or not isinstance(reference['tests'], list) or not reference['tests']
-            or (not baseline and reference['tests'] != required_tests())):
-        raise ValueError('invalid reference for the shared build')
+    tests = _reference_tests(bundle['reference'], baseline)
     control, source = _control(bundle)
-    sdist, previous = _verify_archive(control, packages, tests=reference['tests'] if baseline else None)
+    sdist, previous = _verify_archive(control, packages, tests=tests)
     if bundle['release']['production_eligible']:
-        cores = [item['core'] for item in bundle['receipts'].values()]
-        if any(core['origin'] != 'locked' for core in cores):
-            raise ValueError('a release requires the locked Core on all three platforms')
-        core_lock = previous.core_lock if previous else lock_runtime.CORE_LOCK.read_text(encoding='utf-8')
-        locked = release_run.CORE_HASH.findall(core_lock)
-        if sorted(core['sha256'] for core in cores) != sorted(locked):
-            raise ValueError('the installed Core wheels differ from core.lock')
+        _require_locked_cores(bundle['receipts'], previous)
     collection = None
     for system, target in TARGETS.items():
         receipt = bundle['receipts'][system]
@@ -444,7 +495,7 @@ def assemble(args: argparse.Namespace, revision: str) -> Path:
                          lambda packages: _tested_manifest(manifest, receipts, packages), verify)
 
 
-def main() -> None:
+def _arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     untested = commands.add_parser('candidate')
@@ -467,7 +518,11 @@ def main() -> None:
         command.add_argument('--output', type=Path, required=True)
     untested.add_argument('--builds', type=Path, required=True)
     bundle.add_argument('--runs', type=Path, required=True)
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = _arguments()
     if args.command == 'record':
         print(f'{sys.platform}={record(args)}')
     else:
