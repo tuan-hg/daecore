@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from itertools import accumulate
 from pathlib import Path
+from threading import Lock
 
 from daecore.tokenizer_assets import load_untruncated_tokenizer
 
@@ -99,6 +100,46 @@ def _offsets(name, text, encoding, padding_tokens):
     return TokenOffsets(name, spans, len(text), sum(mask) - padding_tokens)
 
 
+def _load_files(files):
+    encoders, identities, loaded = {}, {}, {}
+    for name, raw_path in sorted(files.items()):
+        path = Path(raw_path).resolve()
+        if path not in loaded:
+            loaded[path] = load_untruncated_tokenizer(path)
+        encoders[str(name)], identities[str(name)] = loaded[path]
+    return encoders, identities
+
+
+class _VerifiedFiles(Mapping):
+    """Publish both encoders together, only if their loaded bytes match the checked index."""
+
+    def __init__(self, files, identities):
+        self.files = dict(sorted(files.items()))
+        self.identities = dict(identities)
+        self.loaded = None
+        self.lock = Lock()
+
+    def __iter__(self):
+        return iter(self.files)
+
+    def __len__(self):
+        return len(self.files)
+
+    def __getitem__(self, name):
+        if self.loaded is None:
+            self._load()
+        return self.loaded[name]
+
+    def _load(self):
+        with self.lock:
+            if self.loaded is not None:
+                return
+            encoders, identities = _load_files(self.files)
+            if identities != self.identities:
+                raise ValueError('passage tokenizer changed after index verification')
+            self.loaded = encoders
+
+
 class CompositeTotalTokenCounter:
     """Use the largest exact single-passage length across named tokenizers."""
 
@@ -110,7 +151,7 @@ class CompositeTotalTokenCounter:
     ) -> None:
         if not encoders or set(encoders) != set(artifact_sha256):
             raise ValueError("encoders and tokenizer identities must be nonempty and aligned")
-        self._encoders = dict(encoders)
+        self._encoders = encoders if isinstance(encoders, _VerifiedFiles) else dict(encoders)
         self._from_files = False
         self._artifact_sha256 = dict(artifact_sha256)
         # Counter identity depends on the artifacts, regardless of their consumer labels.
@@ -133,15 +174,15 @@ class CompositeTotalTokenCounter:
     def from_files(
         cls,
         tokenizer_files: Mapping[str, str | Path],
+        *,
+        verified_sha256: Mapping[str, str] | None = None,
     ) -> CompositeTotalTokenCounter:
-        encoders: dict[str, object] = {}
-        identities: dict[str, str] = {}
-        loaded = {}
-        for name, raw_path in sorted(tokenizer_files.items()):
-            path = Path(raw_path).resolve()
-            if path not in loaded:
-                loaded[path] = load_untruncated_tokenizer(path)
-            encoders[str(name)], identities[str(name)] = loaded[path]
+        """Defer loading only when the caller has verified the exact bytes of every file."""
+        if verified_sha256 is None:
+            encoders, identities = _load_files(tokenizer_files)
+        else:
+            identities = dict(verified_sha256)
+            encoders = _VerifiedFiles(tokenizer_files, identities)
         counter = cls(
             encoders=encoders,
             artifact_sha256=identities,

@@ -1,6 +1,8 @@
 """Active passage token counter and token limit shared by builds and imports."""
 from __future__ import annotations
 
+import hashlib
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -71,32 +73,81 @@ def _tokenizer_file_stamp(path: Path) -> tuple[int, int, int, int, int]:
     )
 
 
+# Exact file bytes, content fingerprints and two-token single templates qualified together.
+_VERIFIED_CONTENT = {
+    '216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503':
+        'fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76',
+    '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30':
+        '6f9182ddbd1771a33efa005a49940184bd36829fb9d300320e669cd0bc8b81af',
+}
+
+
+@dataclass(frozen=True)
+class _Tokenizer:
+    path: Path
+    digest: str
+    content: str
+    stamp: tuple[int, ...]
+
+
+def _inspect(path, *, check_content=True):
+    path = path.resolve()
+    return _inspect_staged(path, _tokenizer_file_stamp(path), check_content)
+
+
 @lru_cache(maxsize=16)
-def _cached_content_tokenizer_fingerprint(
-    tokenizer_path: str,
-    tokenizer_stamp: tuple[int, int, int, int, int],
-) -> str:
-    del tokenizer_stamp
+def _inspect_staged(path, stamp, check_content):
     from daecore.inference.sequence_budget import content_tokenizer_fingerprint
 
-    return content_tokenizer_fingerprint(tokenizer_path)
+    with path.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    content = _VERIFIED_CONTENT.get(digest, '')
+    if check_content and not content:
+        content = content_tokenizer_fingerprint(path)
+    if _tokenizer_file_stamp(path) != stamp:
+        raise PassageGeometryError('tokenizer changed during verification')
+    return _Tokenizer(path, digest, content, stamp)
 
 
 @lru_cache(maxsize=16)
-def _cached_passage_counter(
-    retrieval_tokenizer: str,
-    retrieval_stamp: tuple[int, int, int, int, int],
-    reranker_tokenizer: str | None,
-    reranker_stamp: tuple[int, int, int, int, int] | None,
-):
-    """Reuse tokenizer parses and token-count caches until staged bytes move."""
-    del retrieval_stamp, reranker_stamp
+def _cached_passage_counter(retrieval, reranker):
+    from tokenizers import __version__
+
     from daecore.chunking.counter import CompositeTotalTokenCounter
 
-    files = {"retrieval": Path(retrieval_tokenizer)}
-    if reranker_tokenizer is not None:
-        files["reranker"] = Path(reranker_tokenizer)
-    return CompositeTotalTokenCounter.from_files(files)
+    files = {'retrieval': retrieval.path}
+    if reranker is None:
+        return CompositeTotalTokenCounter.from_files(files), None
+    files['reranker'] = reranker.path
+    digests = {'retrieval': retrieval.digest, 'reranker': reranker.digest}
+    if __version__ in ('0.22.2', '0.23.3') and set(digests.values()) <= _VERIFIED_CONTENT.keys():
+        return CompositeTotalTokenCounter.from_files(files, verified_sha256=digests), 2
+    counter = CompositeTotalTokenCounter.from_files(files)
+    if counter.artifact_sha256 != digests:
+        raise PassageGeometryError('tokenizer changed during verification')
+    return counter, counter.count_each('')['reranker']
+
+
+def _reranker_tokenizer(model, spec, retrieval, prepared_only):
+    from daecore.inference.roles.lora_reranker import (
+        resolve_staged_reranker_tokenizer,
+        stage_reranker_tokenizer,
+    )
+
+    if retrieval.content == spec.content_tokenizer_sha256:
+        return retrieval
+    if prepared_only:
+        path = resolve_staged_reranker_tokenizer(model)
+        if path is None:
+            raise PassageGeometryError('the reranking model is not prepared yet')
+    else:
+        path = stage_reranker_tokenizer(model)
+        if path is None:
+            raise PassageGeometryError('registered reranker tokenizer could not be staged for passage geometry')
+    reranker = _inspect(path)
+    if reranker.content != spec.content_tokenizer_sha256:
+        raise PassageGeometryError('staged reranker tokenizer does not match its registered passage geometry')
+    return reranker
 
 
 def _prepared_embedder_bundle(model_id: str) -> Path:
@@ -125,11 +176,7 @@ def passage_geometry_for_config(
     embedder_bundle_path: str | Path | None = None,
     prepared_only: bool = False,
 ):
-    """Construct exact passage geometry for every registered consumer.
-
-    ``prepared_only`` reads only tokenizers already prepared on this device and never downloads one: agent-memory
-    imports use it so they wait for model preparation when the required files are missing.
-    """
+    """Check passage rules. Agent imports use prepared_only to avoid downloading missing models."""
     from daecore.chunking.geometry import PassageGeometry
     from daecore.inference.model.registry import get_embed_spec
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
@@ -146,16 +193,16 @@ def passage_geometry_for_config(
         model_id,
         embedder_bundle_path=bundle,
     )
-    # The embedder's own window, as the config fingerprint reads it (config.effective_embedder_max_seq).
     embed_spec = get_embed_spec(model_id)
     embedder_max_seq = embed_spec.max_seq_len if embed_spec is not None else RETRIEVAL_PASSAGE_TOTAL_TOKENS
-    reranker_tokenizer: Path | None = None
+    reranker_tokenizer = None
     total_token_limits = [
         RETRIEVAL_PASSAGE_TOTAL_TOKENS,
         int(embedder_max_seq),
     ]
     reranker_model = str(config.reranker_model)
     reranker_spec = RERANK_BUNDLE_SPECS.get(reranker_model)
+    retrieval = _inspect(tokenizer, check_content=reranker_spec is not None)
     if reranker_spec is not None:
         reranker_profile = reranker_spec.sequence_profile
         if reranker_profile is None:
@@ -163,55 +210,11 @@ def passage_geometry_for_config(
         passage_contract = reranker_spec.passage_geometry_identity()
         if passage_contract is None:
             raise PassageGeometryError("registered reranker has no passage geometry identity")
-        observed_content_tokenizer = _cached_content_tokenizer_fingerprint(
-            str(tokenizer.resolve()),
-            _tokenizer_file_stamp(tokenizer),
-        )
-        if observed_content_tokenizer == reranker_spec.content_tokenizer_sha256:
-            reranker_tokenizer = tokenizer
-        else:
-            from daecore.inference.roles.lora_reranker import (
-                resolve_staged_reranker_tokenizer,
-                stage_reranker_tokenizer,
-            )
-
-            if prepared_only:
-                reranker_tokenizer = resolve_staged_reranker_tokenizer(reranker_model)
-                if reranker_tokenizer is None:
-                    raise PassageGeometryError('the reranking model is not prepared yet')
-            else:
-                reranker_tokenizer = stage_reranker_tokenizer(reranker_model)
-            if reranker_tokenizer is None:
-                raise PassageGeometryError(
-                    "registered reranker tokenizer could not be staged for passage geometry"
-                )
-            if (
-                _cached_content_tokenizer_fingerprint(
-                    str(reranker_tokenizer.resolve()),
-                    _tokenizer_file_stamp(reranker_tokenizer),
-                )
-                != reranker_spec.content_tokenizer_sha256
-            ):
-                raise PassageGeometryError(
-                    "staged reranker tokenizer does not match its registered passage geometry"
-                )
+        reranker_tokenizer = _reranker_tokenizer(reranker_model, reranker_spec, retrieval, prepared_only)
         total_token_limits.append(int(reranker_profile.passage_total_tokens))
-    counter = _cached_passage_counter(
-        str(tokenizer.resolve()),
-        _tokenizer_file_stamp(tokenizer),
-        str(reranker_tokenizer.resolve()) if reranker_tokenizer is not None else None,
-        (
-            _tokenizer_file_stamp(reranker_tokenizer)
-            if reranker_tokenizer is not None
-            else None
-        ),
-    )
-    if reranker_spec is not None:
-        observed_template_tokens = counter.count_each("")["reranker"]
-        if observed_template_tokens != reranker_profile.single_template_tokens:
-            raise PassageGeometryError(
-                "retrieval and reranker single-passage template costs differ"
-            )
+    counter, template_tokens = _cached_passage_counter(retrieval, reranker_tokenizer)
+    if reranker_spec is not None and template_tokens != reranker_profile.single_template_tokens:
+        raise PassageGeometryError("retrieval and reranker single-passage template costs differ")
     return PassageGeometry(
         counter=counter,
         max_total_tokens=min(total_token_limits),
