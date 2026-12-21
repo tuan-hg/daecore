@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.server.watch.file_memo import FileMemo
 from daecore.server.watch.relevance import lexically_within_or_equal
-from daecore.server.watch.workspaces import existing_roots
+from daecore.workspace.identity import root_key
 
 
 def _consent_path() -> Path:
@@ -25,6 +26,7 @@ class NativeSources:
 
     def __init__(self) -> None:
         self._routes = FileMemo(_consent_path, _read_routes)
+        self._resolved = {}
 
     def routes(self) -> list:
         try:
@@ -45,11 +47,29 @@ class NativeSources:
         except Exception:  # noqa: BLE001 - an unclassifiable path is left to corpus routing
             return False
 
-    def watch_specs(self, _config=None) -> list[tuple[Path, bool]]:
-        """Resolve consented native-memory roots for their separate observer."""
-        from daecore.workspace.identity import root_key
+    def watch_routes(self):
+        """An unreadable ledger cannot establish which watches to remove."""
+        return tuple(self._routes.get())
 
-        return existing_roots((source.path for source in self.routes()), root_key)
+    def watch_specs(self, routes, watched):
+        """Retain a known watch on access failure. Never register a guessed path."""
+        resolved = {}
+        for source in routes:
+            try:
+                root = source.path.resolve(strict=True)
+                if file_probe.path_is_dir(root):
+                    resolved[source] = root
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                prior = self._resolved.get(source)
+                if prior is not None and root_key(prior) in watched:
+                    resolved[source] = prior
+        self._resolved = resolved
+        roots = {}
+        for path in resolved.values():
+            roots.setdefault(root_key(path), path)
+        return [(root, True) for root in roots.values()]
 
 
 def imports(source, path: Path) -> bool:

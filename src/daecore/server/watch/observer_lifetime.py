@@ -17,6 +17,7 @@ class ObserverPlan:
     handler: Callable
     empty: Callable | None = None
     on_lost: Callable | None = None
+    current: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -36,8 +37,7 @@ class StartedObservation:
 
     @property
     def count(self):
-        # A concurrent coverage pass may change this original map. Keep the
-        # startup receipt's existing map semantics, not later status counters.
+        # A concurrent coverage pass can update the original map before publication.
         return len(self.watches)
 
 
@@ -77,12 +77,14 @@ class _WatchCoverage:
                 self.watches[root_key(path)] = watch
         return scheduled
 
-    def add_new(self, specs, report):
+    def add_new(self, specs, report, *, current=None):
         started = set()
         for path, recursive in specs:
             key = root_key(path)
             if key in self.watches:
                 continue
+            if current is not None and not current():
+                break
             success, watch = self._schedule(path, recursive, report)
             if success:
                 self.watches[key] = watch
@@ -100,12 +102,7 @@ class _WatchCoverage:
 
 
 class ObserverLifetime:
-    """The sole writer of one lane's observer state and cleanup obligations.
-
-    Corpus reconciliation holds the existing reentrant startup lock. Native
-    reconciliation keeps its captured references without extending that lock
-    across OS work. Reporting and source eligibility are supplied by the caller.
-    """
+    """Own one observer and retain its cleanup obligations until retirement succeeds."""
 
     def __init__(self, name, stopping, report):
         self._name, self._stopping, self._report = name, stopping, report
@@ -135,7 +132,7 @@ class ObserverLifetime:
             if self._stopping.is_set() or self._observer is not None:
                 return None
             plan = prepare()
-            if plan is None:
+            if plan is None or not self._current(plan):
                 return None
             self._requested = len(plan.specs)
             if not plan.specs:
@@ -143,6 +140,15 @@ class ObserverLifetime:
                     plan.empty()
                 return None
             return self._start_plan(plan, published)
+
+    def _current(self, plan):
+        if plan.current is None:
+            return True
+        try:
+            return plan.current()
+        except Exception as exc:  # noqa: BLE001 - never publish an unverified consent change
+            self._report('resolve', exc)
+            return False
 
     def _start_plan(self, plan, published):
         try:
@@ -157,6 +163,8 @@ class ObserverLifetime:
         if not scheduled:
             self._report('empty')
             return None
+        if not self._current(plan):
+            return None
         # Adoption precedes start: even a partially started observer remains
         # owned when cleanup fails, preventing a competing start from replacing it.
         self._observer = coverage.observer
@@ -166,7 +174,7 @@ class ObserverLifetime:
             self._report('start', exc)
             self._cleanup(coverage.observer)
             return None
-        if self._stopping.is_set():
+        if self._stopping.is_set() or not self._current(plan):
             self._cleanup(coverage.observer)
             return None
         self._publish(coverage, plan.config, scheduled)
@@ -300,30 +308,38 @@ class ObserverLifetime:
         self._count = len(watches)
         return CoverageChange(set(watches) == desired, started, config)
 
-    def native_coverage(self, resolve):
+    def native_coverage(self, prepare):
         observer, handler, config = self._observer, self._handler, self._config
-        if observer is None:
-            return False
-        if handler is None:
-            return False
-        if config is None:
+        if observer is None or handler is None or config is None:
             return False
         try:
-            specs = resolve(config)
-        except Exception as exc:  # noqa: BLE001 - retain current coverage
+            plan = prepare(config)
+        except Exception as exc:  # noqa: BLE001 - retain the last confirmed coverage
             self._report('resolve', exc)
             return False
         watches = self._watches
-        if watches is None:
-            # The observer was retired while its roots were read. Scheduling them again here
-            # would leave watches on an observer that nothing owns any longer.
+        if watches is None or self._observer is not observer or not self._current(plan):
             return False
-        self._requested = len(specs)
-        desired = {root_key(path) for path, _ in specs}
         coverage = _WatchCoverage(observer, handler, watches)
-        coverage.remove((key for key in tuple(watches) if key not in desired),
-                        lambda key, exc: self._report('remove', exc, key))
-        coverage.add_new(specs, lambda path, exc: self._report('schedule', exc, path))
+        desired = {root_key(path) for path, _ in plan.specs}
+        previous = self._requested
+        self._requested = len(desired)
+
+        def failed(key, exc):
+            self._report('remove', exc, key)
+
+        coverage.remove((key for key in tuple(watches) if key not in desired), failed)
+        added = coverage.add_new(
+            plan.specs, lambda path, exc: self._report('schedule', exc, path),
+            current=lambda: self._observer is observer and self._current(plan),
+        )
+        if self._observer is not observer or self._stopping.is_set():
+            return False
+        if added and not self._current(plan):
+            coverage.remove(added, failed)
+            self._requested = previous
+            self._count = len(watches)
+            return False
         self._count = len(desired & set(watches))
         return set(watches) == desired
 

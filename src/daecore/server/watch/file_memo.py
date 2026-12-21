@@ -14,17 +14,26 @@ def stat_identity(path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
+def _revision(path: Path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    # Consent and registry writers can replace a file within one timestamp tick.
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
 class FileMemo:
-    """A value read from one file, read again once the file's size or modified time changes."""
+    """Refresh a cached document after an edit or atomic replacement."""
 
     def __init__(self, path: Callable[[], Path], read: Callable[[], object]) -> None:
         self._path, self._read = path, read
         self._lock = threading.Lock()
-        self._memo: tuple[tuple[int, int], object] | None = None
+        self._memo: tuple[tuple[int, int, int, int], object] | None = None
 
     def get(self):
         # Before the read, so a change made during it is seen next time.
-        identity = stat_identity(self._path())
+        identity = _revision(self._path())
         if identity is not None:
             with self._lock:
                 if self._memo is not None and self._memo[0] == identity:

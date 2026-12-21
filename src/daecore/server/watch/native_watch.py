@@ -1,4 +1,4 @@
-"""The observer of consented agent-memory folders, independent of the workspaces' one."""
+"""Watch consented agent memory folders independently of workspace indexing."""
 from __future__ import annotations
 
 import os
@@ -37,14 +37,7 @@ class NativeWatch:
         self._recorded_lock = threading.Lock()
 
     def start(self) -> None:
-        """Boot native-memory reconciliation: one startup pass, then a daily loop.
-
-        Deliberately independent of the corpus file watcher. Behind its early returns,
-        such as no resolved corpus watch specs or a failed ``Observer.start()``, each
-        corpus-side problem would silently take native memory down with it.
-
-        Idempotent and best-effort: never raises into boot.
-        """
+        """Keep live updates running even when startup reconciliation fails."""
         if self._stopping.is_set():
             return
         try:
@@ -56,9 +49,6 @@ class NativeWatch:
             return
         if not update_policy.automatic_sync_enabled():
             return
-        # The startup pass is one reconciliation; LIVE coverage (the observer and
-        # the periodic loop) must survive its failure — an unreadable memory file
-        # at boot would otherwise leave native sync dead for the daemon lifetime.
         try:
             self._native_sync.synchronize(config)
         except Exception as exc:  # noqa: BLE001 - live coverage must survive a failed startup pass
@@ -75,10 +65,25 @@ class NativeWatch:
         """Start the consented observer under its existing independent policy."""
         if self._stopping.is_set() or not update_policy.automatic_sync_enabled():
             return
-        self.lifetime.start(
-            lambda: ObserverPlan(config, self._sources.watch_specs(config), self._intake.memory_handler),
-            self._started,
-        )
+
+        def prepare():
+            try:
+                return self._plan(config)
+            except Exception as exc:  # noqa: BLE001 - retry unreadable consent on a later tick
+                self._report_failure('resolve', exc)
+                return None
+
+        self.lifetime.start(prepare, self._started)
+
+    def _plan(self, config):
+        routes = self._sources.watch_routes()
+        specs = self._sources.watch_specs(routes, self.lifetime.watch_snapshot())
+
+        def current():
+            return (not self._stopping.is_set() and update_policy.automatic_sync_enabled()
+                    and routes == self._sources.watch_routes())
+
+        return ObserverPlan(config, specs, self._intake.memory_handler, current=current)
 
     def _started(self, started: StartedObservation) -> None:
         observer = started.observer
@@ -103,7 +108,7 @@ class NativeWatch:
             if self.lifetime.retire_stopped(_RETIRE_RETRY_SECONDS):
                 self._start_observer(config)
             return
-        if self.lifetime.native_coverage(self._sources.watch_specs):
+        if self.lifetime.native_coverage(self._plan):
             with self._recorded_lock:
                 self._recorded.clear()
 
@@ -112,6 +117,7 @@ class NativeWatch:
         if stage == 'schedule_start':
             return  # Partial initial coverage is reported by its count.
         error = {
+            'resolve': 'cannot determine the consented agent memory folders',
             'construct': f'native watcher could not be constructed: {detail}',
             'empty': 'every native-memory watch failed to schedule',
             'cleanup': f'observer cleanup incomplete: {detail}',

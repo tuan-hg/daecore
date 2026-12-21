@@ -1,5 +1,4 @@
-"""What runs beside the daemon process: the heartbeat and the one-second watcher that stops it when its
-listener fails or its lifecycle is fenced."""
+"""Maintain the daemon heartbeat and check for shutdown and configuration changes."""
 from __future__ import annotations
 
 import logging
@@ -16,25 +15,14 @@ def default_last_seen_path():
 
 
 def effective_config_identity():
-    """Config identity for the daemon pidfile + singleton-attach check.
-
-    The singleton belongs to one installation home, not to one revision or
-    registry state. Always naming the authority path keeps the identity stable
-    across valid edits and the first absorb while still distinguishing two
-    installations that contend for the same port.
-    """
+    """Keep the installation identity stable across settings and registry changes."""
     from daecore.config import authority_config_path
 
     return str(authority_config_path())
 
 
 def start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=None) -> None:
-    """Spawn a daemon thread that writes wall-clock time to last_seen_path every cadence_sec.
-
-    The file contains a single float (seconds since epoch) written atomically
-    via rename. Downstream tooling computes offline duration as
-    `time.time() - float(last_seen_path.read_text())`.
-    """
+    """Record a heartbeat so the next start can measure offline time."""
     import threading as _threading
     import time as _time
 
@@ -76,7 +64,7 @@ class _WatcherObservation:
         self.serving.watchers.reconcile_corpus(on_available=dispatch)
 
     def _reconcile_native(self):
-        self.serving.watchers.reconcile_native_coverage()
+        self.serving.watchers.request_native_coverage()
 
     def _observe_config(self):
         if self._observer is _OBSERVER_UNSTARTED:

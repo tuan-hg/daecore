@@ -1,18 +1,4 @@
-"""File-system event pipeline for live index updates.
-
-Watchdog monitors source directories resolved from the configuration authority. Each
-file-system event routes into a bounded coalescing change queue
-(``server.watch.change_queue``) that collapses repeat edits behind a quiet window,
-retries transient failures with bounded attempts, escalates overload to an
-authoritative workspace rescan, and defers fenced work without consuming its
-retry budget. The served file-turn dispatcher applies document edits to the
-current generation. Applied events are emitted to a JSONL log for downstream
-consumers.
-
-WatcherService owns both observers and queues within one serving lifetime.
-It reports observer failures, reconciles coverage on maintenance ticks, and
-drains accepted work before releasing its resources at shutdown.
-"""
+"""Own workspace and agent memory watches, event queues and shutdown."""
 
 from __future__ import annotations
 
@@ -64,6 +50,7 @@ class WatcherService:
         self._native = NativeWatch(serving, sources, self._intake, self._native_sync, stopping=stopping)
         self._settings = SettingsUpdates(serving, workspaces, self._mutation, cover=self._corpus.ensure_coverage)
         self._lifecycle = None
+        self._native_update = threading.Lock()
 
     def start_corpus(self) -> None:
         """Watch the registered workspaces and replay what changed before."""
@@ -78,16 +65,12 @@ class WatcherService:
         self._intake.deliver_owed(self._queues.pending_replays())
 
     def reconcile_corpus(self, *, on_available=None) -> None:
-        """Wake bounded availability checks without touching source roots on this tick.
-
-        ``on_available`` rescans one workspace. It is given once the settings observer runs, from the second tick on."""
+        """Wake availability checks and hand off rescans once the settings observer runs."""
         if self._stopping.is_set():
             return
         automatic = update_policy.automatic_sync_enabled()
         if automatic:
-            # A quiet workspace has no new event after a manual refresh. The
-            # daemon's existing maintenance tick owns recovery; health only
-            # reports the queue and never schedules index changes.
+            # A quiet workspace may have no event after a manual refresh.
             self._queues.unblock_recovered_scopes()
         if automatic and self._corpus.lifetime.running:
             self._serving.run_background('daecore-file-turns', lambda: self.reconcile_documents('timer'))
@@ -112,6 +95,29 @@ class WatcherService:
             self._corpus.retry_through(lifecycle.queue_coverage)
         self._lifecycle.wake(on_available=on_available)
 
+    def request_native_coverage(self) -> None:
+        """A slow folder or OS registration must not delay the next lifecycle check."""
+        if not self._stopping.is_set():
+            self._serving.run_background('daecore-native-coverage', self._update_native)
+
+    def _update_native(self):
+        with self._native_update:
+            if self._stopping.is_set():
+                return
+            try:
+                self.reconcile_native_coverage()
+            except Exception as exc:  # noqa: BLE001 - keep the retry on the next tick
+                event_log.native_watcher_failed(exception_text.type_name(exc))
+
+    def _close_native(self, deadline):
+        # A registration can hold the OS observer lock. Retain ownership on timeout.
+        if not self._native_update.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            raise TimeoutError('native watch update is still running')
+        try:
+            self._native.lifetime.close(deadline)
+        finally:
+            self._native_update.release()
+
     def reconcile_native_coverage(self) -> None:
         """Reconcile native watches after consent changes without a restart."""
         self._native.ensure_coverage()
@@ -121,15 +127,11 @@ class WatcherService:
         return self._mutation.reconcile_watched(trigger, roots=roots)
 
     def apply_workspace_policy(self, scope: str) -> bool | None:
-        """Apply the policy of one workspace; True when finished, None when an expected fence deferred it.
-
-        While it runs, health reports its progress."""
+        """Return None while a fence defers this workspace's policy update."""
         return self._settings.apply(scope)
 
     def apply_all_workspace_policies(self) -> bool | None:
-        """Apply the policy of every enabled workspace; None when an expected fence deferred it.
-
-        While it runs, health reports its progress."""
+        """Return None while a fence defers updates for the enabled workspaces."""
         return self._settings.apply_all()
 
     def native_sync_failure_count(self) -> int:
@@ -163,7 +165,7 @@ class WatcherService:
         steps = [] if lifecycle is None else [lambda: lifecycle.close(timeout=remaining())]
         steps += [
             lambda: self._corpus.lifetime.close(deadline),
-            lambda: self._native.lifetime.close(deadline),
+            lambda: self._close_native(deadline),
             lambda: self._queues.close(drain=True, timeout=remaining()),
         ]
         failures = []

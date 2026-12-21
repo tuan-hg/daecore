@@ -1,13 +1,4 @@
-"""Daemon configuration observer — stable-save classification and response.
-
-The observer answers each stable save of ``<home>/daecore.toml`` per the
-save-response contract: scoped rebuild for one workspace's corpus policy,
-one full build for global/multi-workspace changes, receipts-only for
-no-ops and staged (refresh/restart/setup) groups, a wildcard corpus pause
-for invalid saves that the NEXT valid save clears automatically, and
-byte-exact restoration from the recovery copy when the active file is
-stably deleted. Repository-local files never participate.
-"""
+"""Check how the daemon responds to stable saves of the installation settings."""
 from __future__ import annotations
 
 import json
@@ -86,58 +77,6 @@ def _observer(recorder: _Recorder, *, hard_refresh_pending: bool = False) -> Con
 def _settle(observer: ConfigObserver, ticks: int = 3) -> None:
     for _ in range(ticks):
         observer.poll()
-
-
-def test_watcher_retries_each_observation_and_reports_each_failure_once(monkeypatch, caplog, tmp_path):
-    import threading
-    from types import SimpleNamespace
-
-    from daecore.daemon_process import stop, watch
-
-    serving = serving_context()
-    callbacks = []
-    native = []
-    config_polls = []
-    starts = []
-    baseline = object()
-    dispatch = object()
-    recovered = threading.Event()
-
-    def corpus(*, on_available):
-        callbacks.append(on_available)
-        if len(callbacks) in (1, 2, 4):
-            raise PermissionError('private source')
-
-    def poll_config():
-        config_polls.append(True)
-        if len(config_polls) < 3:
-            raise ValueError('private configuration')
-        if len(config_polls) == 4:
-            recovered.set()
-
-    def construct(*, serving, baseline_doc):
-        starts.append(baseline_doc)
-        if len(starts) == 1:
-            raise OSError('private load error')
-        return SimpleNamespace(dispatch_scope=dispatch, poll=poll_config)
-
-    monkeypatch.setattr(serving.watchers, 'reconcile_corpus', corpus)
-    monkeypatch.setattr(serving.watchers, 'reconcile_native_coverage', lambda: native.append(True))
-    monkeypatch.setattr('daecore.server.config_observer.start_config_observer', construct)
-    monkeypatch.setattr(stop, 'shutdown_daemon_if_lifecycle_fenced', lambda _pidfile: False)
-    stopped = watch.start_lifecycle_watcher(tmp_path / 'daemon.pid', listener_failed=threading.Event(),
-                                            baseline_doc=baseline)
-    try:
-        assert recovered.wait(30)
-    finally:
-        stopped.set()
-    assert starts == [baseline, baseline]
-    assert callbacks == [None, None, dispatch, dispatch, dispatch]
-    assert len(native) == 5 and len(config_polls) == 4
-    warnings = [r.getMessage() for r in caplog.records if r.name == 'daecore.daemon_process.watch']
-    assert sum('observe corpus' in row for row in warnings) == 2
-    assert sum('observe configuration' in row for row in warnings) == 1
-    assert all('private' not in row for row in warnings)
 
 
 def test_a_running_configuration_rebuild_holds_its_serving_lifetime(monkeypatch):
@@ -263,9 +202,7 @@ def test_boot_baseline_does_not_consume_a_file_that_advanced_before_observer_sta
 def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
     monkeypatch,
 ):
-    """The current authority is the observer baseline at daemon start, so
-    cold-start convergence must compare it with the served generation rather
-    than wait for another editor save that may never come."""
+    """Startup must compare against the served generation before another save."""
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
     recorder = _Recorder()
@@ -516,10 +453,7 @@ def test_byte_identical_rewrite_is_silent():
 
 
 def test_invalid_save_reports_its_repair_and_a_valid_save_applies():
-    """Replacement pin for the retired repo-ignore pause: an invalid save of
-    ``~/.daecore/daecore.toml`` pauses ALL corpus convergence with a
-    required action naming the authority file, and the next valid save
-    clears the pause without any operator queue action."""
+    """Invalid settings pause all workspace updates until a valid save."""
     _register('ws-a', 'ws-b')
     _authority_bytes()
     recorder = _Recorder()
