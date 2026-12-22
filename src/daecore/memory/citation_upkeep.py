@@ -147,7 +147,13 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
         return CitationJudgment('pending', target_held=held)
     reading = _reconsidered(entry, view, reading)
     return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
-                            cited is not None or reading.document_id is not None)
+                            cited is not None or _opens(entry, view, reading))
+
+
+def _opens(entry, view, reading: CitationReading) -> bool:
+    """Whether a walk of this request may open the document a citation reads. One in a project the request did not
+    select is judged all the same."""
+    return reading.document_id is not None and view.selects(entry['target_binding']['scope'])
 
 
 def _source_judgment(entry, view) -> CitationJudgment:
@@ -162,7 +168,7 @@ def _source_judgment(entry, view) -> CitationJudgment:
         return CitationJudgment('pending', unread=True)
     reading = found.reading
     return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
-                            reading.document_id is not None, found.words)
+                            _opens(entry, view, reading), found.words)
 
 
 def _document_reading(entry, view, *, fresh: bool, need_target: bool) -> CitationReading | None:

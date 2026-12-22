@@ -166,9 +166,9 @@ def test_the_filter_lists_memories_by_their_citations_and_statuses(served, graph
     }
     assert _listed(served, {'kind': 'cites', 'status': ['moved']}) == {graph.moved}
     assert _listed(served, {'kind': 'cites', 'status': ['unresolved']}) == set()
-    # A reader of one workspace cannot see the other: that citation is unresolved to it.
-    assert _listed(served, {'kind': 'cites', 'status': ['unresolved']}, workspaces=['test']) == {graph.other}
-    assert graph.other not in _listed(served, {'kind': 'cites', 'status': ['current']}, workspaces=['test'])
+    # What a request selects changes no status: evidence in the other workspace is judged there.
+    assert _listed(served, {'kind': 'cites', 'status': ['unresolved']}, workspaces=['test']) == set()
+    assert graph.other in _listed(served, {'kind': 'cites', 'status': ['current']}, workspaces=['test'])
 
 
 def test_the_filter_follows_direction_type_and_absence(served, graph):
@@ -343,7 +343,7 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     }
     assert links['written'] == {'held': 1, 'unresolved': 0, 'ambiguous': 0, 'outside': 1}
     narrowed = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces=['test'])['links']
-    assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 2
+    assert narrowed['citations'] == links['citations'], 'what a request selects changes no status'
     # A passage writes no link, so the guide's link to the notes, which are gone, counts only when the
     # guide is selected as a whole document.
     with_passages = _call(served.stats, workspaces=['test'], query={'reports': ['citations', 'links']})['links']
@@ -475,8 +475,8 @@ def test_a_citation_status_filter_works_once_an_imported_source_is_consented(ser
     grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
                                            path=Path(os.environ['DAECORE_HOME']) / 'native', segment_key='', files=())])
     assert _listed(served, {'kind': 'cites', 'status': ['gone']}) == {graph.stale, graph.cites_old}
-    assert graph.current in _listed(served, {'kind': 'cites', 'status': ['current']})
-    assert _listed(served, {'kind': 'cites', 'status': ['unresolved']}, workspaces=['test']) == {graph.other}
+    for selection in ('all', ['test']):
+        assert {graph.current, graph.other} <= _listed(served, {'kind': 'cites', 'status': ['current']}, workspaces=selection)
 
 
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):

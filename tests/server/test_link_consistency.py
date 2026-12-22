@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
@@ -143,16 +144,8 @@ def test_a_held_citation_target_is_unresolved_in_health_as_in_statistics(served)
 
 
 def test_health_lists_the_citations_every_workspace_read_counts_while_one_is_unavailable(served):
-    from dataclasses import replace
-
-    from daecore.workspace.registry import load_registry
-    from tests._helpers.workspace_registry import save_registry
-
     _remember(served, 'Other words are supporting evidence.', (OTHER, 'docs/other.md'))
-    registry = load_registry()
-    save_registry(replace(registry, workspaces=tuple(
-        replace(entry, availability='missing') if entry.workspace_id == OTHER else entry
-        for entry in registry.workspaces)))
+    _set_workspace(OTHER, availability='missing')
 
     statistics = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']},
                       workspaces='all')
@@ -243,12 +236,74 @@ def test_two_owners_linking_to_one_target_keep_both_relationships(served):
     assert packet['counts'] == {'points_to': {'out': 2}}
 
 
-def test_a_citation_outside_the_selected_workspace_is_unresolved_in_browse_support(served):
+def _set_workspace(workspace, **facts):
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.workspace_registry import save_registry
+
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(
+        replace(entry, **facts) if entry.workspace_id == workspace else entry for entry in registry.workspaces)))
+
+
+def _recalled(served, source, selection):
+    """Recall's flag for a memory and the connections it offers to follow, for a request of these workspaces."""
+    access, _notices = reader_access(selection, cwd=None)
+    flags, hints = recall_support([source], searcher=get_context().searcher(allow_build=False),
+                                  get_store=lambda: served.store, access=access)
+    return flags.get(source, {}).get('status', 'current'), hints.get(source, {})
+
+
+def _statuses(served, source, selection):
+    """The memory's one citation as each view of a request of these workspaces states it."""
+    def status(item):
+        assert item['id'] == shown(source)
+        return item.get('support', {}).get('status', 'current')
+
+    memories = {'id_prefix': ['mem_']}
+    (row,) = read(served, 'browse', query={'where': memories}, workspaces=selection)['items']
+    (recent,) = [item for item in read(served, 'recent_context', workspaces=selection)['items'] if item['id'] == shown(source)]
+    counted = read(served, 'fetch_stats', query={'where': memories, 'reports': ['links']},
+                   workspaces=selection)['links']['citations']
+    listed = {state for state in counted if read(served, 'browse', workspaces=selection, query={
+        'where': {**memories, 'links': [{'kind': 'cites', 'status': [state]}]}})['items']}
+    walked = read(served, 'explore_link', root=source, direction='out', workspaces=selection)
+    return {
+        'recall': _recalled(served, source, selection)[0], 'browse': status(row), 'recent_context': status(recent),
+        'inspect': status(read(served, 'inspect', id=source)),
+        'fetch_stats': ''.join(state for state, count in counted.items() if count), 'status filter': ''.join(listed),
+        'explore_link': walked['attention'][0]['status'] if walked.get('attention') else 'current',
+    }
+
+
+@pytest.mark.parametrize(('evidence', 'status'), [
+    ('stands', 'current'), ('edited', 'changed'), ('deleted', 'gone'), ('disabled', 'unresolved'), ('missing', 'unresolved'),
+])
+def test_every_view_judges_evidence_in_a_project_the_request_left_out(served, evidence, status):
+    """Memory belongs to the whole installation, so what a request selects never decides whether its evidence stands."""
     source = _remember(served, 'Other workspace evidence supports this claim.', (OTHER, 'docs/other.md'))
-    packet = read(served, 'browse', query={'where': {'id_prefix': ['mem_']}}, workspaces=['test'])
-    item, = packet['items']
-    assert item['id'] == shown(source)
-    assert item.get('support', {}).get('status') == 'unresolved', item
+    with closing(connections.open_db(served.base)) as conn:
+        if evidence == 'edited':
+            _write(conn, OTHER, 'docs/other.md', TEXTS[(OTHER, 'docs/other.md')].replace('live here', 'lived here'))
+        elif evidence == 'deleted':
+            delete_document(conn, OTHER, 'docs/other.md')
+        conn.commit()
+    if evidence in ('disabled', 'missing'):
+        _set_workspace(OTHER, **({'disabled': True} if evidence == 'disabled' else {'availability': 'missing'}))
+
+    for selection in (['test'], 'all'):
+        found = _statuses(served, source, selection)
+        assert found == dict.fromkeys(found, status), selection
+
+
+def test_a_walk_names_evidence_it_may_not_open_and_offers_no_way_there(served):
+    source = _remember(served, 'Other workspace evidence supports this claim.', (OTHER, 'docs/other.md'))
+    walk = read(served, 'explore_link', root=source, direction='out', workspaces=['test'])
+    assert [item['id'] for item in walk['items']] == [shown(source)]
+    assert walk['counts'] == {'outside': 1} and not walk['links'], walk
+    (row,) = read(served, 'inspect', id=source, links=True, workspaces=['test'])['items']
+    assert (row['path'], row['outside']) == ('docs/other.md', True) and 'reason' not in row, row
+    assert _recalled(served, source, ['test'])[1] == {}
+    assert _recalled(served, source, 'all')[1] == {'cites': 'out'}
 
 
 def test_a_retired_root_needs_no_history_opt_in(served):
@@ -294,7 +349,4 @@ def test_recall_hints_describe_the_same_relationships_as_filters(served, case):
         correct(served, target)
         if case == 'stale_citation':
             expected = {'cites': 'out'}
-    access, _notices = reader_access('all', cwd=None)
-    _flags, hints = recall_support([source], searcher=get_context().searcher(allow_build=False),
-                                   get_store=lambda: served.store, access=access)
-    assert hints.get(source, {}) == expected
+    assert _recalled(served, source, 'all')[1] == expected

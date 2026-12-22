@@ -110,7 +110,7 @@ def _binding_text(binding: Mapping[str, Any]) -> str:
 class IndexCitationView:
     """Document citations as one reader may read them, inside one read transaction: documents it reads are kept.
 
-    ``visible_scopes`` are the workspaces and import sources the reader may see; None sees all, as cache writers do.
+    ``visible_scopes`` are the workspaces and import sources the request selects; None selects all, as cache writers do.
     """
 
     def __init__(self, conn, visible_scopes: Collection[str] | None, *,
@@ -195,9 +195,18 @@ class IndexCitationView:
     def effective_scope(self, original: str) -> str:
         return self.projects.scope(original) if self.projects is not None else original
 
+    def selects(self, original: str) -> bool:
+        """Whether the request selected the scope, so that a walk may open what lies there."""
+        return self._visible is None or self.effective_scope(original) in self._visible
+
     def admits_scope(self, original: str) -> bool:
-        return ((self.projects is None or self.projects.accessible(original))
-                and (self._visible is None or self.effective_scope(original) in self._visible))
+        """Whether evidence there is judged. Any enabled project counts: memory belongs to the whole installation, so a
+        selection decides which documents are searched and opened, never whether a memory's evidence stands. An import
+        source counts only while the request may see it."""
+        if self.projects is None:
+            return self.selects(original)
+        return self.projects.accessible(original) and (
+            self.selects(original) or self.effective_scope(original) in self.projects.registered)
 
     def _locate(self, binding: Mapping[str, Any], quote: str | None) -> DocumentLocator | None:
         """The citation's locator, or None when the reader may not see its scope."""

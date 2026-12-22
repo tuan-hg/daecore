@@ -172,10 +172,12 @@ class IndexGraph:
         landed = (self._items.section(reading) if reading is not None and not target.startswith('imp_') else
                   target if judgment.target_held else None)
         detail = _read(detail, reading) if reading is not None else {**detail, 'status': status}
-        if landed is None and (source := quoted_source(entry)) is not None:
-            # Daecore holds no such file, so nothing can be opened by its id: its path names it.
-            target, detail = '', {**detail, 'path': source[1], 'outside': True}
-            status = 'outside' if status in ('current', 'changed', 'moved') else status
+        in_source, stands = quoted_source(entry) is not None, status in ('current', 'changed', 'moved')
+        if landed is None and (in_source or stands):
+            # The evidence lies where this walk cannot go: in a source file, which only its path names, or in a project
+            # the request did not select.
+            target, detail = '' if in_source else target, {**detail, 'path': entry['target_binding']['path'], 'outside': True}
+            status = 'outside' if stands else status
         # A memory's body makes every citation, so the body's revision binds it.
         revision = citations_revision_for(self._items.record(memory_id))
         link = Link('cites', memory_id, landed or target, detail, (owner, revision, entry['edge_id']))

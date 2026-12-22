@@ -391,6 +391,11 @@ nothing stands there, or its surroundings were rewritten as well, it reads
 so this needs no rebuild. This is why keeping both document structure and passage
 identity matters beyond ranking search results.
 
+Saved memory belongs to the whole installation, so every view checks a memory's
+evidence in any enabled workspace, whichever workspaces the request searches. A
+link walk still opens only the workspaces it was asked for, and counts evidence
+elsewhere as an outside reference.
+
 ### A source file judges its own quote
 
 Source code and other files the index keeps no text of, such as `package.json`,

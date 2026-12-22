@@ -372,7 +372,7 @@ def test_erasure_scrubs_citation_selectors_and_cleans_deleted_owners(store):
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0
 
 
-@pytest.mark.parametrize('visibility', ['unselected', 'disabled', 'missing', 'removed', 'unlinked'])
+@pytest.mark.parametrize('visibility', ['disabled', 'missing', 'removed', 'unlinked'])
 def test_cached_citation_outside_project_access_is_unavailable(tmp_path, store, visibility):
     from dataclasses import replace
 
@@ -402,17 +402,17 @@ def test_cached_citation_outside_project_access_is_unavailable(tmp_path, store, 
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS, citation_roots=roots)
         before = IndexCitationView(conn, (active.workspace_id,), roots=roots)
         assert before.cached(binding, quote=entry['target_quote'], edge_id=edge).status == 'current'
-        selected = (active.workspace_id,)
-        if visibility == 'unselected':
-            selected = ()
-        elif visibility == 'disabled':
+        # A project the request only left out judges its evidence, which no walk of that request may open.
+        unselected = read_citation(entry, IndexCitationView(conn, (), roots=roots), lambda _: None, lambda _: True)
+        assert (unselected.status, unselected.followable) == ('current', False)
+        if visibility == 'disabled':
             registry = Registry((replace(active, disabled=True),))
         elif visibility == 'missing':
             registry = Registry((replace(active, availability='missing'),))
         else:
             registry = Registry()
             store.update_project(registry, ProjectDescriptor.local(active, None), removed=True)
-        hidden = IndexCitationView(conn, selected, roots=store.database.project_view(registry).roots())
+        hidden = IndexCitationView(conn, (active.workspace_id,), roots=store.database.project_view(registry).roots())
         assert hidden.cached(binding, quote=entry['target_quote'], edge_id=edge) == NOT_AVAILABLE
         assert read_citation(entry, hidden, lambda _: None, lambda _: True).status == 'unresolved'
 
