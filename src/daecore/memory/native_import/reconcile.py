@@ -10,6 +10,7 @@ from typing import Any
 from daecore import file_probe
 from daecore.memory.canonical.mirror_evidence import MirrorObservation, observe_mirror_presence
 from daecore.memory.native_import.contracts import (
+    ImportProblem,
     NativeImportReport,
     NativeMemorySource,
     NativeReconciliation,
@@ -56,9 +57,7 @@ def _reconcile_native_records(
     source = sources[0]
     if any(item.consent_key != source.consent_key for item in sources[1:]):
         raise ValueError('native reconciliation sources must share one consent key')
-    report.transient_unavailable_sources += sum(
-        not item.withdrawal_authoritative and item.absence is None for item in sources
-    )
+    _judge_folders(sources, report)
     returned = _returned_paths(reconciliation)
     with store._locked():
         records = store._database.read_native_source_records(source.consent_key)
@@ -79,6 +78,15 @@ def _reconcile_native_records(
         changes.save(store, imported.reproject_unchanged)
     report.records_withdrawn += len(changes.withdrawn)
     return changes.total - len(changes.withdrawn)
+
+
+def _judge_folders(sources: tuple[NativeMemorySource, ...], report: NativeImportReport) -> None:
+    for item in sources:
+        if item.withdrawal_authoritative or item.absence is not None:
+            report.settled.add(item.path)
+        else:
+            report.problems.append(
+                ImportProblem('this memory folder could not be fully read', path=item.path, folder=True))
 
 
 def _owned_records(records, source, source_id):
@@ -171,7 +179,7 @@ class _Evidence:
                 continue
             location = routes.match(key)
             if location and location.route.withdrawal_authoritative:
-                report.file_outcomes.setdefault(path, None)
+                report.settled.add(path)
 
     def observe(self, location, present, prior):
         route, path = location.route, location.path

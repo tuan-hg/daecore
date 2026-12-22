@@ -187,7 +187,7 @@ def test_kept_memory_with_several_earlier_identities_stays_hidden_while_other_so
     assert error.startswith(f'{ref}: the agent memory kept from earlier installs carries 2 source identities')
     assert f'`daecore sync disconnect {command_argument(ref)}`' in error
     # Importing again finds the same memory: only the user's choice clears it.
-    assert report.needs_user == [error]
+    assert not report.retry_helps
     records = _records(cfg)
     claude = [record for record in records if record.metadata['_daecore_source_consent_key'] == KEY]
     assert {record.id: record.metadata['_daecore_source_id'] for record in claude} == held
@@ -261,7 +261,7 @@ def test_a_source_that_cannot_take_back_its_identity_leaves_the_others_to_sync(t
         report = import_native_sources(cfg, sources)
 
     assert report.errors == [f'{ref}: its kept agent memory could not take back its identity: disk full']
-    assert report.needs_user == []
+    assert report.retry_helps
     assert consent_state()[KEY]['source_id'] != kept
     records = _records(cfg)
     [codex_record] = [record for record in records if record.content == 'A Codex rule.']

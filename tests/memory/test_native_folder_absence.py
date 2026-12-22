@@ -102,7 +102,7 @@ def test_a_vanished_folder_waits_with_its_memory_and_fails_nothing(tmp_path, mon
 
     report = _sync(home, cfg)  # The real helper process proves the absence here.
 
-    assert report.errors == [] and report.transient_unavailable_sources == 0
+    assert report.errors == [] and report.unreadable_folders == 0
     assert report.records_withdrawn == 0 and report.gone_sources == []
     assert list(report.waiting_folders) == [old]
     assert report.waiting_folders[old] >= before + MISSING_GRACE_SECONDS
@@ -127,7 +127,7 @@ def test_an_outage_neither_starts_the_countdown_nor_passes_as_absence(tmp_path, 
 
     report = _sync(home, cfg)
 
-    assert report.transient_unavailable_sources == 1 and report.waiting_folders == {}
+    assert report.unreadable_folders == 1 and report.waiting_folders == {}
     assert _countdown(old) == 0.0
     assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
 
@@ -142,7 +142,7 @@ def test_a_probe_that_cannot_run_is_an_outage(tmp_path, monkeypatch):
     monkeypatch.setattr('daecore.workspace.probes.probe_workspaces', cannot_start)
     report = _sync(home, cfg)
 
-    assert report.transient_unavailable_sources == 1 and report.waiting_folders == {}
+    assert report.unreadable_folders == 1 and report.waiting_folders == {}
     assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
 
 
@@ -153,7 +153,7 @@ def test_a_folder_that_vanished_before_it_was_ever_identified_still_counts_down(
 
     report = _sync(home, cfg)  # The real probe: what is left above the folder stands in.
 
-    assert report.transient_unavailable_sources == 0 and report.errors == []
+    assert report.unreadable_folders == 0 and report.errors == []
     assert list(report.waiting_folders) == [old]
 
 
@@ -214,7 +214,7 @@ def test_expiry_needs_a_fresh_proof_and_an_outage_holds_the_date(tmp_path, monke
 
     report = _sync(home, cfg)
 
-    assert report.transient_unavailable_sources == 1 and report.records_withdrawn == 0
+    assert report.unreadable_folders == 1 and report.records_withdrawn == 0
     assert _countdown(old) == started
     assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
 
@@ -236,7 +236,7 @@ def test_a_folder_leaves_after_the_wait_and_its_sibling_stays(tmp_path, monkeypa
 
     # The connection no longer holds the folder, so nothing asks about it again.
     after = _sync(home, cfg)
-    assert after.errors == [] and after.transient_unavailable_sources == 0
+    assert after.errors == [] and after.unreadable_folders == 0
     assert root_key(old) not in native_folders.read_folder_states()
 
 
@@ -532,6 +532,25 @@ def _daemon(cfg):
         config=lambda: SimpleNamespace(**vars(cfg), live_reindex=SimpleNamespace(quiet_window_ms=0)),
     )
     return NativeSync(serving, threading.Event())
+
+
+def test_a_folder_that_cannot_be_read_is_named_by_the_daemon_and_by_sync_until_it_can(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    monkeypatch.setattr('daecore.config.load_config', lambda: cfg)
+    _probes_see(monkeypatch, 'inaccessible')
+    aside = old.rename(tmp_path / 'aside')
+    daemon = _daemon(cfg)
+
+    assert daemon.sync_sources(cfg, _select_consented_sources(home)) is False
+    # Health and Doctor read this list, and a pass that retries must say what it retries for.
+    [named], count = daemon.sync_failures()
+    assert count == 1 and named.startswith(f'{old}: ')
+    [lane] = [lane for lane in catchup._catch_up_native() if lane.applicable]
+    assert (lane.ok, lane.detail, lane.repair) == (False, named, 'daecore sync')
+
+    aside.rename(old)
+    assert daemon.sync_sources(cfg, _select_consented_sources(home)) is True
+    assert daemon.sync_failures() == ([], 0)
 
 
 def test_the_daemon_stops_retrying_a_folder_that_is_gone(tmp_path, monkeypatch):

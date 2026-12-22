@@ -13,11 +13,11 @@ from daecore.memory.native_import import (
     NativeImportReport,
     NativeMemoryFile,
     NativeMemorySource,
-    SkippedItem,
 )
 from daecore.setup import bootstrap as install
 from daecore.setup.bootstrap.types import InstallOptions
 from tests._helpers.install_commands import unreachable_install_commands
+from tests._helpers.native_import import refused, report_with
 
 
 def options(project):
@@ -211,10 +211,10 @@ def test_an_item_too_large_to_mirror_warns_without_failing_installation(
     monkeypatch,
     capsys,
 ):
-    skipped = SkippedItem(native_source.path / "MEMORY.md", "over the 16777216-byte limit for one file")
+    skipped = refused(native_source.path / "MEMORY.md", "over the 16777216-byte limit for one file")
     monkeypatch.setattr(
         'daecore.sync.reattach.import_native_sources',
-        lambda *_a, **_kw: NativeImportReport(skipped=[skipped]),
+        lambda *_a, **_kw: report_with(skipped),
     )
     _, result = apply_install_plan(confirm_detected=True)
     native = next(step for step in result.steps if step.name == "native-memory")

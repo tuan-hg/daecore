@@ -237,9 +237,7 @@ def _catch_up_native() -> list[LaneResult]:
             ))
             continue
         disconnected = 'disconnected: every folder stayed missing past the wait, and their memory has left'
-        errors = [*(str(error) for error in report.errors), *retirement_errors]
-        if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
-            errors.append('some memory folders could not be fully read')
+        errors = [*report.errors, *retirement_errors]
         # Syncing again helps only with an error it can clear; the others name what the user does.
         retryable = report.retry_helps or bool(retirement_errors)
         lanes.append(LaneResult(
@@ -252,7 +250,7 @@ def _catch_up_native() -> list[LaneResult]:
             # None fails the lane: syncing again repairs neither a skipped file
             # nor a folder that is gone.
             warnings=(
-                *(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),
+                *(f'skipped {item}' for item in report.skipped),
                 *(f'folder gone: {path}; its memory has left' for path in report.left_folders),
                 *((disconnected,) if report.gone_sources else ()),
             ),

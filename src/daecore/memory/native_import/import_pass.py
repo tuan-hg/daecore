@@ -12,14 +12,19 @@ from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory import consent as _consent
 from daecore.memory.native_folders import settle_folders
 from daecore.memory.native_import.contracts import (
+    ClearedBy,
     FileTarget,
+    ImportProblem,
     NativeImportReport,
     NativeMemoryFile,
     NativeMemorySource,
     NativeReconciliation,
-    SkippedItem,
 )
-from daecore.memory.native_import.file_import import FileImportOptions, import_file
+from daecore.memory.native_import.file_import import (
+    FileImportOptions,
+    FileNotImported,
+    import_file,
+)
 from daecore.memory.native_import.reconcile import (
     _new_reconciliation,
     _path_identity,
@@ -58,8 +63,6 @@ def import_native_memory_sources(
                 import_pass.import_source(consent_key, source_group)
             else:
                 import_pass.refresh_file(consent_key, source_group, file)
-        for item in report.skipped:
-            report.file_outcomes.setdefault(item.path, None)
         return report
     finally:
         if owned_store:
@@ -106,7 +109,7 @@ class _SourceImport:
     consent: dict[str, Any]
     reproject_unchanged: bool
     changed_before: int
-    errors_before: int
+    failures_before: int
     seen_record_ids: set[str] = field(default_factory=set)
     blocked_paths: set[Path] = field(default_factory=set)
     # Each file read whole, by its path within the source: where it is now.
@@ -184,7 +187,7 @@ class _ImportPass:
         """Hold the same enabled source identity throughout the import, or record its refusal."""
         selected = _consent.consent_state().get(consent_key)
         if not selected or selected.get('enabled') is not True:
-            self.report.errors.append(f'{consent_key}: native source is not connected')
+            self.report.problems.append(_not_connected(consent_key))
             yield None
             return
         source_id = selected['source_id']
@@ -192,16 +195,14 @@ class _ImportPass:
             consents = _consent.consent_state()
             current_consent = consents.get(consent_key)
             if not _still_connected(current_consent, source_id):
-                self.report.errors.append(
-                    f'{consent_key}: native source is not connected'
-                )
+                self.report.problems.append(_not_connected(consent_key))
                 yield None
                 return
             yield _SourceImport(
                 consent_key, source_id, current_consent,
                 reproject_unchanged=current_consent.get('lifecycle') == 'pending',
                 changed_before=self.report.changes,
-                errors_before=len(self.report.errors),
+                failures_before=len(self.report.failures),
             ), consents
 
     def _unit(self, source: NativeMemorySource, item: NativeMemoryFile | None) -> AbstractContextManager[None]:
@@ -214,20 +215,17 @@ class _ImportPass:
         target = FileTarget.of(source, item, state.source_id)
         with self._unit(source, item):
             try:
-                skipped_before = len(report.skipped)
-                imported, complete = import_file(self.store, target, report, options)
-                state.seen_record_ids.update(imported)
-                if complete:
-                    state.read_files[target.relative_path] = item.path
-                    report.file_outcomes[item.path] = None
-                    return
-                state.blocked_paths.add(item.path)
-                if len(report.skipped) == skipped_before:
-                    state.complete = False
+                state.seen_record_ids.update(import_file(self.store, target, report, options))
+            except FileNotImported as stopped:
+                problem = ImportProblem(stopped.reason, stopped.cleared_by, item.path)
             except Exception as exc:  # noqa: BLE001 - continue with the next file
-                report.file_error(item.path, exception_text.reason(exc))
-                state.blocked_paths.add(item.path)
-                state.complete = False
+                problem = ImportProblem(exception_text.reason(exc), path=item.path)
+            else:
+                state.read_files[target.relative_path] = item.path
+                report.settled.add(item.path)
+                return
+        report.problems.append(problem)
+        state.blocked_paths.add(item.path)
 
     def _settle_and_record(
         self,
@@ -259,7 +257,7 @@ class _ImportPass:
     def _receipt_owed(self, state: _SourceImport) -> bool:
         """Whether this source read whole and its saved receipt should change."""
         prior_receipt = state.consent
-        complete = state.complete and len(self.report.errors) == state.errors_before
+        complete = state.complete and len(self.report.failures) == state.failures_before
         return complete and (
             self.touch_unchanged
             or (self.complete_source_set and state.reproject_unchanged)
@@ -267,6 +265,10 @@ class _ImportPass:
             or not prior_receipt.get('last_indexed_at')
             or type(prior_receipt.get('imported_count')) is not int
         )
+
+
+def _not_connected(consent_key: str) -> ImportProblem:
+    return ImportProblem(f'{consent_key}: native source is not connected')
 
 
 def _expired_folders(routes):
@@ -295,17 +297,17 @@ def _report_blocked_files(paths: set[Path], report: NativeImportReport, *, outsi
     for blocked_path in sorted(paths):
         if blocked_path in outside_links:
             # Daecore never follows it, so reading again cannot help until the link changes.
-            report.skipped.append(SkippedItem(blocked_path, OUTSIDE_LINK))
-            continue
-        try:
-            blocked_size = blocked_path.stat().st_size
-        except OSError as exc:
-            report.file_error(blocked_path, exception_text.reason(exc))
+            report.problems.append(ImportProblem(OUTSIDE_LINK, ClearedBy.FILE_CHANGE, blocked_path))
         else:
-            if blocked_size > MAX_NATIVE_MEMORY_BYTES:
-                report.skipped.append(SkippedItem(
-                    blocked_path,
-                    f'{blocked_size} bytes is over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
-                ))
-            else:
-                report.file_error(blocked_path, 'source file could not be read safely')
+            report.problems.append(_blocked_file(blocked_path))
+
+
+def _blocked_file(path: Path) -> ImportProblem:
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        return ImportProblem(exception_text.reason(exc), path=path)
+    if size > MAX_NATIVE_MEMORY_BYTES:
+        return ImportProblem(f'{size} bytes is over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
+                             ClearedBy.FILE_CHANGE, path)
+    return ImportProblem('source file could not be read safely', path=path)

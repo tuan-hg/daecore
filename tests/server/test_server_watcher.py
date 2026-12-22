@@ -220,8 +220,8 @@ def test_an_import_leaving_a_record_pending_removal_asks_for_its_second_look(mon
         waiting = next(pending)
         return native_import.NativeImportReport(
             records_imported=0, records_updated=0, records_withdrawn=0,
-            records_pending_removal=len(waiting), pending_removal_sources=waiting, transient_unavailable_sources=0,
-            skipped_unchanged=0, errors=[], stage_ms={}, unchanged_replays=0,
+            records_pending_removal=len(waiting), pending_removal_sources=waiting,
+            skipped_unchanged=0, stage_ms={}, unchanged_replays=0,
         )
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', import_sources)
@@ -292,9 +292,7 @@ class NativeSyncEventShapeTests:
             records_updated=2,
             records_withdrawn=0,
             records_pending_removal=0,
-            transient_unavailable_sources=0,
             skipped_unchanged=3,
-            errors=[],
             stage_ms={'read': 1.25, 'parse': 0.5, 'compare': 2.0},
             unchanged_replays=1,
         )

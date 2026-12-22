@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from daecore import exception_text, file_probe
 from daecore.config import Config
@@ -14,6 +15,9 @@ from daecore.server.watch import event_log, update_policy
 from daecore.server.watch.change_queue import QueueOutcome
 from daecore.server.watch.native_findings import NativeFindings
 from daecore.time_utils import utc_now
+
+if TYPE_CHECKING:
+    from daecore.memory.native_import import ImportProblem
 
 NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
 
@@ -93,7 +97,7 @@ class NativeSync:
         if not retired or report.retry_helps:
             return QueueOutcome.RETRY
         # Keep the refusal visible. A new event or the next full pass can recheck it.
-        return QueueOutcome.DROP if report.errors else QueueOutcome.APPLIED
+        return QueueOutcome.DROP if report.failures else QueueOutcome.APPLIED
 
     def _import_change(self, config: Config, change: _Change):
         from datetime import timedelta
@@ -125,8 +129,9 @@ class NativeSync:
         stderr_note(f"daecore native-memory-sync: failed for {abs_path} ({failure})")
         origin = abs_path if alone else next(
             (source.path for source in sources if abs_path.is_relative_to(source.path)), abs_path)
-        error = f'{origin}: {exception_text.reason(failure)}'
-        self._findings.record_failures((error,), turn, full=False, file_outcomes={abs_path: error} if alone else None)
+        reason = exception_text.reason(failure)
+        problem = _problem(reason, abs_path) if alone else _problem(f'{origin}: {reason}')
+        self._findings.record_failures((problem,), turn, full=False)
         event_log.update_failed(str(abs_path), str(failure))
 
     def _take_in(self, report, sources, judged: set[Path] | None, turn: int, *, full: bool) -> bool | None:
@@ -137,11 +142,11 @@ class NativeSync:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
         retired, not_disconnected = self._retire_sources(report.gone_sources)
         # Published once the pass is over, so what it could not do lands together.
-        self._findings.record_failures((*report.errors, *not_disconnected), turn, full=full and retired is not None,
-                                       file_outcomes=report.file_outcomes)
+        self._findings.record_failures((*report.failures, *not_disconnected), turn, full=full and retired is not None,
+                                       cleared=report.cleared)
         return retired
 
-    def _retire_sources(self, gone) -> tuple[bool | None, tuple[str, ...]]:
+    def _retire_sources(self, gone) -> tuple[bool | None, tuple[ImportProblem, ...]]:
         """Disconnect gone sources and finish any stopped disconnection: False means retry, with each
         disconnection that failed; one waiting for its turn has not failed."""
         from daecore.memory.consent import SourceTransitionBusy
@@ -167,7 +172,7 @@ class NativeSync:
         for error in errors:
             stderr_note(f'daecore: native source not disconnected ({error})')
         return (None if deferred else not errors), tuple(
-            f'agent memory that is gone could not be disconnected: {error}' for error in errors)
+            _problem(f'agent memory that is gone could not be disconnected: {error}') for error in errors)
 
     def _record_scan(self, sources) -> None:
         """Save what a pass found on re-reading whole consented sources.
@@ -225,7 +230,8 @@ class NativeSync:
             )
         except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
             stderr_note(f"daecore: native memory startup sync skipped ({e})")
-            self._findings.record_failures((f'agent memory sync: {exception_text.reason(e)}',), turn, full=True)
+            self._findings.record_failures(
+                (_problem(f'agent memory sync: {exception_text.reason(e)}'),), turn, full=True)
             event_log.update_failed('native-memory', str(e))
             return False
         _log_import(report, 'native-memory', started, startup=startup)
@@ -240,7 +246,7 @@ class NativeSync:
         retired = self._take_in(report, sources, None if complete else _listed_files(sources), turn, full=True)
         if not retired or report.retry_helps:
             return False
-        if not report.errors:
+        if not report.failures:
             self._on_reconciled()
         return True
 
@@ -282,7 +288,7 @@ class NativeSync:
         except Exception as exc:  # noqa: BLE001 - watcher remains best-effort
             stderr_note(f'daecore: consented native memory scan skipped ({exc})')
             self._findings.record_failures(
-                (f'the connected agent memory could not be read: {exception_text.reason(exc)}',),
+                (_problem(f'the connected agent memory could not be read: {exception_text.reason(exc)}'),),
                 self._findings.turn(), full=True)
             return None
 
@@ -336,6 +342,12 @@ def _seconds_until_discovery() -> float:
     except Exception as e:  # noqa: BLE001 - background loop is best-effort
         stderr_note(f"daecore: native discovery schedule unreadable ({e})")
         return 0.0
+
+
+def _problem(reason: str, path: Path | None = None) -> ImportProblem:
+    from daecore.memory.native_import import ImportProblem
+
+    return ImportProblem(reason, path=path)
 
 
 def _listed_files(sources) -> set[Path]:

@@ -440,21 +440,20 @@ def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
     canonical_store_authority,
     offline_passage_geometry,
 ):
-    from daecore.memory.native_import import SkippedItem
     from daecore.sync.discovery import persist_native_discovery
     from daecore.sync.reattach import import_native_sources
-    from tests._helpers.native_import import _config
+    from tests._helpers.native_import import _config, refused
 
     _wire_home(tmp_path, monkeypatch)
     source = _source(tmp_path)
     (source.path / 'memory_summary.md').write_text('A summary that fits.', encoding='utf-8')
     persist_native_discovery([source], complete_scan=True)
-    skipped = SkippedItem(source.path / 'MEMORY.md', 'over the 16777216-byte limit for one file')
+    skipped = refused(source.path / 'MEMORY.md', 'over the 16777216-byte limit for one file')
     config = _config(tmp_path)
 
     def import_with_a_skip(_config, sources):
         report = import_native_sources(config, sources)
-        report.skipped.append(skipped)
+        report.problems.append(skipped)
         return report
 
     with patch(

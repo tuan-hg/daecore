@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from typing import Any, NamedTuple
+from typing import Any
 
 
 def import_native_sources(config: Any, sources: Sequence[Any], *, store: Any = None, **options: Any) -> Any:
     """Import native-memory sources as `import_native_memory_sources` does, each under the identity its kept
-    memory carries; a source that cannot take one back is skipped, with its reason in the report's errors."""
+    memory carries; a source that cannot take one back is skipped, with its reason in the report's problems."""
     from daecore.memory.native_import import import_native_memory_sources
     from daecore.memory.store import MemoryStore
 
@@ -26,28 +26,21 @@ def import_native_sources(config: Any, sources: Sequence[Any], *, store: Any = N
         report = import_native_memory_sources(
             config, [source for source in sources if source.consent_key not in refused], store=store, **options,
         )
-        report.errors.extend(refusal.reason for refusal in refused.values())
-        report.needs_user.extend(refusal.reason for refusal in refused.values() if not refusal.retry_helps)
+        report.problems.extend(refused.values())
         return report
     finally:
         if owned_store:
             store.close()
 
 
-class Refusal(NamedTuple):
-    """Why a source cannot take back its identity, and whether importing again could change that."""
-
-    reason: str
-    retry_helps: bool
-
-
 def reattach_sources(
     store: Any, sources: Sequence[Any], *, mutation_scope: Callable[[Any, Any], Any] | None = None,
-) -> dict[str, Refusal]:
-    """Give each connected source the identity its kept memory carries; return why, by consent key, for each
-    source that cannot take one back."""
+) -> dict[str, Any]:
+    """Give each connected source the identity its kept memory carries; return the problem, by consent key, of
+    each source that cannot take one back."""
     from daecore import exception_text
     from daecore.memory.consent import SourceTransitionBusy, consent_state
+    from daecore.memory.native_import import ClearedBy, ImportProblem
 
     first: dict[str, Any] = {}
     for source in sources:
@@ -61,12 +54,12 @@ def reattach_sources(
         except Exception as exc:  # noqa: BLE001 - one source's failure leaves the others to import
             # The move is one transaction and consent changes before discovery, so the next import tries again.
             ref = consent_state().get(consent_key, {}).get('source_ref', consent_key)
-            refused[consent_key] = Refusal(
-                f'{ref}: its kept agent memory could not take back its identity: {exception_text.reason(exc)}', True)
+            refused[consent_key] = ImportProblem(
+                f'{ref}: its kept agent memory could not take back its identity: {exception_text.reason(exc)}')
             continue
         if reason is not None:
             # Each refusal names what the user does; importing again finds the same memory.
-            refused[consent_key] = Refusal(reason, False)
+            refused[consent_key] = ImportProblem(reason, ClearedBy.USER)
     return refused
 
 
@@ -151,4 +144,4 @@ def _name_identity(consent_key: str, source_id: str) -> None:
         rename_discovered_source(consent_key, **identity)
 
 
-__all__ = ['Refusal', 'import_native_sources', 'reattach_sources']
+__all__ = ['import_native_sources', 'reattach_sources']

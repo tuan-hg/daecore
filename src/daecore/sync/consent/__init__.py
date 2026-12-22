@@ -60,12 +60,9 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
 
 def _mirrored(plan: ConnectPlan, report: Any) -> ConsentOutcome:
     """What the first or unfinished mirror came to."""
-    errors = [str(error) for error in getattr(report, 'errors', ()) or ()]
-    if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
-        errors.append('some memory folders could not be fully read')
-    if errors:
+    if report.failures:
         outcome = _unfinished(
-            plan, LIFECYCLE_PENDING, errors, 'consent committed; initial reconciliation is incomplete')
+            plan, LIFECYCLE_PENDING, report.errors, 'consent committed; initial reconciliation is incomplete')
         return replace(outcome, retry_helps=report.retry_helps)
     try:
         current = read_entry(plan.consent_key)
@@ -80,7 +77,7 @@ def _mirrored(plan: ConnectPlan, report: Any) -> ConsentOutcome:
             'rerun the command'
         )
     # A skipped file is a warning: the source is current without that item.
-    skipped = ''.join(f'; skipped {item}' for item in getattr(report, 'skipped', ()) or ())
+    skipped = ''.join(f'; skipped {item}' for item in report.skipped)
     return ConsentOutcome(
         plan=plan,
         reconciled=True,

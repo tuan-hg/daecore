@@ -18,6 +18,8 @@ from daecore.server.watch import native_sync
 from daecore.server.watch import queues as watch_queues
 from daecore.server.watch.change_queue import QueueOutcome
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
+from tests._helpers.native_import import refused as refusal
+from tests._helpers.native_import import report_with
 from tests._helpers.watching import OVERFLOW_QUIET_MS, wait_for
 
 
@@ -96,17 +98,19 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
 
 @pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 @pytest.mark.parametrize('permanent', [False, True])
-@pytest.mark.parametrize('failure', ['errors', 'transient_unavailable_sources'])
+@pytest.mark.parametrize('failure', ['source', 'folder'])
 def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery(native_events, monkeypatch, permanent, failure):
     harness, sources = native_events
     monkeypatch.setattr(watch_queues, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
     paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
+    unreadable = native_import.ImportProblem(
+        'temporarily unreadable', path=sources[0].path if failure == 'folder' else None, folder=failure == 'folder')
     attempts = []
 
     def imported(_config, group, **kwargs):
         attempts.append((group, kwargs))
         if permanent or len(attempts) == 1:
-            return native_import.NativeImportReport(**{failure: ['source temporarily unreadable'] if failure == 'errors' else 1})
+            return report_with(unreadable)
         return native_import.NativeImportReport(records_updated=2)
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
@@ -142,7 +146,7 @@ def test_a_blocked_native_scope_resumes_without_a_restart(native_events, monkeyp
 
     def imported(_config, _group, **_kwargs):
         if broken:
-            return native_import.NativeImportReport(errors=['source temporarily unreadable'])
+            return report_with('source temporarily unreadable')
         return native_import.NativeImportReport(records_updated=1)
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
@@ -246,7 +250,7 @@ def test_each_native_attempt_reads_its_source_files_again(native_events, monkeyp
         seen.append({item.path for item in group[0].files})
         if len(seen) == 1:
             deleted.unlink()
-            return native_import.NativeImportReport(errors=['a file vanished while it was read'])
+            return report_with('a file vanished while it was read')
         return native_import.NativeImportReport(records_updated=1)
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
@@ -263,11 +267,11 @@ def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkey
     paths = [native_file(sources[0], name) for name in ('feedback_a.md', 'feedback_b.md')]
     attempts = []
 
-    refused = [native_import.SkippedItem(paths[0], f'passage {n} is over the limit') for n in range(1, 26)]
+    refused = [refusal(paths[0], f'passage {n} is over the limit') for n in range(1, 26)]
 
     def imported(_config, group, **_kwargs):
         attempts.append(group)
-        return native_import.NativeImportReport(skipped=list(refused))
+        return report_with(*refused)
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     harness.emit(*(FileCreatedEvent(str(path)) for path in paths), observer=harness.observers[1])
@@ -298,7 +302,7 @@ def _two_refusable_notes(tmp_path):
         )
         for folder, note in zip(folders, notes, strict=True)
     ]
-    refused = [native_import.SkippedItem(note, 'over the limit for one file') for note in notes]
+    refused = [refusal(note, 'over the limit for one file') for note in notes]
     serving = SimpleNamespace(
         config=lambda: SimpleNamespace(live_reindex=SimpleNamespace(quiet_window_ms=50)),
         memory_store=lambda: None,
@@ -309,12 +313,12 @@ def _two_refusable_notes(tmp_path):
 def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_path, monkeypatch):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
     reports = iter([
-        native_import.NativeImportReport(skipped=list(refused)),
-        native_import.NativeImportReport(skipped=[refused[0]]),
-        native_import.NativeImportReport(skipped=list(refused)),
+        report_with(*refused),
+        report_with(refused[0]),
+        report_with(*refused),
         native_import.NativeImportReport(),
         native_import.NativeImportReport(),
-        native_import.NativeImportReport(skipped=[refused[0]]),
+        report_with(refused[0]),
     ])
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: next(reports))
 
@@ -340,9 +344,9 @@ def test_the_daemon_names_each_size_refusal_until_its_file_is_judged_again(tmp_p
 
 def test_a_long_refusal_is_cut_to_fit_health_and_keeps_its_file_and_fix(tmp_path, monkeypatch):
     notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
-    long = native_import.SkippedItem(notes[0], f'{"a reason longer than health shows " * 20}save it as UTF-8')
+    long = refusal(notes[0], f'{"a reason longer than health shows " * 20}save it as UTF-8')
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
-                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=[long]))
+                        lambda *_a, **_kw: report_with(long))
 
     assert sync.sync_sources(object(), sources) is True
     [shown] = sync.skipped_items()
@@ -358,8 +362,8 @@ def test_the_daemon_names_what_agent_memory_sync_could_not_import_until_a_full_s
     unreadable = f'{notes[0]}: could not be read into passages: invalid bytes'
     outcomes = iter([
         RuntimeError(mismatch),
-        native_import.NativeImportReport(errors=[unreadable]),
-        native_import.NativeImportReport(errors=[f'{notes[1]}: the file is locked']),
+        report_with(unreadable),
+        report_with(f'{notes[1]}: the file is locked'),
         native_import.NativeImportReport(),
     ])
 
@@ -387,7 +391,7 @@ def test_a_file_that_keeps_failing_to_import_counts_once(tmp_path, monkeypatch):
     notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
     locked = f'{notes[0]}: the file is locked'
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
-                        lambda *_a, **_kw: native_import.NativeImportReport(errors=[locked]))
+                        lambda *_a, **_kw: report_with(locked))
 
     for _attempt in range(3):
         assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.RETRY
@@ -475,7 +479,7 @@ def test_a_new_file_judgment_supersedes_its_read_error_only(native_events, monke
             path.write_bytes(b'back before the import can confirm the deletion')
         report = run_import(*args, **kwargs)
         if 'mutation_scope' in kwargs:
-            report.errors.append('another source is not connected')
+            report.problems.append(native_import.ImportProblem('another source is not connected'))
         return report
 
     monkeypatch.setattr(reattach, 'import_native_sources', import_with_another_failure)
@@ -564,7 +568,7 @@ def test_health_counts_every_sync_failure_and_keeps_the_file_and_reason_of_each_
     deep = 'x' * 400
     errors = [f'{notes[0]}{deep}{index}: could not be read into passages: invalid bytes' for index in range(7)]
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
-                        lambda *_a, **_kw: native_import.NativeImportReport(errors=errors))
+                        lambda *_a, **_kw: report_with(*errors))
 
     assert sync.sync_sources(object(), sources) is False
     shown, count = sync.sync_failures()
@@ -602,7 +606,7 @@ def test_a_full_sync_that_started_earlier_keeps_what_a_later_file_import_could_n
             entered.set()
             assert release.wait(5)
             return native_import.NativeImportReport()
-        return native_import.NativeImportReport(errors=[locked])
+        return report_with(locked)
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
@@ -627,10 +631,8 @@ def test_a_full_sync_that_started_earlier_never_overrides_a_later_file_import(tm
             # The daily full pass read its files first, then publishes after a file import.
             entered.set()
             assert release.wait(5)
-            return native_import.NativeImportReport(
-                skipped=[refused[0], refused[1]] if older_found_refusal else [refused[1]],
-            )
-        return native_import.NativeImportReport(skipped=[] if older_found_refusal else [refused[0]])
+            return report_with(*(refused if older_found_refusal else refused[1:]))
+        return report_with(*(() if older_found_refusal else (refused[0],)))
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
@@ -656,7 +658,7 @@ def test_an_import_that_started_before_a_full_sync_never_overrides_it(tmp_path, 
             # The older import found a refusal, then reports after a clean full pass.
             entered.set()
             assert release.wait(5)
-            return native_import.NativeImportReport(skipped=[refused[0]])
+            return report_with(refused[0])
         return native_import.NativeImportReport()
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
@@ -680,7 +682,7 @@ def test_a_sync_that_cannot_list_any_source_fails_and_judges_nothing(tmp_path, m
 
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
-                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=list(refused)))
+                        lambda *_a, **_kw: report_with(*refused))
     assert sync.sync_sources(object(), sources) is True
 
     def unreadable(*_args, **_kwargs):
@@ -724,7 +726,7 @@ def test_the_daily_pass_connects_a_registered_workspace_and_imports_it_in_one_go
 @pytest.mark.parametrize('incomplete', [{'readable': False}, {'scan_complete': False}], ids=['unreadable', 'partial-scan'])
 def test_a_full_sync_that_could_not_read_a_source_keeps_that_source_s_refusals(tmp_path, monkeypatch, incomplete):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
-    reports = iter([native_import.NativeImportReport(skipped=list(refused)), native_import.NativeImportReport()])
+    reports = iter([report_with(*refused), native_import.NativeImportReport()])
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: next(reports))
     assert sync.sync_sources(object(), sources) is True
     unread = dataclasses.replace(sources[1], files=(), **incomplete)
@@ -738,7 +740,7 @@ def test_a_full_sync_that_could_not_read_a_source_keeps_that_source_s_refusals(t
 def test_a_refusal_found_for_a_file_deleted_before_the_import_records_is_dropped(tmp_path, monkeypatch):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
-                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=list(refused)))
+                        lambda *_a, **_kw: report_with(*refused))
     # The import read both files; one is deleted before it records.
     notes[1].unlink()
     assert sync.sync_sources(object(), sources) is True
@@ -752,13 +754,13 @@ def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_retu
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
     entered, release = threading.Event(), threading.Event()
     clean = native_import.NativeImportReport()
-    reports = iter([native_import.NativeImportReport(skipped=[refused[0]]), clean] if previous_refusal else [clean])
+    reports = iter([report_with(refused[0]), clean] if previous_refusal else [clean])
 
     def imported(*_args, **_kwargs):
         if threading.current_thread().name == 'older-import':
             entered.set()
             assert release.wait(5)
-            return native_import.NativeImportReport(skipped=[refused[0]])
+            return report_with(refused[0])
         return next(reports)
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
@@ -785,7 +787,7 @@ def test_a_deletion_outranks_an_older_full_sync_that_reports_after_the_file_retu
 def test_a_slow_file_check_never_holds_up_the_refusal_status(tmp_path, monkeypatch):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources',
-                        lambda *_a, **_kw: native_import.NativeImportReport(skipped=[refused[0]]))
+                        lambda *_a, **_kw: report_with(refused[0]))
     entered, release = threading.Event(), threading.Event()
     stat = os.stat
 
@@ -1009,7 +1011,7 @@ def test_daily_discovery_retries_an_incomplete_import_before_reading_its_waterma
         imports.append(tuple(source.path for source in group))
         if len(imports) == 2:
             assert discovery.read_native_discovery_state().last_complete_scan_at is not None
-            return native_import.NativeImportReport(errors=['one file is unreadable'])
+            return report_with('one file is unreadable')
         return native_import.NativeImportReport()
 
     def schedule():
@@ -1037,10 +1039,10 @@ def test_a_user_decision_waits_for_the_next_scan_but_a_mixed_failure_retries(nat
     from daecore.sync import discovery
 
     harness, sources = native_events
-    problem = 'several retained identities need a decision'
-    blocked = native_import.NativeImportReport(errors=[problem], needs_user=[problem])
-    reports = iter((blocked, dataclasses.replace(blocked, transient_unavailable_sources=1),
-                    dataclasses.replace(blocked, errors=[problem, 'locked file']), blocked,
+    decision = native_import.ImportProblem('several retained identities need a decision', native_import.ClearedBy.USER)
+    unreadable = native_import.ImportProblem('could not be read', path=sources[0].path, folder=True)
+    blocked = report_with(decision)
+    reports = iter((blocked, report_with(decision, unreadable), report_with(decision, 'locked file'), blocked,
                     native_import.NativeImportReport()))
     attempts, scheduled, reconciled = [], [], []
     stopping = threading.Event()
@@ -1074,8 +1076,9 @@ def test_a_user_decision_waits_for_the_next_scan_but_a_mixed_failure_retries(nat
 def test_an_event_blocked_on_a_user_choice_waits_for_new_evidence(tmp_path, monkeypatch):
     notes, sources, _, sync = _two_refusable_notes(tmp_path)
     problem = 'several retained identities need a decision'
-    reports = iter((native_import.NativeImportReport(errors=[problem], needs_user=[problem]),
-                    native_import.NativeImportReport(errors=[problem, 'read refused'], needs_user=[problem])))
+    decision = native_import.ImportProblem(problem, native_import.ClearedBy.USER)
+    reports = iter((report_with(decision),
+                    report_with(decision, 'read refused')))
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', lambda *_a, **_kw: next(reports))
     assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.DROP
     assert sync.sync_failures() == ([problem], 1)
@@ -1220,7 +1223,7 @@ def test_a_full_sync_whose_disconnection_waits_for_its_turn_keeps_the_earlier_fa
 
     notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
     locked = f'{notes[0]}: the file is locked'
-    reports = [native_import.NativeImportReport(errors=[locked]), native_import.NativeImportReport(gone_sources=['imported:x'])]
+    reports = [report_with(locked), native_import.NativeImportReport(gone_sources=['imported:x'])]
 
     def held(_gone):
         raise SourceTransitionBusy
@@ -1238,7 +1241,7 @@ def test_a_listed_files_failed_import_is_cleared_by_its_next_good_one(tmp_path, 
     def imported(*_args, **_kwargs):
         if broken:
             raise OSError('the file is locked')
-        return native_import.NativeImportReport(file_outcomes={notes[0]: None})
+        return native_import.NativeImportReport(settled={notes[0]})
 
     monkeypatch.setattr('daecore.sync.reattach.import_native_sources', imported)
     assert sync.apply_event(notes[0], sources[:1]) is QueueOutcome.RETRY

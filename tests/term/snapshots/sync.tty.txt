@@ -1,5 +1,7 @@
 Syncing sources
-  ▲ Claude Code · Atlas — some memory folders could not be fully read
+  ▲ Claude Code · Atlas
+    C:\Users\person\.claude\projects\atlas\memory: this memory folder could
+    not be fully read
     fix: daecore sync
   · Codex — found, not connected; daecore sync connect codex connects it
 

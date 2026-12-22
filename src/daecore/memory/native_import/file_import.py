@@ -16,10 +16,10 @@ from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES, DocumentLimitExceeded,
 from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
 from daecore.memory.consent import utc_timestamp
 from daecore.memory.native_import.contracts import (
+    ClearedBy,
     FileTarget,
     NativeImportReport,
     NativeMemoryChunk,
-    SkippedItem,
 )
 from daecore.memory.native_import.mapping import assign_native_identities
 from daecore.memory.native_import.packing import packing_input, packing_receipt, verified_chunks
@@ -58,14 +58,13 @@ class FileImportOptions:
     touch_unchanged: bool
 
 
-class _Stopped(Exception):
-    """Why a file was not imported. With ``until_changed`` its own content is refused, so the same bytes would be
-    refused again; otherwise another pass may import it."""
+class FileNotImported(Exception):
+    """Why a file was not imported, and what can clear that."""
 
-    def __init__(self, reason: str, *, until_changed: bool = False) -> None:
+    def __init__(self, reason: str, cleared_by: ClearedBy = ClearedBy.SYNC) -> None:
         super().__init__(reason)
         self.reason = reason
-        self.until_changed = until_changed
+        self.cleared_by = cleared_by
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,21 +130,14 @@ class _FilePlan:
 
 def import_file(
     store: MemoryStore, target: FileTarget, report: NativeImportReport, options: FileImportOptions,
-) -> tuple[set[str], bool]:
+) -> set[str]:
     """Import one file as one unit: the passages it holds and its accepted version, or nothing of it.
 
-    Returns the memories the file holds now and whether it was read whole. A
-    file that could not be read, or whose version could not be written, keeps
-    everything stored for it.
+    Returns the memories the file holds now. A file that could not be read,
+    or whose version could not be written, raises and keeps everything stored
+    for it.
     """
-    try:
-        plan = _plan_file(store, target, report, options)
-    except _Stopped as stopped:
-        if stopped.until_changed:
-            report.skipped.append(SkippedItem(target.item.path, stopped.reason))
-        else:
-            report.file_error(target.item.path, stopped.reason)
-        return set(), False
+    plan = _plan_file(store, target, report, options)
     held = plan.held
     if not held:
         started = time.perf_counter()
@@ -162,7 +154,7 @@ def import_file(
     if plan.reading.chunks and held:
         # A verified replay and a full parse can both confirm the same version.
         report.unchanged_replays += 1
-    return {passage.record_id for passage in plan.planned}, True
+    return {passage.record_id for passage in plan.planned}
 
 
 def _plan_file(
@@ -209,7 +201,7 @@ def _read_whole(target: FileTarget) -> tuple[bytes, float]:
     with file_read.open_checked_regular(target.item.path, root=target.source.path) as fd:
         info = os.fstat(fd)
         if info.st_size > MAX_NATIVE_MEMORY_BYTES:
-            raise _Stopped(f'over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file', until_changed=True)
+            raise FileNotImported(f'over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file', ClearedBy.FILE_CHANGE)
         with os.fdopen(os.dup(fd), 'rb') as handle:
             raw = handle.read(info.st_size + 1)
         if len(raw) != info.st_size:
@@ -228,7 +220,7 @@ def _read_document(raw: bytes, target: FileTarget) -> import_markdown.ImportDocu
         return import_markdown.read_import_markdown(raw, target.item.path)
     except ValueError as exc:
         # Text the reader refuses, such as bytes that are not UTF-8 or a NUL, is refused again until the file changes.
-        raise _Stopped(_refused_text(exc), until_changed=True) from exc
+        raise FileNotImported(_refused_text(exc), ClearedBy.FILE_CHANGE) from exc
     except InputBudgetExceeded:
         raise
     except DocumentLimitExceeded as exc:
@@ -270,13 +262,13 @@ def _chunks(packed) -> list[NativeMemoryChunk]:
     ]
 
 
-def _unreadable(reason: str) -> _Stopped:
-    return _Stopped(f'could not be read into passages: {reason}')
+def _unreadable(reason: str) -> FileNotImported:
+    return FileNotImported(f'could not be read into passages: {reason}')
 
 
-def _over_limit(limit: DocumentLimitExceeded) -> _Stopped:
+def _over_limit(limit: DocumentLimitExceeded) -> FileNotImported:
     """A limit of the file itself holds until it changes; a time or memory limit says nothing about the file."""
-    return _Stopped(limit.reason, until_changed=limit.cause == 'file_limit')
+    return FileNotImported(limit.reason, ClearedBy.FILE_CHANGE if limit.cause == 'file_limit' else ClearedBy.SYNC)
 
 
 def _refused_text(exc: ValueError) -> str:
@@ -300,13 +292,14 @@ def _require_storable(chunk: NativeMemoryChunk) -> None:
     except (TypeError, ValueError) as exc:
         size = len(chunk.content.encode('utf-8')) if isinstance(chunk.content, str) else 0
         if size > MAX_MEMORY_CONTENT_BYTES:
-            raise _Stopped(f'passage {chunk.index + 1} ({size} bytes) is over the '
-                           f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory', until_changed=True) from exc
+            raise FileNotImported(f'passage {chunk.index + 1} ({size} bytes) is over the '
+                                  f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
+                                  ClearedBy.FILE_CHANGE) from exc
         if isinstance(exc, ValueError):
             # Content a memory may not hold is refused the same way until the file changes.
-            raise _Stopped(f'passage {chunk.index + 1} cannot be saved: {exception_text.reason(exc)}',
-                           until_changed=True) from exc
-        raise _Stopped(exception_text.reason(exc)) from exc
+            raise FileNotImported(f'passage {chunk.index + 1} cannot be saved: {exception_text.reason(exc)}',
+                                  ClearedBy.FILE_CHANGE) from exc
+        raise FileNotImported(exception_text.reason(exc)) from exc
 
 
 def _require_unchanged(target: FileTarget, raw: bytes) -> None:
@@ -314,9 +307,9 @@ def _require_unchanged(target: FileTarget, raw: bytes) -> None:
         now = file_read.read_bounded_regular(
             target.item.path, max_bytes=MAX_NATIVE_MEMORY_BYTES, root=target.source.path)
     except OSError as exc:
-        raise _Stopped(exception_text.reason(exc)) from exc
+        raise FileNotImported(exception_text.reason(exc)) from exc
     if now != raw:
-        raise _Stopped('source changed while it was being parsed; retrying later')
+        raise FileNotImported('source changed while it was being parsed; retrying later')
 
 
 def _compare(store: MemoryStore, target: FileTarget, reading: _Reading) -> _FilePlan:

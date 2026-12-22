@@ -9,10 +9,26 @@ from types import SimpleNamespace
 
 from daecore.memory import consent as memory_consent
 from daecore.memory import native_import
-from daecore.memory.native_import import NativeReconciliation
+from daecore.memory.native_import import (
+    ClearedBy,
+    ImportProblem,
+    NativeImportReport,
+    NativeReconciliation,
+)
 from daecore.memory.store import MemoryStore
 
 _RECONCILIATION_BASE = datetime(2030, 1, 1, tzinfo=UTC)
+
+
+def refused(path: Path, reason: str) -> ImportProblem:
+    """A file whose own content the importer refuses until it changes."""
+    return ImportProblem(reason, ClearedBy.FILE_CHANGE, path)
+
+
+def report_with(*problems: ImportProblem | str, **counts) -> NativeImportReport:
+    """An import report holding ``problems``; plain text is a failure another sync may clear."""
+    return NativeImportReport(
+        problems=[ImportProblem(item) if isinstance(item, str) else item for item in problems], **counts)
 
 
 def _wire_home(monkeypatch, tmp_path):

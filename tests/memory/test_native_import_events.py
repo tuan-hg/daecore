@@ -50,7 +50,7 @@ def test_an_edit_matches_an_alias_without_reading_a_sibling(mirror, tmp_path):
     (folder / 'a.md').unlink()
     report = _edit(mirror, alias / 'b.md')
     assert report.files_seen == report.records_updated == 1
-    assert not report.errors and report.file_outcomes == {folder / 'b.md': None}
+    assert not report.errors and report.cleared == {folder.parent, folder / 'b.md'}
     assert store.database.read_mirror_presence_states() == {}
     assert len(store.list_records()) == 4
     deleted = _edit(mirror, folder / 'a.md', removed=True)
@@ -76,7 +76,7 @@ def test_a_return_during_the_store_read_cancels_the_deletion(mirror, monkeypatch
         during.setattr(store.database, 'read_native_source_records', return_at_reconciliation)
         stale = _edit(mirror, note, removed=True)
     assert not stale.records_withdrawn and not stale.records_pending_removal
-    assert note not in stale.file_outcomes
+    assert note not in stale.cleared
     assert store.get(record.id).incarnation_id == record.incarnation_id
     fresh = _edit(mirror, note)
     assert fresh.records_updated == 1

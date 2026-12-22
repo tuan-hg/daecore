@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import itertools
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from daecore import file_probe
+
+if TYPE_CHECKING:
+    from daecore.memory.native_import import ImportProblem
 
 # How many sync failures health shows, and how much of each.
 _FAILURES_SHOWN = 5
@@ -29,8 +33,8 @@ class NativeFindings:
         # The turn of the latest-started full sync that recorded. It judged
         # every file, so an import that started before it has nothing newer.
         self._refusals_full_turn = -1
-        # File results by path, other failures by message. Remember a successful
-        # file read until the next full pass so an older failure cannot return.
+        # File and folder results by path, other failures by message. Remember a
+        # successful read until the next full pass so an older failure cannot return.
         self._failures: dict[Path | str, tuple[int, str | None]] = {}
         self._failures_full_turn = -1
 
@@ -52,14 +56,12 @@ class NativeFindings:
             failures = [text for _, text in self._failures.values() if text is not None]
         return [_shortened(text) for text in failures[:_FAILURES_SHOWN]], len(failures)
 
-    def record_failures(self, errors: Collection[str], turn: int, *, full: bool,
-                        file_outcomes: Mapping[Path, str | None] | None = None) -> None:
-        """Replace only what this pass judged, in start order even when imports finish out of order."""
-        files = file_outcomes or {}
-        paths = {error: path for path, error in files.items() if error is not None}
-        found = {paths.get(error, error): error for error in errors}
-        if not full:
-            found.update(files)
+    def record_failures(self, failures: Iterable[ImportProblem], turn: int, *, full: bool,
+                        cleared: Collection[Path] = ()) -> None:
+        """Replace only what this pass judged, in start order even when imports finish out of order. ``cleared``
+        names the files and folders it found free of a failure."""
+        found: dict[Path | str, str | None] = {} if full else dict.fromkeys(cleared)
+        found.update((problem.path or problem.reason, str(problem)) for problem in failures)
         with self._lock:
             if turn <= self._failures_full_turn:
                 return
@@ -70,7 +72,7 @@ class NativeFindings:
                 if _is_newer(turn, self._failures.get(key)):
                     self._failures[key] = (turn, text)
 
-    def record_refusals(self, skipped, judged: set[Path] | None, turn: int) -> None:
+    def record_refusals(self, skipped: Iterable[ImportProblem], judged: set[Path] | None, turn: int) -> None:
         """Replace the refusals of the files an import judged; ``None`` means every file."""
         found: dict[Path, list[str]] = {}
         for item in skipped:

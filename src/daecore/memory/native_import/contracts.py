@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 
 from daecore.memory.native_folders import FolderAbsence
@@ -108,18 +109,31 @@ class FileTarget:
         return cls(source, item, source_id, str(item.path), relative)
 
 
-@dataclass(frozen=True)
-class SkippedItem:
-    """A file or passage refused for its own content, such as its size, its text or a link out of its folder.
+class ClearedBy(StrEnum):
+    """What can clear a problem an import met."""
 
-    Reading the same file again gives the same answer, so it stays refused until the file changes.
-    """
+    # Reading again may succeed.
+    SYNC = 'sync'
+    # A file's own content is refused, such as its size, its text or a link out of its folder. The same content
+    # gives the same answer, so it is skipped with a warning and never makes its source pending.
+    FILE_CHANGE = 'file_change'
+    # Reading again finds the same: the reason names what the user does instead.
+    USER = 'user'
 
-    path: Path
+
+@dataclass(frozen=True, slots=True)
+class ImportProblem:
+    """One thing an import could not do. Whoever meets it says what clears it, so no reader has to guess."""
+
     reason: str
+    cleared_by: ClearedBy = ClearedBy.SYNC
+    # The file or folder it belongs to, or None when it concerns a whole source.
+    path: Path | None = None
+    # The path is a connected folder that could not be read whole.
+    folder: bool = False
 
     def __str__(self) -> str:
-        return f'{self.path}: {self.reason}'
+        return self.reason if self.path is None else f'{self.path}: {self.reason}'
 
 
 @dataclass
@@ -132,9 +146,6 @@ class NativeImportReport:
     records_imported: int = 0
     records_updated: int = 0
     skipped_unchanged: int = 0
-    # A refusal of a file's own content never makes the source pending or the
-    # watcher retry, and the item's earlier mirrors stay.
-    skipped: list[SkippedItem] = field(default_factory=list)
     records_withdrawn: int = 0
     # Accepted file versions written. A file can change while every passage stays as stored, as when two passages
     # swap places: its version is then written with no memory.
@@ -144,21 +155,17 @@ class NativeImportReport:
     records_pending_removal: int = 0
     # The source folders holding those records, each owed a second look.
     pending_removal_sources: set[Path] = field(default_factory=set)
-    transient_unavailable_sources: int = 0
     # Folders proved gone and still inside their wait, with when each leaves.
     waiting_folders: dict[Path, float] = field(default_factory=dict)
     # Consent keys of sources whose every folder outlived the wait, for the
     # caller to retire.
     gone_sources: list[str] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
-    # A file judged on this pass and its error, or None for a successful read,
-    # a skip (reported separately) or a confirmed deletion.
-    # Source-wide failures and unexamined files say nothing about a particular file.
-    file_outcomes: dict[Path, str | None] = field(default_factory=dict)
-    # Of the errors, those importing again cannot clear: each names what the user does instead.
-    needs_user: list[str] = field(default_factory=list)
+    # Everything this pass could not do. A file or folder it names keeps its earlier memories.
+    problems: list[ImportProblem] = field(default_factory=list)
+    # The files and folders this pass read whole or proved gone.
+    settled: set[Path] = field(default_factory=set)
     # Telemetry only: files replayed with every chunk byte-unchanged, and the
-    # milliseconds spent per stage (read, parse, compare, classify, write).
+    # milliseconds spent per stage (read, verify, parse, compare, write).
     # Neither value changes any import decision.
     unchanged_replays: int = 0
     stage_ms: dict[str, float] = field(default_factory=dict)
@@ -173,15 +180,34 @@ class NativeImportReport:
         yield
         self.add_stage_ms(name, (time.perf_counter() - started) * 1000.0)
 
-    def file_error(self, path: Path, reason: str) -> None:
-        text = f'{path}: {reason}'
-        self.errors.append(text)
-        self.file_outcomes[path] = text
+    @property
+    def failures(self) -> list[ImportProblem]:
+        """The problems that leave a source incomplete."""
+        return [problem for problem in self.problems if problem.cleared_by is not ClearedBy.FILE_CHANGE]
+
+    @property
+    def skipped(self) -> list[ImportProblem]:
+        """The files refused for their own content, which leave their source current."""
+        return [problem for problem in self.problems if problem.cleared_by is ClearedBy.FILE_CHANGE]
+
+    @property
+    def errors(self) -> list[str]:
+        return [str(problem) for problem in self.failures]
+
+    @property
+    def cleared(self) -> set[Path]:
+        """The paths this pass proved free of any earlier failure. A skipped file is one: its refusal is reported
+        apart. A path it never examined is not."""
+        return {*self.settled, *(item.path for item in self.skipped)} - {item.path for item in self.failures}
+
+    @property
+    def unreadable_folders(self) -> int:
+        return sum(problem.folder for problem in self.problems)
 
     @property
     def retry_helps(self) -> bool:
         """Another import can clear at least one problem without a user decision."""
-        return bool(self.transient_unavailable_sources) or any(error not in self.needs_user for error in self.errors)
+        return any(problem.cleared_by is ClearedBy.SYNC for problem in self.problems)
 
     @property
     def changed_records(self) -> int:

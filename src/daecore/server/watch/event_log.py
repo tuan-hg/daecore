@@ -75,7 +75,7 @@ def native_sync_event(report, source_path: str, duration_ms: int) -> dict:
         'deleted': report.records_withdrawn,
         'withdrawn': report.records_withdrawn,
         'pending_removal': report.records_pending_removal,
-        'transient_unavailable_sources': report.transient_unavailable_sources,
+        'transient_unavailable_sources': report.unreadable_folders,
         'unchanged': report.skipped_unchanged,
         'chunk_count': report.records_imported + report.records_updated,
         'duration_ms': duration_ms,

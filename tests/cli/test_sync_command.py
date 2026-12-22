@@ -330,7 +330,7 @@ def test_sync_connects_a_registered_workspace_before_choosing_what_to_import(tmp
 def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
     tmp_path, monkeypatch, capsys, json_mode,
 ):
-    from daecore.memory.native_import import NativeImportReport, SkippedItem
+    from tests._helpers.native_import import refused, report_with
 
     native = SimpleNamespace(
         kind='codex',
@@ -339,7 +339,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
         path=tmp_path / 'codex',
         readable=True,
     )
-    skipped = SkippedItem(tmp_path / 'codex' / 'MEMORY.md', 'over the 16777216-byte limit for one file')
+    skipped = refused(tmp_path / 'codex' / 'MEMORY.md', 'over the 16777216-byte limit for one file')
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
@@ -348,7 +348,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
         ),
         patch(
             'daecore.sync.reattach.import_native_sources',
-            return_value=NativeImportReport(skipped=[skipped]),
+            return_value=report_with(skipped),
         ),
     ):
         assert cmd_sync(_args(json_mode=json_mode)) == exit_codes.OK
@@ -366,13 +366,14 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
 
 @pytest.mark.parametrize('needs_user', [False, True], ids=['transient', 'the-users-choice'])
 def test_a_native_lane_offers_another_sync_only_for_an_error_it_can_clear(tmp_path, monkeypatch, capsys, needs_user):
-    from daecore.memory.native_import import NativeImportReport
+    from daecore.memory.native_import import ClearedBy, ImportProblem
+    from tests._helpers.native_import import report_with
 
     native = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None, path=tmp_path / 'codex',
                              readable=True)
     error = ('codex: the agent memory kept from earlier installs carries 2 source identities, so it stays hidden; '
              '`daecore sync disconnect codex` removes it' if needs_user else 'codex: the file is locked')
-    report = NativeImportReport(errors=[error], needs_user=[error] if needs_user else [])
+    report = report_with(ImportProblem(error, ClearedBy.USER if needs_user else ClearedBy.SYNC))
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch('daecore.cli.commands.retrieval.refresh.cmd_refresh', return_value=exit_codes.OK),

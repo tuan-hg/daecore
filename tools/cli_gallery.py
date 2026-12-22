@@ -274,7 +274,8 @@ def sync():
     lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
                         detail='current'),
              LaneResult(lane_id='claude:atlas', family='native', source_ref='claude:atlas@5e6f7a8b', ok=False,
-                        detail='some memory folders could not be fully read',
+                        detail=r'C:\Users\person\.claude\projects\atlas\memory: '
+                               'this memory folder could not be fully read',
                         repair='daecore sync'),
              LaneResult(lane_id='imported:codex', family='native', source_ref='codex', ok=True,
                         detail='available; not connected', next_action='daecore sync connect codex',

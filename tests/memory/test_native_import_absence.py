@@ -11,7 +11,6 @@ from daecore.memory.consent import (
     consent_state,
 )
 from daecore.memory.native_import import (
-    SkippedItem,
     discover_native_memory_sources,
     import_native_memory_sources,
     refresh_native_memory_source,
@@ -27,6 +26,7 @@ from tests._helpers.native_import import (
     _reconciliation,
     _select_consented_sources,
     _wire_home,
+    refused,
 )
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -184,7 +184,7 @@ def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_
 
     report = import_native_memory_sources(_config(tmp_path), [source])
 
-    assert report.skipped == [SkippedItem(grown, f'over the {limit}-byte limit for one file')]
+    assert report.skipped == [refused(grown, f'over the {limit}-byte limit for one file')]
     assert report.errors == [] and report.records_imported == 1
     assert consumed == []  # Reject its opened size before allocating its content.
     assert consent_state()[source.consent_key]['lifecycle'] == 'current'
@@ -275,7 +275,7 @@ def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_p
     finally:
         store.close()
     assert first_miss.records_pending_removal == 1
-    assert unavailable.transient_unavailable_sources == 1
+    assert unavailable.unreadable_folders == 1
     assert unavailable.records_withdrawn == 0
     assert second_miss.records_withdrawn == 1
     assert records == [] and states == {}
@@ -415,7 +415,7 @@ def test_a_missing_source_directory_waits_and_preserves_annotations(
     records = MemoryStore(cfg).list_records(include_inactive=True)
     states = MemoryStore(cfg)._database.read_mirror_presence_states()
     assert list(report.waiting_folders) == [codex_memory]
-    assert report.transient_unavailable_sources == 0
+    assert report.unreadable_folders == 0
     assert report.records_withdrawn == 0
     assert len(records) == 1
     assert records[0].is_current

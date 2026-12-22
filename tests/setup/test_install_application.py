@@ -676,7 +676,7 @@ def test_agent_memory_that_stops_setup_names_its_cause_once(corpus, install_comm
     folder.mkdir(parents=True)
     (folder / "user_preferences.md").write_text("Prefer concise documentation.")
     discover = native_import.discover_native_memory_sources
-    cause = {"discovery": "access is denied", "unreadable": "some memory folders could not be fully read",
+    cause = {"discovery": "access is denied", "unreadable": "this memory folder could not be fully read",
              "import": "the memory store is locked"}[failure]
 
     def discover_failing(**kwargs):

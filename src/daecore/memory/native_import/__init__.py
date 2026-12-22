@@ -11,12 +11,13 @@ from daecore.memory.native_import.consented_routes import (
     select_consented_native_memory_sources,
 )
 from daecore.memory.native_import.contracts import (
+    ClearedBy,
+    ImportProblem,
     NativeImportReport,
     NativeMemoryChunk,
     NativeMemoryFile,
     NativeMemorySource,
     NativeReconciliation,
-    SkippedItem,
 )
 from daecore.memory.native_import.discovery import discover_native_memory_sources
 from daecore.memory.native_import.folder_scan import (
@@ -96,12 +97,13 @@ def remove_native_mirror(
 
 
 __all__ = [
+    'ClearedBy',
+    'ImportProblem',
     'NativeImportReport',
     'NativeMemoryChunk',
     'NativeMemoryFile',
     'NativeMemorySource',
     'NativeReconciliation',
-    'SkippedItem',
     'consented_native_memory_routes',
     'consented_watch_routes',
     'discover_native_memory_sources',

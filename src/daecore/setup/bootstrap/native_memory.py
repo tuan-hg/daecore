@@ -266,12 +266,10 @@ def _sync_selected(config, selected: list[Any], consent_error: str | None) -> Pl
         ),
         stream=sys.stdout,
     )
-    for item in getattr(report, 'skipped', ()) or ():
+    for item in report.skipped:
         term.step('warn', 'Agent memory sync', detail=f'skipped {item}', stream=sys.stderr)
     problems = [] if consent_error is None else [consent_error]
-    problems += [str(error) for error in report.errors]
-    if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
-        problems.append('some memory folders could not be fully read')
+    problems += report.errors
     return PlanApplyOutcome(
         not problems,
         '; '.join(problems) if problems else 'Synced the selected agent memory sources',
