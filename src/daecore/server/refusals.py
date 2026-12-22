@@ -34,7 +34,8 @@ DOCTOR = NextStep(_DOCTOR, _OPERATOR)
 
 _STEPS: dict[str, NextStep] = {
     # One code per cause, shared by every tool.
-    'invalid_id': NextStep('Use the id exactly as a read tool returned it.', _AGENT),
+    'invalid_id': NextStep('Pass an id of the kind this tool takes, exactly as a read tool returned it. Imported '
+                           'memory and passages change only at their source.', _AGENT),
     'not_found': NextStep('Nothing you can read here has this id. Check it, and the workspaces it came from, against '
                           'the reply that returned it; if that reply is old, read again for a current id.', _AGENT),
     'stale_id': NextStep('Nothing current has this id: what it named changed since it was read. Run recall again for '

@@ -46,16 +46,17 @@ class CitationError(ValueError):
     """A citation request cannot be recorded as asked; ``code`` is stable.
 
     ``retryable`` marks a failure of the lookup rather than of the request. ``memory_id`` names a memory the refusal is
-    about, such as a retired one.
+    about, such as a retired one, and ``entry`` the citation at fault where the request wrote it, such as ``add[0]``.
     """
 
     def __init__(self, code: str, message: str, *, retryable: bool = False, memory_id: str | None = None,
-                 field: str | None = None) -> None:
+                 field: str | None = None, entry: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
         self.memory_id = memory_id
         self.field = field
+        self.entry = entry
 
 
 @dataclass(frozen=True)

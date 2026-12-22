@@ -209,7 +209,8 @@ def resolve_citation_entries(
             # A refusal names the citation where the request wrote it; a malformed argument, such as its
             # target_quote, is named as the field at fault.
             raise CitationError(exc.code, f'{item.entry}: {exc}', retryable=exc.retryable, memory_id=exc.memory_id,
-                                field=f'{item.entry}.{exc.field}' if exc.field is not None else None) from exc
+                                field=f'{item.entry}.{exc.field}' if exc.field is not None else None,
+                                entry=item.entry) from exc
         if entry is not None:
             entries.setdefault(entry['edge_id'], entry)
     return list(entries.values())

@@ -38,6 +38,10 @@ def failed_from(factory, exc, **fields):
     fields.setdefault('field', getattr(exc, 'field', None))
     if exc.code == 'target_retired' and getattr(exc, 'memory_id', None) and fields.get('retirement') is None:
         fields['retirement'] = retirement_of(exc.memory_id)
+    if exc.code == 'target_retired' and getattr(exc, 'entry', None):
+        # The memory being written is fine; only what it cites was retired.
+        fields['action'] = ('Change the citation the error names: cite the current memory `retirement` names, or '
+                            'other current evidence.')
     if exc.code == 'memory_changed' and isinstance(exc, CorrectionTargetChangedError):
         fields['action'] = 'Read the target and replacement again before choosing a correction.'
     retirement = fields.get('retirement') or {}

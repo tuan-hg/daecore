@@ -66,6 +66,18 @@ def test_a_refusal_over_a_current_replacement_says_to_correct_it_rather_than_rea
     assert 'correct_memory' in action and 'current_id' in action and 'readopt' not in action
 
 
+def test_readopting_wording_that_was_replaced_since_says_to_correct_the_replacement(served):
+    """A correction can take the replacement as a target; a save has no targets to add it to."""
+    tools, _base, store = served
+    old, new = [store.remember(body).record for body in ('Use port 6001.', 'Use port 6002.')]
+    _retire(store, old, winner=new)
+    refusal = rendered(tools['remember'](content=old.content, model=None, readopt={
+        'retirement_revision': 'rrv1_' + '0' * 64, 'correction_reason': 'Port 6001 applies again.'}))
+    assert refusal['error']['code'] == 'current_replacement_required', refusal
+    assert new.id in refusal['error']['message'] or shown(new.id) in refusal['error']['message']
+    assert 'correct_memory' in refusal['error']['action'] and 'target' not in refusal['error']['action']
+
+
 def test_a_refusal_whose_retirement_path_cannot_be_established_says_to_inspect_it(served, monkeypatch):
     """Without a token or a current replacement, the only safe next step is reading the history first."""
     import daecore.memory.correction_state as state

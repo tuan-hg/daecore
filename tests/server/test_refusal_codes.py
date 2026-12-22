@@ -11,6 +11,7 @@ from contextlib import closing
 import pytest
 
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.refusals import next_step
 from daecore.storage.index import chunk_projection, connections, model_policy
 from tests._helpers.evidence_ids import MEMORIES_WITH_SHARED_PREFIX, corp_ref, corr_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION, correction_arguments
@@ -141,6 +142,32 @@ def test_every_write_refuses_a_retired_memory_as_retired_and_says_what_replaced_
         assert refused['error']['code'] == 'target_retired', (name, refused)
         # Both replies show ids in the same shortened form.
         assert refused.get('retirement', {}).get('current_id') == replaced['id'], (name, refused)
+
+
+def test_a_retired_citation_says_to_change_the_citation_not_the_memory_being_written(tools):
+    """The same code also refuses changing a retired memory, whose next step would send this caller to the wrong one."""
+    store = serving_context().memory_store()
+    old, held = (store.remember(text).record for text in ('The proxy listens on port 8080.', 'The proxy logs to disk.'))
+    tools['correct_memory'](operation='replace', correction_reason='It moved.', model=None,
+                            new_content='The proxy listens on port 9090.',
+                            **correction_arguments(old.id, 'The proxy listens on port 9090.'))
+    revision, cited = store.observe(held.id).memory_revision, [{'target_id': old.id}]
+    calls = {
+        'citations[0]': (
+            lambda: tools['remember'](content='The proxy moved in March.', model=None, citations=cited),
+            lambda: tools['correct_memory'](
+                operation='replace', targets=[{'id': held.id, 'memory_revision': revision}], model=None,
+                correction_reason='It logs elsewhere.', new_content='The proxy logs to syslog.', citations=cited)),
+        'add[0]': (lambda: tools['update_citations'](id=held.id, model=None, memory_revision=revision, add=cited),),
+    }
+    for entry, sent in calls.items():
+        for call in sent:
+            error = _refusal(call())['error']
+            assert error['code'] == 'target_retired' and error['message'].startswith(f'{entry}: '), error
+            assert error['action'].startswith('Change the citation the error names'), error
+    itself = _refusal(tools['update_citations'](id=old.id, model=None, memory_revision=store.observe(
+        old.id).memory_revision, remove=['edge_' + '0' * 64]))['error']
+    assert itself['action'] == next_step('target_retired').action
 
 
 def test_every_tool_names_a_passage_id_the_index_does_not_hold_as_not_found(tools):

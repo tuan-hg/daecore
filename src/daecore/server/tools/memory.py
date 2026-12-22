@@ -9,7 +9,7 @@ from pydantic import Field
 
 from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryRetiredError, MemoryWriteTimeError
-from daecore.memory.correction import CorrectionError
+from daecore.memory.correction import CorrectionError, CurrentReplacementRequiredError
 from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.memory.records.revisions import MemoryRevisionError
 
@@ -177,6 +177,10 @@ def _save(prepared, citations: tuple[CitationInput, ...], readopt) -> PendingToo
         return failed_from(remember_packet, exc, retirement=getattr(exc, 'retirement', None))
     except MemoryRevisionError as exc:
         return failed(remember_packet, exc.code, str(exc), field=exc.field)
+    except CurrentReplacementRequiredError as exc:
+        # The code's own step names a correction's targets, and a save has none.
+        return failed(remember_packet, exc.code, str(exc),
+                      action='Correct the memory the error names with correct_memory instead.')
     except CorrectionError as exc:
         return failed(remember_packet, getattr(exc, 'code', 'readoption_ineligible'), str(exc))
     except MEMORY_STORE_ACQUISITION_ERRORS:
