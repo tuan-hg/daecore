@@ -347,6 +347,23 @@ def _noted_since(store, winner, correction_id, later) -> bool:
     return bool(applied) and any(parse_time(note['at']) >= max(applied) for note in notes)
 
 
+def _later_work(store, winner, correction_id, owned_events) -> tuple[list, bool]:
+    """What happened to the winner since the correction, and whether it holds a note from then.
+
+    A copy that never held the correction has no such point in time, so everything counts except
+    the winner's creation and what the correction itself did to it.
+    """
+    from daecore.memory.records.annotations import active_annotations
+
+    if store.database.correction_history(correction_id):
+        later = store.database.subject_events_after_correction(winner.id, correction_id)
+        return later, _noted_since(store, winner, correction_id, later)
+    setup = {MemoryEventType.CREATED, MemoryEventType.CORRECTION_PARTICIPANT}
+    later = [event for event in store.subject_events_for_record(winner.id)
+             if event.event_type not in setup and event.event_id not in owned_events]
+    return later, bool(active_annotations(winner))
+
+
 def prove_winner_isolation(store, winner, *, correction_id, owned_events, restored_targets,
                           incoming_before, source_references, deadline, exclusions, applied_cancellations=(),
                           removing_instances=frozenset()):
@@ -362,7 +379,7 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
     )
     if not winner.is_current and not canceled_period:
         raise CorrectionIsolationError('The winner is no longer in the current period this correction created.')
-    later = store.database.subject_events_after_correction(winner.id, correction_id)
+    later, noted = _later_work(store, winner, correction_id, owned_events)
     omitted, cancellations = _canceled_bookkeeping(store, later, deadline, exclusions)
     for item in applied_cancellations:
         omitted.update(target.event_id for target in item.targets)
@@ -372,7 +389,7 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
             omitted.add(item.inverse_event_id(item.winner, effect='citations'))
     if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS
             and not event.is_duplicate_arrival for event in later)
-            or _noted_since(store, winner, correction_id, later)):
+            or noted):
         raise CorrectionIsolationError(
             'Later authored work on the winner must be preserved; this accident cannot be undone cleanly.',
             dependents=(('replacement', winner.id),))

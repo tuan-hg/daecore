@@ -63,7 +63,7 @@ date, in its name. If the code never appeared, nobody can open the file; run the
 3. Check the preview. It names the device and time of the export and shows how many memories will be added and how
    much space is needed. It also counts the memories that are:
    - **already here:** an exact match keeps this device's copy and its history;
-   - **withheld:** this device permanently forgot them, so they stay forgotten;
+   - **withheld:** this device permanently forgot them, or undid the change that made them, so they stay out;
    - **skipped:** their correction history cannot be separated from memories already here.
 4. Approve to add the memories. Daecore takes a checkpoint first, so the import can be undone.
 5. Link projects. For each project in the file that matches one here by Git remote, or else by a unique name,

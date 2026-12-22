@@ -5,7 +5,7 @@ Adding memories from another device
           Adding  1,084 memories to your saved memories
     Already here  90 memories; this device keeps its copy
          Skipped  6 memories that depend on corrections from the other device
-        Withheld  24 memories this device erased
+        Withheld  24 memories this device erased or undid
   Links left out  2 links
     Not included  documents
            Space  needs 800 MiB on C:\ (4.0 GiB free)

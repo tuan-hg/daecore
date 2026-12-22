@@ -424,7 +424,7 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
         assert 'Not included' in streams.err and 'documents' in streams.err
         assert 'Test device, exported' in streams.err
         assert '1 memory to your saved memories' in streams.err
-        assert 'Withheld' in streams.err and '1 memory this device erased' in streams.err
+        assert 'Withheld' in streams.err and '1 memory this device erased or undid' in streams.err
 
 
 def test_json_project_approval_uses_the_terminal_and_preserves_a_decline(tmp_path, monkeypatch, capsys, terminal):

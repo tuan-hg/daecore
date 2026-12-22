@@ -127,7 +127,7 @@ def approve_import(preview, *, stream, input_fn=None, show_time=term.format_when
         verb = 'depends' if preview.skipped_records == 1 else 'depend'
         rows.append(('Skipped', f'{subject} that {verb} on corrections from the other device'))
     if preview.withheld_records:
-        rows.append(('Withheld', f"{term.count(preview.withheld_records, 'memory', 'memories')} this device erased"))
+        rows.append(('Withheld', f"{term.count(preview.withheld_records, 'memory', 'memories')} this device erased or undid"))
     if preview.removed_links:
         rows.append(('Links left out', term.count(preview.removed_links, 'link')))
     for offer in preview.project_offers:

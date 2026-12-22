@@ -48,10 +48,14 @@ class CorrectionDependencyError(CorrectionError):
 
 
 class SealedUndoConflict(CorrectionDependencyError):
-    """Restoring this snapshot would contradict a completed local undo."""
+    """Restoring this snapshot would contradict a completed local undo.
 
-    def __init__(self, correction_id: str) -> None:
-        super().__init__(f'The incoming history conflicts with the sealed undo of {correction_id}.')
+    ``replacement`` is set when the other device still uses the memory that undo removed here.
+    """
+
+    def __init__(self, correction_id: str, *, replacement: str | None = None) -> None:
+        super().__init__(f'The incoming history conflicts with the sealed undo of {correction_id}.', replacement=replacement)
+        self.correction_id = correction_id
 
 
 

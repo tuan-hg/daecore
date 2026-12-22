@@ -1,0 +1,1 @@
+Fixed `daecore memory import` failing with "unexpected error" for every later export from a device that still held a change you had undone here. The undone version now stays out. If memories there still rely on it, import refuses before you approve and says what to do.

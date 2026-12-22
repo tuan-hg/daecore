@@ -407,6 +407,8 @@ without overwriting an existing file before displaying the six-word code.
 - **Corrections and undos:** corrections carry their participants, effects and
   any recorded undo. Independent matching undos on both devices agree even when
   audit details differ; an incompatible restored state refuses publication.
+  A memory that an undo removed here stays out when the other device still
+  holds it, unless memories there rely on it, which refuses the file.
 
 ## Adding and verifying saved memories
 
@@ -416,8 +418,8 @@ authenticates the final chunk, validates counts and references and stages
 members in `work/import-<export_id>/payload/state.enc`. The approval screen
 lists the exporting device, export time, memories to add, required and free
 space, exact matches already present, memories skipped because their correction
-history cannot be separated, memories withheld because this device erased them and
-links left out. Exact matches keep their local state and history with one
+history cannot be separated, memories withheld because this device erased or undid
+them and links left out. Exact matches keep their local state and history with one
 arrival audit per export file, repeating the same import adds no duplicate
 entry, and an interrupted attempt can restart from the original file.
 

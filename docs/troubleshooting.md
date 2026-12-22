@@ -16,7 +16,7 @@ line the failing command printed, or with Doctor. To install, see the
 | **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or reranks only part of its results](#a-search-reports-unconfirmed_no_reranker-or-reranks-only-part-of-its-results) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
 | **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
 | **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
-| **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [You need to restore saved memory from a checkpoint](#restoring-from-a-checkpoint) |
+| **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [The other device still uses a change you undid](#the-other-device-still-uses-a-change-you-undid) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [You need to restore saved memory from a checkpoint](#restoring-from-a-checkpoint) |
 
 ## Start here: `daecore doctor`
 
@@ -698,6 +698,18 @@ tries to remove the file when it detects that the code could not be shown.
 If the file changed or moved, Daecore leaves it alone. Check the path in
 the message. A file can also remain if the process or device stops just
 after saving it. You cannot recover the code from the file.
+
+### The other device still uses a change you undid
+
+You corrected a memory here, moved it to another device, then undid the
+correction here. A later export from that device normally imports, and the
+undone version stays out. Import refuses the whole file when memories there
+still rely on that version, for example by citing, noting or replacing it.
+
+The message names the memory. On the other device, run `daecore forget` with
+that ID, then export again; export asks whether to erase it now. This removes
+the undone version there and keeps the rest. Nothing on this device changes
+until an import succeeds.
 
 ### An import was interrupted
 

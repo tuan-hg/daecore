@@ -334,7 +334,8 @@ def plan_publication(config, *, home, state: ImportJob, master_key,
     observed_floor, matches, replay, offers = _import_read_view(config, validator.incarnations, master_key, state, selected_scopes)
     erasure = _destination_erasure(home, master_key=master_key, floor=observed_floor)
     decisions = decide(validator, matches, erasure, device=source.manifest.device_label, already_applied=replay)
-    if erasure.exclusions.cancellations and any(g.status != 'carried_whole' for g in decisions.groups):
+    if erasure.exclusions.cancellations and (any(g.status != 'carried_whole' for g in decisions.groups)
+                                             or _holds_undone_replacement(decisions, erasure.exclusions)):
         from daecore.memory.correction import CorrectionDependencyError
         from daecore.memory.correction_dependencies import CorrectionIsolationError
 
@@ -350,6 +351,30 @@ def plan_publication(config, *, home, state: ImportJob, master_key,
     excluded.update(m for group in decisions.groups for m in group.skipped)
     arrival = _plan_arrival(validator, excluded, now=at, export_id=state.manifest.export_id)
     return PublicationPlan(source, erasure, decisions, arrival, offers)
+
+
+def _holds_undone_replacement(decisions: ImportDecisions, exclusions) -> bool:
+    """Whether the file holds a memory that an undo removed here, even without the undone correction."""
+    from daecore.memory.records.exclusion_identity import instance_commitment
+
+    undone = {decision.winner.commitment for decision in exclusions.cancellations.values() if decision.winner is not None}
+    return any(row.status == 'withheld' and instance_commitment(row.identity, row.incarnation) in undone
+               for row in decisions.records)
+
+
+def _undo_conflict(exc: ValueError, device: str) -> TransferRefusal:
+    """Why the file contradicts an undo made here, and the way out when the other device still uses the change."""
+    from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+    from daecore.memory.exclusion_recovery import SealedUndoConflict
+
+    if not isinstance(exc, SealedUndoConflict) or exc.replacement is None:
+        return TransferRefusal('sealed_undo_conflict', str(exc))
+    (memory,), (correction,) = (abbreviate_many([identity], minimum=DISPLAY_BODY_LENGTH)
+                                for identity in (exc.replacement, exc.correction_id))
+    return TransferRefusal(
+        'sealed_undo_conflict',
+        f'{device} still uses memory {memory}, from a change you undid on this device ({correction}). No memories were '
+        f'added. To import from {device}, run `daecore forget {memory}` there, then export again')
 
 
 @contextmanager
@@ -385,7 +410,7 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
             except CorrectionDependencyError as exc:
                 # A sealed undo the copy would contradict, or saved work, a document included, relying on what it
                 # removes: the preview refuses both the same way.
-                raise TransferRefusal('sealed_undo_conflict', str(exc)) from exc
+                raise _undo_conflict(exc, state.manifest.device_label) from exc
         yield candidate, work, converged
 
 

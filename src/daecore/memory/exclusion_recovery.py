@@ -13,7 +13,9 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
 
     The caller owns source proof and store/publication coordination. Admission
     either records the resulting authority or proves an unpublished candidate;
-    it runs only after every participant and dependency has validated.
+    it runs only after every participant and dependency has validated. A
+    candidate is another device's copy; every other store must hold the
+    corrections this device undid.
     """
     instances = None
 
@@ -26,7 +28,8 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
                         for key in decision.reference_map}
         changed, events, _result, _dependencies = prepare_cancellation_inverse(
             store, decision, participants,
-            InverseEvidence(state, source_references, deadline, applied_cancellations=applied, removing_instances=removing),
+            InverseEvidence(state, source_references, deadline, applied_cancellations=applied, removing_instances=removing,
+                            received_copy=candidate_writer is not None),
             recovery=True,
         )
         for record in changed:

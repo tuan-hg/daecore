@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -209,7 +209,8 @@ class InverseEvidence:
     """What a cancellation's proof reads: the exclusions in force and what depends on the winner.
 
     ``applied_cancellations`` and ``removing_instances`` are the cancellations
-    a recovery has already applied and the instances they remove.
+    a recovery has already applied and the instances they remove. ``received_copy``
+    says the store is another device's copy, which may never have held the correction.
     """
 
     exclusions: Any
@@ -217,6 +218,7 @@ class InverseEvidence:
     proof_deadline: float | None
     applied_cancellations: tuple = ()
     removing_instances: frozenset = frozenset()
+    received_copy: bool = False
 
 
 @dataclass(frozen=True)
@@ -271,6 +273,23 @@ def _prove_winner_isolated(store, decision, winner: _InverseWinner, targets, evi
         if exc.code == 'correction_isolation_unavailable':
             raise
         raise CorrectionDependencyError(str(exc), dependents=exc.dependents, replacement=winner.record.id) from exc
+
+
+def _never_held(history, targets, winner: _InverseWinner) -> bool:
+    """Whether a copy holds the replacement without the correction. The citations the correction gave
+    it can still be there, because they travel in the replacement's own history."""
+    return winner.removable and not (history or targets)
+
+
+def _prove_unused_there(store, decision, winner: _InverseWinner, evidence: InverseEvidence) -> None:
+    """Refuse when other work in that copy relies on the replacement, which the caller then leaves out.
+
+    There is nothing to invert, and documents on this device do not count: nothing here changes.
+    """
+    try:
+        _prove_winner_isolated(store, decision, winner, (), replace(evidence, source_references=lambda _identity: set()))
+    except CorrectionDependencyError as exc:
+        raise SealedUndoConflict(decision.correction_id, replacement=winner.record.id) from exc
 
 
 def _record_reader(store, participants):
@@ -382,6 +401,9 @@ def prepare_cancellation_inverse(
     history = store.database.correction_history(decision.correction_id)
     targets, missing_target = _cancellation_targets(history, decision, participants, evidence.exclusions, recovery=recovery)
     winner = _inverse_winner(store, decision, participants)
+    if evidence.received_copy and _never_held(history, targets, winner):
+        _prove_unused_there(store, decision, winner, evidence)
+        return [], [], {}, set()
     if missing_target and (history or targets or winner.applied or winner.removable):
         raise CorrectionDependencyError(
             f'A cancellation target is missing from a snapshot that contains correction {decision.correction_id}.')
