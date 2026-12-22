@@ -102,8 +102,13 @@ def round_trip(folder):
                 config, file=path, enter_code=enter, approve=approve,
                 offer_delete=lambda *_: delete,
             )
-        if not result.ok or not result.verified or result.export_id != export_id or result.cleanup_incomplete:
-            raise RuntimeError(f'import failed ({result.refusal_code})')
+        # Name what failed, never the result itself: this text reaches the transcript.
+        failed = [name for name, bad in (
+            ('refused', not result.ok), ('unverified', not result.verified),
+            ('another export', result.export_id != export_id), ('cleanup incomplete', bool(result.cleanup_incomplete)),
+        ) if bad]
+        if failed:
+            raise RuntimeError(f'import failed: {", ".join(failed)} ({result.refusal_code})')
         if attempts != ([(1, False)] if delete else [(1, False), (2, True)]):
             raise RuntimeError('the importer did not reject a wrong code and accept the export code')
         return result
