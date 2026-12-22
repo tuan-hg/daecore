@@ -689,7 +689,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/manifest.py:reader:version=1': 1,
-        'src/daecore/daemon/relocation/coordinator.py:writer:schema_version=1': 3,
+        'src/daecore/daemon/relocation/coordinator.py:writer:schema_version=1': 1,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
