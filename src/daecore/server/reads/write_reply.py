@@ -31,6 +31,8 @@ def complete_write_reply(packet: dict, *, store, context, cwd, calendar, on_read
     if packet['tool'] == 'remember' and 'id' in packet:
         _remembered(packet, store=store, context=context, cwd=cwd, calendar=calendar, on_ready=on_ready)
     elif packet['tool'] == 'correct_memory' and packet.get('retired'):
+        with _step(packet, None):
+            _name_source_files(packet, store=store)
         with _step(packet, 'notes_left_unavailable'):
             _notes_left(packet, store=store, calendar=calendar)
         if packet['outcome'] == 'retired':
@@ -155,6 +157,22 @@ def _uncited_files(packet: dict, record, *, context) -> None:
     if files := uncited_files(record, workspace_id=record.workspace_id,
                               searcher=lambda: context.searcher(allow_build=False)):
         _notice(packet, {**tool_notice('files_mentioned_uncited'), 'files': list(files)})
+
+
+def _name_source_files(packet: dict, *, store) -> None:
+    """Name each quoted source file a correction carried or dropped by its path, since its id opens nothing. The replay
+    ledger keeps the ids alone."""
+    from daecore.memory.records.citations import quoted_source
+
+    if 'citations_dropped' not in packet:
+        return
+    retired = [record for identity in packet['retired'] if (record := store.get(identity)) is not None]
+    paths = {entry['target_id']: source[1] for record in retired for entry in record.citations
+             if (source := quoted_source(entry)) is not None}
+    packet['citations_carried'] = [paths.get(target, target) for target in packet['citations_carried']]
+    packet['citations_dropped'] = [
+        {'target_path': paths[row['target_id']], 'reason': row['reason']} if row['target_id'] in paths else row
+        for row in packet['citations_dropped']]
 
 
 def _notes_left(packet: dict, *, store, calendar) -> None:

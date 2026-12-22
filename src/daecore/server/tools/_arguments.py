@@ -253,20 +253,16 @@ ExistingReplacement = Annotated[ExistingMemory | None, Field(description=(
 ))]
 
 _CITATIONS = (
-    'Up to 32 supporting citations. Give exactly one `target_id` (`mem_`, `imp_`, `corp_` or `doc_` from a '
-    'read tool) or `target_path` (file in an enabled workspace, optionally `path#heading`) per entry. '
-    'Absolute paths must match the indexed path exactly. Relative paths use your workspace. In an unregistered '
-    'Git worktree use an ID or an absolute path in a registered checkout. Optional `source_quote` must occur '
-    'once in this text. Copy `target_quote` from the cited passage, memory, file or heading, excluding display '
-    'titles. It must occur once there. Spacing and line breaks may differ. Daecore keeps the original spacing '
-    'and flags changes to the words, spacing, adjacent text or headings above. Documents, passages and imported '
-    'memory require `target_quote` (`quote_required`). Omit it to cite a whole `mem_` memory. A '
-    'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A file no index '
-    'holds, such as a source file, is never cited, only watched: this text must name its path, or the call is '
-    "refused. A watched path takes no quote, stays watched while the text names it, and the reply's "
-    '`watched_files` gives its entry and whether the last scan saw it (`present`, `not_seen` or `unknown`). '
-    'A citation links evidence without proving the claim. For a memory this text replaces, overturns '
-    'or only mentions, write its id in the text instead.'
+    'Up to 32 sources this text rests on: source code, configuration, documents or memories. Each entry gives one '
+    "`target_path`, a file path from your workspace's root or absolute (a document's may end in `#heading`), or one "
+    '`target_id` (`mem_`, `imp_`, `corp_` or `doc_` from a read tool). Add `target_quote`: the exact words the claim '
+    'rests on, copied from the target, where they must occur once; spacing and line breaks may differ. Choose words '
+    'that would change if the claim stopped being true, such as `MAX_RETRIES = 3`: Daecore checks them later and flags '
+    'this memory once they change. Only a whole `mem_` memory or an indexed records file (CSV, JSON, JSONL, NDJSON or '
+    'log) goes without a quote (`quote_required`). Never quote a display title. Optional `source_quote`: words of this '
+    'text, occurring once, that the source supports. In an unregistered Git worktree give an ID, or an absolute path in '
+    'a registered checkout. A citation links evidence without proving the claim. For a memory this text replaces, '
+    'overturns or only mentions, write its id in the text instead.'
 )
 Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
 # A correction's list, where omitted and [] differ: omitting evidence keeps what still holds.

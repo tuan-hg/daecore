@@ -14,7 +14,12 @@ from daecore.evidence_identity import (
 from daecore.memory.citation_resolution import resolve_citation_entries
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
-from daecore.memory.records.citations import CitationError, CitationInput, cites_document
+from daecore.memory.records.citations import (
+    CitationError,
+    CitationInput,
+    cites_document,
+    quoted_source,
+)
 from daecore.memory.records.revisions import require_observed_revision, require_revision_token
 from daecore.memory.records.schema import MemoryRecord, utc_now
 from daecore.memory.records.validation import validate_record
@@ -56,11 +61,14 @@ class _Named:
         return CitationError('citation_edge_unknown', f'{field}: {edge} is not an active citation of {self._record_id}')
 
 
-def renewal_sources(entry: dict[str, Any]) -> tuple[str, ...]:
+def renewal_sources(entry: dict[str, Any]) -> tuple[CitationInput, ...]:
     """The targets a renewal of this citation may read: its own, and its file when that holds quoted words it must
     find again where they were bound, or a passage or heading the citation quotes nothing from."""
+    if (source := quoted_source(entry)) is not None:
+        return (CitationInput(None, source=source),)
+    own = CitationInput(entry['target_id'])
     sought = _bound_place(entry) is not None or _quotes_nothing_in_part(entry)
-    return (entry['target_id'], _file_of(entry)) if sought else (entry['target_id'],)
+    return (own, CitationInput(_file_of(entry))) if sought else (own,)
 
 
 def _in_document(entry: dict[str, Any]) -> bool:
@@ -105,6 +113,8 @@ def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationIn
     """
     entry = next(entry for entry in record.citations if entry['edge_id'] == edge)
     quotes = dict(source_quote=entry.get('source_quote'), target_quote=entry.get('target_quote'), entry=field)
+    if (source := quoted_source(entry)) is not None:
+        return CitationInput(None, source=source, **quotes), None
     as_made = CitationInput(entry['target_id'], **quotes)
     place = _bound_place(entry)
     if place is None:
@@ -116,13 +126,13 @@ def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationIn
 def _bound(resolved_entries, change: CitationInput | None, again: CitationInput | None) -> dict[str, Any]:
     """The entry an edit or renewal resolves to: as asked, or ``again`` once a passage's own id no longer resolves."""
     if change is None:
-        return resolved_entries((again,), watching=False)[0]
+        return resolved_entries((again,))[0]
     try:
-        return resolved_entries((change,), watching=False)[0]
+        return resolved_entries((change,))[0]
     except CitationError as exc:
         if again is None or exc.code not in {'stale_id', 'not_found'}:
             raise
-        return resolved_entries((again,), watching=False)[0]
+        return resolved_entries((again,))[0]
 
 
 def _changeable(observation, record_id: str) -> MemoryRecord:
@@ -183,10 +193,6 @@ def update_citations(
         changed = [*edited, *renewed]
         removed = list(dict.fromkeys([*removals, *(old for old, _ in changed)]))
         entries = [*resolved_entries(add), *(entry for _, entry in changed)]
-        if not entries and not removed:
-            # Only watched files, which the text already names: nothing changes, so nothing is written.
-            return {'outcome': 'unchanged', 'memory_revision': memory_revision, 'added': [], 'removed': [],
-                    'reasserted': [], 'edited': [], 'active_citations': len(record.citations)}
         store.database.require_write_time([record.id], at)
         event = apply_citation_delta(record, operation='update', added=entries, removed=removed, author=author, now=at)
         validate_record(record)

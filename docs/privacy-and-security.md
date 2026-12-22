@@ -22,6 +22,8 @@ disconnected it or left it unticked in setup.
   [agent memory consent](usage.md#agent-memory-sync).
 - Workspace selection limits document results, including when requests come
   from different checkouts.
+- To check a memory that quotes source code, Daecore opens the quoted file in its
+  workspace. It never opens `.env` files or files that the workspace ignores.
 
 > [!IMPORTANT]
 > Workspaces are not a confidentiality boundary for saved memories or connected

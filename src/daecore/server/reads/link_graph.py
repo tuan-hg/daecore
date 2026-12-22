@@ -19,7 +19,7 @@ from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
 from daecore.memory.read_facts import replacement_link
 from daecore.memory.records.citation_history import citations_revision_for
-from daecore.memory.records.citations import record_citations
+from daecore.memory.records.citations import quoted_source, record_citations
 from daecore.memory.records.schema import MemoryRecord
 from daecore.server.reads.link_items import WalkDocument, WalkItems
 from daecore.server.reads.link_presentation import ItemPresentation
@@ -172,11 +172,15 @@ class IndexGraph:
         landed = (self._items.section(reading) if reading is not None and not target.startswith('imp_') else
                   target if judgment.target_held else None)
         detail = _read(detail, reading) if reading is not None else {**detail, 'status': status}
+        if landed is None and (source := quoted_source(entry)) is not None:
+            # Daecore holds no such file, so nothing can be opened by its id: its path names it.
+            target, detail = '', {**detail, 'path': source[1], 'outside': True}
+            status = 'outside' if status in ('current', 'changed', 'moved') else status
         # A memory's body makes every citation, so the body's revision binds it.
         revision = citations_revision_for(self._items.record(memory_id))
         link = Link('cites', memory_id, landed or target, detail, (owner, revision, entry['edge_id']))
         if landed is None or not judgment.followable:
-            return _unfollowed(status or 'unresolved', link, position)
+            return _unfollowed(status, link, position)
         return Step(position, link, landed)
 
     def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:

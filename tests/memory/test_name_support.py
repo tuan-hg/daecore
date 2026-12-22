@@ -450,8 +450,8 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
     assert plain == {'code_references': {'missing': len(names(observed)), 'since': '2026-10-20T00:01:41Z'}}
     assert validate_result(plain, MemorySupport, label='support') == plain
     combined = support(source.id, missing_names=names(observed, source.id))
-    assert combined['status'] == 'gone' and combined['code_references'] == {'missing': 1,
-                                                                            'since': '2026-10-20T00:01:41Z'}
+    assert (combined['status'], combined['target_id']) == ('gone', target.id)
+    assert combined['code_references'] == {'missing': 1, 'since': '2026-10-20T00:01:41Z'}
     assert validate_result(combined, MemorySupport, label='support') == combined
     legacy = support(source.id)
     assert 'code_references' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
@@ -459,7 +459,8 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
     assert unresolved['status'] == 'unresolved' and unresolved['code_references'] == {
         'missing': 1, 'since': '2026-10-20T00:01:41Z'}
     assert validate_result(unresolved, MemorySupport, label='support') == unresolved
-    for field in ('edge_id', 'memory_revision', 'target_id', 'tool'):
+    # A quoted source file has no id to name, so only its producer's tests can ask for `target_id`.
+    for field in ('edge_id', 'memory_revision', 'tool'):
         malformed = {key: value for key, value in combined.items() if key != field}
         with pytest.raises(ValueError):
             validate_result(malformed, MemorySupport, label='support')

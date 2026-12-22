@@ -1,0 +1,1 @@
+Added quotes of source code to memory citations. An agent can save the exact words a memory rests on, such as `MAX_RETRIES = 3` in `src/client.py`. Recall, inspect, browse, health and the review list compare them with the file as it is now, and flag the memory with the old and new wording once they change.

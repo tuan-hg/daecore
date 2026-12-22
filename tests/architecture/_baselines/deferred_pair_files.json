@@ -199,6 +199,7 @@
  ],
  "workspace->config": [
   "workspace/config_transaction.py",
+  "workspace/files.py",
   "workspace/intake.py",
   "workspace/project_membership.py"
  ],

@@ -55,9 +55,10 @@ memory calls.
   saved decision alongside the exact passage in your project documentation
   that informed it.
 
-- **Know when the evidence changes.** When a cited passage changes, Daecore
-  flags the citation on the saved decision. Your agents can check whether
-  the underlying requirement changed or someone simply reworded it.
+- **Know when the evidence changes.** When a cited passage or line of code
+  changes, Daecore flags the saved decision and shows the old and new wording.
+  Your agents can check whether the underlying requirement changed or someone
+  simply reworded it.
 
 - **Change your mind without losing the history.** When an agent corrects a
   decision, the new guidance takes its place in search. The original remains
@@ -196,7 +197,7 @@ trace a decision back to the evidence behind it.
 | **"Has the upload limit changed since Codex saved it?"** | Every version of the memory, the reason given for each correction, and which agent made it. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
 | **"What has each agent saved this month?"** | Exact counts by agent app, date or state, with the records behind every count. [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
 | **"What relies on the job-queue decision before I change it?"** | The memories, documents and headings that cite or link to it, and what links to those in turn. [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
-| **"Which of our memories rest on a document that changed?"** | Memories whose cited document or passage changed, moved or disappeared, counted and listed in review order with suggested repairs. The agent checks the source before relying on a flagged memory and follows the queue to the end on a review pass. [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
+| **"Which of our memories rest on a document or code that changed?"** | Memories whose cited document, passage or line of code changed, moved or disappeared, counted and listed in review order with suggested repairs. The agent checks the source before relying on a flagged memory and follows the queue to the end on a review pass. [`health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#health) · [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
 | **"What changed while I was away?"** | New, corrected and retired memories and changed documents, from every agent, newest first. [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
 
 Every tool, by the job it does:

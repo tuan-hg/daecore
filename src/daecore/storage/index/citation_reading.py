@@ -121,8 +121,18 @@ class IndexCitationView:
         self._statuses: dict[str, _CachedStatus | None] = {}
         self._roots, self._documents = roots or {}, documents
         self.projects = getattr(roots, 'projects', None)
+        # The source files this reader's citations quote, kept by the reader that opens them.
+        self.sources: Any = None
         self._policies: dict[str, DocumentVisibility] = {}
         self._admitted: dict[tuple[str, str], bool] = {}
+
+    @property
+    def conn(self):
+        return self._conn
+
+    @property
+    def roots(self) -> Mapping[str, str]:
+        return self._roots
 
     def visibility(self, scope: str) -> DocumentVisibility:
         """The same per-document admission used by written-link navigation."""
@@ -244,14 +254,22 @@ class IndexCitationView:
             return None
         return row.reading()
 
-    def _document(self, doc_id: str, visibility: DocumentVisibility) -> StoredDocument | None:
+    def held_document(self, scope: str, path: str) -> str | None:
+        """The id of the document at a path, when the index holds it for this reader."""
+        doc_id = document_id(scope, path)
+        return doc_id if self._holds(doc_id, self.visibility(scope)) else None
+
+    def _holds(self, doc_id: str, visibility: DocumentVisibility) -> bool:
         key = doc_id, visibility.key
         if key not in self._admitted:
             eligible, params = visibility.sql()
             self._admitted[key] = self._conn.execute(
                 f'SELECT 1 FROM documents WHERE id = ? AND {eligible}', (doc_id, *params),
             ).fetchone() is not None
-        if not self._admitted[key]:
+        return self._admitted[key]
+
+    def _document(self, doc_id: str, visibility: DocumentVisibility) -> StoredDocument | None:
+        if not self._holds(doc_id, visibility):
             return None
         if doc_id not in self._stored:
             self._stored[doc_id] = read_document_by_id(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 TEXT_HEAD_BYTES = 32 * 1024
 
 
@@ -29,6 +31,11 @@ DOCUMENT_EXTRACTION_SUFFIXES: frozenset[str] = frozenset({
     ".pdf", ".html", ".htm", ".docx", ".pptx",
 })
 
+# Formats the index keeps as text, so a citation quotes them there. Any other file is quoted as it stands on disk.
+TEXT_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
+    MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES | DOCUMENT_EXTRACTION_SUFFIXES
+)
+
 # Each format's installed distributions and the import directories shipped by each wheel.
 # Reader identity uses distribution names: with the decoder's class and contract they name the decoder, so a
 # new version of one re-reads that format's documents and nothing else. A private decoder installation copies
@@ -46,12 +53,7 @@ RECORDS_DOCUMENT_SUFFIXES: frozenset[str] = frozenset({".log", ".jsonl", ".ndjso
 # Formats with an explicit parser dispatch contract. Parser support does not imply
 # automatic discovery: plain `.txt`, `.log`, HTML and structured records are
 # declared-source only.
-PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
-    MARKDOWN_DOCUMENT_SUFFIXES
-    | PLAINTEXT_DOCUMENT_SUFFIXES
-    | DOCUMENT_EXTRACTION_SUFFIXES
-    | RECORDS_DOCUMENT_SUFFIXES
-)
+PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(TEXT_DOCUMENT_SUFFIXES | RECORDS_DOCUMENT_SUFFIXES)
 
 # Automatic discovery takes formats people write documents in, everywhere,
 # including evaluation folders. Bulk machine output (copied corpora, generated
@@ -63,6 +65,12 @@ CONVENTION_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
     | (DOCUMENT_EXTRACTION_SUFFIXES - {".html", ".htm"})
 )
 
+
+def is_text_document(path: str) -> bool:
+    """Whether a path has the format of a document the index keeps as text."""
+    return PurePosixPath(path).suffix.lower() in TEXT_DOCUMENT_SUFFIXES
+
+
 __all__ = [
     "CONVENTION_DOCUMENT_SUFFIXES",
     "MARKDOWN_DOCUMENT_SUFFIXES",
@@ -71,6 +79,8 @@ __all__ = [
     "PLAINTEXT_DOCUMENT_SUFFIXES",
     "READER_PACKAGES",
     "RECORDS_DOCUMENT_SUFFIXES",
+    "TEXT_DOCUMENT_SUFFIXES",
     "TEXT_HEAD_BYTES",
+    "is_text_document",
     "text_format_refusal",
 ]

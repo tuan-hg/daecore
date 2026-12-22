@@ -34,7 +34,7 @@ class CitationChanges:
                                                      resolve(edge, list(entries), operation='update_citations')]))
             except (EvidenceIdentityError, KeyError):
                 continue
-        return tuple(CitationInput(target) for target in dict.fromkeys(named))
+        return tuple(dict.fromkeys(named))
 
 
 def read_changes(add, remove, edit, renew) -> CitationChanges:

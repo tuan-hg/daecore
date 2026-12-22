@@ -368,6 +368,11 @@ def locate_citation(
     return placing.whole(region) if quote is None else placing.quoting(placing.find(quote, region))
 
 
+def locate_words(outline: DocumentOutline, words: Span, *, scope: str, path: str) -> DocumentLocator:
+    """Build the locator for the words at a character span the caller found."""
+    return _Placing(outline, scope, path).quoting(words)
+
+
 @dataclass(frozen=True, slots=True)
 class MappedPlace:
     """Where a stored passage lies in its document, as UTF-8 byte offsets: ``span`` from its first placed run to its
@@ -406,7 +411,8 @@ def locate_records_file(
     if quote is not None:
         raise LocatorError(
             'invalid_request',
-            'a records file is cited as a whole; omit target_quote', field='target_quote',
+            'a records file named by id is cited as a whole: omit target_quote, or name the file by target_path to '
+            'quote it', field='target_quote',
         )
     return DocumentLocator(
         scope=scope, path=path, heading=None, quote=None, prefix=None, suffix=None,
@@ -564,6 +570,7 @@ __all__ = [
     'MappedPlace',
     'locate_citation',
     'locate_records_file',
+    'locate_words',
     'locator_from_binding',
     'mapped_place',
     'mapped_span',

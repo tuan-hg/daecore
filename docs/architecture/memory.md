@@ -47,8 +47,8 @@ rather than silently changing what it was given.
   A memory saved before this limit stays readable and correctable, and an exact
   repeat of it is still accepted. If the model's tokenizer is missing, the save
   asks you to finish setup or repair the models.
-- **Citations.** A citation of a document, a passage or an imported memory must
-  quote the words the claim rests on, as
+- **Citations.** A citation of a document, a passage, a source file or an
+  imported memory must quote the words the claim rests on, as
   [citations preserve what was cited](documents.md#citations-preserve-what-was-cited)
   explains. A citation of a saved memory may cite it whole.
 - **Attribution.** The record can carry the originating workspace and the known

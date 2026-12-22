@@ -6,13 +6,12 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import batched
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
-from daecore.document_formats import RECORDS_DOCUMENT_SUFFIXES
+from daecore.document_formats import is_text_document
 from daecore.documents.edited_quotes import compare_quote, read_edited_quote
 from daecore.link_contract import SUPPORT_PRIORITY, LinkProblem
-from daecore.memory.records.citations import cites_document
+from daecore.memory.records.citations import binds_memory, cites_document, quoted_source
 from daecore.request_deadline import check_read_budget
 
 if TYPE_CHECKING:
@@ -28,6 +27,8 @@ class CitationJudgment:
     target_held: bool | None = None
     # What a changed citation's words were and what stands there now, once a reply that shows it asks (``with_words``).
     words: tuple[str, str] | None = None
+    # The quoted source file could not be read just now, so the citation waits for a later read.
+    unread: bool = False
 
     @property
     def followable(self) -> bool:
@@ -69,7 +70,8 @@ class CitationRepair(TypedDict):
     memory_id: str
     memory_revision: str
     edge_id: str
-    target_id: str
+    # Absent for a source file, which its path names.
+    target_id: NotRequired[str]
     tool: Literal['update_citations']
     # Present only when the memory has further flagged citations.
     more: NotRequired[Literal[True]]
@@ -132,9 +134,11 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
             return CitationJudgment('unresolved', target_held=False)
         if not cited.is_current:
             return CitationJudgment('gone', target_held=cited.pending_winner_for is None)
-    if not cites_document(entry):
+    if binds_memory(entry['target_binding']):
         same = entry['target_binding']['content_revision'] == str(cited.correction_revision_identity)
         return CitationJudgment('current' if same else 'changed', target_held=True)
+    if quoted_source(entry) is not None:
+        return _source_judgment(entry, view)
     held = True if cited is not None else None
     if view is None:
         return CitationJudgment('unavailable', target_held=held)
@@ -144,6 +148,21 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
     reading = _reconsidered(entry, view, reading)
     return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
                             cited is not None or reading.document_id is not None)
+
+
+def _source_judgment(entry, view) -> CitationJudgment:
+    """A quote of a source file, which no index judges: the file itself is read, once for every citation of one view."""
+    from daecore.memory.source_citations import SourceCitations
+
+    if view is None:
+        return CitationJudgment('unavailable')
+    if view.sources is None:
+        view.sources = SourceCitations(view.conn, view.roots)
+    if (found := view.sources.read(entry, view)) is None:
+        return CitationJudgment('pending', unread=True)
+    reading = found.reading
+    return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
+                            reading.document_id is not None, found.words)
 
 
 def _document_reading(entry, view, *, fresh: bool, need_target: bool) -> CitationReading | None:
@@ -160,7 +179,7 @@ def _reconsidered(entry, view, reading: CitationReading) -> CitationReading:
     changes nothing about it; a records file, which cannot be quoted, stays judged whole. Quoted words that are gone
     may have been replaced where they stood, except in an imported memory, which is judged by its own words alone."""
     if entry['target_quote'] is None:
-        points = PurePosixPath(entry['target_binding']['path']).suffix.lower() not in RECORDS_DOCUMENT_SUFFIXES
+        points = is_text_document(entry['target_binding']['path'])
         return replace(reading, status='current') if points and reading.status == 'modified' else reading
     if reading.status != 'stale' or str(entry['target_id']).startswith('imp_'):
         return reading
@@ -213,7 +232,7 @@ def citation_facts(entry, judgment: CitationJudgment) -> CitationFacts:
     facts: CitationFacts = {}
     if judgment.status != 'current':
         facts['status'] = judgment.status
-    if cites_document(entry):
+    if not binds_memory(entry['target_binding']):
         facts['target_path'] = entry['target_binding']['path']
     if judgment.moved_to:
         facts['moved_to'] = judgment.moved_to
@@ -234,7 +253,9 @@ def citation_repair(observation, entry, judgment: CitationJudgment, *, more: boo
     return {
         **facts, 'memory_id': record.id, 'edge_id': entry['edge_id'],
         'memory_revision': observation.memory_revision,
-        'target_id': entry['target_id'], 'tool': 'update_citations', **({'more': True} if more else {}),
+        # A source file is named by its path alone: its id opens nothing.
+        **({'target_id': entry['target_id']} if quoted_source(entry) is None else {}),
+        'tool': 'update_citations', **({'more': True} if more else {}),
     }
 
 
@@ -273,7 +294,7 @@ def citation_support(observation, judgments) -> CitationSupport | None:
     found = []
     unavailable = False
     for entry, judgment in zip(observation.record.citations, judgments, strict=True):
-        unavailable |= judgment.status == 'unavailable'
+        unavailable |= judgment.status == 'unavailable' or judgment.unread
         if judgment.status in SUPPORT_PRIORITY:
             found.append((SUPPORT_PRIORITY.index(judgment.status), entry, judgment))
     if not found:
@@ -331,14 +352,17 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> tuple
     """The counts and worst flagged citation of each eligible memory under the two held snapshots."""
     from daecore.memory.canonical.citation_index import read_assertions
     from daecore.memory.policy import canonical_selection_sql
+    from daecore.memory.source_citations import SourceCitations
     from daecore.storage.index.citation_reading import IndexCitationView
 
     selection = canonical_selection_sql(consent, current=True)
     backlog, saved_at = _Backlog(), {}
+    sources = SourceCitations(index_conn, roots)
     for memories in _citing_memories(store_conn, *selection):
         saved_at.update(memories)
-        # A view keeps every document it reads, so each batch of memories takes its own.
+        # A view keeps every document it reads, so each batch of memories takes its own; source files keep to a bound.
         view = IndexCitationView(index_conn, scopes, roots=roots)
+        view.sources = sources
         with closing(read_assertions(store_conn, memories, selection=selection)) as assertions:
             for batch in batched(assertions, 256):
                 view.prefetch(entry for _reference, _owner, entry in batch)
@@ -362,17 +386,25 @@ def workspace_roots(registry=None, *, store=None) -> dict[str, str]:
 
 
 def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
-    """Each stored document citation's status, judged in one open index snapshot across every workspace it holds.
+    """Each stored file citation's status, judged in one open index snapshot across every workspace it holds.
 
-    For a carried citation, which keeps its original binding instead of being resolved again. None for one not judged
-    yet, whose imported memory search has not placed.
+    For a carried citation, which keeps its original binding instead of being resolved again: words that are gone are
+    ``stale`` whatever replaced them. None for one not judged, such as one whose imported memory search has not placed
+    or whose source file cannot be read.
     """
     from daecore.storage.index.citation_reading import IndexCitationView
 
     view = IndexCitationView(index_conn, None, roots=roots)
-    readings = (view.read(entry['target_binding'], quote=entry.get('target_quote'), edge_id=entry['edge_id'],
-                          target_id=entry['target_id']) for entry in entries)
-    return [reading.status if reading is not None else None for reading in readings]
+
+    def status(entry) -> str | None:
+        if quoted_source(entry) is not None:
+            return {'current': 'current', 'moved': 'current', 'changed': 'stale', 'gone': 'stale'}.get(
+                _source_judgment(entry, view).status)
+        reading = view.read(entry['target_binding'], quote=entry.get('target_quote'), edge_id=entry['edge_id'],
+                            target_id=entry['target_id'])
+        return reading.status if reading is not None else None
+
+    return [status(entry) for entry in entries]
 
 
 @contextmanager

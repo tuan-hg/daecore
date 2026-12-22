@@ -420,6 +420,7 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 | `changed`, the quoted words still stand, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
 | `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit it in place by its edge id, quoting the words as they stand `now` |
 | `moved` | Edit it in place by its edge id, with the target and quotes it should have now |
+| `gone`, and its words stand somewhere else now | Edit it in place by its edge id, naming that file or heading |
 | `gone`, because the source no longer exists | Remove it |
 | The claim is wrong | Correct the memory instead |
 
@@ -430,6 +431,13 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 - `gone` means the file or heading is missing, or nothing stands where the quoted
   words stood. An edited quote is found by the text beside it, so one whose
   surroundings were rewritten too reads `gone`.
+- A citation that quotes a source file is compared with the file itself, not with
+  the index. Its `target_path` names the file, and it has no `target_id`, because
+  no read tool opens such a file by id. In `outgoing_links`, `citations_carried`
+  and `citations_dropped` the path stands in for the id as well.
+- `pending` means a citation could not be judged yet: the index has not reached it,
+  or its source file did not answer. Recall then reports `support` as
+  `unavailable`.
 - A citation saved without a quote, as older versions allowed, only points at its
   file or heading. An edit there does not flag it, and it cannot be renewed: edit
   it to quote the words the claim rests on. A records file, which is cited whole,

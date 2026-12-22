@@ -14,7 +14,6 @@ from daecore.memory.records.citations import (
     CitationInput,
     CitationTarget,
     DocumentTarget,
-    WatchedFile,
     build_citation_entry,
     record_binding,
     refuse_retired_targets,
@@ -55,9 +54,10 @@ def _mirrored_target(record: Any, files: Any, database: Any) -> CitationTarget:
 class _Targets:
     """The current targets one citation list names.
 
-    ``corpus_resolver`` reads passages, documents and paths from the published index: it refuses an id nothing readable
-    carries and returns None when the id matched but no current occurrence carries it. The consent ledger and each note
-    file are read once: resolution runs under the writer lock, and a change mid-list must not split its verdict.
+    ``corpus_resolver`` reads passages, documents and paths from the published index, and source files from their
+    project: it refuses what names nothing readable and returns None when an id matched but no current occurrence carries
+    it. The consent ledger and each note file are read once: resolution runs under the writer lock, and a change mid-list
+    must not split its verdict.
     """
 
     def __init__(self, store: Any, corpus_resolver: Any | None) -> None:
@@ -75,12 +75,12 @@ class _Targets:
 
         return MirroredFiles()
 
-    def resolve(self, item: CitationInput) -> CitationTarget | WatchedFile:
-        if item.target_path is not None:
-            return self._indexed(('path', item.target_path), 'the file at target_path')
-        parsed = parse_lookup(item.target_id)
+    def resolve(self, item: CitationInput) -> CitationTarget:
+        if isinstance(item.lookup, tuple):
+            return self._found(item.lookup, 'the file at target_path')
+        parsed = parse_lookup(item.lookup)
         if parsed.kind not in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
-            return self._indexed(parsed.text, parsed.text)
+            return self._found(parsed.text, parsed.text)
         record = self._memory(parsed)
         if record.is_owned:
             return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
@@ -117,9 +117,8 @@ class _Targets:
             )
         return record
 
-    def _indexed(self, key: Any, named: str) -> CitationTarget | WatchedFile:
-        """What the index resolver reads under ``key``, or the unindexed file a path names; ``named`` names it in a
-        refusal."""
+    def _found(self, key: Any, named: str) -> CitationTarget:
+        """What the resolver reads under ``key``; ``named`` names it in a refusal."""
         if self._corpus_resolver is None:
             raise CitationError(
                 'citation_lookup_failed',
@@ -127,8 +126,6 @@ class _Targets:
                 retryable=True,
             )
         resolved = self._corpus_resolver(key)
-        if isinstance(resolved, WatchedFile):
-            return resolved
         if resolved is None:
             raise CitationError(
                 'stale_id',
@@ -145,32 +142,16 @@ class _Targets:
                 entry=resolved.get('entry'),
                 passage=resolved.get('passage'),
                 runs=resolved.get('runs'),
+                source_text=resolved.get('source_text'),
             ),
         )
 
 
 def resolve_citation_target(
     reference: str | None, *, store: Any, corpus_resolver: Any | None, path: str | None = None,
-) -> CitationTarget | WatchedFile:
+) -> CitationTarget:
     """Resolve one cited id, or the ``path`` of a file, to its current target."""
     return _Targets(store, corpus_resolver).resolve(CitationInput(reference, target_path=path))
-
-
-def _require_watchable(item: CitationInput, watched: WatchedFile, *, watching: bool) -> None:
-    """A path no index holds is watched, not cited: never in place of a citation, without quotes, and only
-    when the memory's text names it, since the watch reads its names from that text."""
-    unindexed = f'{item.target_path} is not an indexed document, so Daecore can only watch it, not cite it'
-    if not watching:
-        raise CitationError('invalid_request', f'{unindexed}, and a watched file cannot take the place of a '
-                            'citation: give an indexed target, or remove the citation', field='target_path')
-    for quote in ('source_quote', 'target_quote'):
-        if getattr(item, quote) is not None:
-            raise CitationError('invalid_request', f'{unindexed}, and a watched file takes no quote: remove the '
-                                'quote', field=quote)
-    if not watched.named:
-        raise CitationError('invalid_request', f"{unindexed}, and only when the memory's text names it. This text "
-                            "does not: write the path into the text (correct_memory changes a saved memory's text)",
-                            field='target_path')
 
 
 def resolve_citation_entries(
@@ -180,20 +161,12 @@ def resolve_citation_entries(
     store: Any,
     corpus_resolver: Any | None,
     now: Any,
-    watching: bool = True,
 ) -> list[dict[str, Any]]:
-    """Resolve every requested body citation against current evidence, or refuse all.
-
-    A path naming a file no index holds yields no entry: the memory's text must name it, and with ``watching`` false,
-    where the entry would replace a citation, it refuses.
-    """
+    """Resolve every requested body citation against current evidence, or refuse all."""
     targets = _Targets(store, corpus_resolver)
 
-    def resolved(item: CitationInput) -> dict[str, Any] | None:
+    def resolved(item: CitationInput) -> dict[str, Any]:
         target = targets.resolve(item)
-        if isinstance(target, WatchedFile):
-            _require_watchable(item, target, watching=watching)
-            return None
         if item.renewing is not None and target.document is not None:
             target = replace(target, document=replace(target.document, renewing=item.renewing))
         return build_citation_entry(source_record=source_record, target=target, now=now,
@@ -211,8 +184,7 @@ def resolve_citation_entries(
             raise CitationError(exc.code, f'{item.entry}: {exc}', retryable=exc.retryable, memory_id=exc.memory_id,
                                 field=f'{item.entry}.{exc.field}' if exc.field is not None else None,
                                 entry=item.entry) from exc
-        if entry is not None:
-            entries.setdefault(entry['edge_id'], entry)
+        entries.setdefault(entry['edge_id'], entry)
     return list(entries.values())
 
 
@@ -236,9 +208,6 @@ def cite_record(
     entries = resolve_citation_entries(
         citations, source_record=record, store=store, corpus_resolver=corpus_resolver, now=now,
     )
-    if not entries:
-        # Every one named a watched file, which the write keeps nothing for.
-        return []
     refuse_retired_targets(entries, retired)
     return [apply_citation_delta(
         record, operation=operation, added=entries, author=author, now=now, correction_id=correction_id,

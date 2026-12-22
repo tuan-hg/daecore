@@ -605,7 +605,9 @@ class MemoryNeighbor(TypedDict):
 
 class LinkSummaryItem(TypedDict):
     kind: Literal['cites', 'points_to', 'mentions']
-    target_id: str
+    # What the link reaches, or the path of a source file a citation quotes.
+    target_id: NotRequired[str]
+    target_path: NotRequired[str]
     # The text the link is written in, with the note's id when a note writes it.
     owner: LinkOwner
     note_id: NotRequired[str]
@@ -622,15 +624,6 @@ class LinkSummary(TypedDict):
     hint: str
 
 
-class WatchedFileEntry(TypedDict):
-    """A citation entry that named a file no index holds, which the memory's text keeps watched."""
-
-    # Where the request wrote it, such as `citations[1]` or `add[0]`.
-    entry: str
-    # What the last completed scan saw of the path as written.
-    state: Literal['present', 'not_seen', 'unknown']
-
-
 class RememberPacket(MutationPacket):
     id: NotRequired[str]
     # For a memory that already held the text: its notes and its support flags, as recall shows them.
@@ -639,7 +632,6 @@ class RememberPacket(MutationPacket):
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
     adoption_event_id: NotRequired[str]
-    watched_files: NotRequired[list[WatchedFileEntry]]
 
 
 # One edited citation's edge id before (``from``) and after (``to``); the same when renewed.
@@ -654,13 +646,14 @@ class CitationsPacket(MutationPacket):
     edited: NotRequired[list[CitationChange]]
     # The memory's citations after the change; it holds at most 32.
     active_citations: NotRequired[int]
-    watched_files: NotRequired[list[WatchedFileEntry]]
 
 
 class DroppedCitation(TypedDict):
-    """A target's citation a correction did not carry, and the first reason that applied."""
+    """A target's citation a correction did not carry, by its id or a source file's path, and the first reason that
+    applied."""
 
-    target_id: str
+    target_id: NotRequired[str]
+    target_path: NotRequired[str]
     reason: Literal['cites_retired_memory', 'cites_replacement', 'quote_not_in_new_text', 'stale', 'over_limit']
 
 
@@ -683,7 +676,6 @@ class CorrectionPacket(MutationPacket):
     retired: NotRequired[list[str]]
     # The notes each retired memory keeps, read after the commit.
     notes_left: NotRequired[dict[str, NoteDisclosure]]
-    watched_files: NotRequired[list[WatchedFileEntry]]
     restored: NotRequired[list[str]]
     removed_count: NotRequired[int]
     citations_removed: NotRequired[list[str]]

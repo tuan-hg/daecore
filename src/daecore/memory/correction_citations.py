@@ -13,7 +13,7 @@ from typing import Any
 
 from daecore.memory.records.citations import (
     CITATIONS_PER_RECORD_MAX,
-    cites_document,
+    binds_memory,
     rebind_citation_entry,
 )
 from daecore.memory.records.schema import MemoryRecord
@@ -70,12 +70,14 @@ def _unstale_citations(
     judge_documents: Callable[[list[dict[str, Any]]], list[str | None]],
 ) -> list[int]:
     """The batch's citations that are not stale."""
-    documents = [candidates[index][0] for index in batch if cites_document(candidates[index][0])]
+    cited = [candidates[index][0] for index in batch]
+    documents = [entry for entry in cited if not binds_memory(entry['target_binding'])]
     statuses = judge_documents(documents) if documents else []
     judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
 
     def status(entry: dict[str, Any]) -> str | None:
-        return judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
+        edge = entry['edge_id']
+        return judged[edge] if edge in judged else _memory_citation_status(entry, get_record)
 
     return [index for index in batch if status(candidates[index][0]) != 'stale']
 

@@ -1,15 +1,16 @@
 """Citations: the evidence an owned memory's body names, each bound to what it cited when it was made.
 
-A cited memory binds its revision. A cited document, passage or imported memory binds a locator of the quoted words. A
-binding is written once, when the agent cites, and never rewritten; reads judge whether it still holds.
+A cited memory binds its revision. A cited document, passage, imported memory or source file binds a locator of the
+quoted words. A binding is written once, when the agent cites, and never rewritten; reads judge whether it still holds.
 """
 from __future__ import annotations
 
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
+from daecore.document_formats import is_text_document
 from daecore.documents.identity import heading_id
 from daecore.documents.locators import (
     DocumentLocator,
@@ -20,7 +21,9 @@ from daecore.documents.locators import (
     quote_spans,
 )
 from daecore.documents.outline import DocumentOutline
+from daecore.documents.source_quotes import locate_source_quote
 from daecore.evidence_identity import EvidenceKind, derive
+from daecore.source_identity import is_native_source_id
 from daecore.time_utils import format_time
 
 CITATION_RELATION = 'cites'
@@ -70,17 +73,26 @@ class CitationInput:
     entry: str | None = field(default=None, compare=False)
     # A workspace file path naming the target instead of ``target_id``, read as a link root is.
     target_path: str | None = None
+    # The workspace and path of the source file a saved citation quotes, for a renewal of it.
+    source: tuple[str, str] | None = None
     # For a renewal: the locator the citation was bound under; its words are sought again only where it names.
     renewing: DocumentLocator | None = None
 
+    @property
+    def lookup(self) -> str | tuple[str, ...]:
+        """What finds the target: an id, ``('path', spec)`` for an indexed file, ``('file', spec)`` for a source file, or
+        ``('source', workspace, path)`` for the one a saved citation quotes."""
+        if self.source is not None:
+            return ('source', *self.source)
+        if self.target_path is None:
+            return self.target_id
+        in_file = self.target_quote is not None and not names_text_document(self.target_path)
+        return 'file' if in_file else 'path', self.target_path
 
-@dataclass(frozen=True)
-class WatchedFile:
-    """A workspace file a citation names by path that no index holds. It is never stored as a citation: the code-name
-    watch reads it from the memory's text while that text names it (``named``), and ``state`` is what the last scans saw."""
 
-    named: bool
-    state: Literal['present', 'not_seen', 'unknown']
+def names_text_document(spec: str) -> bool:
+    """Whether a path as a request writes it, perhaps with ``#heading``, names a document the index keeps as text."""
+    return any(is_text_document(name) for name in (spec, spec.partition('#')[0], spec.rpartition('#')[0]))
 
 
 @dataclass(frozen=True)
@@ -100,6 +112,8 @@ class DocumentTarget:
     passage: tuple[int, int] | None = None
     runs: tuple[tuple[int, int], ...] | None = None
     renewing: DocumentLocator | None = None
+    # A source file's text as it is now. It has no outline, and its quote is found by rules of its own.
+    source_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,9 +154,21 @@ def binds_memory(binding: dict[str, Any]) -> bool:
     return set(binding) == _RECORD_BINDING_FIELDS
 
 
+def quoted_source(entry: dict[str, Any]) -> tuple[str, str] | None:
+    """The workspace and path of the source file a citation quotes, which the file itself judges; None for any other.
+
+    The saved entry alone decides, so indexing that file later, or leaving it out, never changes who judges it.
+    """
+    binding = entry['target_binding']
+    if binds_memory(binding) or entry['target_quote'] is None:
+        return None
+    indexed = is_text_document(binding['path']) or is_native_source_id(binding['scope'])
+    return None if indexed else (binding['scope'], binding['path'])
+
+
 def cites_document(entry: dict[str, Any]) -> bool:
-    """Whether a citation entry points into a document through a locator."""
-    return not binds_memory(entry['target_binding'])
+    """Whether a citation entry points into an indexed document, which the index judges."""
+    return not binds_memory(entry['target_binding']) and quoted_source(entry) is None
 
 
 def record_citations(record: Any) -> tuple[tuple[str, dict[str, Any]], ...]:
@@ -164,7 +190,9 @@ def record_binding(record: Any) -> dict[str, str]:
 
 def _located(document: DocumentTarget, content: str, quote: str | None) -> DocumentLocator:
     """The locator of a citation's words in its document. It must quote them, because without them any edit to its whole
-    section or file would flag it; a records file keeps no text to quote and is cited whole."""
+    section or file would flag it; an indexed records file keeps no text to quote and is cited whole."""
+    if document.source_text is not None:
+        return _quoted_in_source(document, quote or '')
     if document.outline is not None and quote is None:
         nothing_to_quote = document.runs is not None and not document.runs
         raise CitationError('quote_required', _NOTHING_TO_QUOTE if nothing_to_quote else _QUOTE_REQUIRED,
@@ -190,6 +218,13 @@ def _located(document: DocumentTarget, content: str, quote: str | None) -> Docum
                 "such as a page heading or a page's links, is not the file's words at all; quote the "
                 'words as the document writes them'
             )) from exc
+        raise CitationError(exc.code, str(exc), field=exc.field) from exc
+
+
+def _quoted_in_source(document: DocumentTarget, quote: str) -> DocumentLocator:
+    try:
+        return locate_source_quote(document.source_text or '', quote, scope=document.scope, path=document.path)
+    except LocatorError as exc:
         raise CitationError(exc.code, str(exc), field=exc.field) from exc
 
 
@@ -331,12 +366,13 @@ __all__ = [
     'CitationInput',
     'CitationTarget',
     'DocumentTarget',
-    'WatchedFile',
     'binds_memory',
     'build_citation_entry',
     'cites_document',
     'edge_identity',
+    'names_text_document',
     'quote_span',
+    'quoted_source',
     'rebind_citation_entry',
     'record_binding',
     'record_citations',

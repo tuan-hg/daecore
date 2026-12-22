@@ -8,7 +8,7 @@ from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import link_revisions, memory_link_owners
 from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
-from daecore.memory.records.citations import record_citations
+from daecore.memory.records.citations import quoted_source, record_citations
 from daecore.request_deadline import read_budget
 from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.storage.index.link_view import IndexLinkView
@@ -35,10 +35,11 @@ def outgoing_links(record, conn, snapshot, access):
 
     def rows():
         for owner, entry in record_citations(record):
-            judgment = read_citation(entry, citations, snapshot.get, access.admit, fresh=True)
-            if not judgment.followable:
+            source = quoted_source(entry)
+            if source is None and not read_citation(entry, citations, snapshot.get, access.admit, fresh=True).followable:
                 continue
-            yield {'kind': 'cites', 'target_id': entry['target_id'], **owner_fields(owner), 'edge_id': entry['edge_id']}
+            named = {'target_id': entry['target_id']} if source is None else {'target_path': source[1]}
+            yield {'kind': 'cites', **named, **owner_fields(owner), 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):
             for link in links:
                 resolved = view.resolve(link, LinkSource(), classify_unheld=False)

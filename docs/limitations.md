@@ -86,6 +86,11 @@ containment, supported formats and parser decisions can leave a file out. Use
 synchronization covers local workspace files and connected agent memory; it is
 not hosted synchronization between machines.
 
+A quote of a source file proves that its words still stand, not that the claim
+resting on them holds. On a feature branch, quotes are compared with that
+branch's files. A text document that no index holds, such as `requirements.txt`
+or an ignored Markdown file, cannot be quoted.
+
 A workspace scan visits at most 1,000,000 files and 500,000 directories outside
 excluded folders. A scan that reaches either limit is incomplete, so Daecore
 keeps the last complete index instead of publishing part of the workspace.

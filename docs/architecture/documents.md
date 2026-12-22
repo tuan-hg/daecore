@@ -343,7 +343,7 @@ If a directory is wrong, Daecore won't substitute a file with the same name.
 A relative path can be just the end of the indexed path or the filename. If it
 names the wrong folder, Daecore can still find a text file by its name, because
 the citation has to quote that file. It won't do that for a records file such as
-JSON or CSV, which is cited without a quote.
+JSON or CSV cited without a quote.
 Use `explore_link` to find a document by filename before citing it.
 From an unregistered Git worktree, cite the indexed document by ID or give
 its absolute path in a registered checkout. Two branches can share a heading
@@ -390,6 +390,36 @@ nothing stands there, or its surroundings were rewritten as well, it reads
 `gone`. The index keeps only the stricter answer, whether the words still stand,
 so this needs no rebuild. This is why keeping both document structure and passage
 identity matters beyond ranking search results.
+
+### A source file judges its own quote
+
+Source code and other files the index keeps no text of, such as `package.json`,
+are cited by their path and the words the claim rests on. A memory that says the
+upload client retries three times can quote `MAX_RETRIES = 3` from
+`src/client.py`. Each reply that shows the memory looks for the words in the file
+as it is now:
+
+- **They stand anywhere in the file:** the citation is `current`, whatever
+  changed around them. Words match whole, so `3` is never found in `30`.
+- **Other words stand in their place:** it is `changed` and shows both wordings.
+  The text stored on either side of the quote finds the place.
+- **Nothing stands there:** it is `gone`.
+- **The file is missing:** it `moved` when exactly one other file of that name
+  holds the words, among the files the last background scan listed. Otherwise it
+  is `gone`.
+
+The saved citation alone decides who judges it, so indexing a data file later
+changes nothing. A quote from Markdown, plain text, HTML, PDF, Word or PowerPoint
+always belongs to the index, so such a file cannot be quoted until it is indexed.
+
+Daecore [opens a file](https://github.com/tuan-hg/daecore/blob/main/src/daecore/workspace/files.py)
+only inside an enabled workspace, and only when that workspace's ignore rules
+admit it. It never opens `.env` files or files over 1 MiB. A citation of a file
+it may not open reads `unresolved`. A file gets half a second to answer. One that
+does not, such as a file on a network drive that is asleep, leaves its citation
+unjudged, never `gone`, and no other reply waits for that workspace until the
+drive answers. A drive that answers slowly holds one reply for about a second;
+the citations it did not get to wait for a later one.
 
 ## Following one edited guide
 

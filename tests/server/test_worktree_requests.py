@@ -157,7 +157,7 @@ def test_worktree_citations_must_identify_the_indexed_version_even_on_retry(work
     assert 'absolute' in refused['error'] and 'target_id' in refused['error']
     assert save(main, shared)['retry']['replayed']
     missing = save(side, {**shared, 'target_path': str(main / 'missing' / 'guide.md')})
-    assert not missing['ok'] and missing['code'] == 'invalid_request', missing
+    assert not missing['ok'] and missing['code'] == 'not_indexed', missing
     side_only = save(side, {**shared, 'target_path': str(side / guide)})
     assert not side_only['ok'] and side_only['code'] == 'not_indexed'
     wrong = save(side, {'target_id': doc, 'target_quote': 'Deploy on Saturday.'})
@@ -169,7 +169,7 @@ def test_worktree_citations_must_identify_the_indexed_version_even_on_retry(work
         assert record.workspace_id == 'ws-test' and record.citations[0]['target_id'] == doc
 
 
-def test_worktree_refusal_covers_correction_add_edit_and_watched_files(worktree_guide):
+def test_worktree_refusal_covers_correction_add_edit_and_source_files(worktree_guide):
     _, store, main, side, context = worktree_guide
     ctx = context(side)
     absolute = {'target_path': str(main / 'docs' / 'guide.md'), 'target_quote': 'Deploy on Friday.'}
@@ -179,7 +179,7 @@ def test_worktree_refusal_covers_correction_add_edit_and_watched_files(worktree_
     reference = stored(store, saved['id'])
     before = store.get(reference).to_dict()
     relative = {'target_path': 'docs/guide.md#Release guide', 'target_quote': 'Deploy on Friday.'}
-    for field, entry in [('add', {'target_path': 'src/worker.py'}),
+    for field, entry in [('add', {'target_path': 'src/worker.py', 'target_quote': 'def run():'}),
                          ('edit', dict(relative, edge_id=before['citations'][0]['edge_id']))]:
         result = shown_packet(citations.update_citations(
             reference, model='test', ctx=ctx, **{field: [entry]}, **tool_revision_arguments(reference)))

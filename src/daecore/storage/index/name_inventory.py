@@ -178,9 +178,10 @@ class ScannedFiles:
     """Which files completed scans saw, within one read snapshot.
 
     A path is sought as written. Only a path the scan does not hold under that
-    spelling falls back to a comparison without case, and the first such miss
-    in a workspace reads that scan's paths once for every later one. No code
-    tokens are loaded, and a stopped read keeps no partial answer.
+    spelling falls back to a comparison without case, and the first such miss,
+    or the first search by name, reads that workspace's paths once for every
+    later one. No code tokens are loaded, and a stopped read keeps no partial
+    answer.
     """
 
     _BATCH = 1024
@@ -189,7 +190,8 @@ class ScannedFiles:
         self._conn = conn
         self._scans: dict[str, str | None] = {}
         self._seen: dict[tuple[str, str], bool] = {}
-        self._folded: dict[str, frozenset[str]] = {}
+        # Each workspace's paths by their file name without case.
+        self._names: dict[str, dict[str, list[str]]] = {}
 
     def present(self, workspace_id: str, path: str) -> bool | None:
         """Whether the workspace's completed scan saw ``path``; None while it has none."""
@@ -197,7 +199,7 @@ class ScannedFiles:
 
         if (seen := self.seen(workspace_id, path)) is not False:
             return seen
-        return fold_path(path) in self._folded_paths(workspace_id, self._scans[workspace_id])
+        return any(fold_path(found) == fold_path(path) for found in self.named(workspace_id, path))
 
     def seen(self, workspace_id: str, path: str) -> bool | None:
         """Whether the workspace's completed scan saw ``path`` spelled exactly so; None while it has none.
@@ -205,11 +207,7 @@ class ScannedFiles:
         The code-name watch matches a written name in its case, so this, not
         ``present``, says whether it will see a file a memory names.
         """
-        if workspace_id not in self._scans:
-            row = self._conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
-                                     (workspace_id,)).fetchone()
-            self._scans[workspace_id] = str(row[0]) if row is not None else None
-        scan_id = self._scans[workspace_id]
+        scan_id = self._scan(workspace_id)
         if scan_id is None:
             return None
         key = workspace_id, path
@@ -219,21 +217,40 @@ class ScannedFiles:
             ).fetchone() is not None
         return self._seen[key]
 
-    def _folded_paths(self, workspace_id: str, scan_id: str) -> frozenset[str]:
+    def named(self, workspace_id: str, path: str) -> list[str]:
+        """The paths a completed scan saw that are ``path``, or end with it after a folder, whatever their case."""
+        from daecore.documents.resolution import fold_path
+
+        if (scan_id := self._scan(workspace_id)) is None:
+            return []
+        if workspace_id not in self._names:
+            self._names[workspace_id] = self._paths_by_name(workspace_id, scan_id)
+        ending = '/' + fold_path(path)
+        return [found for found in self._names[workspace_id].get(ending.rpartition('/')[2], ())
+                if f'/{fold_path(found)}'.endswith(ending)]
+
+    def _scan(self, workspace_id: str) -> str | None:
+        """The workspace's completed scan."""
+        if workspace_id not in self._scans:
+            row = self._conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
+                                     (workspace_id,)).fetchone()
+            self._scans[workspace_id] = str(row[0]) if row is not None else None
+        return self._scans[workspace_id]
+
+    def _paths_by_name(self, workspace_id: str, scan_id: str) -> dict[str, list[str]]:
         from contextlib import closing
 
         from daecore.documents.resolution import fold_path
         from daecore.request_deadline import check_read_budget
 
-        if workspace_id not in self._folded:
-            folded: set[str] = set()
-            with closing(self._conn.execute('SELECT path FROM name_files WHERE workspace_id=? AND scan_id=?',
-                                            (workspace_id, scan_id))) as rows:
-                while batch := rows.fetchmany(self._BATCH):
-                    check_read_budget()
-                    folded.update(fold_path(str(row[0])) for row in batch)
-            self._folded[workspace_id] = frozenset(folded)
-        return self._folded[workspace_id]
+        names: dict[str, list[str]] = {}
+        with closing(self._conn.execute('SELECT path FROM name_files WHERE workspace_id=? AND scan_id=? ORDER BY path',
+                                        (workspace_id, scan_id))) as rows:
+            while batch := rows.fetchmany(self._BATCH):
+                check_read_budget()
+                for (path,) in batch:
+                    names.setdefault(fold_path(str(path)).rpartition('/')[2], []).append(str(path))
+        return names
 
 
 class InventoryWriter:

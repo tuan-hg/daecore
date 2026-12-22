@@ -304,14 +304,13 @@ def test_a_data_file_is_cited_by_its_path_the_end_of_its_path_or_its_filename(co
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
-@pytest.mark.parametrize(('indexed', 'written', 'code'), [
-    pytest.param(['run-a/results.json'], 'run-c/results.json', 'invalid_request', id='one-namesake'),
-    pytest.param(['run-a/results.json', 'run-b/results.json'], 'run-c/results.json', 'invalid_request',
-                 id='two-namesakes'),
-    pytest.param(['run-a/results.json'], 'run-c/results.json#id', 'not_indexed', id='with-a-heading'),
-    pytest.param(['run-a/results.json'], '../results.json', 'not_indexed', id='outside-the-workspace'),
+@pytest.mark.parametrize(('indexed', 'written'), [
+    pytest.param(['run-a/results.json'], 'run-c/results.json', id='one-namesake'),
+    pytest.param(['run-a/results.json', 'run-b/results.json'], 'run-c/results.json', id='two-namesakes'),
+    pytest.param(['run-a/results.json'], 'run-c/results.json#id', id='with-a-heading'),
+    pytest.param(['run-a/results.json'], '../results.json', id='outside-the-workspace'),
 ])
-def test_a_wrong_folder_never_cites_a_data_file_of_the_same_name(correction_store, indexed, written, code):
+def test_a_wrong_folder_never_cites_a_data_file_of_the_same_name(correction_store, indexed, written):
     """A data file is cited without a quote, so nothing else would show that it is the wrong one."""
     serving, store, target = correction_store
     _publish_data_files(serving, *indexed)
@@ -319,7 +318,7 @@ def test_a_wrong_folder_never_cites_a_data_file_of_the_same_name(correction_stor
 
     refused = _cite(store, target, [{'target_path': written}])
 
-    assert (refused['ok'], refused.get('code')) == (False, code), refused
+    assert (refused['ok'], refused.get('code')) == (False, 'not_indexed'), refused
     assert written.partition('#')[0] in refused['error'], refused
     assert store.get(target.id).to_dict() == before
 
@@ -328,9 +327,9 @@ def test_a_wrong_folder_never_cites_a_data_file_of_the_same_name(correction_stor
 @pytest.mark.parametrize(('citation', 'code', 'field'), [
     ({'target_id': 'doc_' + '0' * 16, 'target_path': 'docs/guide.md'}, 'invalid_request', 'add[0]'),
     ({'target_quote': 'Run the installer.'}, 'invalid_request', 'add[0]'),
-    # A file no index holds is watched only when the memory's text names it, which this one does not.
-    ({'target_path': 'src/app.py'}, 'invalid_request', 'add[0].target_path'),
-    ({'target_path': '/nowhere/app.py'}, 'not_indexed', None),
+    # A file must be there before its words are asked for.
+    ({'target_path': 'src/app.py'}, 'not_indexed', 'add[0].target_path'),
+    ({'target_path': '/nowhere/app.py'}, 'not_indexed', 'add[0].target_path'),
     ({'target_path': 'docs/guide.md#Uninstall'}, 'not_found', None),
 ])
 def test_a_path_that_names_no_single_indexed_target_is_refused(correction_store, citation, code, field):

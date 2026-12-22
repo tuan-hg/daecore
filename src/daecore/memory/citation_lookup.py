@@ -19,7 +19,7 @@ from daecore.memory.canonical.citation_index import (
     read_assertions,
 )
 from daecore.memory.policy import record_is_consented
-from daecore.memory.records.citations import record_citations
+from daecore.memory.records.citations import quoted_source, record_citations
 from daecore.storage.index.citation_reading import CitationReading, IndexCitationView
 from daecore.storage.index.link_view import IndexLinkView
 
@@ -127,12 +127,12 @@ def incoming_citations(
         if cited is None:
             continue
         owner, entry = cited
-        if document:
+        if document and quoted_source(entry) is None:
             reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
                                 target_id=entry['target_id'])
             lands = reading is not None and reading.document_id == target
         else:
-            reading, lands = None, entry['target_id'] == target
+            reading, lands = None, entry['target_id'] in (target, *other_ids)
         if lands:
             found.append(IncomingCitation(candidate.holder_id, owner, entry, reading))
             if len(found) == limit:

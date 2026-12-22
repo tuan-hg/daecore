@@ -48,8 +48,8 @@ _STEPS: dict[str, NextStep] = {
     'invalid_request': NextStep('Fix the request as the error says and call again.', _AGENT),
     # Paths and sources.
     'ambiguous_name': NextStep('Call again naming one of the paths the error lists, or narrow the workspaces.', _AGENT),
-    'not_indexed': NextStep('The file is no indexed document: browse with the named_file condition finds memories '
-                            'naming it, and a memory whose text names it has it watched.', _AGENT),
+    'not_indexed': NextStep("No indexed document or readable file is there: check the path against the workspace's "
+                            'files. To find memories naming a file, browse with the named_file condition.', _AGENT),
     'source_disconnected': NextStep('Its source is disconnected: use other evidence, or ask the operator to reconnect '
                                     'the source.', _AGENT),
     # Saving and correcting memory.
@@ -112,7 +112,7 @@ _STEPS: dict[str, NextStep] = {
     'empty_request': NextStep('Name at least one change: add, remove, edit or renew.', _AGENT),
     'quote_not_found': NextStep(_QUOTE, _AGENT),
     'ambiguous_quote': NextStep(_QUOTE, _AGENT),
-    'quote_required': NextStep('Add target_quote: the words the claim rests on, copied as the document writes them; '
+    'quote_required': NextStep('Add target_quote: the words the claim rests on, copied as the file writes them; '
                                'if the error says the passage has none, cite its file or a heading instead. To '
                                'renew a citation saved without one, edit it, naming its target again with a '
                                'target_quote.', _AGENT),

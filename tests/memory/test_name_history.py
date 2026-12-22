@@ -319,10 +319,11 @@ def test_inspect_lists_watched_files_only_from_a_check_of_the_current_text(store
     that restores a text the check never captured lists none until a check captures it."""
     from daecore.memory.evidence_inspection import inspect_evidence
 
-    winner = store.remember('Read `server/config.py`.', now=NOW).record
+    # A dotted name that may as well be code, such as worker.run, is not a file.
+    winner = store.remember('Read `server/config.py` and `.env`; `worker.run` applies them.', now=NOW).record
     loser = store.remember('The previous advice.', now=NOW).record
     publish_round(store, START + 1, True)
-    assert inspect_evidence(winner.id, store=store)['watched_files'] == ['server/config.py']
+    assert inspect_evidence(winner.id, store=store)['watched_files'] == ['.env', 'server/config.py']
     at = NOW + timedelta(minutes=1)
     correction = supersede_record(store, loser.id, CorrectionRequest(
         reason='Use the existing advice.', now=at,
@@ -336,7 +337,7 @@ def test_inspect_lists_watched_files_only_from_a_check_of_the_current_text(store
     publish_round(store, at.timestamp() + 15, True, unchecked={'workspace': 'scan_incomplete'})
     assert inspect_evidence(winner.id, store=store)['watched_files'] == []
     publish_round(store, at.timestamp() + 20, True)
-    assert inspect_evidence(winner.id, store=store)['watched_files'] == ['server/config.py']
+    assert inspect_evidence(winner.id, store=store)['watched_files'] == ['.env', 'server/config.py']
 
 
 def test_inspect_lists_only_projects_with_a_missing_interval(store):

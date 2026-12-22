@@ -45,6 +45,10 @@ MODULE_LEVEL = {
         'daecore.documents.outline',
         # A renewed citation names the heading now holding its words by that heading's id.
         'daecore.documents.identity',
+        # A quote of a file that is no text document is found by rules of its own.
+        'daecore.document_formats',
+        'daecore.documents.source_quotes',
+        'daecore.source_identity',
         'daecore.digests',  # One spelling of a stored digest; it loads nothing else.
         'daecore.evidence_identity',
         'daecore.evidence_dates',  # Shared date shape; it loads no memory or storage owner.
@@ -68,7 +72,6 @@ CALL_TIME = {
     'records': frozenset({
         # Validation checks a mirrored record's header frame by the chunker's rule.
         'daecore.chunking.structural',
-        'daecore.source_identity',
         # New memory text must fit one search passage: the embedding model's prepared counter and window.
         'daecore.inference.model.registry',
         'daecore.inference.passage_geometry',

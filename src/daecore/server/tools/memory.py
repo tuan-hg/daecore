@@ -20,7 +20,7 @@ from daecore.server.packets import PendingToolResult, RememberPacket, remember_p
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import WORK_NAMING, CitationList, Model, Readopt
-from daecore.server.tools._evidence import corpus_citation_resolver, text_names, watched_files
+from daecore.server.tools._evidence import corpus_citation_resolver
 from daecore.server.tools._mutation_replies import (
     admit_model,
     failed,
@@ -139,15 +139,12 @@ def _save(prepared, citations: tuple[CitationInput, ...], readopt) -> PendingToo
     from daecore.memory.records.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
-    watched: dict[str, str] = {}
     try:
         outcome = get_context().memory_store().remember(
             prepared.content,
             author=prepared.author,
             citations=citations,
-            corpus_resolver=corpus_citation_resolver(
-                citations, home=prepared.author.workspace_id,
-                names=text_names(prepared.content, citations), watched=watched),
+            corpus_resolver=corpus_citation_resolver(citations, home=prepared.author.workspace_id),
             readopt=readopt,
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
@@ -167,10 +164,10 @@ def _save(prepared, citations: tuple[CitationInput, ...], readopt) -> PendingToo
     # A writer that breaks its own contract is Daecore's failure, never the request's.
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("the memory writer did not return a typed result")
-    return _remember_result(outcome, watched_files(citations, watched))
+    return _remember_result(outcome)
 
 
-def _remember_result(outcome, watched):
+def _remember_result(outcome):
     """The committed write as its compact agent response. What the reply adds
     once the save has committed comes after, from ``complete_write_reply``."""
     from daecore.server.scoping import memory_only_home
@@ -184,6 +181,5 @@ def _remember_result(outcome, watched):
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, memory_revision=outcome.memory_revision,
-        adoption_event_id=outcome.adoption_event_id,
-        watched_files=watched, notices=notices,
+        adoption_event_id=outcome.adoption_event_id, notices=notices,
     ))

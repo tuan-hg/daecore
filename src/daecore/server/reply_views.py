@@ -127,8 +127,12 @@ def _same_second(first: str | None, second: str | None, calendar) -> bool:
 
 
 def _citation(entry: dict, facts: dict) -> dict:
-    """One citation: what it cites, then ``facts`` (its condition unless current, its file and any move), then its quotes."""
-    return {**_non_null(entry, _CITATION_FIELDS[:2]), **facts, **_non_null(entry, _CITATION_FIELDS[2:])}
+    """One citation: what it cites, then ``facts`` (its condition unless current, its file and any move), then its quotes.
+    A source file is named by its path alone, since its id opens nothing."""
+    from daecore.memory.records.citations import quoted_source
+
+    named = _CITATION_FIELDS[:2] if quoted_source(entry) is None else _CITATION_FIELDS[:1]
+    return {**_non_null(entry, named), **facts, **_non_null(entry, _CITATION_FIELDS[2:])}
 
 
 # A note's references, named as annotate_memory takes them.
