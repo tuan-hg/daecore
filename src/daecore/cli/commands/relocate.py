@@ -232,6 +232,20 @@ def _launcher_outcome() -> dict | None:
     return outcome
 
 
+def _moved_without_record(journal: str, target: Path, unread: Exception) -> RelocateResult:
+    """The move as the saved location tells it when its record cannot be read; raises ``unread`` if it does not."""
+    from daecore import home_pointer
+    from daecore.daemon.maintenance_client import daemon_service_was_running
+
+    moved_to = home_pointer.moved_by(journal)
+    if moved_to is None or not relocation_paths_equal(moved_to, target):
+        raise unread
+    plan = RelocatePlan(None, moved_to, True, 'renamed by the launcher', '', method='rename', by_launcher=True)
+    return RelocateResult(None, moved_to, moved=True, dry_run=False, activated=True, plan=plan,
+                          service=SERVICE_RUNNING if daemon_service_was_running() else SERVICE_FAILED,
+                          detail=f'moved to {moved_to}; the record of the move could not be read ({unread})')
+
+
 def _launcher_result(outcome: dict, source: Path, target: Path) -> RelocateResult | RelocatePlan:
     """The move the launcher renamed, as this run finds it; or, after a refused rename, the copy to run.
 
@@ -239,9 +253,12 @@ def _launcher_result(outcome: dict, source: Path, target: Path) -> RelocateResul
     """
     from daecore import home_pointer
     from daecore.daemon.maintenance_client import daemon_service_was_running
-    from daecore.daemon.relocation.copy import read_relocation_record
+    from daecore.daemon.relocation.copy import RECORD_WAIT_SEC, read_relocation_record
 
-    record = read_relocation_record(outcome['journal'])
+    try:
+        record = read_relocation_record(outcome['journal'], wait=RECORD_WAIT_SEC)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _moved_without_record(outcome['journal'], target, exc)
     if record is None or record['method'] != 'rename':
         raise RelocationStateError('the move the launcher reported has no record')
     moved_from, moved_to = Path(record['source']), Path(record['target'])

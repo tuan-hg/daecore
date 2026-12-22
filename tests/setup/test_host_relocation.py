@@ -6,9 +6,11 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import runtime
+from daecore.operation_files import WorkArea
 from daecore.setup.assurance_provider import inspect_host_integrations
 from daecore.setup.hosts import HOST_KEYS
 from tests._helpers.setup import run_host_setup
+from tests._helpers.work_records import held_until_found_busy
 
 
 @pytest.fixture
@@ -128,6 +130,11 @@ def test_doctor_names_an_entry_that_still_points_at_the_folder_the_last_move_lef
     # A result cached before the move must not be reused: the remembered folder is part of what was checked.
     assert after.identity_digest != before.identity_digest
     assert after.entries_naming_old_home == (path,), 'the file is named, so a person can find it'
+    area = WorkArea(relocation_copy.relocation_work_home())
+    with held_until_found_busy(monkeypatch, area, relocation_copy.relocation_record_path(journal)) as busy:
+        with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+            during_cleanup = inspect_host_integrations()
+    assert busy and during_cleanup.entries_naming_old_home == (path,)
 
 
 def test_a_folder_list_that_names_the_home_is_not_a_launch_path(wired, tmp_path, _setup_operation, monkeypatch):

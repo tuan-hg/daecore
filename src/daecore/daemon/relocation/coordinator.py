@@ -52,7 +52,7 @@ from daecore.tree_copy import CopiedPathChange
 
 @dataclass(frozen=True)
 class RelocatePlan:
-    source: Path
+    source: Path | None  # None when a finished move's record, which names it, could not be read.
     target: Path
     allowed: bool
     reason: str
@@ -73,7 +73,7 @@ class RelocatePlan:
     def to_dict(self) -> dict[str, object]:
         """The one shape both the human preview and ``--json`` render from."""
         return {
-            "source": str(self.source),
+            "source": None if self.source is None else str(self.source),
             "target": str(self.target),
             "allowed": self.allowed,
             "reason": self.reason,
@@ -136,7 +136,7 @@ def rename_route(source: Path, target: Path) -> str | None:
 
 @dataclass(frozen=True)
 class RelocateResult:
-    source: Path
+    source: Path | None  # None as in its plan.
     target: Path
     # The copy is complete, verified and in place at the target.
     moved: bool
@@ -170,7 +170,7 @@ class RelocateResult:
         return {
             "ok": self.successful,
             "dry_run": self.dry_run,
-            "source": str(self.source),
+            "source": None if self.source is None else str(self.source),
             "target": str(self.target),
             "storage": "moved" if self.storage_moved else "not_moved",
             "method": None if self.plan is None else self.plan.method,

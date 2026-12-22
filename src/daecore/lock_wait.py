@@ -1,0 +1,38 @@
+"""Wait out a lock that another part of Daecore holds for a moment."""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager
+
+from daecore._exclusive_lock import LockHeldError
+
+
+def pauses(seconds: float) -> Iterator[bool]:
+    """Pause between tries, yielding after each pause, until ``seconds`` have passed."""
+    deadline = time.monotonic() + seconds
+    delay = 0.01
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.1)
+        yield True
+
+
+@contextmanager
+def entered_when_free[Held](
+    enter: Callable[[], AbstractContextManager[Held]], *, seconds: float,
+) -> Iterator[Held]:
+    """Enter ``enter()``, trying again while its lock is held; after ``seconds`` the last LockHeldError is raised."""
+    tries = pauses(seconds)
+    with ExitStack() as held:
+        while True:
+            try:
+                value = held.enter_context(enter())
+                break
+            except LockHeldError:
+                if not next(tries, False):
+                    raise
+        yield value
+
+
+__all__ = ['entered_when_free', 'pauses']

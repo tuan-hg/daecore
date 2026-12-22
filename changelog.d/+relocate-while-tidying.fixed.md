@@ -1,0 +1,1 @@
+Fixed `daecore relocate` on Windows sometimes saying a finished move had failed, and leaving out the old folder or a settings file that still names it, when the service was cleaning up at that moment.

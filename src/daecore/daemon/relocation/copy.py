@@ -24,6 +24,7 @@ from daecore.daemon.relocation.state import (
     seal_relocation_marker,
 )
 from daecore.lifecycle_gate import lifecycle_state_dir
+from daecore.lock_wait import entered_when_free
 from daecore.operation_files import WorkArea, replace_file, sync_parent
 from daecore.operations.tree_snapshot import (
     TreeSnapshotEntry,
@@ -85,6 +86,8 @@ def _publish(root: Path, path: Path, *, contents: bytes | None = None, link: str
 
 
 AWAITING_COMPLETION = 'Relocation is awaiting verified completion.'
+# The service cleans up as it starts and holds a move's record for moments then. A report to a person waits it out.
+RECORD_WAIT_SEC = 5.0
 # What the record may still grow by after the copy: the target's identity and what removal notes.
 _RECORD_GROWTH_RESERVE = 64 * 1024
 
@@ -111,8 +114,11 @@ def _save_source_backup(source: Path, record: dict, *, create: bool = False, res
 
 
 def read_source_backup(source: Path, *, journal_id: str | None = None, check_marker: bool = True,
-                       read_metadata=None) -> dict | None:
-    """The record of the move that left ``source``, found by ``journal_id`` or through the old copy's marker."""
+                       read_metadata=None, wait: float = 0.0) -> dict | None:
+    """The record of the move that left ``source``, found by ``journal_id`` or through the old copy's marker.
+
+    ``wait`` is how many seconds to wait while cleanup holds the record.
+    """
     source = normalize_relocation_path(source)
     try:
         marker = None
@@ -134,7 +140,7 @@ def read_source_backup(source: Path, *, journal_id: str | None = None, check_mar
             if marker is not None:
                 raise ValueError('the old copy\'s marker has no owned relocation record')
             return None
-        with area.open(path, timeout=0) as group:
+        with entered_when_free(lambda: area.open(path, timeout=0), seconds=wait) as group:
             if group.reference is None or not relocation_paths_equal(group.reference, source):
                 raise ValueError('relocation work reference names another source')
             reader = read_control_bytes if read_metadata is None else read_metadata
@@ -144,15 +150,15 @@ def read_source_backup(source: Path, *, journal_id: str | None = None, check_mar
         raise RelocationStateError(f'relocation source backup is unreadable or unsupported: {exc}') from exc
 
 
-def read_relocation_record(journal_id: str, *, read_metadata=None) -> dict | None:
-    """Read completed evidence independently of later source-path occupants."""
+def read_relocation_record(journal_id: str, *, read_metadata=None, wait: float = 0.0) -> dict | None:
+    """Read completed evidence independently of later source-path occupants; ``wait`` as in read_source_backup."""
     area = WorkArea(relocation_work_home())
     path = relocation_record_path(journal_id)
     if not file_probe.path_exists(path, follow_symlinks=False):
         return None
-    with area.open(path, timeout=0) as group:
+    with entered_when_free(lambda: area.open(path, timeout=0), seconds=wait) as group:
         source = Path(group.reference)
-    return read_source_backup(source, journal_id=journal_id, check_marker=False, read_metadata=read_metadata)
+    return read_source_backup(source, journal_id=journal_id, check_marker=False, read_metadata=read_metadata, wait=wait)
 
 
 def record_relocation_retirement(record: dict, retirement: dict) -> dict:

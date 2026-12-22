@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore._exclusive_lock import LockHeldError
 from daecore.file_read import read_bounded_regular
+from daecore.lock_wait import entered_when_free, pauses
 from daecore.operation_files import WorkError
 from daecore.private_files import control_directory
 from daecore.transfer.contracts import (
@@ -23,16 +23,6 @@ if TYPE_CHECKING:
 
 # The service starts by cleaning up, so it may be using a finished import's files. One pass can take a few seconds.
 _COMPLETION_WAIT_SEC = 10.0
-
-
-def _pauses():
-    """Pause between tries, yielding after each, until the wait is over."""
-    deadline = time.monotonic() + _COMPLETION_WAIT_SEC
-    delay = 0.01
-    while (remaining := deadline - time.monotonic()) > 0:
-        time.sleep(min(delay, remaining))
-        delay = min(delay * 2, 0.1)
-        yield True
 
 
 def _sealed(state: ImportJob):
@@ -97,23 +87,21 @@ def hold_completion(leases: ExitStack, home: Path, state: ImportJob):
     from daecore.daemon.maintenance.completion import open_completed_work
 
     operation, journal = state.publication_binding()
-    pauses = _pauses()
-    while True:
-        try:
-            return leases.enter_context(open_completed_work(home, operation_id=operation, journal_id=journal))
-        except LockHeldError as exc:
-            if not next(pauses, False):
-                raise TransferRefusal(
-                    'import_job_pending', f'The completion record for export {state.manifest.export_id} is in use. '
-                    'Keep the export and code. Wait for cleanup to finish, then retry the same file.',
-                    repair='daecore status -v',
-                ) from exc
-        except (OSError, WorkError) as exc:
-            raise TransferRefusal(
-                'completion_missing', 'Daecore cannot verify how maintenance ended for export '
-                f'{state.manifest.export_id}. Keep the file and code. Check the interrupted operation '
-                'and report its ID to support if recovery cannot finish.', repair='daecore status -v',
-            ) from exc
+    try:
+        return leases.enter_context(entered_when_free(
+            lambda: open_completed_work(home, operation_id=operation, journal_id=journal), seconds=_COMPLETION_WAIT_SEC))
+    except LockHeldError as exc:
+        raise TransferRefusal(
+            'import_job_pending', f'The completion record for export {state.manifest.export_id} is in use. '
+            'Keep the export and code. Wait for cleanup to finish, then retry the same file.',
+            repair='daecore status -v',
+        ) from exc
+    except (OSError, WorkError) as exc:
+        raise TransferRefusal(
+            'completion_missing', 'Daecore cannot verify how maintenance ended for export '
+            f'{state.manifest.export_id}. Keep the file and code. Check the interrupted operation '
+            'and report its ID to support if recovery cannot finish.', repair='daecore status -v',
+        ) from exc
 
 
 @contextmanager
@@ -129,8 +117,8 @@ def release_import_work(home: Path, group):
     from daecore.daemon.maintenance.completion import release_completed_work
 
     results = release_completed_work(home, group)
-    pauses = _pauses()
-    while any(item.status == 'deferred' for item in results) and next(pauses, False):
+    tries = pauses(_COMPLETION_WAIT_SEC)
+    while any(item.status == 'deferred' for item in results) and next(tries, False):
         results = release_completed_work(home, group)
     return results
 

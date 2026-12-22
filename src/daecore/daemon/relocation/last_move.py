@@ -14,11 +14,13 @@ from pathlib import Path
 from daecore import file_probe, home_pointer
 from daecore.daemon.relocation.copy import (
     AWAITING_COMPLETION,
+    RECORD_WAIT_SEC,
     read_relocation_record,
     relocation_record_path,
     relocation_work_home,
 )
 from daecore.daemon.relocation.state import relocation_paths_equal
+from daecore.lock_wait import entered_when_free
 from daecore.operation_files import WorkArea
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
@@ -69,7 +71,7 @@ def last_move_record() -> dict | None:
         return None
     home, journal = move
     try:
-        record = read_relocation_record(journal)
+        record = read_relocation_record(journal, wait=RECORD_WAIT_SEC)
     except RuntimeError:
         return None  # No valid journal id, or a record this release cannot read: nothing is remembered.
     if record is None or record['phase'] != 'activated' or not relocation_paths_equal(record['target'], home):
@@ -94,8 +96,9 @@ def _left_behind(folder: Path) -> tuple[tuple[str, ...], bool]:
 
 
 def _waiting(journal: str) -> str | None:
+    area, path = WorkArea(relocation_work_home()), relocation_record_path(journal)
     try:
-        with WorkArea(relocation_work_home()).open(relocation_record_path(journal), timeout=0) as group:
+        with entered_when_free(lambda: area.open(path, timeout=0), seconds=RECORD_WAIT_SEC) as group:
             reason = group.reason
     except (OSError, RuntimeError, ValueError):
         return None

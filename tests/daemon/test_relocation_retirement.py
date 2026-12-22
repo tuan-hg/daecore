@@ -10,6 +10,7 @@ from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
 from daecore.operation_files import WorkArea
+from tests._helpers.work_records import held_until_found_busy
 
 # These tests are about the copy; on one drive a move renames the folder unless told otherwise.
 pytestmark = pytest.mark.usefixtures('moves_copy')
@@ -232,13 +233,17 @@ def test_the_old_folder_is_reported_while_it_is_being_removed_and_while_it_holds
     import shutil
 
     from daecore.daemon.relocation import last_move
+    from daecore.daemon.relocation.copy import relocation_record_path
 
-    source, target, _journal = _move(tmp_path, monkeypatch)
+    source, target, journal = _move(tmp_path, monkeypatch)
 
     waiting = last_move.old_folder()
     assert (waiting.path, waiting.moved_to, waiting.removed, waiting.visible) == (source, target, False, True)
     assert waiting.waiting == 'injected busy original copy'
     assert waiting.payload_bytes >= len(b'original accepted data') and waiting.left == ()
+    with held_until_found_busy(monkeypatch, WorkArea(relocation_work_home()), relocation_record_path(journal)) as busy:
+        assert last_move.old_folder() == waiting
+    assert busy, 'cleanup held the record, as it does while the service starts'
 
     for index in range(3):
         (source / f'mine-{index}').write_bytes(b'not part of Daecore')

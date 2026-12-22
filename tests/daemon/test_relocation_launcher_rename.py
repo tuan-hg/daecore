@@ -10,8 +10,14 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator
-from daecore.daemon.relocation.copy import read_relocation_record
+from daecore.daemon.relocation import coordinator, last_move
+from daecore.daemon.relocation import copy as relocation_copy
+from daecore.daemon.relocation.copy import (
+    read_relocation_record,
+    relocation_record_path,
+    relocation_work_home,
+)
+from daecore.operation_files import WorkArea
 from daecore.relay_support import environment, home_location, identity
 from daecore.relay_support.home_rename import (
     encode_rename_note,
@@ -20,6 +26,7 @@ from daecore.relay_support.home_rename import (
     rename_note_path,
     staged_pointer_path,
 )
+from tests._helpers.work_records import held_until_found_busy
 
 
 def _launcher_waits(monkeypatch, *, outcome: dict | None = None) -> None:
@@ -57,6 +64,18 @@ def _recover() -> None:
 
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     assert recovered.recovered, recovered.reason
+
+
+def _renamed(tmp_path, monkeypatch) -> tuple[Path, str]:
+    """A move the launcher renamed and recovery finished, as the run that reports it finds it."""
+    from daecore.daemon import maintenance_client
+
+    _source, target, journal = _handed_over(tmp_path, monkeypatch)
+    assert rename_by_note(read_rename_note()) is None
+    _recover()
+    _launcher_waits(monkeypatch, outcome={'journal': journal, 'renamed': True, 'reason': None})
+    monkeypatch.setattr(maintenance_client, 'daemon_service_was_running', lambda: False)
+    return target, journal
 
 
 def _barrier_armed() -> bool:
@@ -195,6 +214,46 @@ def test_the_run_after_the_rename_reports_the_move(tmp_path, monkeypatch, capsys
         assert code == 1 and 'Service — did not start at the new folder' in out
     else:
         assert code == 0 and 'Service — starts when an agent app needs it' in out
+
+
+@pytest.mark.parametrize('as_json', [False, True])
+def test_the_run_after_the_rename_waits_while_cleanup_holds_the_moves_record(tmp_path, monkeypatch, capsys, as_json):
+    """The service cleans up as it starts, just when this run reads the record; the move must not read as failed."""
+    from daecore.cli.commands import relocate as relocate_command
+
+    target, journal = _renamed(tmp_path, monkeypatch)
+    area = WorkArea(relocation_work_home())
+
+    with held_until_found_busy(monkeypatch, area, relocation_record_path(journal)) as busy:
+        code = relocate_command.cmd_relocate_home(_args(target, json=as_json))
+
+    out = capsys.readouterr().out
+    assert len(busy) == 1 and code == 0
+    assert json.loads(out)['storage'] == 'moved' if as_json else f'Storage — moved to {target}' in out
+
+
+@pytest.mark.parametrize('as_json', [False, True])
+def test_a_finished_rename_reads_as_moved_even_when_its_record_cannot_be_read(tmp_path, monkeypatch, capsys, as_json):
+    """The saved location names the move, so the folder it is in now is known; the one it left is not."""
+    from daecore.cli.commands import relocate as relocate_command
+
+    target, journal = _renamed(tmp_path, monkeypatch)
+    for reader in (relocation_copy, last_move):
+        monkeypatch.setattr(reader, 'RECORD_WAIT_SEC', 0.05)
+    monkeypatch.setattr(last_move, 'old_folder', lambda: pytest.fail('a rename leaves no folder to look for'))
+
+    with WorkArea(relocation_work_home()).open(relocation_record_path(journal), timeout=0):
+        code = relocate_command.cmd_relocate_home(_args(target, json=as_json))
+
+    captured = capsys.readouterr()
+    assert code == 1 and 'still runs from its old folder' not in captured.out + captured.err
+    if as_json:
+        reported = json.loads(captured.out)
+        assert (reported['storage'], reported['source'], reported['target']) == ('moved', None, str(target))
+        assert (reported['method'], reported['old_copy'], reported['plan']['source']) == ('rename', None, None)
+        assert 'could not be read' in reported['detail']
+    else:
+        assert 'Moved, but Daecore is not running' in captured.out and 'the folder itself moved' in captured.out
 
 
 def test_the_run_after_a_refused_rename_copies_and_says_why(tmp_path, monkeypatch, capsys):
