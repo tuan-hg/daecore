@@ -12,7 +12,9 @@ import threading
 import time
 
 from daecore.term.capabilities import live_width, use_unicode
-from daecore.term.rendering import _emit_text, _with_reason, _wrap_row
+from daecore.term.output import emit_text
+from daecore.term.styled_text import with_reason
+from daecore.term.wrapping import wrap_row
 
 DELAY = 1.0
 """Seconds a wait runs before any loader or bar appears."""
@@ -60,7 +62,7 @@ def plain_line(label: str, detail: str | None, stream) -> str:
     """Work in progress as one static line, for a terminal without animation:
     the text a live row shows, in the same column, wrapped without loss."""
     margin = ' ' * LABEL_COLUMN
-    return _wrap_row(_with_reason(working(label), detail or None, stream), live_width(stream),
+    return wrap_row(with_reason(working(label), detail or None, stream), live_width(stream),
                      prefix=margin, hang=margin) + '\n'
 
 
@@ -102,7 +104,7 @@ class Hold:
             try:
                 text = self._text() if callable(self._text) else self._text
                 # A timer's line never pauses the flow, which belongs to the main thread.
-                _emit_text(self._stream, text, pause_flow=False)
+                emit_text(self._stream, text, pause_flow=False)
             except Exception:  # noqa: BLE001 - a sign of life, not a result: it never fails the work
                 return
             self.written = True

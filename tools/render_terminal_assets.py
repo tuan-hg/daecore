@@ -26,7 +26,8 @@ from daecore.term.loader import frame as loader_frame
 from daecore.term.loader import lead as loader_lead
 from daecore.term.loader import working as loader_working
 from daecore.term.progress import _bar_row, _count_row
-from daecore.term.rendering import _with_reason, _wrap_row
+from daecore.term.styled_text import with_reason
+from daecore.term.wrapping import wrap_row
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'assets' / 'terminal'
@@ -79,10 +80,10 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
                         flow.stage('preflight' if label.startswith('Reading') else 'resolved', label, detail=root)
                         prefix = prompt + stream.getvalue()
                         margin = ' ' * LABEL_COLUMN
-                        body = _with_reason(loader_working(label), root, stream)
+                        body = with_reason(loader_working(label), root, stream)
                         for index in range(4):
                             mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
-                            loading = _wrap_row(body, columns - 2, prefix=loader_lead(stream) + mark + ' ', hang=margin)
+                            loading = wrap_row(body, columns - 2, prefix=loader_lead(stream) + mark + ' ', hang=margin)
                             frames.append((prefix + loading, 180))
                     command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, stream, report)
 

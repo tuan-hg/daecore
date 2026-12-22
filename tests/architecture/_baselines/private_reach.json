@@ -153,10 +153,6 @@
  "daecore.sync.catchup": [
   "_catch_up_native"
  ],
- "daecore.term": [
-  "_bar",
-  "_fmt_eta_coarse"
- ],
  "daecore.term.live_region": [
   "_acquire_live",
   "_active_lifecycle_flow",

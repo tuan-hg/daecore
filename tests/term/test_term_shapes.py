@@ -302,10 +302,10 @@ class StepShapeTests(unittest.TestCase):
         # the stand-in map silently leaks a multi-byte character onto a legacy
         # console instead of degrading. `■` (the Cancelled verdict) once did.
         from daecore.term.capabilities import _ASCII
-        from daecore.term.rendering import _STATUS, _VERDICT_MARKS
+        from daecore.term.rendering import STATUS_MARKS, VERDICT_MARKS
 
-        used = {ch for ch, _ in _VERDICT_MARKS.values()}
-        used |= {ch for ch, _ in _STATUS.values()}
+        used = {ch for ch, _ in VERDICT_MARKS.values()}
+        used |= {ch for ch, _ in STATUS_MARKS.values()}
         missing = {ch for ch in used if ord(ch) > 127 and ch not in _ASCII}
         self.assertEqual(missing, set())
 

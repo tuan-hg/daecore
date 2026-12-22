@@ -10,9 +10,10 @@ from __future__ import annotations
 import sys
 
 from daecore.exception_text import diagnostic_text, error_kind, reason
+from daecore.term.output import emit_text
+from daecore.term.rendering import fix_hint, step
 
 from .capabilities import glyph, style
-from .rendering import _emit_text, fix_hint, step
 from .safety import safe_text
 
 
@@ -56,7 +57,7 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
         text += '    ' + style(f'log: {safe_text(log_pointer)}', 'dim', stream=s) + '\n'
     text += '    ' + style('re-run with --debug for the full traceback',
                            'dim', stream=s) + '\n'
-    _emit_text(s, text)
+    emit_text(s, text)
 
 
 __all__ = ['precondition', 'degraded', 'crash_frame', 'reason', 'diagnostic_text', 'error_kind']

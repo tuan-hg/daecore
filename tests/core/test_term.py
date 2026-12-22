@@ -303,7 +303,7 @@ class TestLifecycleFlow:
             flow.stage("verify", "Verify readiness")
             flow.finish("failed", detail="MCP health failed")
 
-        plain = term._ANSI_RE.sub('', out.getvalue())
+        plain = term.ANSI_RE.sub('', out.getvalue())
         assert re.search(r"\n✗ Failed · [\d.]+s\n  MCP health failed\n$", plain)
         assert term.style("✗", "red", stream=out) in out.getvalue()
 
@@ -354,7 +354,7 @@ class TestLifecycleFlow:
 
         raw = ''.join(shared)
         assert '\r\x1b[2K' in raw
-        rows = re.split(r'[\r\n]', term._ANSI_RE.sub('', raw))
+        rows = re.split(r'[\r\n]', term.ANSI_RE.sub('', raw))
         assert not any('Approval' in row and 'prompt refused' in row for row in rows)
         assert raw.count('Approval') >= 2
 
@@ -411,7 +411,7 @@ class TestLifecycleFlow:
             flow.finish("complete")
 
         raw = "".join(shared)
-        plain = term._ANSI_RE.sub("", raw)
+        plain = term.ANSI_RE.sub("", raw)
         assert raw.count("\r\x1b[2K") >= 3
         assert raw.count("Approval") >= 4
         assert "Approvalworkspace?" not in plain

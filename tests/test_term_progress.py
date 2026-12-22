@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from daecore import term
-from daecore.term import _ANSI_RE, Progress, _bar, _fmt_eta_coarse, live_region
+from daecore.term import ANSI_RE, Progress, bar_cells, fmt_eta_coarse, live_region
 
 
 class _Stream(io.StringIO):
@@ -157,7 +157,7 @@ class TtyTests(unittest.TestCase):
             p.update(2)
             p.close()
         text = out.getvalue()
-        clean = _ANSI_RE.sub('', text).replace('\x1b[?25l', '').replace('\x1b[?25h', '')
+        clean = ANSI_RE.sub('', text).replace('\x1b[?25l', '').replace('\x1b[?25h', '')
         # The transient bar left a settled result line. B′: the two-space
         # indent marks it (bar frames render '⠙ embedding' — one space);
         # no newline anchor, because Rich's non-SGR erase codes survive the
@@ -207,7 +207,7 @@ class TtyTests(unittest.TestCase):
             try:
                 p.update(62)
                 self.assertIsNotNone(p._rich)
-                clean = _ANSI_RE.sub('', _render_live_row(p._rich[0]))
+                clean = ANSI_RE.sub('', _render_live_row(p._rich[0]))
             finally:
                 p.close()
         self.assertIn('embedding', clean)
@@ -537,16 +537,16 @@ class LiveLogBridgeTests(unittest.TestCase):
 
 class EtaCoarseTests(unittest.TestCase):
     def test_suppresses_tiny_eta(self):
-        self.assertEqual(_fmt_eta_coarse(4.9), '')
+        self.assertEqual(fmt_eta_coarse(4.9), '')
 
     def test_rounds_sub_minute_eta_to_nearest_five_seconds(self):
-        self.assertEqual(_fmt_eta_coarse(30), '~30s')
-        self.assertEqual(_fmt_eta_coarse(32), '~30s')
-        self.assertEqual(_fmt_eta_coarse(33), '~35s')
+        self.assertEqual(fmt_eta_coarse(30), '~30s')
+        self.assertEqual(fmt_eta_coarse(32), '~30s')
+        self.assertEqual(fmt_eta_coarse(33), '~35s')
 
     def test_formats_minute_and_hour_eta(self):
-        self.assertEqual(_fmt_eta_coarse(90), '~2 min')
-        self.assertEqual(_fmt_eta_coarse(3900), '~1h 5m')
+        self.assertEqual(fmt_eta_coarse(90), '~2 min')
+        self.assertEqual(fmt_eta_coarse(3900), '~1h 5m')
 
     def test_eta_waits_for_stable_samples_and_counts_down_once_shown(self):
         now = [0.0]
@@ -716,19 +716,19 @@ class EtaCoarseTests(unittest.TestCase):
 class UnicodeBarTests(unittest.TestCase):
     def test_statusline_cells_on_utf8(self):
         # Statusline-matched binary cells: ▮ fill, ▯ remainder, no caps.
-        plain = _ANSI_RE.sub('', _bar(1, 2, 10, stream=_Utf8Tty()))  # 50%
+        plain = ANSI_RE.sub('', bar_cells(1, 2, 10, stream=_Utf8Tty()))  # 50%
         self.assertEqual(plain, '▮▮▮▮▮▯▯▯▯▯')
         for retired in '▕▏█░':
             self.assertNotIn(retired, plain)
 
     def test_cells_clamp_at_empty_and_full(self):
-        self.assertEqual(_ANSI_RE.sub('', _bar(0, 5, 4, stream=_Utf8Tty())), '▯▯▯▯')
-        self.assertEqual(_ANSI_RE.sub('', _bar(5, 5, 4, stream=_Utf8Tty())), '▮▮▮▮')
+        self.assertEqual(ANSI_RE.sub('', bar_cells(0, 5, 4, stream=_Utf8Tty())), '▯▯▯▯')
+        self.assertEqual(ANSI_RE.sub('', bar_cells(5, 5, 4, stream=_Utf8Tty())), '▮▮▮▮')
         # Over-reporting never overflows the width.
-        self.assertEqual(_ANSI_RE.sub('', _bar(99, 5, 4, stream=_Utf8Tty())), '▮▮▮▮')
+        self.assertEqual(ANSI_RE.sub('', bar_cells(99, 5, 4, stream=_Utf8Tty())), '▮▮▮▮')
 
     def test_ascii_fallback_is_plain_and_colorless(self):
-        bar = _bar(1, 2, 10, stream=_Stream(tty=True))  # StringIO -> no UTF-8
+        bar = bar_cells(1, 2, 10, stream=_Stream(tty=True))  # StringIO -> no UTF-8
         self.assertEqual(bar, '[#####.....]')
 
     def test_full_render_on_utf8_has_bar_and_color(self):
@@ -746,7 +746,7 @@ class UnicodeBarTests(unittest.TestCase):
             finally:
                 p.close()
         self.assertIn('\x1b[', frame)      # color applied on a capable stream
-        self.assertIn('100%', _ANSI_RE.sub('', frame))
+        self.assertIn('100%', ANSI_RE.sub('', frame))
 
 
 if __name__ == '__main__':

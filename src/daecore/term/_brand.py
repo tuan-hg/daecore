@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import sys
 
+from daecore.term.capabilities import live_width
+from daecore.term.output import emit_text, is_terminal
+from daecore.term.tables import panel
+from daecore.term.wrapping import visible_len, wrap_row
+
 from .capabilities import glyph, style, use_unicode
-from .rendering import _emit_text, _is_tty, _row_width, _visible_len, _wrap_row, panel
 
 TAGLINE = 'one memory for all your AI agents'
 
@@ -42,16 +46,16 @@ def logo_lines(release: str, *, note: str | None = None, tagline: bool = False, 
     words = [style('Daecore', 'bold', stream=s) + ' ' + _release_text(release, note, s)]
     if tagline:
         words.append(style(TAGLINE, 'dim', stream=s))
-    width = _row_width(s)
-    if not (_is_tty(s) and use_unicode(s)):
-        return [_wrap_row('  ' + text, width, hang='  ') for text in words]
+    width = live_width(s)
+    if not (is_terminal(s) and use_unicode(s)):
+        return [wrap_row('  ' + text, width, hang='  ') for text in words]
     rows = ['  ' + row for row in LOGO]
     beneath = []
     for index, text in enumerate(words, start=_NAME_ROW):
-        if _visible_len(rows[index]) + 3 + _visible_len(text) <= width:
+        if visible_len(rows[index]) + 3 + visible_len(text) <= width:
             rows[index] += '   ' + text
         else:
-            beneath.append(_wrap_row('  ' + text, width, hang='  '))
+            beneath.append(wrap_row('  ' + text, width, hang='  '))
     return [*rows, *beneath]
 
 
@@ -63,12 +67,12 @@ def brand_panel(release: str, rows=(), *, note: str | None = None, tagline: bool
     version as a plain row instead of the logo. Returns whether the logo was
     shown."""
     s = stream if stream is not None else sys.stdout
-    interactive = _is_tty(s)
+    interactive = is_terminal(s)
     if interactive:
         lines = logo_lines(release, note=note, tagline=tagline, stream=s)
     else:
         lines = ['  ' + style(release, 'bold', stream=s) + (f' {glyph("·", s)} {note}' if note else '')]
-    _emit_text(s, '\n' + '\n'.join(lines) + '\n')
+    emit_text(s, '\n' + '\n'.join(lines) + '\n')
     if rows:
         panel('', rows, stream=s)
     return interactive

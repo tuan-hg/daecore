@@ -118,13 +118,13 @@ class TermWidthTests(unittest.TestCase):
 
 class StatusVocabTests(unittest.TestCase):
     def test_warn_is_distinct_from_skip_and_info(self):
-        self.assertIn('warn', term._STATUS)
-        warn_glyph, warn_codes = term._STATUS['warn']
+        self.assertIn('warn', term.STATUS_MARKS)
+        warn_glyph, warn_codes = term.STATUS_MARKS['warn']
         self.assertEqual(warn_codes, ('yellow',))
-        skip_glyph, skip_codes = term._STATUS['skip']
+        skip_glyph, skip_codes = term.STATUS_MARKS['skip']
         self.assertEqual(skip_codes, ('dim',))           # muted, not a caution color
         self.assertNotEqual(warn_glyph, skip_glyph)
-        self.assertNotEqual(term._STATUS['info'][1], warn_codes)
+        self.assertNotEqual(term.STATUS_MARKS['info'][1], warn_codes)
 
     def test_warn_step_renders_amber_glyph(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
@@ -214,7 +214,7 @@ def test_durable_rows_wrap_complete_styled_text_and_elapsed(monkeypatch, width, 
     else:
         term.summary(text, elapsed='10.0s', ok=None, stream=stream)
     output = stream.getvalue()
-    plain = term._ANSI_RE.sub('', output)
+    plain = term.ANSI_RE.sub('', output)
     assert '\x1b' not in plain  # no escape sequence was split across rows
     assert all(cell_len(line) <= width for line in plain.splitlines())
     assert ''.join(text.split()) in ''.join(plain.split())
@@ -281,7 +281,7 @@ class LifecycleRowWidthTests(unittest.TestCase):
                     flow.stage('apply', label, detail=detail)
                     self.assertIsNotNone(flow._rich)
                     rich_progress, _ = flow._rich
-                    rendered = term._ANSI_RE.sub('', _render_live_row(rich_progress))
+                    rendered = term.ANSI_RE.sub('', _render_live_row(rich_progress))
                     rows = rendered.splitlines()
 
                     self.assertTrue(all(len(row) <= width - 2 for row in rows))

@@ -19,10 +19,12 @@ from daecore import live_output
 from daecore.exception_text import reason
 from daecore.term.capabilities import (
     _resolve,
+    live_width,
     style,
     use_color,
     use_unicode,
 )
+from daecore.term.formatting import fmt_secs
 from daecore.term.live_region import (
     _ACTIVE_LIFECYCLE_FLOWS,
     _acquire_live,
@@ -35,23 +37,11 @@ from daecore.term.live_region import (
     _suspend_lifecycle_flow,
 )
 from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, frame, lead, plain_line, working
-from daecore.term.rendering import (
-    _COMMAND_T0,
-    _emit_text,
-    _flush_terminal,
-    _marked,
-    _row_width,
-    _sentence,
-    _timed,
-    _visible_len,
-    _with_reason,
-    _wrap_copy,
-    _wrap_row,
-    fmt_secs,
-    step,
-    verdict_line,
-)
+from daecore.term.output import emit_text, flush_terminal
+from daecore.term.rendering import COMMAND_STARTED, step, verdict_line
 from daecore.term.safety import safe_text
+from daecore.term.styled_text import as_sentence, marked, with_elapsed, with_reason
+from daecore.term.wrapping import visible_len, wrap_copy, wrap_row
 
 # Persisted stage rows use the shared step marks: a granted approval or a
 # resolved choice is neutral information, never a second glyph vocabulary.
@@ -137,10 +127,10 @@ def _start_state_line(stream, *, appear_at: float, label: str = ''):
                 return Text('')
             t0 = task.fields.get('t0')
             elapsed = fmt_secs(max(0.0, now - t0)) if t0 is not None else ''
-            body = _timed(working(str(task.description)), elapsed, stream)
-            body = _with_reason(body, task.fields.get('detail'), stream)
+            body = with_elapsed(working(str(task.description)), elapsed, stream)
+            body = with_reason(body, task.fields.get('detail'), stream)
             mark = style(frame(now - appear_at, stream), 'bold', stream=stream)
-            row = _wrap_row(body, rp.console.width, prefix=lead(stream) + mark + ' ', hang=hang)
+            row = wrap_row(body, rp.console.width, prefix=lead(stream) + mark + ' ', hang=hang)
             return Text.from_ansi(row, no_wrap=True)
 
     # Twenty repaints a second show each loader frame for the same time.
@@ -239,7 +229,7 @@ class LifecycleFlow:
             if self.title is not None and not continued:
                 self._s.write(style(self.title, 'bold', stream=self._s) + '\n')
             _ACTIVE_LIFECYCLE_FLOWS[id(self._s)] = self
-            _flush_terminal(self._s)
+            flush_terminal(self._s)
         except BaseException:
             self._release()
             raise
@@ -518,7 +508,7 @@ class LifecycleFlow:
             if self.title is not None:
                 lines.insert(0, '')
             self._s.write('\n'.join(lines) + '\n')
-            _flush_terminal(self._s)
+            flush_terminal(self._s)
         finally:
             self._release()
 
@@ -533,7 +523,7 @@ class LifecycleFlow:
         self._finished = True
         try:
             self._discard_active()
-            _flush_terminal(self._s)
+            flush_terminal(self._s)
         finally:
             self._release()
 
@@ -560,18 +550,18 @@ def _verdict_lines(status: str, *, elapsed: str, detail: str | None, title: str 
     """A closing verdict: its mark, words and time, with ``detail`` beneath it
     as a sentence, or ``beside`` it while the line fits the terminal."""
     verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
-    body = _timed(verdict_line(_VERDICT_OUTCOMES.get(status), verdict_text, stream), elapsed, stream)
-    width = _row_width(stream)
+    body = with_elapsed(verdict_line(_VERDICT_OUTCOMES.get(status), verdict_text, stream), elapsed, stream)
+    width = live_width(stream)
     if beside and detail:
-        inline = _with_reason(body, detail, stream)
+        inline = with_reason(body, detail, stream)
         # Captured output keeps the result one complete line, as on a wide terminal.
-        if not tty or _visible_len(inline) <= width:
+        if not tty or visible_len(inline) <= width:
             body, detail = inline, None
     # Titles may be outcome-specific; wrap under the verdict, never drop words.
-    lines = [_wrap_row(body, width, hang='  ') if tty else body]
+    lines = [wrap_row(body, width, hang='  ') if tty else body]
     if detail:
         room = max(8, width - 2) if tty else 0
-        lines.extend('  ' + _marked(chunk, ('dim',), stream) for chunk in _wrap_copy(_sentence(detail), room))
+        lines.extend('  ' + marked(chunk, ('dim',), stream) for chunk in wrap_copy(as_sentence(detail), room))
     return lines
 
 
@@ -583,7 +573,7 @@ def cancelled(note: str = '', *, stream=None) -> None:
     Output defaults to stderr, because stdout may be piped data.
     """
     s = stream if stream is not None else sys.stderr
-    started = _COMMAND_T0.get()
+    started = COMMAND_STARTED.get()
     elapsed = fmt_secs(max(0.0, time.monotonic() - started)) if started is not None else ''
     try:
         tty = bool(s.isatty())
@@ -592,7 +582,7 @@ def cancelled(note: str = '', *, stream=None) -> None:
     note = safe_text(note).strip()
     lines = _verdict_lines('interrupted', elapsed=elapsed, detail=note or None, title=None, beside=True,
                            stream=s, tty=tty)
-    _emit_text(s, '\n' + '\n'.join(lines) + '\n')
+    emit_text(s, '\n' + '\n'.join(lines) + '\n')
 
 
 def lifecycle(title: str, *, stream=None, started: float | None = None,

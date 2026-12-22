@@ -8,6 +8,7 @@ import time
 from contextlib import suppress
 
 from daecore.term.capabilities import LiveDimensions, use_color, use_unicode
+from daecore.term.formatting import fmt_eta_coarse, fmt_secs, measured
 from daecore.term.lifecycle import _mark_interrupt_receipt
 from daecore.term.live_region import (
     _LIVE_RENDERERS,
@@ -19,12 +20,8 @@ from daecore.term.live_region import (
     _suspend_lifecycle_flow,
 )
 from daecore.term.loader import Hold, appear_at
-from daecore.term.rendering import (
-    _fmt_eta_coarse,
-    fmt_secs,
-    measured,
-    step,
-)
+from daecore.term.output import is_terminal
+from daecore.term.rendering import step
 from daecore.term.safety import safe_text
 
 from .eta import Estimate
@@ -32,7 +29,6 @@ from .events import (
     _OBSERVER,
     _OUTPUT,
     ProgressEvent,
-    _is_tty,
     _notify,
     observe_progress,
     progress_output,
@@ -106,7 +102,7 @@ class Progress:
         self._estimate = Estimate(self._work_total, self.eta_min_elapsed, self.eta_min_updates)
         self._note = ''
         self._closed = False
-        self._tty = _is_tty(self.stream)
+        self._tty = is_terminal(self.stream)
         self._color_tty = self._tty and use_color(self.stream) and use_unicode(self.stream)
         self._rich = None
         self._flow = None
@@ -130,7 +126,7 @@ class Progress:
         remaining = self._estimate.update(
             elapsed, self._work_done, complete=self._done >= self.total
         )
-        return '' if remaining is None else _fmt_eta_coarse(remaining)
+        return '' if remaining is None else fmt_eta_coarse(remaining)
 
     def _appear_at(self) -> float:
         """When the bar may first draw: once its wait has run a second, or at

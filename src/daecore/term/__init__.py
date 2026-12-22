@@ -18,6 +18,17 @@ from daecore.term.capabilities import (  # noqa: F401
     use_color,
     use_unicode,
 )
+from daecore.term.formatting import (  # noqa: F401
+    count,
+    fmt_eta_coarse,
+    fmt_secs,
+    format_ago,
+    format_bytes,
+    format_duration_ms_with_seconds,
+    format_when,
+    share,
+    version,
+)
 from daecore.term.lifecycle import (  # noqa: F401
     ChildFlow,
     LifecycleFlow,
@@ -32,6 +43,7 @@ from daecore.term.lifecycle import (  # noqa: F401
     waiting,
 )
 from daecore.term.live_region import screen as screen
+from daecore.term.output import emit_line  # noqa: F401
 from daecore.term.progress import (  # noqa: F401
     Progress,
     observe_progress,
@@ -40,38 +52,34 @@ from daecore.term.progress import (  # noqa: F401
 )
 from daecore.term.prompts import confirm  # noqa: F401
 from daecore.term.rendering import (  # noqa: F401
-    _ANSI_RE,
-    _STATUS,
-    _bar,
-    _fmt_eta_coarse,
+    STATUS_MARKS,
     block,
-    command,
     command_timing,
-    count,
-    distribution,
-    emit_line,
     excerpt,
     fix_hint,
-    fix_lines,
-    fmt_secs,
-    for_details,
-    format_ago,
-    format_bytes,
-    format_duration_ms_with_seconds,
-    format_when,
     header,
     next_steps,
-    panel,
     paragraph,
-    report,
-    review,
     section,
-    share,
     state_notice,
     status_mark,
     step,
     summary,
-    version,
+)
+from daecore.term.styled_text import (  # noqa: F401
+    command,
+    fix_lines,
+    for_details,
+)
+from daecore.term.tables import (  # noqa: F401
+    bar_cells,
+    distribution,
+    panel,
+    report,
+    review,
+)
+from daecore.term.wrapping import (  # noqa: F401
+    ANSI_RE,
     wrap_text,
 )
 

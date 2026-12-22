@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from daecore.term.capabilities import _resolve, use_color, use_unicode
+from daecore.term.formatting import fmt_secs, measured
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
     _acquire_live,
@@ -13,14 +14,11 @@ from daecore.term.live_region import (
     _stop_renderer,
 )
 from daecore.term.loader import Hold, appear_at, plain_line
-from daecore.term.rendering import (
-    fmt_secs,
-    measured,
-    step,
-)
+from daecore.term.output import is_terminal
+from daecore.term.rendering import step
 from daecore.term.safety import safe_text
 
-from .events import _OBSERVER, _OUTPUT, ProgressEvent, _is_tty, _notify
+from .events import _OBSERVER, _OUTPUT, ProgressEvent, _notify
 
 
 class _Task:
@@ -37,7 +35,7 @@ class _Task:
         self._hold = None
         self._note = ''
         self._bar_factory = bar_factory
-        self._bar = None
+        self.bar_cells = None
         self._observer = _OBSERVER.get()
 
     def __enter__(self) -> _Task:
@@ -60,7 +58,7 @@ class _Task:
                 _release_live(self._s)
                 if not isinstance(exc, Exception):
                     raise
-        if self._rich is None and _is_tty(self._s):
+        if self._rich is None and is_terminal(self._s):
             # An interactive reader needs a sign of life once the step passes
             # its first second; a log receives only the settled row.
             self._hold = Hold(
@@ -135,14 +133,14 @@ class _Task:
         if self._flow is None:
             self.set_note(measured(done, total, unit=unit))
             return
-        if self._bar is None:
-            self._bar = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0)
-            self._bar.__enter__()
-        self._bar.update(done)
+        if self.bar_cells is None:
+            self.bar_cells = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0)
+            self.bar_cells.__enter__()
+        self.bar_cells.update(done)
 
     def _end_measure(self) -> None:
-        if self._bar is not None:
-            bar, self._bar = self._bar, None
+        if self.bar_cells is not None:
+            bar, self.bar_cells = self.bar_cells, None
             bar.close()
 
     def set_note(self, text: str) -> None:

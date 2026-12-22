@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from daecore.term._console import console_for
 from daecore.term.capabilities import glyph
+from daecore.term.formatting import fmt_secs, measured
 from daecore.term.loader import frame, working
-from daecore.term.rendering import _bar, _visible_len, fmt_secs, measured
+from daecore.term.tables import bar_cells
+from daecore.term.wrapping import visible_len
 
 
 def literal_transcript_line(line):
@@ -23,7 +25,7 @@ def key_hints(hints, width):
     action dim, pairs joined by a dot and kept whole as the footer reflows."""
     fragments, used = [], 0
     for key, action in hints:
-        size = _visible_len(key) + 1 + _visible_len(action)
+        size = visible_len(key) + 1 + visible_len(action)
         if used and used + 3 + size > width:
             fragments.append(('', '\n'))
             used = 0
@@ -45,7 +47,7 @@ def step_line(steps, current, width):
         if trail:
             trail.append(('class:dim', ' · '))
         trail.append(('class:step' if index == current else '' if index < current else 'class:dim', step))
-    size = sum(_visible_len(text) for _style, text in trail)
+    size = sum(visible_len(text) for _style, text in trail)
     gap = width - 2 - len(name) - size
     if gap >= 2:
         return [('class:brand', '  ' + name), ('', ' ' * gap), *trail, ('', '\n')]
@@ -99,7 +101,7 @@ def progress_frame(*, title, elapsed, measured_work, activity, completed, height
         else:
             pct = work.done * 100 // work.total if work.total else 0
             row = Text.assemble(f'     {working(work.label)}  ',
-                                Text.from_ansi(_bar(work.done, work.total, width=16, stream=stream)),
+                                Text.from_ansi(bar_cells(work.done, work.total, width=16, stream=stream)),
                                 f'  {measured(work.done, work.total, unit=work.unit)} ', (f'{dot} {pct}%', 'dim'))
         for trail in (work.place, work.note):
             if trail:

@@ -6,15 +6,10 @@ import sys
 
 from daecore import exit_codes
 from daecore.term.capabilities import glyph, style, term_width
-from daecore.term.rendering import (
-    _emit_text,
-    _marked,
-    _visible_len,
-    _wrap_copy,
-    for_details,
-    wrap_text,
-)
+from daecore.term.output import emit_text
 from daecore.term.safety import safe_text
+from daecore.term.styled_text import for_details, marked
+from daecore.term.wrapping import visible_len, wrap_copy, wrap_text
 
 
 def heading(text: str, *, stream) -> str:
@@ -30,12 +25,12 @@ def help_text(text: str, *, stream, indent: int = 0) -> str:
     """Complete help text, with the same terminal-cell geometry as results."""
     width = max(1, min(80, term_width(stream)) - indent)
     return '\n'.join(' ' * indent + row for line in _help_chars(text, stream).split('\n')
-                     for row in _wrap_copy(line, width))
+                     for row in wrap_copy(line, width))
 
 
 def help_copy(text: str, *styles: str, stream, indent: int = 0) -> str:
     """Help text in ``styles``, whose backticked commands read as commands."""
-    return '\n'.join(_marked(row, styles, stream) for row in help_text(text, stream=stream, indent=indent).split('\n'))
+    return '\n'.join(marked(row, styles, stream) for row in help_text(text, stream=stream, indent=indent).split('\n'))
 
 
 def _clause_text(text: str, *, stream) -> str:
@@ -45,7 +40,7 @@ def _clause_text(text: str, *, stream) -> str:
     parts = _help_chars(text, stream).split('; ')
     lines: list[str] = []
     for clause in [part + ';' for part in parts[:-1]] + parts[-1:]:
-        if lines and _visible_len(lines[-1]) + 1 + _visible_len(clause) <= width:
+        if lines and visible_len(lines[-1]) + 1 + visible_len(clause) <= width:
             lines[-1] += ' ' + clause
         else:
             lines.append(clause)
@@ -57,7 +52,7 @@ def help_rows(rows, *, stream) -> str:
     rows = [(_help_chars(label, stream), _help_chars(detail, stream)) for label, detail in rows]
     if not rows:
         return ''
-    column = max(_visible_len(label) for label, _ in rows) + 4
+    column = max(visible_len(label) for label, _ in rows) + 4
     width = min(80, term_width(stream))
     stacked = width - column < 24
     lines = []
@@ -67,10 +62,10 @@ def help_rows(rows, *, stream) -> str:
             if detail:
                 lines.append(help_copy(detail, 'dim', stream=stream, indent=4))
         else:
-            chunks = [row for line in detail.split('\n') for row in _wrap_copy(line, width - column)]
-            lines.append('  ' + label + ' ' * (column - 2 - _visible_len(label))
-                         + _marked(chunks[0], ('dim',), stream))
-            lines.extend(' ' * column + _marked(row, ('dim',), stream) for row in chunks[1:])
+            chunks = [row for line in detail.split('\n') for row in wrap_copy(line, width - column)]
+            lines.append('  ' + label + ' ' * (column - 2 - visible_len(label))
+                         + marked(chunks[0], ('dim',), stream))
+            lines.extend(' ' * column + marked(row, ('dim',), stream) for row in chunks[1:])
     return '\n'.join(lines)
 
 
@@ -82,7 +77,7 @@ def render_usage_error(prog: str, message: str, *, suggestion: str | None = None
     elif message.startswith('unrecognized arguments: '):
         message = 'unrecognized argument: ' + message.partition(': ')[2]
     pointer = (f'did you mean `{suggestion}`?  ' if suggestion else '') + for_details(f'{prog} --help')
-    _emit_text(s, help_text(f"{glyph('✗', s)} {message}", stream=s, indent=2) + '\n'
+    emit_text(s, help_text(f"{glyph('✗', s)} {message}", stream=s, indent=2) + '\n'
                + help_copy(pointer, 'dim', stream=s, indent=4) + '\n')
 
 
@@ -176,7 +171,7 @@ def render_verb_help(parser: argparse.ArgumentParser, *, stream=None, show_all: 
         lines += ['', _clause_text(parser.epilog, stream=s)]
     if related := getattr(parser, 'see_also', None):
         lines += ['', help_copy(related, stream=s)]
-    _emit_text(s, '\n'.join(lines) + '\n')
+    emit_text(s, '\n'.join(lines) + '\n')
 
 
 class DesignedVerbParser(argparse.ArgumentParser):

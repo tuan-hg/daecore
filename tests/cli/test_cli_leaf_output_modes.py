@@ -84,7 +84,7 @@ def test_flat_real_handler_tty():
     out = _Utf8Tty()
     with mock.patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
         rendered = _render_flat(out)
-    plain = term._ANSI_RE.sub("", rendered)
+    plain = term.ANSI_RE.sub("", rendered)
     assert plain == "daecore 1.2.3\n"
 
 
@@ -97,7 +97,7 @@ def test_lifecycle_real_handler_tty():
     out = _Utf8Tty()
     with mock.patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
         rendered = _render_lifecycle(out)
-    plain = term._ANSI_RE.sub("", rendered)
+    plain = term.ANSI_RE.sub("", rendered)
     screen = terminal_screen(rendered)
     # The stages ran in the live row; the finished screen keeps the title and verdict.
     assert "Resolving model bundles" in plain and "Verifying registered artifacts" in plain

@@ -96,7 +96,7 @@ def _waiting_note(refusal) -> str:
     """The row's words while a check waits out a temporary refusal: for
     memory, what is free against what the check needs."""
     from daecore.inference.failures import memory_kind
-    from daecore.term.rendering import measured
+    from daecore.term.formatting import measured
 
     if not refusal.capacity_refused:
         return 'Waiting for other model work'

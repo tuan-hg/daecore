@@ -5,18 +5,14 @@ from __future__ import annotations
 import time
 
 from daecore.term.capabilities import glyph, style, use_unicode
+from daecore.term.formatting import fmt_secs, measured
 from daecore.term.live_region import (
     _start_renderer,
 )
 from daecore.term.loader import LABEL_COLUMN, frame, working
-from daecore.term.rendering import (
-    _bar,
-    _timed,
-    _visible_len,
-    _wrap_row,
-    fmt_secs,
-    measured,
-)
+from daecore.term.styled_text import with_elapsed
+from daecore.term.tables import bar_cells
+from daecore.term.wrapping import visible_len, wrap_row
 
 
 def _bar_row(
@@ -39,19 +35,19 @@ def _bar_row(
     """Wrap measured work, location and notes without dropping text."""
     dot = glyph('·', stream)
     pct = f'{done * 100 // total if total > 0 else 0}%'
-    header = _timed(working(label), elapsed, stream)
-    header = _timed(header, f'{eta} left' if eta else '', stream)
+    header = with_elapsed(working(label), elapsed, stream)
+    header = with_elapsed(header, f'{eta} left' if eta else '', stream)
     meta = f'{measured(done, total, unit=unit)} {dot} {pct}' if counts else pct
-    room = width - _visible_len(prefix)
+    room = width - visible_len(prefix)
     extra = 0 if use_unicode(stream) else 2
-    inline_cells = room - _visible_len(header) - len(meta) - 4 - extra
+    inline_cells = room - visible_len(header) - len(meta) - 4 - extra
     inline = inline_cells >= 6
     cells = max(6, min(cells, inline_cells if inline else room - len(meta) - 2 - extra))
-    drawn = _bar(done, total, cells, stream=stream) + '  ' + style(meta, 'dim', stream=stream)
+    drawn = bar_cells(done, total, cells, stream=stream) + '  ' + style(meta, 'dim', stream=stream)
     lead = style(prefix, 'dim', stream=stream)
 
     def wrapped(text):
-        return _wrap_row(text, width, prefix=lead, hang=lead)
+        return wrap_row(text, width, prefix=lead, hang=lead)
 
     rows = [wrapped(header + '  ' + drawn)] if inline else [wrapped(header), wrapped(drawn)]
     _trail(rows, (place, note), width, wrapped, stream)
@@ -72,16 +68,16 @@ def _count_row(
     stream=None,
 ) -> str:
     """Use the loader marker and a running count while the total is unknown."""
-    body = _timed(working(label), elapsed, stream)
+    body = with_elapsed(working(label), elapsed, stream)
     body += style(f' {glyph("·", stream)} {done:,} {tally}', 'dim', stream=stream)
-    lead = style(' ' * (LABEL_COLUMN - _visible_len(mark) - 1), 'dim', stream=stream) + mark + ' '
+    lead = style(' ' * (LABEL_COLUMN - visible_len(mark) - 1), 'dim', stream=stream) + mark + ' '
     hang = ' ' * LABEL_COLUMN
-    rows = [_wrap_row(body, width, prefix=lead, hang=hang)]
+    rows = [wrap_row(body, width, prefix=lead, hang=hang)]
     _trail(
         rows,
         (place, note),
         width,
-        lambda text: _wrap_row(text, width, prefix=hang, hang=hang),
+        lambda text: wrap_row(text, width, prefix=hang, hang=hang),
         stream,
     )
     return _headed(heading, '\n'.join(rows), width, stream)
@@ -92,7 +88,7 @@ def _trail(rows: list[str], texts, width: int, wrapped, stream) -> None:
     for text in texts:
         if not text:
             continue
-        if _visible_len(rows[-1].split('\n')[-1]) + 2 + _visible_len(text) <= width:
+        if visible_len(rows[-1].split('\n')[-1]) + 2 + visible_len(text) <= width:
             rows[-1] += '  ' + style(text, 'dim', stream=stream)
         else:
             rows.append(wrapped(style(text, 'dim', stream=stream)))
@@ -106,7 +102,7 @@ def _headed(heading: tuple[str, str | None] | None, row: str, width: int, stream
     line = '  ' + style(title, 'bold', stream=stream)
     if detail:
         line += style(f' {glyph("·", stream)} {detail}', 'dim', stream=stream)
-    return _wrap_row(line, width, hang='  ') + '\n' + row
+    return wrap_row(line, width, hang='  ') + '\n' + row
 
 
 def _start_rich_bar(

@@ -50,10 +50,3 @@ def _notify(observer, event: ProgressEvent) -> None:
     if observer is not None:
         with suppress(Exception):
             observer(event)
-
-
-def _is_tty(stream) -> bool:
-    try:
-        return bool(stream.isatty())
-    except Exception:  # noqa: BLE001 - a stream without isatty is captured
-        return False
