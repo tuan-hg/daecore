@@ -161,7 +161,7 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     def open_store(config, **kwargs):
         opened.append(kwargs)
         return SimpleNamespace(
-            read_identity_snapshot=lambda: dict(
+            read_identity_snapshot=lambda **_: dict(
                 semantic_sha256="b" * 64, schema_version="8", record_count=12,
                 projection_outbox_count=2, projection_outbox_max_seq=19,
             ),
@@ -196,15 +196,16 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
 
 @pytest.mark.usefixtures('generation_publication_authority')
 @pytest.mark.parametrize('change', [
-    'none', 'database', 'wal', 'key unavailable', 'hash unavailable', 'changed during hash', 'changed after read',
+    'none', 'database', 'wal', 'pointer', 'key unavailable', 'hash unavailable', 'changed during hash', 'changed after read',
 ])
-def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monkeypatch, change):
+def test_only_an_unchanged_standalone_index_can_share_its_read(tmp_path, monkeypatch, change):
     import os
     from contextlib import closing, contextmanager
 
     from daecore import sqlite_identity
     from daecore.daemon.maintenance.verification import installation_identity_sha256
     from daecore.storage.index import key as index_key
+    from daecore.storage.index.pointer import pointer_path
 
     monkeypatch.setattr(index_key, 'resolve_index_key', lambda **_kwargs: TEST_KEY)
     base = tmp_path / 'index.db'
@@ -214,11 +215,11 @@ def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monke
         metadata.set_meta(conn, 'proof_sample', 'old')
         conn.commit()
     commit_generation(base, path, encryption_key=TEST_KEY)
-    proof = identity_module.IndexProof()
+    held = identity_module.HeldReads()
     config = SimpleNamespace(index_path=base, memory_root=tmp_path / 'memory', registry_signature='c' * 16)
 
-    def capture(*, proof=None):
-        current, _ = capture_held_identity(config, proof=proof)
+    def capture(*, held=None):
+        current, _ = capture_held_identity(config, held=held)
         assert current.index_chunk_count == 0 and current.index_generation == 1
         assert current.index_schema_version not in ('locked', 'unreadable')
         return installation_identity_sha256(current)
@@ -238,7 +239,7 @@ def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monke
 
     observe('semantic_database_digest')
     observe('require_database_integrity')
-    assert capture(proof=proof) == original
+    assert capture(held=held) == original
     if change == 'key unavailable':
         from daecore.security.key_material import KeyMaterialUnavailableError
 
@@ -246,7 +247,7 @@ def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monke
             raise KeyMaterialUnavailableError('cannot deliver the key')
 
         monkeypatch.setattr(index_key, 'resolve_index_key', locked)
-        denied, _ = capture_held_identity(config, proof=proof)
+        denied, _ = capture_held_identity(config, held=held)
         assert denied.index_schema_version == 'locked'
         assert installation_identity_sha256(denied) != original
         return
@@ -264,6 +265,9 @@ def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monke
                 os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
             else:
                 assert Path(str(path) + '-wal').stat().st_size
+        elif change == 'pointer':
+            with pointer_path(base).open('ab') as pointer:
+                pointer.write(b'\n')
         elif change in ('hash unavailable', 'changed during hash'):
             def unstable(stream, algorithm):
                 assert Path(stream.name) == path
@@ -294,15 +298,129 @@ def test_only_an_unchanged_standalone_index_can_share_its_digest(tmp_path, monke
 
             monkeypatch.setattr(sqlite_identity, 'read_snapshot', change_after_read)
 
-        observed = capture(proof=proof)
-        assert calls.count('require_database_integrity') == (3 if change == 'changed after read' else 2)
-        assert calls.count('semantic_database_digest') == (1 if change == 'none' else 2)
+        observed = capture(held=held)
+        # The same bytes pass the same integrity check, so a reused read repeats neither.
+        reads = 1 if change == 'none' else 2
+        assert (calls.count('require_database_integrity'), calls.count('semantic_database_digest')) == (reads, reads)
         assert observed == capture()
-        assert (observed != original) == (change in ('database', 'wal', 'changed after read'))
-        # A separate proof must start with a full read on the same file.
+        assert (observed != original) == (change in ('database', 'wal', 'pointer', 'changed after read'))
+        # Another operation must start with a full read of the same file.
         calls.clear()
-        assert capture(proof=identity_module.IndexProof()) == observed
+        assert capture(held=identity_module.HeldReads()) == observed
         assert calls.count('semantic_database_digest') == 1
     finally:
         if writer is not None:
             writer.close()
+
+
+@pytest.mark.parametrize('change', [
+    'none', 'database', 'wal', 'damaged', 'key unavailable', 'hash unavailable', 'changed during hash', 'changed after read',
+])
+def test_only_an_unchanged_standalone_store_can_share_its_read(tmp_path, monkeypatch, change):
+    import os
+    from contextlib import closing, contextmanager
+
+    from daecore import sqlite_identity
+    from daecore.daemon import identity
+    from daecore.daemon.maintenance.verification import installation_identity_sha256
+    from daecore.memory import store as store_module
+    from daecore.memory.canonical import store_schema
+    from daecore.storage.database import open_encrypted_db
+
+    monkeypatch.setattr(identity, 'runtime_fingerprint', lambda: 'a' * 32)
+    config = SimpleNamespace(**vars(store_config(tmp_path)), config_path=None, index_path=tmp_path / 'index.db',
+                             registry_signature='c')
+    with closing(MemoryStore(config)) as store:
+        store.read_identity_snapshot()
+        path, key = store.database.store_path, store.database._key
+
+    def edit_store(connection):
+        connection.execute("UPDATE daecore_meta SET value='7' WHERE key='project_link_revision'")
+        connection.commit()
+
+    with closing(open_encrypted_db(path, key)) as settle:
+        settle.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    before, held, calls = path.stat(), identity_module.HeldReads(), []
+
+    def capture(held=None):
+        current, read = capture_held_identity(config, held=held)
+        return installation_identity_sha256(current), read and read.identity['whole_sha256'], current.store_schema_version
+
+    original = capture()
+
+    def observe(name):
+        run = getattr(sqlite_identity, name)
+
+        def counted(*args, **kwargs):
+            calls.append(name)
+            return run(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite_identity, name, counted)
+
+    observe('semantic_database_digests')
+    observe('require_database_integrity')
+    assert capture(held) == original
+
+    writer = None
+    try:
+        if change == 'key unavailable':
+            monkeypatch.setattr(store_module.MemoryStore, '__init__', _refuse_key)
+            assert capture(held)[2] == 'locked'
+            return
+        if change == 'database':
+            with closing(open_encrypted_db(path, key)) as editor:
+                edit_store(editor)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert path.stat().st_size == before.st_size, 'size and time alone would not show this edit'
+        elif change == 'wal':
+            writer = open_encrypted_db(path, key)
+            edit_store(writer)
+            assert Path(str(path) + '-wal').stat().st_size
+        elif change == 'damaged':
+            data = bytearray(path.read_bytes())
+            data[len(data) // 2] ^= 1
+            path.write_bytes(data)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        elif change in ('hash unavailable', 'changed during hash'):
+            def unstable(stream, algorithm):
+                assert Path(stream.name) == path
+                if change == 'hash unavailable':
+                    raise PermissionError('cannot hash this file')
+                result = hashlib.file_digest(stream, algorithm)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+                return result
+
+            monkeypatch.setattr(identity_module, 'hashlib', SimpleNamespace(file_digest=unstable, sha256=hashlib.sha256))
+        elif change == 'changed after read':
+            snapshot = store_schema.open_store_snapshot
+
+            @contextmanager
+            def change_after_read(*args, **kwargs):
+                with snapshot(*args, **kwargs) as reader:
+                    yield reader
+                monkeypatch.setattr(store_schema, 'open_store_snapshot', snapshot)
+                with closing(open_encrypted_db(path, key)) as editor:
+                    edit_store(editor)
+
+            monkeypatch.setattr(store_schema, 'open_store_snapshot', change_after_read)
+
+        observed = capture(held)
+        reads = 1 if change == 'none' else 2
+        if change == 'damaged':
+            assert observed[2] == 'unreadable' and observed != original
+            return
+        assert (calls.count('require_database_integrity'), calls.count('semantic_database_digests')) == (reads, reads)
+        assert observed == capture()
+        assert (observed != original) == (change in ('database', 'wal', 'changed after read'))
+        calls.clear()
+        assert capture(identity_module.HeldReads()) == observed
+        assert calls.count('semantic_database_digests') == 1, 'another operation reads everything itself'
+    finally:
+        if writer is not None:
+            writer.close()
+
+
+def _refuse_key(*_args, **_kwargs):
+    from daecore.memory.store import EcsRequiredButUnavailableError
+
+    raise EcsRequiredButUnavailableError('cannot deliver the key')

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.daemon.maintenance.identity import capture_installation_identity
+from daecore.daemon.maintenance.identity import HeldReads, capture_installation_identity
 from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.digests import is_sha256
 from daecore.relay_support.protocol import canonical_json_bytes as _canonical_bytes
@@ -52,6 +52,7 @@ def verify_reopen_state(
     select_captured: bool = False,
     operation_verification_sha256: str,
     entry_identity: InstallationIdentity | None = None,
+    held_reads: HeldReads | None = None,
 ) -> MaintenanceVerification:
     """Prove the selected identity and bind operation-owned evidence.
 
@@ -72,7 +73,7 @@ def verify_reopen_state(
         )
     if not is_sha256(operation_verification_sha256):
         raise MaintenanceVerificationError("operation verification must be an exact SHA-256 digest")
-    selected = capture_installation_identity(config)
+    selected = capture_installation_identity(config, held=held_reads)
     selected_sha256 = installation_identity_sha256(selected)
     if not select_captured and selected_sha256 != expected_identity_sha256:
         changed = ''

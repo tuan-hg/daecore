@@ -37,6 +37,8 @@ class _UpdateRecoveryAdapter:
 
     @staticmethod
     def apply(config, plan, *, operation_context, recovery_fence):
+        from daecore.daemon.maintenance.identity import HeldReads
+
         journal = update_journal.Journal.open(*update_journal.read_request(plan.request.journal_id, executing=True))
         recovery_fence.restart_on_reopen = False
         update_proof.stop_survivor(journal)
@@ -46,7 +48,9 @@ class _UpdateRecoveryAdapter:
             # The recovery coordinator owns reopening after this adapter returns;
             # do not label its domain-convergence interval as a complete reopen.
             with measure_update_phases('recovery_convergence', update_id=journal.id):
-                update_convergence.converge(config, journal, recovery_fence, next_phase=lambda _: None)
+                # The interrupted attempt's reads are gone. These serve only this attempt's own search.
+                update_convergence.converge(config, journal, recovery_fence, next_phase=lambda _: None,
+                                            held_reads=HeldReads())
         record_decision(journal)
 
     @staticmethod

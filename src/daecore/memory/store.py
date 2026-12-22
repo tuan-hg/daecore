@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager, nullcontext
 from functools import wraps
 from pathlib import Path
@@ -242,9 +242,9 @@ class MemoryStore:
         with self._locked():
             self.database.update_project(registry, descriptor, removed=removed, accepted=accepted)
 
-    def read_identity_snapshot(self) -> dict[str, object]:
+    def read_identity_snapshot(self, *, known: Callable[[], Mapping[str, object] | None] | None = None) -> dict[str, object]:
         """Read semantic store identity without exposing key material."""
-        return dict(self._database.read_identity_snapshot())
+        return dict(self._database.read_identity_snapshot(known=known))
 
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent encrypted snapshot without exposing the key."""

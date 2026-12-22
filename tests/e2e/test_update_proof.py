@@ -121,20 +121,48 @@ with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTE
         owner.mark_cutover()
         from daecore import sqlite_identity
 
-        digest = sqlite_identity.semantic_database_digest
-        scans = []
+        from daecore.daemon.maintenance.identity import HeldReads
+        from daecore.daemon.maintenance.verification import verify_reopen_state
+
+        digest, digests = sqlite_identity.semantic_database_digest, sqlite_identity.semantic_database_digests
+        scans, store_scans, held = [], [], HeldReads()
+        def counted_store(conn, views):
+            if len(views) == 3:
+                store_scans.append(1)
+            return digests(conn, views)
+        def reopened(reads):
+            """The identity reopening selects, as the updater asks for it right after the proof."""
+            return verify_reopen_state(config, select_captured=True, operation_verification_sha256='a' * 64,
+                                       entry_identity=owner.manifest.frozen_identity,
+                                       held_reads=reads).selected_identity_sha256
         def counted(conn, **kwargs):
             if 'shared_payloads' in kwargs.get('exclude_tables', ()):
                 scans.append(1)
             return digest(conn, **kwargs)
         sqlite_identity.semantic_database_digest = counted
+        sqlite_identity.semantic_database_digests = counted_store
         try:
-            update_proof.prove(config, Journal())
+            update_proof.prove(config, Journal(), held)
+            if sys.argv[2:] == ['mutate-store-later']:
+                from daecore.daemon.maintenance.identity import capture_held_identity
+                from daecore.memory.store import MemoryStore
+                from daecore.storage.database import open_encrypted_db
+                from contextlib import closing
+
+                with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
+                    path, key = store.database.store_path, store.database._key
+                with closing(open_encrypted_db(path, key)) as editor:
+                    editor.execute("UPDATE daecore_meta SET value='7' WHERE key='project_link_revision'")
+                    editor.commit()
+            selected = reopened(held)
+            seen['index_scans'], seen['store_scans'] = len(scans), len(store_scans)
+            seen['reopening_matches_a_full_read'] = selected == reopened(None)
         except update_proof.ProofFailed as exc:
             seen['failed'] = str(exc)
+            seen['index_scans'], seen['store_scans'] = len(scans), len(store_scans)
         finally:
             sqlite_identity.semantic_database_digest = digest
-        seen['index_scans'] = len(scans)
+            sqlite_identity.semantic_database_digests = digests
         events = map(json.loads, (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines())
         steps = [row['step'] for row in events
                  if row['kind'] == 'update.step_duration' and row['update_id'] == 'proof-drill']
@@ -161,7 +189,10 @@ def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path, befo
         'returned': 1,
         'evidence': [DECISION],
         'write_refused': True,
+        # The search and reopening use the one read taken before the search.
         'index_scans': 1,
+        'store_scans': 1,
+        'reopening_matches_a_full_read': True,
         'state': {'proof_process': None, 'proof': {'searched': True}},
         'steps': ['proof_identity_before', 'proof_serving', 'proof_recall', 'proof_identity_after'],
         'left_behind': ['state.json'],
@@ -172,8 +203,15 @@ def test_a_real_search_cannot_pass_after_an_index_change(tmp_path):
     evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'mutate-index', timeout=120, starts_service=True))
     assert evidence['served'] and evidence['write_refused']
     assert evidence['failed'] == 'the real search changed stored data'
-    assert evidence['index_scans'] == 2
+    assert (evidence['index_scans'], evidence['store_scans']) == (2, 1)
     assert 'proof' not in evidence['state']
+
+
+def test_reopening_reads_a_store_again_that_changed_after_the_search(tmp_path):
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', 'mutate-store-later', timeout=120, starts_service=True))
+    assert evidence['state']['proof'] == {'searched': True}
+    assert (evidence['index_scans'], evidence['store_scans']) == (1, 2)
+    assert evidence['reopening_matches_a_full_read']
 
 
 def test_a_process_that_will_not_serve_fails_the_proof(tmp_path):

@@ -52,7 +52,7 @@ def test_verify_reopen_binds_selected_identity_operation_evidence_and_clean_drif
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
-        lambda _config: selected,
+        lambda _config, **_: selected,
     )
     result = verify_reopen_state(
         SimpleNamespace(),
@@ -73,7 +73,7 @@ def test_verify_reopen_rejects_selected_identity_mismatch(
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
-        lambda _config: _identity("b"),
+        lambda _config, **_: _identity("b"),
     )
 
     with pytest.raises(
@@ -94,7 +94,7 @@ def test_verifying_the_current_state_captures_it_once_and_keeps_the_entry_checks
     captures = []
     selected = _identity("b")
 
-    def capture(_config):
+    def capture(_config, **_):
         captures.append(True)
         return selected
 
@@ -109,7 +109,7 @@ def test_verifying_the_current_state_captures_it_once_and_keeps_the_entry_checks
     # Selecting what is there now never excuses a surface the operation broke.
     monkeypatch.setattr(
         verification_module, "capture_installation_identity",
-        lambda _config: _unreadable(selected, surface="store"),
+        lambda _config, **_: _unreadable(selected, surface="store"),
     )
     with pytest.raises(MaintenanceVerificationError, match="unreadable"):
         verify_reopen_state(
@@ -124,7 +124,7 @@ def test_verifying_the_current_state_captures_it_once_and_keeps_the_entry_checks
 def test_an_expected_identity_is_required_unless_the_capture_is_selected(monkeypatch, expected) -> None:
     monkeypatch.setattr(
         verification_module, "capture_installation_identity",
-        lambda _config: pytest.fail("a refused request must not read the stores"),
+        lambda _config, **_: pytest.fail("a refused request must not read the stores"),
     )
     with pytest.raises(MaintenanceVerificationError, match="expected"):
         verify_reopen_state(
@@ -162,7 +162,7 @@ def test_verify_reopen_refuses_a_surface_the_operation_left_unreadable(
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
-        lambda _config: selected,
+        lambda _config, **_: selected,
     )
 
     with pytest.raises(MaintenanceVerificationError, match="unreadable"):
@@ -194,7 +194,7 @@ def test_verify_reopen_refuses_a_surface_that_became_locked(
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
-        lambda _config: selected,
+        lambda _config, **_: selected,
     )
 
     with pytest.raises(MaintenanceVerificationError, match="locked"):
@@ -226,7 +226,7 @@ def test_verify_reopen_allows_byte_stability_when_entry_was_locked(
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
-        lambda _config: selected,
+        lambda _config, **_: selected,
     )
 
     result = verify_reopen_state(
@@ -251,7 +251,7 @@ def test_verify_reopen_allows_byte_stability_when_entry_was_unreadable(
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
-        lambda _config: selected,
+        lambda _config, **_: selected,
     )
 
     result = verify_reopen_state(

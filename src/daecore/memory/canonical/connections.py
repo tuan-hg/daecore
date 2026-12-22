@@ -11,6 +11,7 @@ their revisions, so it sits above them and below the write transactions in
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Mapping
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Self
@@ -383,15 +384,23 @@ class StoreConnections(RecordReads, HistoryReads):
         if self._mode != 'recovery-ro':
             self._connection()  # Provision a fresh active store before opening the read-only snapshot.
 
-    def read_identity_snapshot(self) -> dict[str, object]:
-        """Read stable store identity and projection watermarks."""
+    def read_identity_snapshot(self, *, known: Callable[[], Mapping[str, object] | None] | None = None) -> Mapping[str, object]:
+        """Read stable store identity and projection watermarks.
+
+        ``known`` is asked inside the read, after the key and structure are proven and before any
+        row is: an identity it returns stands in for reading them.
+        """
         from daecore.memory.canonical.store_schema import (
             open_store_snapshot,
             read_encrypted_store_identity,
         )
+        from daecore.sqlite_identity import require_database_integrity
 
         self._provision_snapshot_source()
-        with open_store_snapshot(self.store_path, self._key) as conn:
+        with open_store_snapshot(self.store_path, self._key, prove_rows=False) as conn:
+            if known is not None and (identity := known()) is not None:
+                return identity
+            require_database_integrity(conn)
             return read_encrypted_store_identity(conn)
 
     def projection_worker_database(self) -> Self:

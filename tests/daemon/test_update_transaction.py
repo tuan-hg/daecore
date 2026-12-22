@@ -1094,10 +1094,52 @@ def test_the_result_says_when_a_real_search_ran(installation, monkeypatch):
     from daecore.daemon.update import proof as update_proof
 
     item = installation
-    monkeypatch.setattr(update_proof, 'prove', lambda _config, journal: journal.record(proof={"searched": True}))
+    monkeypatch.setattr(update_proof, 'prove', lambda _config, journal, _reads: journal.record(proof={"searched": True}))
     transaction._execute(item.payload, item.directory)
     result = json.loads((item.directory / "result.json").read_text())
     assert "verified with a real search" in result["detail"]
+
+
+@pytest.mark.parametrize('search', ['passes', 'fails'])
+def test_reopening_reuses_the_search_read_only_when_the_update_goes_forward(installation, monkeypatch, search):
+    """The read taken for the search serves reopening too; an update that is undone reads its restored data itself."""
+    from daecore import sqlite_identity
+    from daecore.daemon.fence import OfflineMaintenanceFence
+    from daecore.daemon.maintenance.identity import capture_held_identity
+    from daecore.daemon.update import proof as update_proof
+    from tests._helpers.memory_state import seed_installed_memory
+
+    seed_installed_memory('The ledger uses Postgres.')
+    item, scans, reopened, digests = installation, [], [], sqlite_identity.semantic_database_digests
+    verify = OfflineMaintenanceFence.begin_verification
+
+    def counted(conn, views):
+        if len(views) == 3:  # A store read asks for three digests at once.
+            scans.append(1)
+        return digests(conn, views)
+
+    def prove(config, _journal, held_reads):
+        capture_held_identity(config, held=held_reads)
+        assert scans, 'the search is judged against a full read'
+        if search == 'fails':
+            raise update_proof.ProofFailed('the new version refused a recall')
+
+    def reopening(fence, **options):
+        scans.clear()
+        manifest = verify(fence, **options)
+        reopened.append((len(scans), options.get('expected_identity_sha256') is not None))
+        return manifest
+
+    monkeypatch.setattr(OfflineMaintenanceFence, 'begin_verification', reopening)
+    monkeypatch.setattr(sqlite_identity, 'semantic_database_digests', counted)
+    monkeypatch.setattr(update_convergence, '_converge_data', lambda *_args: {})  # Building an index needs a model.
+    monkeypatch.setattr(update_proof, 'prove', prove)
+    transaction._execute(item.payload, item.directory)
+
+    assert runtime.current_target() == (item.candidate if search == 'passes' else item.old)
+    assert not read_maintenance_status().active
+    # Full store reads while reopening, and whether they were compared with the state at the pause.
+    assert reopened == ([(0, False)] if search == 'passes' else [(1, True)])
 
 
 def test_candidate_mutation_refuses_before_entering_maintenance(installation, monkeypatch):
@@ -1198,7 +1240,7 @@ def test_preparation_failure_cannot_reopen_changed_canonical_state(installation,
     def corrupt(*a, **kw):
         monkeypatch.setattr(
             "daecore.daemon.maintenance.verification.capture_installation_identity",
-            lambda config: replace(capture(config), store_semantic_sha256="f" * 64),
+            lambda config, **_: replace(capture(config), store_semantic_sha256="f" * 64),
         )
         raise OSError("preparation failed")
 

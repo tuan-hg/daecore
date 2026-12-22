@@ -14,7 +14,7 @@ from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.frozen_read_window import FrozenReadWindow
 from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.events import emit_maintenance_event
-from daecore.daemon.maintenance.identity import capture_held_identity
+from daecore.daemon.maintenance.identity import HeldReads, capture_held_identity
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     begin_maintenance_intent,
@@ -196,6 +196,7 @@ class OfflineMaintenanceFence:
         expected_identity_sha256: str | None = None,
         select_captured: bool = False,
         operation_verification_sha256: str,
+        held_reads: HeldReads | None = None,
     ) -> MaintenanceManifest:
         self._assert_held()
         outcome_path = (
@@ -209,6 +210,7 @@ class OfflineMaintenanceFence:
             select_captured=select_captured,
             operation_verification_sha256=operation_verification_sha256,
             entry_identity=self.manifest.frozen_identity,
+            held_reads=held_reads,
         )
         manifest = self._transition(
             MaintenancePhase.VERIFYING,
@@ -271,12 +273,17 @@ class OfflineMaintenanceFence:
         *,
         evidence: dict[str, Any],
         finalize: Callable[[], None] | None = None,
+        held_reads: HeldReads | None = None,
     ) -> None:
-        """Bind a domain receipt to the selected live identity and reopen."""
+        """Bind a domain receipt to the selected live identity and reopen.
+
+        ``held_reads`` are the caller's full reads under this fence, used for files that kept the same bytes.
+        """
         self._assert_held()
         self.begin_verification(
             select_captured=True,
             operation_verification_sha256=operation_evidence_sha256(evidence),
+            held_reads=held_reads,
         )
         if finalize is not None:
             finalize()

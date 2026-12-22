@@ -28,7 +28,7 @@ def capture_family(tmp_path, monkeypatch):
     def capture(path, resource):
         from daecore.storage.index.pointer import pointer_path
 
-        def unreadable_store():
+        def unreadable_store(**_options):
             raise ValueError('unreadable store fixture')
 
         def open_store(*_args, **_kwargs):
