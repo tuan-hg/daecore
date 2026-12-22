@@ -16,6 +16,7 @@ from daecore.transfer.capacity import check_import_space
 from daecore.transfer.completion import (
     finish_job,
     publication_completion,
+    release_import_work,
     result_path,
     save_report,
 )
@@ -273,11 +274,10 @@ class _Publication:
 
 
 def _cleanup(home, group, terminal, outcome):
-    from daecore.daemon.maintenance.completion import release_completed_work
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('import-released-pre-cleanup')
-    cleanup = tuple(str(item.path) for item in release_completed_work(home, group)
+    cleanup = tuple(str(item.path) for item in release_import_work(home, group)
                     if item.status not in {'absent', 'removed'})
     terminal.close()
     if group.cleanup is not None and group.cleanup.status not in {'absent', 'removed'}:

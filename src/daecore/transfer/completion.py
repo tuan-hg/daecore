@@ -21,8 +21,18 @@ from daecore.transfer.contracts import (
 if TYPE_CHECKING:
     from daecore.transfer.import_job import ImportJob, VerifiedPublication
 
-# One cleanup pass can hold the record for a few seconds on a slow machine.
+# The service starts by cleaning up, so it may be using a finished import's files. One pass can take a few seconds.
 _COMPLETION_WAIT_SEC = 10.0
+
+
+def _pauses():
+    """Pause between tries, yielding after each, until the wait is over."""
+    deadline = time.monotonic() + _COMPLETION_WAIT_SEC
+    delay = 0.01
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.1)
+        yield True
 
 
 def _sealed(state: ImportJob):
@@ -83,25 +93,21 @@ def _require_sealed_completion(home: Path, sealed: VerifiedPublication, completi
 
 
 def hold_completion(leases: ExitStack, home: Path, state: ImportJob):
-    """Join the import's terminal proof. The service starts by cleaning up, so it may be reading that proof now."""
+    """Join the import's terminal proof, waiting while background cleanup reads it."""
     from daecore.daemon.maintenance.completion import open_completed_work
 
     operation, journal = state.publication_binding()
-    deadline = time.monotonic() + _COMPLETION_WAIT_SEC
-    delay = 0.01
+    pauses = _pauses()
     while True:
         try:
             return leases.enter_context(open_completed_work(home, operation_id=operation, journal_id=journal))
         except LockHeldError as exc:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if not next(pauses, False):
                 raise TransferRefusal(
                     'import_job_pending', f'The completion record for export {state.manifest.export_id} is in use. '
                     'Keep the export and code. Wait for cleanup to finish, then retry the same file.',
                     repair='daecore status -v',
                 ) from exc
-            time.sleep(min(delay, remaining))
-            delay = min(delay * 2, 0.1)
         except (OSError, WorkError) as exc:
             raise TransferRefusal(
                 'completion_missing', 'Daecore cannot verify how maintenance ended for export '
@@ -116,6 +122,17 @@ def publication_completion(home: Path, state: ImportJob):
     _sealed(state)
     with ExitStack() as held:
         yield hold_completion(held, home, state)
+
+
+def release_import_work(home: Path, group):
+    """Release a finished import's working files, waiting while background cleanup uses them."""
+    from daecore.daemon.maintenance.completion import release_completed_work
+
+    results = release_completed_work(home, group)
+    pauses = _pauses()
+    while any(item.status == 'deferred' for item in results) and next(pauses, False):
+        results = release_completed_work(home, group)
+    return results
 
 
 def result_path(home: Path, export_id: str) -> Path:

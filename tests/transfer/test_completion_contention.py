@@ -6,7 +6,8 @@ import pytest
 
 from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.maintenance import completion
-from tests.transfer.test_completion import _population, _published
+from daecore.transfer.journal import ROLLBACK_FAMILY
+from tests.transfer.test_completion import _collect, _population, _published
 
 
 def _hold_once(monkeypatch):
@@ -67,3 +68,41 @@ def test_persistent_contention_keeps_the_job_and_gives_a_retry(homes, monkeypatc
     retry = homes.import_file(exported.path, code, approve=lambda _: pytest.fail('approved again'))
     assert retry.verified
     assert not homes.pending_imports() and _population(homes) == before
+
+
+def _reader_of_working_files(homes, seal) -> ExitStack:
+    """Read the import's working files, as background cleanup does, until closed."""
+    reader = ExitStack()
+    with homes.as_destination():
+        reader.enter_context(ROLLBACK_FAMILY.read(homes.destination, seal.journal_id))
+    return reader
+
+
+def test_tidying_up_waits_for_a_reader_and_leaves_nothing_behind(homes, monkeypatch):
+    exported, code, _, _, seal, _, _ = _published(homes)
+    reader, release, tries = _reader_of_working_files(homes, seal), completion.release_completed_work, []
+
+    def observed(home, group):
+        results = release(home, group)
+        tries.append([item.status for item in results])
+        reader.close()
+        return results
+
+    monkeypatch.setattr(completion, 'release_completed_work', observed)
+    offered = []
+    result = homes.import_file(exported.path, code, offer_delete=lambda *_: offered.append(True))
+    # The reader removes the released files as it leaves, so the second try can find them gone.
+    assert tries[0] == ['deferred'] and len(tries) == 2 and tries[1][0] in {'absent', 'removed'}
+    # Leftover files would also skip the offer to delete the export.
+    assert result.verified and result.cleanup_incomplete == () and offered == [True]
+
+
+def test_working_files_that_stay_busy_are_named_and_removed_later(homes, monkeypatch):
+    monkeypatch.setattr('daecore.transfer.completion._COMPLETION_WAIT_SEC', 0.2)
+    exported, code, _, _, seal, _, proof = _published(homes)
+    reader = _reader_of_working_files(homes, seal)
+    result = homes.import_file(exported.path, code)
+    assert result.verified and result.cleanup_incomplete
+    reader.close()
+    assert all(item.status in {'absent', 'removed'} for item in _collect(homes))
+    assert not proof.exists() and not list((homes.destination / 'work').glob('transfer-rollback-*'))
