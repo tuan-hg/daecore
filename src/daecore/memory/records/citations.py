@@ -242,6 +242,11 @@ def _bind(
                 if target_quote is not None else None)
         return target, span, target_quote
     locator = _located(document, target.content, target_quote)
+    if locator.quote is not None and len(locator.quote) > CITATION_QUOTE_MAX_CHARS:
+        # The citation keeps the words as the file spaces them, which can be wider than the request wrote them.
+        raise CitationError('invalid_request', (
+            f'the words of target_quote take {len(locator.quote)} characters as the file spaces them, over the limit of '
+            f'{CITATION_QUOTE_MAX_CHARS}; quote fewer words'), field='target_quote')
     bound_id = target.id
     if document.renewing is not None:
         # A renewal names the heading now holding the words, so a passage it renews never reads as the whole file.

@@ -132,6 +132,24 @@ def test_a_source_file_that_cannot_be_cited_is_refused_and_saves_nothing(served,
     assert store.list_records() == []
 
 
+@pytest.mark.parametrize('path', ['src/words.py', 'docs/words.md'])
+def test_a_quote_its_file_spaces_past_the_limit_is_refused_and_saves_nothing(served, path):
+    tools, base, store = served
+    words = [f'word{number:02d}' for number in range(70)]
+    spaced = '    '.join(words)
+    _write(path, spaced + '\n')
+    if path.endswith('.md'):
+        with closing(connections.open_db(base)) as conn:
+            write_source_document(conn, workspace_id=WS, source_path=path, text=spaced + '\n')
+            conn.commit()
+    assert len(' '.join(words)) < 512 < len(spaced)
+    refused = _save(tools, path=path, quote=' '.join(words))
+    assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'citations[0].target_quote')
+    assert f'take {len(spaced)} characters as the file spaces them' in refused['error'], refused
+    assert store.list_records() == []
+    assert _save(tools, path=path, quote=' '.join(words[:40]))['ok']
+
+
 def test_a_file_that_cannot_be_read_just_now_is_worth_a_retry(served, monkeypatch):
     from daecore.workspace import files
 
