@@ -175,7 +175,7 @@ def sources():
 
 
 def status(*, verbose=False):
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
     from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from tests._helpers.recovery_gallery import DISPLAY_HOME, recovery_gallery
     from tests._helpers.status import status_snapshot

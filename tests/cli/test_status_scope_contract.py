@@ -133,7 +133,7 @@ def test_status_names_registry_failure_without_inventing_a_workspace(
 
 @pytest.mark.parametrize('both', [False, True])
 def test_status_shows_the_registry_rename_instead_of_an_empty_installation(tmp_path, monkeypatch, capsys, both):
-    from daecore.cli.commands.status import cmd_status
+    from daecore.cli.commands.status.command import cmd_status
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
@@ -153,7 +153,7 @@ def test_status_exposes_failed_background_work_without_mutating_it(
 ) -> None:
     from argparse import Namespace
 
-    from daecore.cli.commands.status import cmd_status
+    from daecore.cli.commands.status.command import cmd_status
     from daecore.daemon.scheduler import Scheduler
 
     home = tmp_path / 'home'
@@ -331,7 +331,7 @@ def test_status_reports_rollback_damage_without_repairing_the_marker(
 ) -> None:
     from argparse import Namespace
 
-    from daecore.cli.commands.status import cmd_status
+    from daecore.cli.commands.status.command import cmd_status
 
     home = tmp_path / "home"
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -626,7 +626,7 @@ def test_status_reports_a_variable_that_contradicts_the_recorded_location(tmp_pa
     from argparse import Namespace
 
     from daecore import home_pointer
-    from daecore.cli.commands.status import cmd_status
+    from daecore.cli.commands.status.command import cmd_status
 
     home = tmp_path / "home"
     home.mkdir()
@@ -653,7 +653,7 @@ IRIS, DRIVER = 'Intel(R) Iris(R) Xe Graphics', '32.0.101.7095'
     ({'driver': DRIVER, 'pace': 2.5}, None),
 ])
 def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, monkeypatch, capsys, seen, expected_due):
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
     from daecore.inference import profile
     from tests._helpers.gpu_timing import gpu_timing
 
@@ -698,7 +698,7 @@ def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, mon
 ])
 def test_status_shows_the_saved_sync_setting_and_whether_it_is_in_effect(
         tmp_path, monkeypatch, capsys, saved, running, shown) -> None:
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
     from daecore.daemon.sync_policy import replace_sync_policy
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
@@ -724,7 +724,7 @@ def test_status_never_calls_recall_ready_while_searches_keep_running_out_of_time
         tmp_path, monkeypatch, capsys, repeating) -> None:
     from dataclasses import replace
 
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('COLUMNS', '200')

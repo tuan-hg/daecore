@@ -95,7 +95,7 @@ def test_converted_memory_is_searchable_and_inspectable(homes, added_memories) -
 
 def test_converted_memory_is_counted_by_status(homes, added_memories, capsys) -> None:
     from daecore import exit_codes
-    from daecore.cli.commands.status import cmd_status
+    from daecore.cli.commands.status.command import cmd_status
 
     with homes.as_destination(), cli_operation('status'):
         rc = cmd_status(SimpleNamespace(json=True, verbose=False, watch=False, project_root=None))

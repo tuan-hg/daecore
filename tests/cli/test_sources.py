@@ -993,8 +993,8 @@ def test_paths_and_status_read_the_same_file_states_even_without_searchable_pass
     from argparse import Namespace
     from contextlib import closing
 
-    from daecore.cli.commands import status
     from daecore.cli.commands.sources import cmd_sources
+    from daecore.cli.commands.status import command as status
     from daecore.status.snapshot import build_status_snapshot
 
     home, root = source_home

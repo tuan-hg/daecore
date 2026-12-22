@@ -7,7 +7,7 @@ import json
 from argparse import Namespace
 from unittest import mock
 
-import daecore.cli.commands.status as status_command
+import daecore.cli.commands.status.command as status_command
 from daecore import exit_codes, term, time_utils
 from daecore.status.snapshot import STATUS_TIMES
 from tests._helpers.status import status_snapshot
@@ -49,7 +49,7 @@ def test_status_json_reports_the_observed_total_in_both_views(tmp_path) -> None:
 def test_status_json_is_one_versioned_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
-        'daecore.cli.commands.status.build_status_snapshot',
+        'daecore.cli.commands.status.command.build_status_snapshot',
         return_value=snapshot,
     ):
         code, payload = _run_json(status_command.cmd_status, _status_args())
@@ -87,7 +87,7 @@ def test_status_json_lists_each_retained_file_only_with_verbose(tmp_path) -> Non
     artifacts = {'state': 'available', 'observed_at': '2026-10-20T10:00:00+00:00',
                  'items': [blocked, kept], 'issues': []}
     snapshot = replace(status_snapshot(), resources={'artifacts': artifacts})
-    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+    with mock.patch('daecore.cli.commands.status.command.build_status_snapshot', return_value=snapshot):
         _, compact = _run_json(status_command.cmd_status, _status_args())
         _, detailed = _run_json(status_command.cmd_status, _status_args(verbose=True))
     # Agents reading status pay for every byte; the per-file list waits for -v.
@@ -106,7 +106,7 @@ def test_status_json_includes_the_recorded_failure_reason(tmp_path) -> None:
     assert append_event(tmp_path / 'mcp_events.jsonl', 'read_audit', 'warn',
                         tool='inspect', outcome='error', code='rate_limited', duration_ms=6.2)
     snapshot = replace(status_snapshot(), tool_usage=read_usage(tmp_path))
-    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+    with mock.patch('daecore.cli.commands.status.command.build_status_snapshot', return_value=snapshot):
         code, payload = _run_json(status_command.cmd_status, _status_args())
     assert code == exit_codes.OK and payload['ok']  # A past failed call is not a current service failure.
     recent = payload['tool_usage']['recent']
@@ -123,7 +123,7 @@ def test_status_json_shows_its_times_in_local_time(monkeypatch) -> None:
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     snapshot = status_snapshot()
-    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+    with mock.patch('daecore.cli.commands.status.command.build_status_snapshot', return_value=snapshot):
         _, payload = _run_json(status_command.cmd_status, _status_args())
     # An epoch number shows as the local time it names; the snapshot keeps the number.
     assert payload['index']['last_flip'] == '1969-12-31T19:00:42-05:00'
@@ -156,7 +156,7 @@ def test_status_json_shows_every_nested_time_in_local_time(monkeypatch) -> None:
                                  'pauses': [{'latched_at': at}]},
                       'workspace_lifecycle': {'workspaces': [dict(deadlines)]}},
     )
-    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+    with mock.patch('daecore.cli.commands.status.command.build_status_snapshot', return_value=snapshot):
         _, payload = _run_json(status_command.cmd_status, _status_args())
     daemon, profile, usage, corpus = (payload['daemon'], payload['daemon']['execution_profile'],
                                       payload['tool_usage'], payload['live_updates']['corpus'])
@@ -177,7 +177,7 @@ def test_status_json_shows_every_nested_time_in_local_time(monkeypatch) -> None:
 
 def test_status_json_failure_stays_one_parseable_object() -> None:
     with mock.patch(
-        'daecore.cli.commands.status.build_status_snapshot',
+        'daecore.cli.commands.status.command.build_status_snapshot',
         side_effect=RuntimeError("workspace registry unreadable"),
     ):
         code, payload = _run_json(status_command.cmd_status, _status_args())
@@ -192,7 +192,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
 
 def test_status_human_view_uses_the_same_snapshot(capsys) -> None:
     with mock.patch(
-        'daecore.cli.commands.status.build_status_snapshot',
+        'daecore.cli.commands.status.command.build_status_snapshot',
         return_value=status_snapshot(),
     ), mock.patch.object(
         term,
@@ -228,7 +228,7 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
         degradation=("user_disable_state_unreadable",),
     )
     with mock.patch(
-        'daecore.cli.commands.status.build_status_snapshot',
+        'daecore.cli.commands.status.command.build_status_snapshot',
         return_value=snapshot,
     ), mock.patch.object(
         term,
@@ -259,7 +259,7 @@ def test_status_human_view_names_failed_recall_readiness(capsys) -> None:
         ),
     )
     with mock.patch(
-        'daecore.cli.commands.status.build_status_snapshot',
+        'daecore.cli.commands.status.command.build_status_snapshot',
         return_value=snapshot,
     ):
         code = status_command.cmd_status(_status_args(json=False, verbose=True))

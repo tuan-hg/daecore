@@ -122,7 +122,7 @@ def test_health_counts_saved_memories_once_at_the_report_instant(served, monkeyp
     from argparse import Namespace
     from datetime import UTC, datetime
 
-    from daecore.cli.commands.status import cmd_status
+    from daecore.cli.commands.status.command import cmd_status
     from daecore.memory.records.authorship import MemoryAuthor
     from daecore.time_utils import format_time
     from tests._helpers.recall_returns import deliver

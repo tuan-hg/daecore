@@ -127,7 +127,7 @@ def _refused_calls() -> set[str]:
 
 @pytest.mark.parametrize('case', CASES)
 def test_every_report_names_a_refusal_exactly_when_the_gate_makes_it(measured, monkeypatch, tmp_path, case):  # noqa: F811
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
     from daecore.server.health import build_health_snapshot
     from daecore.server.lifecycle import get_context
     from daecore.status.snapshot import build_status_snapshot

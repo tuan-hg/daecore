@@ -108,7 +108,7 @@ def test_resource_read_is_bounded_and_never_refreshes(tmp_path, monkeypatch):
 def test_malformed_but_small_cache_does_not_prevent_other_status_sections(tmp_path, damage, capsys):
     from dataclasses import replace
 
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
     from tests._helpers.status import status_snapshot
 
     disk, _ = resources.measure_resources(())

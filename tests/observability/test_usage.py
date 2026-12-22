@@ -126,7 +126,7 @@ def test_damaged_usage_is_unavailable_without_read_side_repair(tmp_path, damage)
 def test_invalid_tracking_time_cannot_break_either_status_view(tmp_path, capsys):
     from dataclasses import replace
 
-    from daecore.cli.commands.status import render_status
+    from daecore.cli.commands.status.screen import render_status
     from tests._helpers.status import status_snapshot
 
     _call(tmp_path)

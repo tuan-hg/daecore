@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore import term
-from daecore.cli.commands.status import render_status
+from daecore.cli.commands.status.screen import render_status
 from daecore.status.problems import find_problems
 from tests._helpers.status import status_snapshot
 

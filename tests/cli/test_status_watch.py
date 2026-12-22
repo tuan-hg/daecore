@@ -13,7 +13,7 @@ from dataclasses import replace
 
 import pytest
 
-from daecore.cli.commands.status import cmd_status
+from daecore.cli.commands.status.command import cmd_status
 from tests._helpers.status import status_snapshot
 
 
@@ -41,7 +41,7 @@ def test_status_and_watch_use_destination_glyphs(monkeypatch, encoding, watch):
         yield snapshot
         raise KeyboardInterrupt
 
-    monkeypatch.setattr('daecore.cli.commands.status.build_status_snapshot', lambda **kwargs: snapshot)
+    monkeypatch.setattr('daecore.cli.commands.status.command.build_status_snapshot', lambda **kwargs: snapshot)
     monkeypatch.setattr('daecore.status.watch.observations', feed)
     monkeypatch.setenv('COLUMNS', '120')
     with io.BytesIO() as buffer, Terminal(buffer, encoding=encoding, errors='strict') as stream:

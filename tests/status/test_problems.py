@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli.commands.status import render_status
+from daecore.cli.commands.status.screen import render_status
 from daecore.status.problems import PROBLEMS
 from daecore.status.snapshot import build_status_snapshot
 from tests._helpers.status import status_snapshot
