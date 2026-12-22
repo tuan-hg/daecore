@@ -162,7 +162,8 @@
  ],
  "sync->config": [
   "sync/catchup.py",
-  "sync/consent.py"
+  "sync/consent/__init__.py",
+  "sync/consent/resolve.py"
  ],
  "sync->retrieval": [
   "sync/catchup.py"

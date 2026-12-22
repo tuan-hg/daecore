@@ -308,7 +308,7 @@ def test_connect_refuses_when_the_displayed_file_set_changes(
 def test_first_discovery_and_consent_share_one_identity_under_concurrent_publication(
     tmp_path, monkeypatch, first_writer,
 ):
-    from daecore.sync import consent, discovery, identity
+    from daecore.sync import discovery, identity
 
     _wire_home(tmp_path, monkeypatch)
     source = _source(tmp_path)
@@ -327,7 +327,7 @@ def test_first_discovery_and_consent_share_one_identity_under_concurrent_publica
         return value
 
     monkeypatch.setattr(discovery, 'consent_identity_fields', pause_first_identity)
-    monkeypatch.setattr(consent, 'consent_identity_fields', pause_first_identity)
+    monkeypatch.setattr('daecore.sync.consent.entries.consent_identity_fields', pause_first_identity)
     writers = {
         'discovery': lambda: discovery.persist_native_discovery([source], complete_scan=True),
         'consent': lambda: grant_install_sources([source]),
@@ -563,44 +563,36 @@ def test_connect_turns_discovery_integrity_failure_into_a_domain_refusal(
     assert not (home / 'external_imports.json').exists()
 
 
-def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
-    tmp_path,
-    monkeypatch,
-):
+def _native_snapshot():
+    """The one agent memory source `daecore sources` shows, with the service stopped."""
     from daecore.daemon.sync_policy import SyncPolicy
-    from daecore.memory.consent import LIFECYCLE_PENDING
-    from daecore.sync.discovery import (
-        discovery_path,
-        persist_native_discovery,
-        read_native_discovery,
-    )
-    from daecore.sync.snapshot import LIFECYCLE_INVALID, load_source_snapshot
+    from daecore.sync.snapshot import load_source_snapshot
+
+    policy = SyncPolicy(automatic=False, source='operator')
+    with (
+        patch('daecore.sync.snapshot.read_sync_policy', return_value=policy),
+        patch('daecore.daemon.status.build_snapshot', return_value={'alive': False, 'live_updates': {}}),
+    ):
+        snapshot = load_source_snapshot()
+    assert snapshot.error is None
+    return next(record for record in snapshot.sources if record.kind == 'native')
+
+
+def _workspace_source(tmp_path, monkeypatch, workspace_id, *, renamed):
+    """A workspace's agent memory, connected before its workspace took the name ``renamed``."""
+    from daecore.sync.discovery import persist_native_discovery
     from daecore.workspace.identity import mint_workspace_source_ref
 
     _wire_home(tmp_path, monkeypatch)
-    workspace_id = 'ws-zveyj3fxan6cedtwkp4ppksmay'
-    source = SimpleNamespace(
-        kind='claude-code',
-        consent_key='imported:claude-code:C--workspace',
-        workspace_id=workspace_id,
-        path=tmp_path / 'claude' / 'memory',
-        files=(),
-        segment_key='',
-        readable=True,
-        scan_complete=True,
-    )
-    source.path.mkdir(parents=True)
+    source = _source(tmp_path)
+    source.kind, source.consent_key = 'claude-code', 'imported:claude-code:C--workspace'
+    source.workspace_id = workspace_id
     grant_install_sources([source], names={workspace_id: 'old-name'})
-    old_ref = consent_state()[source.consent_key]['source_ref']
-    persist_native_discovery(
-        [source],
-        complete_scan=True,
-        workspace_display={workspace_id: 'new-name'},
-    )
+    persist_native_discovery([source], complete_scan=True, workspace_display={workspace_id: renamed})
     workspace = SimpleNamespace(
         workspace_id=workspace_id,
-        source_ref=mint_workspace_source_ref('new-name', workspace_id),
-        display_name='new-name',
+        source_ref=mint_workspace_source_ref(renamed, workspace_id),
+        display_name=renamed,
         root_path=str(tmp_path / 'workspace'),
         disabled=False, availability="available",
     )
@@ -608,42 +600,42 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         'daecore.workspace.registry.load_registry',
         lambda: SimpleNamespace(workspaces=(workspace,)),
     )
+    return source
 
-    def snapshot_records():
-        with (
-            patch(
-                'daecore.sync.snapshot.read_sync_policy',
-                return_value=SyncPolicy(automatic=False, source='operator'),
-            ),
-            patch(
-                'daecore.daemon.status.build_snapshot',
-                return_value={'alive': False, 'live_updates': {}},
-            ),
-        ):
-            snapshot = load_source_snapshot()
-        assert snapshot.error is None
-        return snapshot.sources
 
-    native = next(record for record in snapshot_records() if record.kind == 'native')
+def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.memory.consent import LIFECYCLE_PENDING
+    from daecore.sync.discovery import (
+        discovery_path,
+        persist_native_discovery,
+        read_native_discovery,
+    )
+    from daecore.sync.snapshot import LIFECYCLE_INVALID
+
+    source = _workspace_source(tmp_path, monkeypatch, 'ws-zveyj3fxan6cedtwkp4ppksmay', renamed='new-name')
+    consented = consent_state()[source.consent_key]
+
+    native = _native_snapshot()
     assert native.lifecycle == LIFECYCLE_PENDING
-    assert native.source_ref == old_ref
-    assert native.source_id == consent_state()[source.consent_key]['source_id']
-    assert plan_connect(old_ref).source_id == native.source_id
+    assert (native.source_ref, native.source_id) == (consented['source_ref'], consented['source_id'])
+    assert plan_connect(native.source_ref).source_id == native.source_id
 
     # A real disagreement is never resolved by adopting the scan's identity: consent's stands, and the next scan
     # names it again.
-    consented = consent_state()[source.consent_key]['source_id']
     payload = json.loads(discovery_path().read_text(encoding='utf-8'))
     payload['sources'][0]['source_id'] = 'src_' + '0' * 32
     discovery_path().write_text(json.dumps(payload), encoding='utf-8')
-    native = next(record for record in snapshot_records() if record.kind == 'native')
+    native = _native_snapshot()
     assert native.lifecycle == LIFECYCLE_INVALID
     assert native.repair == 'daecore doctor'
     with pytest.raises(SourceConsentError, match='conflicting persisted identities'):
-        plan_connect(old_ref)
+        plan_connect(consented['source_ref'])
     persist_native_discovery([source], complete_scan=True)
-    assert read_native_discovery()[0].source_id == consented
-    assert plan_connect(old_ref).source_id == consented
+    assert read_native_discovery()[0].source_id == consented['source_id']
+    assert plan_connect(consented['source_ref']).source_id == consented['source_id']
 
 
 def test_incomplete_source_scan_is_not_reported_as_already_current(
@@ -684,79 +676,49 @@ def test_corrupt_consent_cannot_be_replaced_by_a_single_source_write(
         plan_disconnect('codex')
 
 
-@pytest.mark.parametrize(
-    ('field', 'value', 'message'),
-    [
-        ('source_id', 'src_wrong', 'source identity'),
-        ('source_ref', 'other', 'source reference'),
-        ('source_paths', [], 'source paths'),
-        ('source_segments', {}, 'source segments'),
-        ('lifecycle', 'mystery', 'lifecycle'),
-        ('enabled', 1, 'enabled'),
-        ('updated_at', '', 'updated_at'),
-        ('unexpected', True, 'unsupported field'),
-    ],
-)
-def test_current_consent_schema_refuses_malformed_rows(
-    tmp_path,
-    monkeypatch,
-    field,
-    value,
-    message,
-):
+def _damage_saved_consent(tmp_path, monkeypatch, damage):
+    """Save one real connection, then change its file as ``damage`` does."""
     home = _wire_home(tmp_path, monkeypatch)
     grant_install_sources([_source(tmp_path)])
     ledger = home / 'external_imports.json'
-    payload = json.loads(ledger.read_text(encoding='utf-8'))
-    payload['sources'][0][field] = value
-    ledger.write_text(json.dumps(payload), encoding='utf-8')
+    document = json.loads(ledger.read_text(encoding='utf-8'))
+    damage(document)
+    ledger.write_text(json.dumps(document), encoding='utf-8')
+
+
+@pytest.mark.parametrize(
+    ('change', 'message'),
+    [
+        ({'source_id': 'src_wrong'}, 'source identity'),
+        ({'source_ref': 'other'}, 'source reference'),
+        ({'source_paths': []}, 'source paths'),
+        ({'source_segments': {}}, 'source segments'),
+        ({'lifecycle': 'mystery'}, 'lifecycle'),
+        ({'lifecycle': 'current'}, 'completed mirror receipt'),
+        ({'enabled': 1}, 'enabled'),
+        ({'updated_at': ''}, 'updated_at'),
+        ({'unexpected': True}, 'unsupported field'),
+    ],
+)
+def test_current_consent_schema_refuses_malformed_rows(tmp_path, monkeypatch, change, message):
+    _damage_saved_consent(tmp_path, monkeypatch, lambda document: document['sources'][0].update(change))
 
     with pytest.raises(NativeConsentError, match=message):
         consent_state()
 
 
-def test_current_consent_schema_rejects_unknown_document_fields(
-    tmp_path,
-    monkeypatch,
-):
-    home = _wire_home(tmp_path, monkeypatch)
-    grant_install_sources([_source(tmp_path)])
-    ledger = home / 'external_imports.json'
-    payload = json.loads(ledger.read_text(encoding='utf-8'))
-    payload['future_field'] = True
-    ledger.write_text(json.dumps(payload), encoding='utf-8')
+@pytest.mark.parametrize(
+    ('damage', 'message'),
+    [
+        (lambda document: document.update(future_field=True), 'current document schema'),
+        (lambda document: document['sources'][0].pop('workspace_id'), 'missing field.*workspace_id'),
+    ],
+    ids=['unknown-document-field', 'missing-row-field'],
+)
+def test_current_consent_schema_refuses_an_unexpected_shape(tmp_path, monkeypatch, damage, message):
+    _damage_saved_consent(tmp_path, monkeypatch, damage)
 
-    with pytest.raises(NativeConsentError, match='current document schema'):
-        consent_state()
-
-
-def test_current_consent_schema_requires_the_complete_identity_shape(
-    tmp_path,
-    monkeypatch,
-):
-    home = _wire_home(tmp_path, monkeypatch)
-    grant_install_sources([_source(tmp_path)])
-    ledger = home / 'external_imports.json'
-    payload = json.loads(ledger.read_text(encoding='utf-8'))
-    payload['sources'][0].pop('workspace_id')
-    ledger.write_text(json.dumps(payload), encoding='utf-8')
-
-    with pytest.raises(NativeConsentError, match='missing field.*workspace_id'):
-        consent_state()
-
-
-def test_current_consent_requires_a_completed_mirror_receipt(
-    tmp_path,
-    monkeypatch,
-):
-    home = _wire_home(tmp_path, monkeypatch)
-    grant_install_sources([_source(tmp_path)])
-    ledger = home / 'external_imports.json'
-    payload = json.loads(ledger.read_text(encoding='utf-8'))
-    payload['sources'][0]['lifecycle'] = 'current'
-    ledger.write_text(json.dumps(payload), encoding='utf-8')
-
-    with pytest.raises(NativeConsentError, match='completed mirror receipt'):
+    with pytest.raises(NativeConsentError, match=message):
         consent_state()
 
 
@@ -765,17 +727,15 @@ def test_current_consent_schema_rejects_case_aliases_for_one_source_path(
     tmp_path,
     monkeypatch,
 ):
-    home = _wire_home(tmp_path, monkeypatch)
-    grant_install_sources([_source(tmp_path)])
-    ledger = home / 'external_imports.json'
-    payload = json.loads(ledger.read_text(encoding='utf-8'))
-    row = payload['sources'][0]
-    original = row['source_paths'][0]
-    alias = original.swapcase()
-    assert alias != original
-    row['source_paths'].append(alias)
-    row['source_segments'][alias] = ''
-    ledger.write_text(json.dumps(payload), encoding='utf-8')
+    def alias_the_folder(document):
+        row = document['sources'][0]
+        original = row['source_paths'][0]
+        alias = original.swapcase()
+        assert alias != original
+        row['source_paths'].append(alias)
+        row['source_segments'][alias] = ''
+
+    _damage_saved_consent(tmp_path, monkeypatch, alias_the_folder)
 
     with pytest.raises(NativeConsentError, match='alias the same location'):
         consent_state()
