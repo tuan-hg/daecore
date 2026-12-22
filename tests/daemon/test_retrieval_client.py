@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 from contextlib import contextmanager
+from dataclasses import replace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -154,6 +156,57 @@ def test_one_shot_search_acquires_and_releases_one_operation_lease(tmp_path, wir
     assert result == _response(request)
     assert paths == ['/attach', '/retrieval', '/attach/release']
     assert calls == [{'kind': 'operation'}, request.to_payload(), {'attachment_id': 'lease'}]
+
+
+@pytest.mark.parametrize('seen_in', ['refusal', 'record'])
+def test_a_search_that_meets_a_stopping_daemon_is_answered_by_the_next_one(tmp_path, wire_response, monkeypatch, seen_in):
+    from daecore.daemon import pidfile, trust
+
+    request = RetrievalRequest.search('query', cwd=str(tmp_path))
+    paths = wire_response(json.dumps(_response(request).to_payload()).encode())
+    answer, ensure = retrieval_client.urlopen, retrieval_client.ensure_daemon_for_demand
+    running = pidfile.read_pidfile(trust.pidfile_path())
+    reads = iter([replace(running, state='draining')] if seen_in == 'record' else [])
+    monkeypatch.setattr(pidfile, 'read_pidfile', lambda *_a: next(reads, running))
+    refusals = iter(['daemon draining'] if seen_in == 'refusal' else [])
+    prepared, events = [], []
+
+    def open_response(http_request, **options):
+        if http_request.full_url.endswith('/attach') and (refusal := next(refusals, None)):
+            raise HTTPError(http_request.full_url, 503, 'draining', {}, io.BytesIO(json.dumps({'error': refusal}).encode()))
+        return answer(http_request, **options)
+
+    monkeypatch.setattr(retrieval_client, 'urlopen', open_response)
+    monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand',
+                        lambda **options: prepared.append(options) or ensure(**options))
+    result = retrieval_client.execute_daemon_retrieval(request, ready=lambda: events.append('ready'))
+    assert result == _response(request)
+    assert len(prepared) == 2 and events == ['ready']
+    assert paths == ['/attach', '/retrieval', '/attach/release']
+
+
+@pytest.mark.parametrize(('status', 'error', 'codes', 'asked_again'), [
+    # The budget can also end inside a request, which then reports its own deadline.
+    (503, 'daemon draining', {'daemon_unavailable', 'deadline_exceeded'}, True),
+    (503, 'operation refused', {'attachment_refused'}, False),
+    (400, 'daemon draining', {'attachment_refused'}, False),
+])
+def test_only_a_stopping_daemon_is_asked_again_and_never_past_the_budget(
+        tmp_path, wire_response, monkeypatch, status, error, codes, asked_again):
+    wire_response(b'')
+    monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '0.5')
+    monkeypatch.setattr(retrieval_client, '_STOPPING_RETRY_SECONDS', 0.01)
+    asked = []
+
+    def refuse(http_request, **_options):
+        asked.append(http_request.full_url)
+        raise HTTPError(http_request.full_url, status, 'refused', {}, io.BytesIO(json.dumps({'error': error}).encode()))
+
+    monkeypatch.setattr(retrieval_client, 'urlopen', refuse)
+    with pytest.raises(retrieval_client.DaemonRetrievalError) as raised:
+        retrieval_client.execute_daemon_retrieval(RetrievalRequest.search('query', cwd=str(tmp_path)))
+    assert raised.value.code in codes and raised.value.retryable
+    assert (len(asked) > 1) is asked_again
 
 
 def test_explicit_daemon_url_refuses_before_reading_attachment_credentials(

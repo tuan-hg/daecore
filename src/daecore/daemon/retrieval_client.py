@@ -41,6 +41,8 @@ _INSPECTION_RESPONSE_BYTES = 8 * 1024 * 1024
 # Each request a hold makes, and its wait before trying again while it has no lease.
 _HOLD_REQUEST_SECONDS = 5.0
 _HOLD_RETRY_SECONDS = 10.0
+# The wait before asking again for a lease that a stopping daemon refused.
+_STOPPING_RETRY_SECONDS = 0.1
 
 
 @dataclass(slots=True)
@@ -51,6 +53,10 @@ class DaemonRetrievalError(RuntimeError):
 
     def __str__(self) -> str:
         return self.message
+
+
+class _DaemonStopping(DaemonRetrievalError):
+    """The daemon refused because it is stopping, before any work began."""
 
 
 class _Deadline:
@@ -140,10 +146,12 @@ def _credentials(
     timeout: float,
 ) -> tuple[str, int, str]:
     from daecore.daemon import trust
-    from daecore.daemon.pidfile import STATE_RUNNING, read_pidfile
+    from daecore.daemon.pidfile import STATE_DRAINING, STATE_RUNNING, read_pidfile
 
     deadline = _Deadline(timeout, message=_PREPARATION_DEADLINE_MESSAGE)
     record = read_pidfile(trust.pidfile_path())
+    if record is not None and record.kind == 'current' and record.state == STATE_DRAINING:
+        raise _DaemonStopping('Daecore is stopping')
     if (
         record is None
         or record.kind != 'current'
@@ -242,6 +250,8 @@ def _attach(host: str, port: int, token: str, *, timeout: float) -> dict:
         byte_limit=_CONTROL_RESPONSE_BYTES,
     )
     attachment_id = attached.get('attachment_id')
+    if status == 503 and attached.get('error') == protocol.DRAIN_REFUSAL_ERROR:
+        raise _DaemonStopping('Daecore is stopping')
     if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
         raise DaemonRetrievalError(
             str(attached.get('error') or 'Daecore refused the search attachment'),
@@ -330,6 +340,43 @@ def hold_running_daemon() -> Iterator[None]:
         keeper.join()
 
 
+def _leased_daemon(
+    preparation: _Deadline, starting: Callable[[], None] | None,
+) -> tuple[str, int, str, str]:
+    """One operation lease on a running daemon, as its host, port, token and lease id.
+
+    A stopping daemon refuses before any work begins, so asking its successor,
+    started here if needed, repeats nothing.
+    """
+    while True:
+        try:
+            _mcp_url, host, port, explicit_url = ensure_daemon_for_demand(
+                budget_sec=preparation.require(), starting=starting,
+            )
+        except DaemonRetrievalError:
+            raise
+        except Exception as exc:
+            from daecore.term import reason
+
+            raise DaemonRetrievalError(f'Daecore could not start: {reason(exc)}') from exc
+        if explicit_url:
+            raise DaemonRetrievalError(
+                'CLI search requires the local authenticated Daecore service; '
+                'remove DAECORE_DAEMON_URL and retry',
+                code='explicit_daemon_url_unsupported',
+                retryable=False,
+            )
+        try:
+            host, port, token = _credentials(host, port, timeout=preparation.require())
+            attached = _attach(host, port, token, timeout=preparation.require())
+        except _DaemonStopping:
+            if preparation.remaining <= _STOPPING_RETRY_SECONDS:
+                raise
+            time.sleep(_STOPPING_RETRY_SECONDS)
+            continue
+        return host, port, token, attached['attachment_id']
+
+
 def execute_daemon_retrieval(
     request: RetrievalRequest,
     *,
@@ -339,36 +386,14 @@ def execute_daemon_retrieval(
     """Prepare once, then give retrieval and attachment cleanup independent budgets.
 
     ``starting`` is called before Daecore is started on demand, and ``ready``
-    once Daecore answers, before the retrieval, so a caller can name each wait.
+    once Daecore accepts the request, before the retrieval, so a caller can name each wait.
     """
     preparation = _Deadline(float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
                             message=_PREPARATION_DEADLINE_MESSAGE)
+    host, port, token, attachment_id = _leased_daemon(preparation, starting)
     try:
-        _mcp_url, host, port, explicit_url = ensure_daemon_for_demand(
-            budget_sec=preparation.require(), starting=starting,
-        )
-    except DaemonRetrievalError:
-        raise
-    except Exception as exc:
-        from daecore.term import reason
-
-        raise DaemonRetrievalError(f'Daecore could not start: {reason(exc)}') from exc
-    if explicit_url:
-        raise DaemonRetrievalError(
-            'CLI search requires the local authenticated Daecore service; '
-            'remove DAECORE_DAEMON_URL and retry',
-            code='explicit_daemon_url_unsupported',
-            retryable=False,
-        )
-    if ready is not None:
-        ready()
-    host, port, token = _credentials(
-        host,
-        port,
-        timeout=preparation.require(),
-    )
-    attachment_id = _attach(host, port, token, timeout=preparation.require())['attachment_id']
-    try:
+        if ready is not None:
+            ready()
         preparation.require()
         _status, payload = _post_json(
             http_url(host, port, '/retrieval'),
