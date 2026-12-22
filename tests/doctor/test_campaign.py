@@ -683,3 +683,39 @@ def test_an_interrupt_returns_without_waiting_for_a_running_check() -> None:
 
     assert time.monotonic() - began < 10
     assert result.scan.completeness.value == "interrupted"
+
+
+def test_an_interrupt_while_workers_are_starting_leaves_no_check_to_start_later(monkeypatch) -> None:
+    import threading
+
+    runner, catalog, calls = _runner()
+    first = catalog.ordered_health_contracts[0]
+    running, release = threading.Event(), threading.Event()
+
+    def held(observe):
+        running.set()
+        release.wait(30)
+        return observe()
+
+    _around(runner, first.provider_id, held)
+    workers, start = [], threading.Thread.start
+
+    def interrupted_second_start(thread):
+        if thread.name.startswith("daecore-doctor-check"):
+            workers.append(thread)
+            if len(workers) == 2:
+                assert running.wait(10)
+                raise KeyboardInterrupt
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", interrupted_second_start)
+    try:
+        result = runner.run()
+    finally:
+        release.set()
+
+    assert result.scan.completeness.value == "interrupted"
+    # The check already running may finish. Its worker then ends instead of taking the next one.
+    workers[0].join(10)
+    assert not workers[0].is_alive()
+    assert [health_id for call, health_id in calls if call == "observe"] == [first.health_id]

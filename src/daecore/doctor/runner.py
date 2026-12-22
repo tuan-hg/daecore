@@ -81,10 +81,14 @@ def _run_checks(
     stop = threading.Event()
 
     def worker() -> None:
-        while (item := work.get()) is not None:
-            key, context, task = item
+        # Every check is queued before a worker starts, so an empty queue has no more coming.
+        while True:
+            try:
+                key, context, task = work.get_nowait()
+            except queue.Empty:
+                return
             if stop.is_set():
-                continue
+                return
             try:
                 outcome = context.run(task)
             except BaseException as exc:  # noqa: BLE001 - the caller's thread judges every failure
@@ -96,11 +100,10 @@ def _run_checks(
         if not on_caller:
             work.put((key, contextvars.copy_context(), task))
             pending += 1
-    threads = [threading.Thread(target=worker, name=f"daecore-doctor-check-{index}", daemon=True)
-               for index in range(min(workers, pending))]
-    for thread in threads:
-        thread.start()
     try:
+        # An interrupt can land between two starts, when the first worker already takes checks.
+        for index in range(min(workers, pending)):
+            threading.Thread(target=worker, name=f"daecore-doctor-check-{index}", daemon=True).start()
         for key, on_caller, task in tasks:
             if on_caller:
                 finished(key, task())
@@ -116,8 +119,6 @@ def _run_checks(
             finished(key, outcome)
     finally:
         stop.set()
-        for _thread in threads:
-            work.put(None)
 
 
 def _planned_bytes(plan) -> int:
