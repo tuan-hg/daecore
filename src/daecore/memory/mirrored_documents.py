@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -179,6 +180,17 @@ def _prepare(database: Any, source_id: str, path: str) -> _PreparedFile:
                          records[members[0].record_id] if members else None)
 
 
+def _accepted_file(prepared: _PreparedFile) -> MirroredFile | None:
+    """The host file while it holds the bytes its record accepted. Bytes that differ withdraw the document even while
+    a passage waits: no update can make them the accepted ones."""
+    if not prepared.members:
+        return None
+    raw = _accepted_bytes(prepared.locator, prepared.path)
+    if raw is None or hashlib.sha256(raw).hexdigest() != prepared.digest:
+        return None
+    return _mirrored(prepared.source_id, prepared.path, raw, prepared.digest)
+
+
 def _write(conn, database: Any, prepared: _PreparedFile, *, wait: bool) -> None:
     """Make the file's document what its record and its host bytes say now, in the caller's index transaction.
 
@@ -191,10 +203,7 @@ def _write(conn, database: Any, prepared: _PreparedFile, *, wait: bool) -> None:
     from daecore.memory.projection_outbox import FilePublicationWaiting
 
     doc_id = document_id(prepared.source_id, prepared.path)
-    # Bytes that differ withdraw the document even while a passage waits: no update can make them the accepted ones.
-    raw = _accepted_bytes(prepared.locator, prepared.path) if prepared.members else None
-    mirrored = (_mirrored(prepared.source_id, prepared.path, raw, prepared.digest)
-                if raw is not None and hashlib.sha256(raw).hexdigest() == prepared.digest else None)
+    mirrored = _accepted_file(prepared)
     if mirrored is None:
         delete_document_by_id(conn, doc_id)
         return
@@ -234,6 +243,24 @@ def publish_imported_files(conn, database: Any) -> None:
             continue
 
 
+@contextmanager
+def _index_writes(index_path):
+    """One index transaction under the generation lease, committed only when the caller's block ends without error."""
+    from daecore.memory.projection_outbox import ProjectionDeferred
+    from daecore.storage.index import connections, generations
+
+    with generations.generation_lease(index_path):
+        if not generations.index_exists(index_path):
+            # A first build may already have read the store; acknowledging now could lose this file when it publishes.
+            raise ProjectionDeferred('no serving index exists yet')
+        conn = connections.open_db(str(index_path))
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def publish_queued_file(index_path, database: Any, publication: Any) -> None:
     """Publish one queued file, unless a newer change to the file replaced it.
 
@@ -242,22 +269,32 @@ def publish_queued_file(index_path, database: Any, publication: Any) -> None:
     through the host file's read, to the index write, so a slower publication never replaces a newer one, and one
     already replaced leaves the work to the newer.
     """
-    from daecore.memory.projection_outbox import ProjectionDeferred
-    from daecore.storage.index import connections, generations
-
     prepared = _prepare(database, publication.source_id, publication.path)
-    with generations.generation_lease(index_path):
-        if not generations.index_exists(index_path):
-            # A first build may already have read the store; acknowledging now could lose this file when it publishes.
-            raise ProjectionDeferred('no serving index exists yet')
-        if not database.file_publication_current(publication.seq):
-            return
-        conn = connections.open_db(str(index_path))
-        try:
+    with _index_writes(index_path) as conn:
+        if database.file_publication_current(publication.seq):
             _write(conn, database, prepared, wait=True)
-            conn.commit()
-        finally:
-            conn.close()
+
+
+def publish_queued_files(index_path, database: Any, publications) -> dict[int, bool]:
+    """Publish several queued files in one index save, by :func:`publish_queued_file`'s rules.
+
+    Returns the sequence numbers now settled, each with whether search changed. A file that must wait or cannot be
+    read is left out, so publishing it alone reports why; any other error saves none of them.
+    """
+    from daecore.memory.projection_outbox import FilePublicationUnreadable, FilePublicationWaiting
+
+    prepared = [(item.seq, _prepare(database, item.source_id, item.path)) for item in publications]
+    settled = {}
+    with _index_writes(index_path) as conn:
+        for seq, file in prepared:
+            before = conn.total_changes
+            try:
+                if database.file_publication_current(seq):
+                    _write(conn, database, file, wait=True)
+            except (FilePublicationUnreadable, FilePublicationWaiting):
+                continue
+            settled[seq] = conn.total_changes != before
+    return settled
 
 
 class MirroredFiles:
@@ -278,15 +315,7 @@ class MirroredFiles:
         if located is None:
             return None
         if located not in self._read:
-            raw = _host_bytes(record)
-            self._read[located] = (hashlib.sha256(raw).hexdigest(), raw) if raw is not None else None
-            self._sizes[located] = len(raw) if raw is not None else 0
-            # The newest capture always stays; older ones leave by count or bytes.
-            while len(self._read) > 1 and (
-                len(self._read) > MAX_CACHED_FILES or sum(self._sizes.values()) > MAX_CACHED_BYTES
-            ):
-                evicted, _ = self._read.popitem(last=False)
-                self._sizes.pop(evicted, None)
+            self._capture(located, _host_bytes(record))
         self._read.move_to_end(located)
         mirrored = self._read[located]
         if isinstance(mirrored, tuple):
@@ -298,6 +327,17 @@ class MirroredFiles:
             mirrored = self._read[located] = _mirrored(*located, raw, actual)
         return mirrored if mirrored is not None and mirrored.digest == digest else None
 
+    def _capture(self, located: tuple[str, str], raw: bytes | None) -> None:
+        self._read[located] = (hashlib.sha256(raw).hexdigest(), raw) if raw is not None else None
+        self._sizes[located] = len(raw) if raw is not None else 0
+        # The newest capture always stays; older ones leave by count or bytes.
+        while len(self._read) > 1 and self._over_budget():
+            evicted, _ = self._read.popitem(last=False)
+            self._sizes.pop(evicted, None)
+
+    def _over_budget(self) -> bool:
+        return len(self._read) > MAX_CACHED_FILES or sum(self._sizes.values()) > MAX_CACHED_BYTES
+
 
 __all__ = [
     'MAX_CACHED_BYTES',
@@ -305,4 +345,5 @@ __all__ = [
     'MirroredFiles',
     'publish_imported_files',
     'publish_queued_file',
+    'publish_queued_files',
 ]

@@ -21,6 +21,9 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.index import connections, model_policy, vector_encoding
 from daecore.storage.index.generations import generation_lease, index_exists
 
+# How many imported files share one index save. Opening and closing the index costs far more than checking a file.
+_FILES_PER_SAVE = 100
+
 
 def converge_projection(
     config, store, *, fence, embed_fn: Callable[[list[str]], Any],
@@ -30,7 +33,7 @@ def converge_projection(
 
     The existing outbox owns replay and acknowledgement. This explicit update pass can retry previously capped work
     once the environment has changed; a stalled or failing obligation stops convergence rather than pretending an
-    empty completed-work count means success.
+    empty completed-work count means success. ``on_progress`` counts what changed in search, not what was checked.
     """
     _require_fence(fence)
     consent = consent_state()
@@ -212,21 +215,54 @@ class _Projector:
         return vector
 
 
+class _FilePublisher:
+    """Publishes imported files in groups for a queue worker that asks for one at a time.
+
+    A file its group could not settle is published alone, so the worker records that file's own failure.
+    """
+
+    def __init__(self, index_path, *, due_at: float) -> None:
+        self._index_path = index_path
+        self._due_at = due_at
+        self._tried: set[int] = set()
+        self._settled: dict[int, bool] = {}
+        self.unchanged = 0
+
+    def __call__(self, publication, database) -> None:
+        from daecore.memory.mirrored_documents import publish_queued_file
+
+        if publication.seq not in self._tried:
+            self._publish_group(publication, database)
+        if publication.seq not in self._settled:
+            publish_queued_file(self._index_path, database, publication)
+        elif not self._settled[publication.seq]:
+            self.unchanged += 1
+
+    def _publish_group(self, publication, database) -> None:
+        from daecore.memory.mirrored_documents import publish_queued_files
+
+        due = database.pending_file_publications(limit=_FILES_PER_SAVE, due_at=self._due_at)
+        group = {item.seq: item for item in (publication, *due) if item.seq not in self._tried}
+        self._tried.update(group)
+        try:
+            self._settled.update(publish_queued_files(self._index_path, database, group.values()))
+        except Exception:  # noqa: BLE001 - nothing was saved; publishing each file alone names the one at fault
+            pass
+
+
 def _publish_queued(database, projector: _Projector, on_progress: Callable[[int], None] | None) -> int:
     """Drain every queued change to search; raise when a pass makes no progress."""
-    from daecore.memory.mirrored_documents import publish_queued_file
-
-    index_path = projector.index.path
-    withdrawals = IndexQueryWithdrawalJournal(index_path)
+    # One cutoff for the whole update: a file it cannot read is tried once, then waits for the daemon's next try,
+    # so it never fails the update or keeps it running.
+    started = time.time()
+    withdrawals = IndexQueryWithdrawalJournal(projector.index.path)
+    files = _FilePublisher(projector.index.path, due_at=started)
     drainer = OutboxDrainer(
         database, project=projector.project, remove=projector.remove,
         withdrawal_journal=withdrawals, withdraw_results=database.commit_query_result_link_removal,
         project_links=projector.refresh_links,
-        publish_file=lambda publication, reader: publish_queued_file(index_path, reader, publication),
+        publish_file=files,
     )
-    # One cutoff for the whole update: a file it cannot read is tried once, then waits for the daemon's next try,
-    # so it never fails the update or keeps it running.
-    started = time.time()
 
     def files_due() -> list:
         return database.pending_file_publications(due_at=started)
@@ -238,7 +274,7 @@ def _publish_queued(database, projector: _Projector, on_progress: Callable[[int]
         due = {item.seq for item in files_due()}
         step = drainer.drain_once(max_attempts=None, files_due_at=started)
         completed += step
-        _report(on_progress, completed, step)
+        _report(on_progress, completed - files.unchanged, step)
         # A pass that only paused files it could not read left them no longer due, which is progress too.
         if step == 0 and {item.seq for item in files_due()} == due:
             pending = database.pending_projection(limit=1) or files_due()
@@ -247,11 +283,11 @@ def _publish_queued(database, projector: _Projector, on_progress: Callable[[int]
     return completed
 
 
-def _report(on_progress: Callable[[int], None] | None, completed: int, step: int) -> None:
+def _report(on_progress: Callable[[int], None] | None, changed: int, step: int) -> None:
     if on_progress is None or not step:
         return
     try:
-        on_progress(completed)
+        on_progress(changed)
     except Exception:  # noqa: BLE001 - a display error cannot abort recovery
         pass
 

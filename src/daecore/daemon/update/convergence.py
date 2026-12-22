@@ -95,7 +95,7 @@ def _build_missing_memory_index(config, store, fence, update_id: str) -> None:
 
 
 def _project_memories(config, store, fence, update_id: str) -> dict:
-    """Bring searchable memories up to date, loading the embedder only if a change needs it."""
+    """Check that search holds every memory and repair what it lacks, loading the embedder only if a repair needs it."""
     from daecore import term
     from daecore.memory.projection_convergence import converge_projection
     from daecore.retrieval.embedders import make_embedder
@@ -108,9 +108,8 @@ def _project_memories(config, store, fence, update_id: str) -> dict:
             embedder = make_embedder(model_id=config.embedder_model)
         return embedder.embed(texts)
 
-    update_progress.progress_stage("Indexing memories")
-    with (term.Progress("Indexing memories", None, tally="updated", heading=("Memory search", None),
-                        stream=sys.stdout) as progress,
+    update_progress.progress_stage("Checking memory search")
+    with (term.Progress("Checking memory search", None, tally="updated", stream=sys.stdout) as progress,
           measure_update_step('projection', update_id=update_id)):
         return converge_projection(config, store, fence=fence, embed_fn=embed, on_progress=progress.update)
 

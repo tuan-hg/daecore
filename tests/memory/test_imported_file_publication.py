@@ -13,7 +13,7 @@ import pytest
 
 from daecore.config import Config
 from daecore.inference.model.registry import embed_model_fingerprint
-from daecore.memory import mirrored_documents, projection_outbox
+from daecore.memory import mirrored_documents, projection_convergence, projection_outbox
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
 from daecore.memory.native_import import (
     NativeReconciliation,
@@ -42,20 +42,22 @@ VECTOR = [0.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 class _Folder:
     """One consented Codex memory folder, its store and a serving index the real search worker publishes to."""
 
-    def __init__(self, tmp_path, monkeypatch) -> None:
+    def __init__(self, tmp_path, monkeypatch, *, store='memories', note='MEMORY.md') -> None:
         self.tmp_path = tmp_path
         self.home = _wire_home(monkeypatch, tmp_path)
         monkeypatch.setenv('CODEX_HOME', str(self.home / '.codex'))
-        self.path = self.home / '.codex' / 'memories'
+        self.path = self.home / '.codex' / store
         self.path.mkdir(parents=True)
-        (self.path / 'MEMORY.md').write_text('A seeded note.\n', encoding='utf-8')
+        self.write(note, 'A seeded note.\n')
         _grant_consent(discover_native_memory_sources(self.home)[0])
         self.config = _config(tmp_path)
         self.index = tmp_path / 'index.db'
         create_index(self.index)
 
     def write(self, name: str, text: str) -> None:
-        (self.path / name).write_bytes(text.encode('utf-8'))
+        file = self.path / name
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(text.encode('utf-8'))
 
     def sync(self, **options):
         return import_native_memory_sources(self.config, [discover_native_memory_sources(self.home)[0]], **options)
@@ -93,7 +95,7 @@ class _Folder:
             assert store.database.pending_projection() == []
             assert not (files and settled) or store.database.pending_file_publications() == []
 
-    def converge(self) -> None:
+    def converge(self, on_progress=None) -> None:
         """Bring the index up to date as an update does, with the daemon stopped."""
         config = Config(self.tmp_path, None, self.index, model_policy.EMBED_MODEL, model_policy.RERANKER_MODEL, (),
                         memory_root=self.config.memory_root)
@@ -103,7 +105,7 @@ class _Folder:
         with closing(MemoryStore(self.config)) as store, \
                 offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
             converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
-                                embed_fn=lambda texts: [VECTOR for _ in texts])
+                                embed_fn=lambda texts: [VECTOR for _ in texts], on_progress=on_progress)
 
     def rebuilt(self) -> dict:
         """The documents a full rebuild of a fresh index publishes from the same store."""
@@ -470,7 +472,8 @@ def test_an_update_reaches_a_readable_file_after_a_page_of_unreadable_ones(folde
     folder.sync()
     folder.drain(files=False)
     _locked(monkeypatch, 'MEMORY.md')
-    # One file to a pass, so the locked file fills a whole pass on its own.
+    # One file to a pass and to a save, so the locked file fills a whole pass on its own.
+    monkeypatch.setattr(projection_convergence, '_FILES_PER_SAVE', 1)
     monkeypatch.setattr(OutboxDrainer.drain_once, '__kwdefaults__',
                         {**OutboxDrainer.drain_once.__kwdefaults__, 'limit': 1})
 
