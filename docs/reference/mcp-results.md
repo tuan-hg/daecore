@@ -498,6 +498,9 @@ A fenced code block follows the rules for text outside backticks.
   settings leave out is never found. A reference matches a file at any depth
   whose path ends with it, in the same case. A path outside every enabled
   workspace is set aside until one holds it, and checks never expand `~`.
+- **Files the memory also cites.** The citation alone reports the loss of such a
+  file, because it also says how to repair it. Remove the citation, and the name
+  counts again.
 - **When a reference is flagged.** `support.code_references.missing` counts
   references a check found after the memory was saved and that complete
   workspace scans have then missed for at least 24 hours; `since` is the latest

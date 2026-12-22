@@ -1,1 +1,1 @@
-Removed function, setting and command option names from the code references Daecore checks. The check now flags a memory only when a file its text names disappears. To have Daecore watch a line of code, quote that line in a citation.
+Removed function, setting and command option names from the code references Daecore checks. The check now flags a memory only when a file it names, but does not cite, disappears. To have Daecore watch a line of code, quote that line in a citation.

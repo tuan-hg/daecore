@@ -203,9 +203,9 @@ def health(
       `changed`, probably `moved`, or `unresolved` (missing or hidden here, so
       check before removing); `pending` is not yet judged. `recheck` gives the
       first five memories holding them, worst first, each with its repair.
-    - `code_references` counts memories naming a file no check has found for
-      24 hours; `review` gives the first five. Follow `next` to list a whole
-      queue.
+    - `code_references` counts memories naming, but not citing, a file no check
+      has found for 24 hours; `review` gives the first five. Follow `next` to
+      list a whole queue.
     """
     if queue is not None or cursor is not None:
         try:

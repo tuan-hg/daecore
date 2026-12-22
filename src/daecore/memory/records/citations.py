@@ -168,6 +168,15 @@ def quoted_source(entry: dict[str, Any]) -> tuple[str, str] | None:
     return None if indexed else (binding['scope'], binding['path'])
 
 
+def cited_file(entry: dict[str, Any]) -> tuple[str, str] | None:
+    """The workspace and path of the project file a citation rests on, whoever judges it; None for a memory or a file
+    an agent keeps outside every project."""
+    binding = entry['target_binding']
+    if binds_memory(binding) or is_native_source_id(binding['scope']):
+        return None
+    return binding['scope'], binding['path']
+
+
 def cites_document(entry: dict[str, Any]) -> bool:
     """Whether a citation entry points into an indexed document, which the index judges."""
     return not binds_memory(entry['target_binding']) and quoted_source(entry) is None
@@ -364,6 +373,7 @@ __all__ = [
     'DocumentTarget',
     'binds_memory',
     'build_citation_entry',
+    'cited_file',
     'cites_document',
     'edge_identity',
     'names_text_document',

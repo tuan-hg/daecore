@@ -12,7 +12,7 @@ from daecore.memory import index_projection
 from daecore.memory.review_queues import citation_queue
 from daecore.server.lifecycle import get_context
 from daecore.storage.index import connections
-from tests._helpers.chunks import write_records_document
+from tests._helpers.chunks import write_records_document, write_source_document
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.replies import rendered, shown_packet
@@ -314,3 +314,75 @@ def test_a_correction_carries_a_quote_that_stands_and_drops_one_that_does_not(se
     third, reply = correct(second, 'The upload client tries thirty times.')
     assert reply['citations_dropped'] == [{'target_path': 'src/client.py', 'reason': 'stale'}], reply
     assert store.get(third).citations == []
+
+
+# -- files a memory both names and cites ---------------------------------------
+
+
+def _lost(world, *, kept=()):
+    """The hourly checks find every file, then for a day none but ``kept``."""
+    from daecore.memory.name_state import ABSENCE_SECONDS
+    from daecore.time_utils import utc_now
+    from tests._helpers.name_rounds import publish_round
+
+    now = utc_now().timestamp()
+    for at, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
+        found = present or (lambda target, _workspace: target.reference.value in kept)
+        assert publish_round(world[2], now + at, found, workspaces=(WS,)).published
+
+
+def _missing(tools, memory):
+    section = rendered(tools['inspect'](id=memory, include=['code_references']))['code_references']
+    return [item['reference'] for item in section.get('items', ())]
+
+
+def _flagged(tools):
+    return rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories']
+
+
+@pytest.mark.parametrize('name', ['client.py', 'src/client.py', './src/client.py', 'ABSOLUTE'])
+def test_a_lost_file_is_reported_once_by_the_citation_of_it(served, name):
+    tools, _base, _store = served
+    client = _write('src/client.py', CLIENT)
+    memory = _cited(served, content=f'The upload client in `{client.as_posix() if name == "ABSOLUTE" else name}` retries.')
+    client.unlink()
+    _lost(served)
+    support = _support(tools, memory)
+    assert support['status'] == 'gone' and 'code_references' not in support
+    assert _missing(tools, memory) == [] and _flagged(tools) == 0
+    listed = rendered(tools['browse'](query={'where': {'code_references': 'flagged'}}, workspaces='all'))
+    assert listed['outcome'] == 'empty'
+
+
+@pytest.mark.parametrize('name', ['server.py', 'other/client.py', 'app/src/client.py', 'Client.py'])
+def test_a_lost_file_the_memory_only_names_is_still_flagged(served, name):
+    tools, _base, _store = served
+    memory = _cited(served, content=f'The upload client retries three times, unlike `{name}`.')
+    _lost(served)
+    support = _support(tools, memory)
+    assert 'status' not in support and support['code_references']['missing'] == 1
+    assert _missing(tools, memory) == [name] and _flagged(tools) == 1
+
+
+def test_a_lost_document_a_memory_cites_counts_in_no_state_of_its_name(served):
+    tools, base, _store = served
+    with closing(connections.open_db(base)) as conn:
+        write_source_document(conn, workspace_id=WS, source_path='docs/guide.md', text='# Guide\n\nRetry three times.\n')
+        conn.commit()
+    memory = _cited(served, content='The upload client follows `docs/guide.md`.', path='docs/guide.md',
+                    quote='Retry three times.')
+    # Neither before a check has read the text nor once the file is lost.
+    assert 'awaiting_check' not in rendered(tools['health'](include=['code_references']))['code_references']
+    _lost(served)
+    assert _missing(tools, memory) == [] and _flagged(tools) == 0
+
+
+def test_a_name_is_flagged_again_once_its_citation_is_removed(served):
+    tools, _base, store = served
+    memory = _cited(served, content='The upload client in `src/client.py` retries three times.')
+    (_root() / 'src/client.py').unlink()
+    _lost(served)
+    assert _flagged(tools) == 0
+    (entry,) = store.get(memory).citations
+    assert _update(tools, memory, remove=[entry['edge_id']])['ok']
+    assert _missing(tools, memory) == ['src/client.py'] and _flagged(tools) == 1

@@ -4,8 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
 from typing import NotRequired, TypedDict
 
 from daecore.documents.excerpts import bounded_prefix
@@ -18,6 +19,8 @@ from daecore.memory.name_state import (
     root_parts,
     tracks_code_references,
 )
+from daecore.memory.records.citations import cited_file
+from daecore.name_presence import NameMatcher
 from daecore.request_deadline import check_read_budget, read_budget
 from daecore.time_utils import epoch_instant, format_time
 from daecore.workspace.scope import display_label
@@ -120,7 +123,7 @@ class MissingName:
 
 @dataclass(frozen=True, slots=True)
 class NamesAssessment:
-    """One memory's names, each in exactly one state; present and set-aside ones are not counted.
+    """One memory's names, each in exactly one state; present, set-aside and cited ones are not counted.
 
     ``gone`` lists the names that flag the memory. An acknowledged name is in
     none of these: the read's ``acknowledged`` map holds it.
@@ -158,6 +161,25 @@ class NamesQueue:
     @property
     def ids(self) -> list[str]:
         return [memory.id for memory in self.flagged]
+
+
+def _has_checked_names(record) -> bool:
+    """Whether checks look for the files a memory names: a current memory, settled and tracked."""
+    if record is None or not record.is_current:
+        return False
+    return not record.pending_winner_for and tracks_code_references(record)
+
+
+def _shown_state(result, release, review) -> str:
+    """How a read counts one published result once live rules apply."""
+    if result.release != release:
+        # Gathered before an undo, released hold or arrival since the text was asserted: it awaits a check.
+        return 'awaiting'
+    if result.state == 'present' or review is None or result.disappearance is None:
+        return result.state
+    # The acknowledged disappearance, unchanged: nothing has seen the name since, however long ago,
+    # whatever project was added and whatever still awaits a check.
+    return 'acknowledged' if review.disappearance == result.disappearance else result.state
 
 
 class NameSupportRead:
@@ -221,6 +243,20 @@ class NameSupportRead:
             self._missing[record.id] = self.assess(record).gone
         return self._missing[record.id]
 
+    def _cited(self, record, targets) -> frozenset:
+        """The references among ``targets`` to files the memory also cites. The citation reports the loss of such a
+        file, with its repair, so counting the name too would flag one loss twice."""
+        paths = [self._listed_path(*file) for file in map(cited_file, record.citations) if file is not None]
+        if not paths:
+            return frozenset()
+        matcher = NameMatcher(target.reference for target in targets)
+        return frozenset().union(*map(matcher.matching_references, paths))
+
+    def _listed_path(self, workspace_id, path) -> str:
+        """A cited file's path as a check lists it, under its project's root while that project is enabled."""
+        entry = self.entries.get(workspace_id)
+        return path if entry is None else PurePosixPath(*root_parts((entry.root_path,))[0], path).as_posix()
+
     def captured(self, record, basis) -> bool:
         """Whether the published check captured this text whole; each name's result counts only when gathered
         under the text's current release."""
@@ -236,45 +272,43 @@ class NameSupportRead:
         tracked, such as an imported one, has none of these states.
         """
         check_read_budget()
-        if (record is None or not record.is_current or record.pending_winner_for
-                or not tracks_code_references(record)):
+        if not _has_checked_names(record):
             return NamesAssessment()
         self.prefetch((record,), exhaustive=exhaustive)
         if record.id not in self.events:
             return NamesAssessment()  # the published check captured no text of it, and no count asked
         basis = assertion_basis(record, self.events[record.id], self.undone[record.id])
         if not self.complete or not self.captured(record, basis):
-            if not exhaustive:
-                return NamesAssessment()
-            return NamesAssessment(awaiting_check=sum(not outside_every_root(target.reference, self.roots)
-                                                      for target in current_targets(record, basis)))
-        gone, acknowledged, recent, counts = [], [], [], Counter()
-        for target, result in self.names.get((record.id, basis.identity), ()):
-            if result.state == 'set_aside':
-                continue  # no enabled project's root could hold it when the check ran
-            if result.release != basis.release:
-                # Gathered before an undo, released hold or arrival since the text was asserted: it awaits a check.
-                counts['awaiting'] += 1
-                continue
-            if result.state == 'present':
-                continue
-            missing = MissingName(target.reference.value, target.reference.kinds,
-                                  disappearance=result.disappearance, since=result.since)
+            return NamesAssessment(awaiting_check=self._uncaptured(record, basis) if exhaustive else 0)
+        found = defaultdict(list)
+        for target, result in self._results(record, basis):
             review = None if target.key in without_reviews else self.reviews.get((record.id, basis.identity, target.key))
-            if review is not None and result.disappearance is not None and review.disappearance == result.disappearance:
-                # The acknowledged disappearance, unchanged: nothing has seen the name since, however long ago,
-                # whatever project was added and whatever still awaits a check.
-                acknowledged.append((missing, review))
-            elif result.state == 'gone':
-                gone.append(missing)
-            elif result.state == 'recently_missing':
-                recent.append((missing.name, result.since))
-            else:
-                counts[result.state] += 1
-        self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
-        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), counts['awaiting'],
-                               counts['inconclusive'], counts['not_tracked'], tuple(sorted(recent)),
-                               counts['out_of_view'])
+            state = _shown_state(result, basis.release, review)
+            if state != 'present':
+                missing = MissingName(target.reference.value, target.reference.kinds,
+                                      disappearance=result.disappearance, since=result.since)
+                found[state].append((missing, review))
+        by_name = {state: sorted(names, key=lambda item: item[0].name) for state, names in found.items()}
+        self.acknowledged[record.id] = tuple(by_name.get('acknowledged', ()))
+        recent = tuple((missing.name, missing.since) for missing, _review in by_name.get('recently_missing', ()))
+        return NamesAssessment(tuple(missing for missing, _review in by_name.get('gone', ())), len(recent),
+                               len(found['awaiting']), len(found['inconclusive']), len(found['not_tracked']), recent,
+                               len(found['out_of_view']))
+
+    def _results(self, record, basis):
+        """The published result of each file the memory names, but for one no enabled project's root could hold when
+        the check ran and one the memory also cites, which its citation reports."""
+        results = self.names.get((record.id, basis.identity), ())
+        cited = self._cited(record, [target for target, _result in results])
+        return [(target, result) for target, result in results
+                if result.state != 'set_aside' and target.reference not in cited]
+
+    def _uncaptured(self, record, basis) -> int:
+        """How many files of a text no published check has captured await one."""
+        targets = current_targets(record, basis)
+        cited = self._cited(record, targets)
+        return sum(target.reference not in cited and not outside_every_root(target.reference, self.roots)
+                   for target in targets)
 
     def details(self, record) -> NamesDetails:
         """Every missing name of the memory with each project that held it, and its acknowledged names."""
@@ -334,25 +368,24 @@ class NameSupportRead:
         candidates = self.reader.name_flag_candidates(self.round.round_id)
         for offset in range(0, len(candidates), 400):
             batch = self.reader.observe_records(candidates[offset:offset + 400], correction_facts=False)
-            records = [item.record for item in batch if item.record.is_current and not item.record.pending_winner_for
-                       and tracks_code_references(item.record)]
-            try:
-                self.prefetch(records)
-                for record in records:
-                    found = self.assess(record)
-                    if found.gone:
-                        flagged.append(QueuedMemory(record.id, max(name.since for name in found.gone),
-                                                     tuple(name.name for name in found.gone)))
-            finally:
-                self._release()
+            flagged += self._queued([item.record for item in batch if _has_checked_names(item.record)])
         return NamesQueue(True, tuple(flagged))
+
+    def _queued(self, records) -> list[QueuedMemory]:
+        try:
+            self.prefetch(records)
+            lost = [(record.id, self.assess(record).gone) for record in records]
+            return [QueuedMemory(record_id, max(name.since for name in gone), tuple(name.name for name in gone))
+                    for record_id, gone in lost if gone]
+        finally:
+            self._release()
 
     def queue_state(self) -> str:
         """A digest of every fact the queue is read from, so an equal state reads an equal queue: the store,
-        its text and eligibility, the assertions names are checked for, the published check and the
+        its text, citations and eligibility, the assertions names are checked for, the published check and the
         acknowledgments."""
         reader = self.reader
-        facts = (reader.publication_epoch(), reader.query_revision(), reader.name_assertion_revision(),
+        facts = (reader.publication_epoch(), reader.record_revision(), reader.name_assertion_revision(),
                  self.round.round_id, reader.name_review_revision(),
                  sorted((key, str(entry.root_path)) for key, entry in self.entries.items()))
         return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode('utf-8')).hexdigest()
