@@ -103,6 +103,19 @@ def _non_null(value: dict, fields) -> dict:
     return {key: value[key] for key in fields if value.get(key) is not None}
 
 
+def _present(value: dict, fields) -> dict:
+    return {key: value[key] for key in fields if key in value}
+
+
+def _creator(value: dict) -> dict:
+    creator = _known_creator(value.get('created_by') or {})
+    return {'created_by': creator} if creator else {}
+
+
+def _workspace(extras: InspectionExtras) -> dict:
+    return {'workspace': extras.workspace} if extras.workspace is not None else {}
+
+
 def _same_second(first: str | None, second: str | None, calendar) -> bool:
     """Whether two stored times show as the same second in ``calendar``."""
     from daecore.time_utils import parse_time
@@ -158,42 +171,38 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
             **origin_detail(extras.origin_workspaces, full='provenance' in include)}
     view.update({key: value for key, value in payload.get('read_facts', {}).items()
                  if key in MemoryDecisionFacts.__annotations__})
-    if extras.workspace is not None:
-        view['workspace'] = extras.workspace
-    for key in ('retirement', 'adoption'):
-        if key in payload:
-            view[key] = deepcopy(payload[key])
-    # Shown only when corrections carried an earlier claim than the record itself, and like the
-    # update time, only when it shows a different second than the creation time.
-    for key in ('first_recorded_at', 'updated_at'):
-        if record.get(key) is not None and not _same_second(record[key], record.get('created_at'), calendar):
-            view[key] = record[key]
-    view.update(_authorship(payload, record, extras))
+    view.update(_workspace(extras))
+    view.update(deepcopy(_present(payload, ('retirement', 'adoption'))))
+    view.update(_other_dates(record, calendar))
+    view.update(_authorship(payload, record))
     view.update(payload.get('recall_returns', {}))
     view.update(_piece(payload))
     view.update(_memory_state(record))
-    view.update(_citations_and_bodies(payload, record, include))
+    view.update(_citations(payload, record))
+    if 'bodies' in include:
+        view.update(_body_facts(payload))
     active = (payload.get('annotations') or {}).get('active', [])
     if active:
         view['notes'] = [_note(note) for note in active]
     sections, availability = _memory_sections(payload, record, extras, view, include)
     select_details(MEMORY_DETAIL, view, sections, include, availability=availability)
-    if payload.get('continuation'):
-        view['continuation'] = payload['continuation']
+    view.update(_continuation(payload))
     return view
 
 
-def _authorship(payload: dict, record: dict, extras: InspectionExtras) -> dict:
+def _other_dates(record: dict, calendar) -> dict:
+    """When the claim was first recorded, if corrections carried an earlier one, and when the record was updated: each
+    only when it shows a different second than the creation time."""
+    return {key: record[key] for key in ('first_recorded_at', 'updated_at')
+            if record.get(key) is not None and not _same_second(record[key], record.get('created_at'), calendar)}
+
+
+def _authorship(payload: dict, record: dict) -> dict:
     """Who wrote an owned memory; for imported memory, the tool it came from."""
-    shown = {}
     if record['id'].startswith('mem_'):
-        if creator := _known_creator(payload.get('created_by') or {}):
-            shown['created_by'] = creator
-    else:
-        provider = (record.get('metadata') or {}).get(SOURCE_KIND_KEY)
-        if isinstance(provider, str) and provider:
-            shown['source_provider'] = provider
-    return shown
+        return _creator(payload)
+    provider = (record.get('metadata') or {}).get(SOURCE_KIND_KEY)
+    return {'source_provider': provider} if isinstance(provider, str) and provider else {}
 
 
 def _piece(payload: dict) -> dict:
@@ -216,9 +225,8 @@ def _memory_state(record: dict) -> dict:
     return shown
 
 
-def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) -> dict:
-    """The memory's citations and the files its text keeps watched, and the revisions and dates of the
-    bodies shown."""
+def _citations(payload: dict, record: dict) -> dict:
+    """The memory's citations and the files its text keeps watched."""
     shown = {}
     citations = record.get('citations', [])
     if citations:
@@ -226,11 +234,14 @@ def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) 
         shown['citations'] = [_citation(entry, facts.get(entry['edge_id'], {})) for entry in citations]
     if payload.get('watched_files'):
         shown['watched_files'] = payload['watched_files']
-    expanded = payload.get('expanded_bodies', {})
-    for key in ('memory_revisions', 'body_dates'):
-        if 'bodies' in include and payload.get(key):
-            shown[key] = {memory_id: value for memory_id, value in payload[key].items() if memory_id in expanded}
     return shown
+
+
+def _body_facts(payload: dict) -> dict:
+    """The revisions and dates of the bodies shown."""
+    expanded = payload.get('expanded_bodies', {})
+    return {key: {memory_id: value for memory_id, value in payload[key].items() if memory_id in expanded}
+            for key in ('memory_revisions', 'body_dates') if payload.get(key)}
 
 
 def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view: dict,
@@ -254,7 +265,7 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view
         'lineage': lineage, 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'),
         # The piece's hash leaves provenance only for a reply that shows it under `hashes`.
-        'provenance': _provenance(payload, record, extras, view, moved=(
+        'provenance': _provenance(record, extras, view, moved=(
             {CHUNK_HASH_KEY} if 'piece_hash' in file_hashes and 'hashes' in include else set())),
         'code_references': payload.get('code_references'),
     }
@@ -283,7 +294,7 @@ def _file_hashes(payload: dict, record: dict) -> dict:
     return hashes
 
 
-def _provenance(payload: dict, record: dict, extras: InspectionExtras, view: dict, *, moved: set[str]) -> dict:
+def _provenance(record: dict, extras: InspectionExtras, view: dict, *, moved: set[str]) -> dict:
     """Where a memory came from, each fact once.
 
     Stored data stays exact under ``provenance`` and ``metadata``, less what
@@ -294,26 +305,28 @@ def _provenance(payload: dict, record: dict, extras: InspectionExtras, view: dic
     """
     shown = {'workspace': extras.workspace} if 'workspace_id' in record else {}
     shown.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
-    metadata = dict(record.get('metadata') or {})
+    metadata = _without_continuity(record)
     evidence = dict(record.get('provenance') or {})
-    continuity, transfer = record.get('continuity'), metadata.get(CONTINUITY_PROVENANCE_KEY)
-    if isinstance(continuity, dict) and isinstance(transfer, dict):
-        rest = {key: value for key, value in transfer.items() if key not in continuity or continuity[key] != value}
-        metadata.pop(CONTINUITY_PROVENANCE_KEY)
-        if rest:
-            metadata[CONTINUITY_PROVENANCE_KEY] = rest
     if record.get('origin') == 'imported':
         evidence = {key: value for key, value in evidence.items()
                     if (copied := MIRRORED_EVIDENCE_KEYS.get(key)) not in metadata or metadata[copied] != value}
-        for key in moved | _stated_elsewhere(payload, record, view, metadata):
-            metadata.pop(key, None)
-    for key, value in (('provenance', evidence), ('metadata', metadata)):
-        if value:
-            shown[key] = value
-    return shown
+        stated = moved | _stated_elsewhere(record, view, metadata)
+        metadata = {key: value for key, value in metadata.items() if key not in stated}
+    return {**shown, **({'provenance': evidence} if evidence else {}), **({'metadata': metadata} if metadata else {})}
 
 
-def _stated_elsewhere(payload: dict, record: dict, view: dict, metadata: dict) -> set[str]:
+def _without_continuity(record: dict) -> dict:
+    """A memory's stored metadata, a transfer's record in it cut to the fields ``continuity`` does not show."""
+    metadata = dict(record.get('metadata') or {})
+    continuity, transfer = record.get('continuity'), metadata.get(CONTINUITY_PROVENANCE_KEY)
+    if not isinstance(continuity, dict) or not isinstance(transfer, dict):
+        return metadata
+    del metadata[CONTINUITY_PROVENANCE_KEY]
+    rest = {key: value for key, value in transfer.items() if key not in continuity or continuity[key] != value}
+    return {**metadata, CONTINUITY_PROVENANCE_KEY: rest} if rest else metadata
+
+
+def _stated_elsewhere(record: dict, view: dict, metadata: dict) -> set[str]:
     """The stored keys of an imported memory whose fact another field of this reply states."""
     stated = {key for field, key in _SHOWN_METADATA if field in view}
     if record.get('time_basis') == 'source_written':
@@ -326,14 +339,10 @@ def _stated_elsewhere(payload: dict, record: dict, view: dict, metadata: dict) -
 def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras, body: bool) -> dict:
     occurrence = payload['occurrence']
     view = _non_null(occurrence, ('id', 'content') if body else ('id',))
-    view.update(recorded_at=occurrence['recorded_at'], time_basis=occurrence['time_basis'])
-    if extras.workspace is not None:
-        view['workspace'] = extras.workspace
+    view.update(recorded_at=occurrence['recorded_at'], time_basis=occurrence['time_basis'], **_workspace(extras))
     view.update(_non_null(occurrence, ('source_path', 'section_path', 'source_document')))
     if occurrence.get('corpus_date') is not None:
-        view['corpus_date'] = occurrence['corpus_date']
-        if occurrence.get('corpus_date_basis') is not None:
-            view['corpus_date_basis'] = occurrence['corpus_date_basis']
+        view.update(_non_null(occurrence, ('corpus_date', 'corpus_date_basis')))
     # When the index first saw this revision of the source; its other index
     # time restarts with every rebuild, so it dates nothing and is left out.
     if occurrence.get('updated_at') is not None:
@@ -352,6 +361,19 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     return view
 
 
+def _continuation(page: dict) -> dict:
+    return {'continuation': page['continuation']} if page.get('continuation') else {}
+
+
+def _document_view(payload: dict, extras: InspectionExtras, body: bool) -> dict:
+    """One page of an indexed file or heading."""
+    shown = ('id', 'source_path', 'section_path', 'source_document', 'content', 'offset_chars', 'original_chars',
+             'shortened', 'recorded_at', 'time_basis')
+    if not body:
+        shown = tuple(name for name in shown if name not in ('content', 'offset_chars', 'shortened'))
+    return {**_non_null(payload['document'], shown), **_workspace(extras), **_continuation(payload)}
+
+
 def inspection_view(packet: dict, *, include: frozenset[str], extras: InspectionExtras, calendar=None,
                     body: bool = True) -> dict:
     """The inspection's default view with the sections included, the times Daecore wrote shown by
@@ -363,30 +385,19 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
     payload = packet['inspection']
     if payload.get('lane') == 'links':
         page = payload['links']
-        view = {'of': page['of'], 'items': page['items'],
-                **({'continuation': page['continuation']} if page.get('continuation') else {})}
-        return _result(packet, shown_times(view, (('of', 'recorded_at'),), calendar), LinkInspectionView)
-    if payload.get('lane') == 'correction':
-        return _result(packet, shown_times(deepcopy(payload['correction']), (
-            ('at',), ('undone_at',), ('notes_left', '*', 'items', '[]', 'at')), calendar),
-                       CorrectionInspectionView)
-    if 'document' in payload:
-        document = payload['document']
-        shown = ('id', 'source_path', 'section_path', 'source_document', 'content', 'offset_chars',
-                 'original_chars', 'shortened', 'recorded_at', 'time_basis')
-        if not body:
-            shown = tuple(name for name in shown if name not in ('content', 'offset_chars', 'shortened'))
-        view = _non_null(document, shown)
-        if extras.workspace is not None:
-            view['workspace'] = extras.workspace
-        if payload.get('continuation'):
-            view['continuation'] = payload['continuation']
-        return _result(packet, shown_times(view, (('recorded_at',),), calendar), DocumentPageView)
-    if 'record' in payload:
-        return _result(packet, shown_times(_memory_view(payload, include, extras, calendar, body), _SHOWN_TIMES,
-                                           calendar), MemoryInspectionView)
-    return _result(packet, shown_times(_passage_view(payload, include, extras, body), _SHOWN_TIMES, calendar),
-                   PassageInspectionView)
+        shown = {'of': page['of'], 'items': page['items'], **_continuation(page)}, (('of', 'recorded_at'),)
+        schema = LinkInspectionView
+    elif payload.get('lane') == 'correction':
+        shown = deepcopy(payload['correction']), (('at',), ('undone_at',), ('notes_left', '*', 'items', '[]', 'at'))
+        schema = CorrectionInspectionView
+    elif 'document' in payload:
+        shown, schema = (_document_view(payload, extras, body), (('recorded_at',),)), DocumentPageView
+    elif 'record' in payload:
+        shown = _memory_view(payload, include, extras, calendar, body), _SHOWN_TIMES
+        schema = MemoryInspectionView
+    else:
+        shown, schema = (_passage_view(payload, include, extras, body), _SHOWN_TIMES), PassageInspectionView
+    return _result(packet, shown_times(*shown, calendar), schema)
 
 
 def _exact_metadata(packet: dict) -> dict:
@@ -422,61 +433,73 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     return _result(packet, view, StatsView)
 
 
+def _browse_text(item: dict) -> dict:
+    """The preview of a listed item's text."""
+    if 'content' not in item:
+        return {}
+    return {'content': item['content'], **({'shortened': True} if item.get('shortened') else {})}
+
+
+def _browse_state(item: dict) -> dict:
+    """That a listed memory is no longer current, since when and what replaced it."""
+    if item.get('current') is not False:
+        return {}
+    return {'current': False, **_non_null(item, ('invalid_at', 'replaced_by'))}
+
+
+def _browse_row(item: dict, *, order: str | None, previews: bool) -> dict:
+    """One listed memory, passage or document. A listed link already holds only what it shows."""
+    if 'from' in item:
+        return deepcopy(item)
+    shown = _present(item, ('id', 'memory_revision', 'recorded_at', 'time_basis', *MemoryDecisionFacts.__annotations__))
+    if item.get('origin_workspace_ids'):
+        shown['origin_workspace_ids'] = item['origin_workspace_ids']
+    # An instant is the default precision; a date known only to the day says so.
+    if item.get('time_precision') == 'day':
+        shown['time_precision'] = 'day'
+    if previews:
+        shown.update(_browse_text(item))
+    shown.update(deepcopy(_present(item, ('annotations',))))
+    shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider', 'named_file', 'named_file_match',
+                                  'matched_note')))
+    # The rendering names a workspace, or leaves it out for the reply's own.
+    shown.update(_present(item, ('workspace_id',)))
+    shown.update(_browse_state(item))
+    # The number the list is ordered by.
+    shown.update(_present(item, (order,)))
+    if item['id'].startswith('mem_'):
+        shown.update(_creator(item))
+    return shown
+
+
+def _browse_facts(item: dict, include: frozenset[str]) -> dict:
+    """A listed memory's citation count and, when asked for, its recall returns."""
+    fact = _present(item, ('citations',))
+    if 'record_facts' in include:
+        fact.update(_present(item, RecallReturnFacts.__annotations__))
+    return {'id': item['id'], **fact} if fact else {}
+
+
+def _adds_text(bodies, items: list[dict]) -> bool:
+    """Whether any whole body holds more than its item's preview shows."""
+    previews = {item['id']: item.get('content') for item in reversed(items) if 'id' in item}
+    return any(body['content'] != previews.get(body['id']) for body in bodies)
+
+
 def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
     if not packet['ok']:
         return deepcopy(packet)
-    items, facts = [], []
+    order = packet.get('order')
     # Whole bodies make the preview of each one redundant.
-    previews = 'full_text' not in include
-    for item in packet['items']:
-        if 'from' in item:
-            # A listed link already holds only what it shows.
-            items.append(deepcopy(item))
-            continue
-        shown = {key: item[key] for key in ('id', 'memory_revision', 'recorded_at', 'time_basis') if key in item}
-        shown.update({key: item[key] for key in MemoryDecisionFacts.__annotations__ if key in item})
-        if item.get('origin_workspace_ids'):
-            shown['origin_workspace_ids'] = item['origin_workspace_ids']
-        # An instant is the default precision; a date known only to the day says so.
-        if item.get('time_precision') == 'day':
-            shown['time_precision'] = 'day'
-        if previews and 'content' in item:
-            shown['content'] = item['content']
-            if item.get('shortened'):
-                shown['shortened'] = True
-        if 'annotations' in item:
-            shown['annotations'] = deepcopy(item['annotations'])
-        shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider', 'named_file', 'named_file_match',
-                                      'matched_note')))
-        if 'workspace_id' in item:
-            # The rendering names it, or leaves it out for the reply's own workspace.
-            shown['workspace_id'] = item['workspace_id']
-        if item.get('current') is False:
-            shown['current'] = False
-            shown.update(_non_null(item, ('invalid_at', 'replaced_by')))
-        if packet.get('order') in NUMBERS:
-            # The number the list is ordered by.
-            shown[packet['order']] = item[packet['order']]
-        if item['id'].startswith('mem_'):
-            if creator := _known_creator(item.get('created_by') or {}):
-                shown['created_by'] = creator
-        fact = {'citations': item['citations']} if 'citations' in item else {}
-        if 'record_facts' in include:
-            fact.update({key: item[key] for key in RecallReturnFacts.__annotations__ if key in item})
-        if fact:
-            facts.append({'id': item['id'], **fact})
-        items.append(shown)
-    view = {'items': items, 'count': packet['count']}
-    if packet.get('cursor') is not None:
-        view['cursor'] = packet['cursor']
-    view.update(_exact_metadata(packet))
+    items = [_browse_row(item, order=order if order in NUMBERS else None, previews='full_text' not in include)
+             for item in packet['items']]
+    facts = [fact for item in packet['items'] if 'from' not in item and (fact := _browse_facts(item, include))]
+    view = {'items': items, 'count': packet['count'], **_non_null(packet, ('cursor',)), **_exact_metadata(packet)}
     # Each listed item's numbers for every link condition, in the conditions' order.
     counts = [{'id': item['id'], **item['link_counts']} for item in packet['items'] if 'link_counts' in item]
     # Totals exist only when asked for, so they never count as more to ask for.
     select_details(BROWSE_DETAIL, view, {'record_facts': facts, 'link_counts': counts,
                                          'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
-                   include, availability={'link_counts': bool(counts), 'full_text': any(
-                       body['content'] != next((item.get('content') for item in items if item['id'] == body['id']), None)
-                       for body in packet.get('full_text', ())
-                   )})
+                   include, availability={'link_counts': bool(counts),
+                                          'full_text': _adds_text(packet.get('full_text', ()), items)})
     return _result(packet, view, BrowseView)

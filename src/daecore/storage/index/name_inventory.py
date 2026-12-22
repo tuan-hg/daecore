@@ -67,13 +67,18 @@ def encode_tokens(tokens) -> bytes:
 EMPTY_TOKENS = encode_tokens(())
 
 
-def decode_tokens(data: bytes) -> tuple[str, ...]:
+def _decompressed(data: bytes) -> bytes:
     decoder = zlib.decompressobj()
     raw = decoder.decompress(data, _MAX_TOKEN_BYTES + 1)
-    if len(raw) > _MAX_TOKEN_BYTES or not decoder.eof or decoder.unused_data:
+    whole = decoder.eof and not decoder.unused_data
+    if not whole or len(raw) > _MAX_TOKEN_BYTES:
         raise ValueError('name inventory tokens are incomplete or oversized')
-    tokens = json.loads(raw)
-    if not isinstance(tokens, list) or any(not isinstance(item, str) or not item for item in tokens):
+    return raw
+
+
+def decode_tokens(data: bytes) -> tuple[str, ...]:
+    tokens = json.loads(_decompressed(data))
+    if not isinstance(tokens, list) or not all(isinstance(item, str) and item for item in tokens):
         raise ValueError('name inventory tokens are invalid')
     return tuple(tokens)
 
@@ -133,28 +138,27 @@ def inventory_files(conn, scan: NameScan):
         yield InventoryFile(*row)
 
 
+def _path_page(conn, scan: NameScan, after: str | None, size: int) -> list:
+    """The scan's paths after ``after`` with their signatures, read in a transaction of their own."""
+    conn.execute('BEGIN')
+    try:
+        current = conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
+                               (scan.workspace_id,)).fetchone()
+        if current is None or current[0] != scan.scan_id:
+            raise ValueError('name inventory scan is incomplete or changed')
+        beyond, resume = (' AND path>?', (after,)) if after is not None else ('', ())
+        return conn.execute(f'SELECT path,signature FROM name_files WHERE workspace_id=? AND scan_id=?{beyond} '
+                            'ORDER BY path LIMIT ?', (scan.workspace_id, scan.scan_id, *resume, size)).fetchall()
+    finally:
+        conn.rollback()
+
+
 def inventory_path_pages(conn, scan: NameScan, size: int):
     """Revisit one completed scan without pinning its write log through publication."""
-    if not scan.complete or size <= 0 or conn.in_transaction:
+    if any((not scan.complete, size <= 0, conn.in_transaction)):
         raise ValueError('inventory pages require a completed scan and their own bounded reads')
     after = None
-    while True:
-        conn.execute('BEGIN')
-        try:
-            current = conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
-                                   (scan.workspace_id,)).fetchone()
-            if current is None or current[0] != scan.scan_id:
-                raise ValueError('name inventory scan is incomplete or changed')
-            query = 'SELECT path,signature FROM name_files WHERE workspace_id=? AND scan_id=?'
-            params = (scan.workspace_id, scan.scan_id)
-            if after is not None:
-                query += ' AND path>?'
-                params += (after,)
-            rows = conn.execute(query + ' ORDER BY path LIMIT ?', (*params, size)).fetchall()
-        finally:
-            conn.rollback()
-        if not rows:
-            return
+    while rows := _path_page(conn, scan, after, size):
         yield rows
         if len(rows) < size:
             return

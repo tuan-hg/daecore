@@ -107,23 +107,25 @@ class IndexGraph:
 
     def root_part(self, root: str, item: str) -> tuple[str, ...] | None:
         """The section path of a heading inside a file or heading root, else None."""
-        if item == root or not root.startswith('doc_') or not item.startswith('doc_'):
+        if item == root or not all(name.startswith('doc_') for name in (root, item)):
             return None
         container, document = self._items.document(root), self._items.document(item)
-        if (container is None or document is None or document.entry is None
-                or document.visible.id != container.visible.id or not container.holds(document.entry.start)):
+        if container is None or document is None:
             return None
-        return tuple(document.entry.path)
+        return tuple(document.entry.path) if _holds_heading(container, document) else None
 
     def attention(self, link: Link) -> dict | None:
         return self._shown.attention(link)
 
+    def _only_replacements(self, item: str, record: MemoryRecord) -> bool:
+        """Whether a walk follows nothing but this memory's replacements: it is retired and the walk began elsewhere."""
+        return not record.is_current and item != (self._root_id or self._request.root)
+
     def phases(self, item: str, kind: str) -> tuple[str, ...]:
         selected = set(self._request.kinds)
-        if kind == 'memory' and item != (self._root_id or self._request.root):
-            record = self._items.memory(item)
-            if record is not None and not record.is_current:
-                selected &= {'replaces'}
+        record = self._items.memory(item) if kind == 'memory' else None
+        if record is not None and self._only_replacements(item, record):
+            selected &= {'replaces'}
         return tuple(edge.name for edge in _EDGES[kind].values()
                      if selected.intersection(edge.kinds) and edge.applies(self._request, item))
 
@@ -131,8 +133,8 @@ class IndexGraph:
         subject = self._items.memory(item) if kind == 'memory' else self._items.document(item)
         if subject is None:
             return Expanded((), 0)
-        if (kind == 'memory' and item != (self._root_id or self._request.root)
-                and not subject.is_current and phase not in ('replaced_in', 'replaced_out')):
+        replacing = kind != 'memory' or phase in ('replaced_in', 'replaced_out')
+        if not replacing and self._only_replacements(item, subject):
             # A continuation may have scheduled these phases before retirement.
             return Expanded((), 0)
         edge = _EDGES[kind][phase]
@@ -318,9 +320,7 @@ class IndexGraph:
                 continue
             source, target = (document.item, heading[1]) if forward else (heading[1], document.item)
             link = self._structural_link(document, kind, source, target)
-            follows = link.kind in self._request.kinds and (self._request.direction == 'both'
-                       or self._request.direction == 'out' and link.source == document.item
-                       or self._request.direction == 'in' and link.target == document.item)
+            follows = kind in self._request.kinds and self._request.direction in ('both', 'out' if forward else 'in')
             steps.append(Step(position, link, heading[1]) if follows else Step(position))
         end = start + len(steps)
         return Expanded(tuple(steps), len(steps), end if end < len(neighbors) else None)
@@ -383,8 +383,8 @@ class IndexGraph:
         return Expanded(tuple(self._citing(citation, document) for citation in found), max(1, examined), after)
 
     def _citing(self, citation, document: WalkDocument | None) -> Step:
-        if (document is not None and citation.reading is not None
-                and not self._items.inside(document, citation.reading)):
+        placed = document is not None and citation.reading is not None
+        if placed and not self._items.inside(document, citation.reading):
             return Step(citation.key)
         step = self._cited(citation.memory_id, citation.owner, citation.entry, citation.key, reading=citation.reading)
         return replace(step, reaches=citation.memory_id) if step.skipped is None else step
@@ -433,6 +433,12 @@ def restore_position(value: Any) -> Any:
     if value is None or isinstance(value, int | str):
         return value
     return tuple(value)
+
+
+def _holds_heading(container: WalkDocument, document: WalkDocument) -> bool:
+    """Whether ``document`` is a heading inside ``container``, a file or a heading."""
+    return (document.entry is not None and document.visible.id == container.visible.id
+            and container.holds(document.entry.start))
 
 
 def _unfollowed(reason: str, link: Link, position: Any) -> Step:
