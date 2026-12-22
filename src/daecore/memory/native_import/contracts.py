@@ -1,6 +1,9 @@
 """Records shared by native-memory discovery, mapping and reconciliation."""
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -83,6 +86,28 @@ class NativeMemorySource:
         return counts
 
 
+@dataclass(frozen=True, slots=True)
+class FileTarget:
+    """One file of a connected source, and the names its memories are stored under."""
+
+    source: NativeMemorySource
+    item: NativeMemoryFile
+    source_id: str
+    path: str
+    # The path within the source, which a move of its folder keeps.
+    relative_path: str
+
+    @classmethod
+    def of(cls, source: NativeMemorySource, item: NativeMemoryFile, source_id: str) -> FileTarget:
+        try:
+            relative = item.path.relative_to(source.path).as_posix()
+        except ValueError:
+            relative = item.basename
+        if source.segment_key:
+            relative = f'{source.segment_key}/{relative}'
+        return cls(source, item, source_id, str(item.path), relative)
+
+
 @dataclass(frozen=True)
 class SkippedItem:
     """A file or passage refused for its own content, such as its size, its text or a link out of its folder.
@@ -140,6 +165,13 @@ class NativeImportReport:
 
     def add_stage_ms(self, stage: str, elapsed_ms: float) -> None:
         self.stage_ms[stage] = self.stage_ms.get(stage, 0.0) + elapsed_ms
+
+    @contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        """Time one stage; one that raises is not counted."""
+        started = time.perf_counter()
+        yield
+        self.add_stage_ms(name, (time.perf_counter() - started) * 1000.0)
 
     def file_error(self, path: Path, reason: str) -> None:
         text = f'{path}: {reason}'

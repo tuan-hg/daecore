@@ -12,13 +12,14 @@ from daecore.input_budget import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory import consent as _consent
 from daecore.memory.native_folders import settle_folders
 from daecore.memory.native_import.contracts import (
+    FileTarget,
     NativeImportReport,
     NativeMemoryFile,
     NativeMemorySource,
     NativeReconciliation,
     SkippedItem,
 )
-from daecore.memory.native_import.mapping import _import_file, _source_relative_key
+from daecore.memory.native_import.file_import import FileImportOptions, import_file
 from daecore.memory.native_import.reconcile import (
     _new_reconciliation,
     _path_identity,
@@ -208,19 +209,16 @@ class _ImportPass:
 
     def _read_file(self, source: NativeMemorySource, item: NativeMemoryFile, state: _SourceImport) -> None:
         # A tokenizer failure stops the pass. A failed file keeps its previous mirror.
-        geometry = self._passage_geometry()
+        options = FileImportOptions(self._passage_geometry(), state.reproject_unchanged, self.touch_unchanged)
         report = self.report
+        target = FileTarget.of(source, item, state.source_id)
         with self._unit(source, item):
             try:
                 skipped_before = len(report.skipped)
-                imported, complete = _import_file(
-                    self.store, source, item, report, source_id=state.source_id,
-                    reproject_unchanged=state.reproject_unchanged,
-                    touch_unchanged=self.touch_unchanged, geometry=geometry,
-                )
+                imported, complete = import_file(self.store, target, report, options)
                 state.seen_record_ids.update(imported)
                 if complete:
-                    state.read_files[_source_relative_key(source, item)] = item.path
+                    state.read_files[target.relative_path] = item.path
                     report.file_outcomes[item.path] = None
                     return
                 state.blocked_paths.add(item.path)

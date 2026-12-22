@@ -27,7 +27,7 @@ from daecore.memory.native_import.import_pass import (
     import_native_memory_sources,
     native_file_event,
 )
-from daecore.memory.native_import.mapping import (
+from daecore.memory.native_import.stored_sources import (
     move_native_source,
     native_paths_outside,
     native_source_identities,
