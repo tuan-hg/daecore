@@ -6,6 +6,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -14,6 +15,7 @@ from daecore.file_read import FileTooLargeError, read_regular_observation, regul
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.text_decoding import decode_text
+from daecore.workspace.path_spelling import listed_names, stored_spelling
 
 ANSWER_SECONDS = 0.5
 """How long one file may hold a reply. A local file takes about a millisecond; a drive that is gone can take a minute."""
@@ -134,6 +136,7 @@ class ProjectFiles:
         self._roots, self._clock = roots, clock
         self._patience: dict[str, float] = {}
         self._rules: dict[str, WorkspaceIgnore] = {}
+        self._listed = cache(listed_names)
         self._read: OrderedDict[tuple[str, str], FileText | FileUnread | None] = OrderedDict()
 
     def read(self, workspace_id: str, path: str) -> FileText | None:
@@ -184,7 +187,7 @@ class ProjectFiles:
             raise FileUnread('private')
         if not actual.is_file():
             return None
-        spelled = actual.relative_to(base).as_posix()
+        spelled = stored_spelling(actual.relative_to(base).as_posix(), base, listed=self._listed)
         if callable(rules):
             rules = self._rules[workspace_id] = rules(base)
         if _private(spelled) or rules.is_ignored(path) or rules.is_ignored(spelled):

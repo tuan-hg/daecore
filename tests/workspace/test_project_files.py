@@ -78,6 +78,22 @@ def test_a_file_daecore_may_not_or_cannot_read_is_never_shown(tmp_path, path, da
     assert _reason(ProjectFiles({'ws-app': str(root)}), path) == reason
 
 
+def test_a_path_in_another_case_is_the_file_its_folders_name(tmp_path) -> None:
+    """A rule that closes a folder must close it under every spelling the disk accepts. A disk that tells the spellings
+    apart has no such file."""
+    root = _project(tmp_path)
+    _write(root, '.gitignore', 'private/\n')
+    _write(root, '.git/HEAD', 'ref: refs/heads/main\n')
+    _write(root, 'Src/Client.py', 'MAX_RETRIES = 3\n')
+    _write(root, 'private/keys.py', 'KEY = 1\n')
+    opened = ProjectFiles({'ws-app': str(root)})
+    if not (root / 'PRIVATE').exists():
+        assert opened.read('ws-app', 'SRC/client.PY') is None and opened.read('ws-app', 'PRIVATE/keys.py') is None
+        return
+    assert opened.read('ws-app', 'SRC/client.PY').path == 'Src/Client.py'
+    assert _reason(opened, 'PRIVATE/keys.py') == 'private'
+
+
 def test_only_a_file_inside_the_project_is_opened(tmp_path) -> None:
     root = _project(tmp_path)
     (root / 'src').mkdir()
