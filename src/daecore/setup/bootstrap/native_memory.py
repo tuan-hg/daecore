@@ -174,26 +174,24 @@ def _resolve_native_memory_plan(
 
     # The review names what is connected, what cannot be read now, and what an unattended run left undecided.
     new_sources = [source for source in sources if source.consent_key not in state]
-    newly_selected: list[Any] = []
-    declined: list[Any] = []
-    undecided: list[Any] = []
-    if new_sources:
-        if select_sources is not None and not opts.yes and not opts.confirm_detected:
-            newly_selected = select_sources(new_sources)
-            refused = _left_out(new_sources, newly_selected)
-        else:
-            newly_selected, refused = _confirm_native_memory_sources(opts, new_sources)
-            if not (newly_selected or refused):
-                undecided = new_sources
-        selected.extend(newly_selected)
-        declined = [source for source in refused if source.workspace_id]
+    chosen, refused = _choose_new_sources(opts, new_sources, select_sources)
     return NativeMemoryPlan(
         discovered=tuple(sources),
-        selected=tuple(selected),
-        newly_selected=tuple(newly_selected),
-        declined=tuple(declined),
-        undecided=tuple(undecided),
+        selected=(*selected, *chosen),
+        newly_selected=tuple(chosen),
+        declined=tuple(source for source in refused if source.workspace_id),
+        undecided=() if chosen or refused else tuple(new_sources),
     )
+
+
+def _choose_new_sources(opts: InstallOptions, sources: list[Any], select_sources) -> tuple[list[Any], list[Any]]:
+    """The sources chosen and those refused, asked in the wizard's own checklist when it offers one."""
+    if not sources:
+        return [], []
+    if select_sources is None or opts.yes or opts.confirm_detected:
+        return _confirm_native_memory_sources(opts, sources)
+    chosen = select_sources(sources)
+    return chosen, _left_out(sources, chosen)
 
 
 def _apply_native_memory_plan(
@@ -206,45 +204,46 @@ def _apply_native_memory_plan(
     if plan.error:
         return PlanApplyOutcome(False, plan.error)
 
-    from daecore.sync.consent import decline_install_sources, grant_install_sources
-    from daecore.sync.discovery import persist_native_discovery
-    from daecore.sync.reattach import import_native_sources
-    from daecore.workspace.registry import load_registry
-
-    consent_errors: list[str] = []
     selected = list(plan.selected)
-    newly_selected_keys = {
-        source.consent_key for source in plan.newly_selected
-    }
+    consent_error = None
     try:
-        registry = load_registry()
-        names = {
-            entry.workspace_id: entry.display_name
-            for entry in (registry.workspaces if registry is not None else ())
-        }
-        persist_native_discovery(
-            plan.discovered,
-            complete_scan=True,
-            touch_unchanged=False,
-            workspace_display=names,
-        )
-        decline_install_sources(list(plan.declined), names=names)
+        _save_choices(plan)
         if not selected:
             return PlanApplyOutcome(
                 True,
                 'No agent memory sources selected',
             )
-        grant_install_sources(list(plan.newly_selected), names=names)
     except Exception as exc:  # noqa: BLE001 - a consent failure is reported and its sources dropped
-        consent_errors.append(str(exc) or 'Could not save agent memory connection choices')
-        selected = [
-            source
-            for source in selected
-            if source.consent_key not in newly_selected_keys
-        ]
+        consent_error = str(exc) or 'Could not save agent memory connection choices'
+        unsaved = {source.consent_key for source in plan.newly_selected}
+        selected = [source for source in selected if source.consent_key not in unsaved]
+        if not selected:
+            return PlanApplyOutcome(False, consent_error)
+    return _sync_selected(config, selected, consent_error)
 
-    if not selected:
-        return PlanApplyOutcome(False, '; '.join(consent_errors))
+
+def _save_choices(plan: NativeMemoryPlan) -> None:
+    from daecore.sync.consent import decline_install_sources, grant_install_sources
+    from daecore.sync.discovery import persist_native_discovery
+    from daecore.workspace.registry import load_registry
+
+    registry = load_registry()
+    names = {
+        entry.workspace_id: entry.display_name
+        for entry in (registry.workspaces if registry is not None else ())
+    }
+    persist_native_discovery(
+        plan.discovered,
+        complete_scan=True,
+        touch_unchanged=False,
+        workspace_display=names,
+    )
+    decline_install_sources(list(plan.declined), names=names)
+    grant_install_sources(list(plan.newly_selected), names=names)
+
+
+def _sync_selected(config, selected: list[Any], consent_error: str | None) -> PlanApplyOutcome:
+    from daecore.sync.reattach import import_native_sources
 
     try:
         report = import_native_sources(
@@ -269,7 +268,8 @@ def _apply_native_memory_plan(
     )
     for item in getattr(report, 'skipped', ()) or ():
         term.step('warn', 'Agent memory sync', detail=f'skipped {item}', stream=sys.stderr)
-    problems = consent_errors + [str(error) for error in report.errors]
+    problems = [] if consent_error is None else [consent_error]
+    problems += [str(error) for error in report.errors]
     if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
         problems.append('some memory folders could not be fully read')
     return PlanApplyOutcome(
@@ -298,64 +298,72 @@ def _confirm_native_memory_sources(
 def _prompt_native_memory_sources(sources) -> tuple[list, list]:
     groups = source_groups(sources)
     try:
-        import questionary
-
-        from daecore.term._questionary import (
-            CHECKLIST_INSTRUCTION,
-            checklist_style,
-            checklist_title,
-        )
-
-        labels = [
-            (provider_for_kind(group[0].kind).display_name,
-             term.count(sum(len(source.files) for source in group), 'file'),
-             '; '.join(str(source.path) for source in group),
-             group)
-            for group in groups
-        ]
-        name_width = max(len(name) for name, _meta, _detail, _source in labels)
-        meta_width = max(len(meta) for _name, meta, _detail, _source in labels)
-        choices = [
-            questionary.Choice(
-                title=checklist_title(
-                    name,
-                    meta,
-                    detail,
-                    name_width=name_width,
-                    meta_width=meta_width,
-                ),
-                value=source,
-                checked=True,
-            )
-            for name, meta, detail, source in labels
-        ]
-        with term.suspend_live_output(stream=sys.stderr):
-            answer = questionary.checkbox(
-                'Select agent memory sources to connect:',
-                choices=choices,
-                instruction=CHECKLIST_INSTRUCTION,
-                style=checklist_style(),
-            ).ask()
-        if answer is None:
-            raise KeyboardInterrupt
-        chosen = [source for group in answer for source in group]
-        return chosen, _left_out(sources, chosen)
+        answer = _ask_checklist(groups)
     except Exception:  # noqa: BLE001 - a checklist that cannot render falls back to one prompt per source
-        selected, refused = [], []
-        for group in groups:
-            label = (f'{group[0].kind}: {term.count(sum(len(source.files) for source in group), "file")} at '
-                     + '; '.join(str(source.path) for source in group))
-            try:
-                approved = term.confirm(
-                    f'Connect {label}?',
-                    stream=sys.stderr,
-                )
-            except (EOFError, RuntimeError):
-                return selected, refused
-            except KeyboardInterrupt:
-                raise
-            (selected if approved else refused).extend(group)
-        return selected, refused
+        return _ask_each(groups)
+    if answer is None:
+        raise KeyboardInterrupt
+    chosen = [source for group in answer for source in group]
+    return chosen, _left_out(sources, chosen)
+
+
+def _file_count(group) -> str:
+    return term.count(sum(len(source.files) for source in group), 'file')
+
+
+def _folders(group) -> str:
+    return '; '.join(str(source.path) for source in group)
+
+
+def _ask_checklist(groups):
+    """The groups ticked, or None when the person cancelled."""
+    import questionary
+
+    from daecore.term._questionary import (
+        CHECKLIST_INSTRUCTION,
+        checklist_style,
+        checklist_title,
+    )
+
+    labels = [(provider_for_kind(group[0].kind).display_name, _file_count(group), group) for group in groups]
+    name_width = max(len(name) for name, _meta, _group in labels)
+    meta_width = max(len(meta) for _name, meta, _group in labels)
+    choices = [
+        questionary.Choice(
+            title=checklist_title(
+                name,
+                meta,
+                _folders(group),
+                name_width=name_width,
+                meta_width=meta_width,
+            ),
+            value=group,
+            checked=True,
+        )
+        for name, meta, group in labels
+    ]
+    with term.suspend_live_output(stream=sys.stderr):
+        return questionary.checkbox(
+            'Select agent memory sources to connect:',
+            choices=choices,
+            instruction=CHECKLIST_INSTRUCTION,
+            style=checklist_style(),
+        ).ask()
+
+
+def _ask_each(groups) -> tuple[list, list]:
+    """One yes-or-no question per group. Input that ends keeps the answers given so far."""
+    selected, refused = [], []
+    for group in groups:
+        try:
+            approved = term.confirm(
+                f'Connect {group[0].kind}: {_file_count(group)} at {_folders(group)}?',
+                stream=sys.stderr,
+            )
+        except (EOFError, RuntimeError):
+            break
+        (selected if approved else refused).extend(group)
+    return selected, refused
 
 
 def source_groups(sources):
