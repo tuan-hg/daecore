@@ -1,11 +1,9 @@
-"""Plan, move, verify and activate a home under the shared maintenance fence.
+"""Move a home under the shared maintenance fence, record its new location, and start Daecore there.
 
-The fence owns daemon shutdown and admission. The payload mover copies the home
-once, hashing as it reads, reads the copy back once, and publishes it with a
-sealed receipt. The coordinator then verifies the destination and records it as
-Daecore's location. That record is the commit point: every Daecore program reads
-it again each time it looks for the home. Until then the source remains the home
-and can rebuild its decoder enrollment. After publication the move only finishes forward.
+The fence owns daemon shutdown and admission. Once the home is at its new place and verifies, the
+coordinator records it as Daecore's location. That record is the commit point: every Daecore program
+reads it again each time it looks for the home. Until then the source remains the home and can rebuild
+its decoder enrollment. Afterwards the move only finishes forward.
 """
 from __future__ import annotations
 
@@ -17,17 +15,8 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, file_probe, home_pointer
-from daecore.daemon.relocation import planning
-from daecore.daemon.relocation import state as relocation_state
-from daecore.daemon.relocation.copy import (
-    apply_copy_changes,
-    bind_target_directory,
-    record_copied_payload,
-    record_relocation_phase,
-    record_rename_rewrites,
-    reserve_source_backup,
-)
+from daecore import exception_text, home_pointer
+from daecore.daemon.relocation import mover, planning
 from daecore.daemon.relocation.outcome import (
     SERVICE_FAILED,
     SERVICE_ON_DEMAND,
@@ -38,34 +27,14 @@ from daecore.daemon.relocation.outcome import (
 from daecore.daemon.relocation.state import (
     RelocationStateError,
     normalize_relocation_path,
-    publish_final_receipt,
-    publish_relocation_marker,
-    read_final_receipt,
     relocation_paths_equal,
-    relocation_staging_path,
 )
 from daecore.home_pointer import HOME_ENV_VAR
 from daecore.paths import home as daecore_home
-from daecore.private_files import control_directory, create_private_directory
-from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
-from daecore.storage.database import invalidate_path
-from daecore.tree_copy import CopiedPathChange
 
 
 class MoveCommittedError(RelocationStateError):
     """The move is recorded, so it stands, but finishing it here failed; Daecore finishes it when it next starts."""
-
-
-class RenameRefused(RelocationStateError):
-    """The home could not be renamed, typically because a file in it is open; nothing changed."""
-
-
-class HandedToLauncher(RelocationStateError):
-    """The move is prepared and its note left; the launcher waiting outside the home renames it."""
-
-    def __init__(self, journal_id: str):
-        super().__init__(f'the launcher renames the home for move {journal_id}')
-        self.journal_id = journal_id
 
 
 def restart_daemon(target: Path) -> bool:
@@ -75,245 +44,6 @@ def restart_daemon(target: Path) -> bool:
     if not relocation_paths_equal(target, daecore_home()):
         return False
     return restart_current()
-
-
-def move_home_payload(
-    plan: RelocatePlan,
-    *,
-    before_move: Callable[[], None] | None = None,
-    journal_id: str | None = None,
-    copied_bytes: Callable[[int, int], None] | None = None,
-    service_was_running: bool = False,
-) -> RelocateResult:
-    """Move ``source`` (a populated Daecore home) to ``target``.
-
-    A dry run never gets here: it is the plan alone.
-
-    Parameters
-    ----------
-    plan
-        The exact resolved plan approved by the caller, revalidated before copying.
-    before_move
-        Optional coordinator callback invoked after the rollback backup is
-        durable and immediately before the source or target is changed.
-    journal_id
-        Maintenance journal id of the owning fenced operation, recorded in
-        the backup's retired marker so a crashed move's backup binds to
-        the exact operation that made it.
-    copied_bytes
-        Told the bytes copied so far and the total as the copy goes.
-    """
-    source, target = plan.source, plan.target
-    if not plan.allowed:
-        return RelocateResult(plan.source, plan.target, False, False, plan.reason, plan=plan)
-    current = planning.plan_relocate_home(source, target, method=plan.method)
-    if current != plan:
-        refused = replace(
-            plan, allowed=False,
-            reason=(current.reason if not current.allowed else 'the approved relocation plan changed'),
-            action_hint='Review the current relocation plan and approve it again.',
-        )
-        return RelocateResult(source, target, False, False, refused.reason, plan=refused)
-    if plan.residual is not None and before_move is None:
-        return RelocateResult(
-            plan.source,
-            plan.target,
-            False,
-            False,
-            "sealed relocation residual cleanup requires offline maintenance",
-            plan=plan,
-        )
-    source = plan.source
-    target = plan.target
-
-    # The coordinator already holds the offline fence. Recheck work before
-    # creating the rollback backup or changing the source.
-    blocked = planning.work_refusal(source)
-    if blocked is not None:
-        return RelocateResult(source, target, False, False, blocked[0],
-                              plan=RelocatePlan(source, target, False, *blocked))
-
-    from daecore.daemon.runtime import (
-        relocation_runtimes,
-        runtime_copy_exclusions,
-        runtime_relocation_changes,
-    )
-    from daecore.inference.model.cache import apply_runtime_lease_copies, plan_runtime_lease_copies
-    from daecore.operations.tree_snapshot import tree_entries_sha256, tree_snapshot_entries
-    from daecore.storage.index.diagnostics import copied_diagnostic_changes
-
-    move_journal_id = journal_id or uuid.uuid4().hex
-    runtimes = relocation_runtimes(source)
-    with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=move_journal_id, service_was_running=service_was_running)
-        if before_move is not None:
-            before_move()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if plan.residual is not None:
-            relocation_state.remove_relocation_residual(
-                plan.residual,
-                source=source,
-                target=target,
-            )
-        if file_probe.path_exists(target):
-            # Preflight permits only an empty existing target. Remove that shell so
-            # the verified staging directory can be renamed atomically into place.
-            target.rmdir()
-
-        staging = relocation_staging_path(target)
-        create_private_directory(staging)
-        bind_target_directory(source, staging, journal_id=move_journal_id)
-        publish_relocation_marker(
-            staging, source=source, target=target, journal_id=move_journal_id,
-            state='copying', payload_sha256=None,
-        )
-        # One pass over the source: each file is hashed as it is copied, and nothing reads the
-        # source again. The read-back below, and the list of what removal may later delete from
-        # the old folder, both come from these entries.
-        copied, entries = relocation_state.copy_relocation_payload(
-            source, staging, excluded=runtime_copy_exclusions(source), copied_bytes=copied_bytes)
-        leases = plan_runtime_lease_copies(copied, target, runtimes)
-        changes = list(runtime_relocation_changes(source, target))
-        external = []
-        for lease in leases:
-            path = Path(lease['path'])
-            if path.is_relative_to(source):
-                changes.append(CopiedPathChange(path.relative_to(source).as_posix(), contents=lease['body'].encode('utf-8')))
-            else:
-                external.append(lease)
-        changes.extend(copied_diagnostic_changes(source / 'index.db', copied))
-        record_copied_payload(
-            source, journal_id=move_journal_id, entries=entries, changes=changes, external_leases=external)
-        expected = {entry.relative_path: entry for entry in entries}
-        for relative, written in apply_copy_changes(copied, changes, journal_id=move_journal_id).items():
-            if written is None:
-                expected.pop(relative, None)
-            else:
-                expected[relative] = written
-        # One pass over the copy: what the disk now holds must be what was read and written.
-        staged = tree_snapshot_entries(
-            staging, label='relocation payload', error=RelocationStateError,
-            excluded_relative_paths=relocation_state.RELOCATION_CONTROL_PATHS, allow_empty=True)
-        if {entry.relative_path: entry for entry in staged} != expected:
-            raise RelocationStateError('the copy read back differently from what was copied; nothing was activated')
-        staged_payload_sha256 = tree_entries_sha256(staged, label='relocation payload', error=RelocationStateError)
-        publish_relocation_marker(
-            staging,
-            source=source,
-            target=target,
-            journal_id=move_journal_id,
-            state="verified",
-            payload_sha256=staged_payload_sha256,
-        )
-        os.replace(staging, target)
-
-        # Existing interpreters keep the unchanged source files through exit.
-        # The target becomes usable only after its own sealed publication.
-        receipt = publish_final_receipt(
-            target,
-            source=source,
-            target=target,
-            journal_id=move_journal_id,
-            payload_sha256=staged_payload_sha256,
-        )
-        (target / SET_ASIDE_MARKER_NAME).unlink()
-        invalidate_path(target)
-        marker = target / "relocation.json"
-        if not file_probe.path_is_file(marker) or receipt != read_final_receipt(target):
-            raise RelocationStateError("relocation receipt was not durably activated")
-        if external:
-            apply_runtime_lease_copies(external, target=target)
-        record_relocation_phase(source, journal_id=move_journal_id, phase='copied')
-
-        # Recording the new location belongs to the fenced coordinator, after
-        # the relocated identity verifies.
-        detail = f"copied and verified {target}; {source} stays the home until the new location is recorded"
-        return RelocateResult(source=source, target=target, moved=True, dry_run=False, detail=detail, plan=plan)
-
-
-def _leave_rename_note(source: Path, target: Path, *, journal_id: str, runtimes) -> dict:
-    """Prepare the rename: the target's parent, the staged location record, and the note naming both.
-
-    The note lets the launcher rename a home this program runs from, and lets the next Daecore
-    program finish a rename that stopped before its record was put in place. A target's parent
-    that cannot be made, or an empty target that cannot be removed, refuses the rename.
-    """
-    import hashlib
-
-    from daecore._atomic_file import publish_bytes
-    from daecore.relay_support.home_location import encode_home_pointer
-    from daecore.relay_support.home_rename import (
-        encode_rename_note,
-        read_rename_note,
-        rename_note_path,
-        staged_pointer_path,
-    )
-
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if file_probe.path_exists(target):
-            target.rmdir()  # Planning permits only an empty existing target.
-    except OSError as exc:
-        raise RenameRefused(exception_text.reason(exc)) from exc
-    record = encode_home_pointer(target, journal=journal_id)
-    info = source.lstat()
-    with control_directory(rename_note_path().parent, create=True, trusted=True):
-        publish_bytes(staged_pointer_path(journal_id), record)
-        publish_bytes(rename_note_path(), encode_rename_note(
-            journal=journal_id, source=source, target=target, source_identity=[info.st_dev, info.st_ino],
-            runtimes=list(runtimes), pointer_sha256=hashlib.sha256(record).hexdigest()))
-    return read_rename_note()
-
-
-def rename_home_payload(
-    plan: RelocatePlan,
-    *,
-    before_move: Callable[[], None],
-    journal_id: str,
-    service_was_running: bool = False,
-) -> RelocateResult:
-    """Rename the home to the target on its own filesystem, and record the new location at once.
-
-    A rename keeps every file, so nothing is copied or read back. What names an absolute path
-    inside the home is recorded beforehand and rewritten afterwards. Recording the location
-    right after the rename commits the move, which then only finishes forward. A rename the
-    system refuses, typically because a file in the home is open, changes nothing and raises
-    :class:`RenameRefused`. A plan the launcher renames stops once the move is prepared and
-    raises :class:`HandedToLauncher`.
-    """
-    from daecore.daemon.runtime import relocation_runtimes, runtime_relocation_changes
-    from daecore.inference.model.cache import plan_runtime_lease_moves
-    from daecore.relay_support.home_rename import rename_by_note
-
-    source, target = plan.source, plan.target
-    current = planning.plan_relocate_home(source, target, method='rename')
-    if current != plan:
-        refused = replace(plan, allowed=False,
-                          reason=(current.reason if not current.allowed else 'the approved relocation plan changed'),
-                          action_hint='Review the current relocation plan and approve it again.')
-        return RelocateResult(source, target, False, False, refused.reason, plan=refused)
-    blocked = planning.work_refusal(source)
-    if blocked is not None:
-        return RelocateResult(source, target, False, False, blocked[0],
-                              plan=RelocatePlan(source, target, False, *blocked))
-    runtimes = relocation_runtimes(source)
-    changes = runtime_relocation_changes(source, target)
-    lease_moves = plan_runtime_lease_moves(source, target, runtimes)
-    with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=journal_id, method='rename',
-                              service_was_running=service_was_running)
-        record_rename_rewrites(source, journal_id=journal_id, changes=changes, lease_moves=lease_moves)
-        before_move()
-        note = _leave_rename_note(source, target, journal_id=journal_id, runtimes=runtimes)
-        if plan.by_launcher:
-            raise HandedToLauncher(journal_id)
-        # The same step the launcher takes: hold the runtimes, rename, and put the record in place.
-        refused = rename_by_note(note)
-        if refused is not None:
-            raise RenameRefused(refused)
-    invalidate_path(target)
-    return RelocateResult(source, target, moved=True, dry_run=False, activated=True,
-                          detail=f'renamed {source} to {target}', plan=plan)
 
 
 def maintenance_recovery_pending() -> bool:
@@ -346,7 +76,7 @@ def relocate_home(plan: RelocatePlan, *,
     """
     try:
         return _relocate(plan, copied_bytes)
-    except RenameRefused as refused:
+    except mover.RenameRefused as refused:
         from daecore.daemon.automatic_recovery import (
             AutomaticRecoveryState,
             attempt_automatic_maintenance_recovery,
@@ -430,10 +160,10 @@ def _relocate(plan: RelocatePlan, copied_bytes) -> RelocateResult:
                 cutover_started = True
 
             try:
-                result = (rename_home_payload(plan, before_move=before_move, journal_id=journal_id,
+                result = (mover.rename_home_payload(plan, before_move=before_move, journal_id=journal_id,
                                               service_was_running=fence.daemon_was_running)
                           if plan.method == 'rename' else
-                          move_home_payload(plan, before_move=before_move, journal_id=journal_id,
+                          mover.move_home_payload(plan, before_move=before_move, journal_id=journal_id,
                                             copied_bytes=copied_bytes,
                                             service_was_running=fence.daemon_was_running))
             except BaseException as exc:

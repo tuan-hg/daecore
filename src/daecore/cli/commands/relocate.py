@@ -16,7 +16,8 @@ from daecore import exit_codes, term
 from daecore._exclusive_lock import lock_fault
 from daecore.cli import data
 from daecore.daemon.relocation import coordinator, planning
-from daecore.daemon.relocation.coordinator import HandedToLauncher, MoveCommittedError
+from daecore.daemon.relocation.coordinator import MoveCommittedError
+from daecore.daemon.relocation.mover import HandedToLauncher
 from daecore.daemon.relocation.outcome import (
     SERVICE_FAILED,
     SERVICE_ON_DEMAND,

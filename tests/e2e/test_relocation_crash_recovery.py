@@ -14,7 +14,7 @@ _DRIVER = textwrap.dedent('''
     from pathlib import Path
 
     from daecore import home_pointer
-    from daecore.daemon.relocation import coordinator, planning
+    from daecore.daemon.relocation import coordinator, mover, planning
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
@@ -108,7 +108,7 @@ _DRIVER = textwrap.dedent('''
         def crash_before_payload(*args, **kwargs):
             os._exit(97)
 
-        coordinator.move_home_payload = crash_before_payload
+        mover.move_home_payload = crash_before_payload
         coordinator.relocate_home(planning.plan_relocate_home(source, target))
         raise AssertionError('move never reached its fenced payload stage')
     if action.startswith('move-'):

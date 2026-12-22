@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator, planning
+from daecore.daemon.relocation import coordinator, mover, planning
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
 from daecore.operation_files import WorkArea
@@ -738,7 +738,7 @@ def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeyp
 
     monkeypatch.setattr(relocation_state, 'copy_relocation_payload', interrupted)
     with pytest.raises(OSError, match='interrupted copy'):
-        coordinator.move_home_payload(planning.plan_relocate_home(source, target))
+        mover.move_home_payload(planning.plan_relocate_home(source, target))
     observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
     staging = relocation_state.relocation_staging_path(target)
     assert {str(source), str(staging)} <= {item.path for item in observations if item.owner == 'relocation'}

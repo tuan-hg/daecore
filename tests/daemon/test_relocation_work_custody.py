@@ -4,7 +4,7 @@ import pytest
 
 import daecore.storage.database as database
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator, planning
+from daecore.daemon.relocation import mover, planning
 from daecore.operation_files import WorkArea
 from daecore.storage.database import FsSafetyVerdict
 
@@ -42,7 +42,7 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
     assert not plan.allowed
     assert 'work' in plan.reason
     assert 'automatic cleanup' in plan.action_hint
-    result = coordinator.move_home_payload(
+    result = mover.move_home_payload(
         planning.plan_relocate_home(source, target),
     )
     assert not result.moved
@@ -68,7 +68,7 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
         return plan
 
     monkeypatch.setattr(planning, 'plan_relocate_home', new_dependency)
-    result = coordinator.move_home_payload(approved)
+    result = mover.move_home_payload(approved)
     assert not result.moved
     assert 'work' in result.detail
     assert source.exists() and not target.exists()
@@ -82,7 +82,7 @@ def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
     assert WorkArea(source).publication_areas() == ()
-    result = coordinator.move_home_payload(
+    result = mover.move_home_payload(
         planning.plan_relocate_home(source, target),
     )
     assert result.moved, result.detail
