@@ -51,7 +51,7 @@ def _verify_first_generation(target, records, *, encryption_key, dimensions: int
     from contextlib import closing
     from itertools import batched
 
-    from daecore.memory.index_projection import verify_selected_projection
+    from daecore.memory.projection_readback import verify_selected_projection
     from daecore.storage.index import connections
 
     with (closing(connections.open_db_readonly(target, encryption_key=encryption_key)) as private,
@@ -66,9 +66,9 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
     from contextlib import closing
     from itertools import batched
 
-    from daecore.memory.index_projection import (
+    from daecore.memory.index_projection import project_selected
+    from daecore.memory.projection_readback import (
         project_linked_citations,
-        project_selected,
         require_projection_profile,
     )
     from daecore.operations.context import require_operation_authority

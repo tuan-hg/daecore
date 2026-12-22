@@ -15,7 +15,6 @@ from daecore.config import Config
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory import mirrored_documents, projection_outbox
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
-from daecore.memory.index_projection import converge_projection
 from daecore.memory.native_import import (
     NativeReconciliation,
     discover_native_memory_sources,
@@ -23,6 +22,7 @@ from daecore.memory.native_import import (
     native_mirror_record_ids,
     remove_native_mirror,
 )
+from daecore.memory.projection_convergence import converge_projection
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.store import MemoryStore
 from daecore.operations.errors import OperationAuthorityError

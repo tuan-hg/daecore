@@ -15,11 +15,10 @@ carries no memory rows (fresh install, no daemon, isolated test stores).
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import time
 from bisect import bisect_right
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Collection, Iterator
 from typing import Any
 
 from daecore.documents.links import WrittenLink, written_links
@@ -34,10 +33,6 @@ from daecore.memory.records.origin_rights import (
 from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.index import (
     chunk_projection,
-    connections,
-    metadata,
-    model_policy,
-    profiles,
     vector_encoding,
 )
 from daecore.storage.index.schema import (
@@ -321,6 +316,7 @@ def remove_record(conn, memory_id: str) -> bool:
     return removed
 
 
+# The release check imports this name inside older installed releases, so its name, place and arguments stay.
 def _projection_matches(
     record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int, citation_roots: dict, require_direction=False,
 ) -> bool:
@@ -350,95 +346,6 @@ def _projection_matches(
         if actual != value:
             return False
     return True
-
-
-def _read_projection_rows(conn, identities=None):
-    from daecore.storage.index.citation_reading import read_citation_status_keys
-    from daecore.storage.index.memory_links import read_memory_link_revisions
-    from daecore.storage.index.payloads import hydrate_text_rows, payloads
-
-    condition = 'IS NOT NULL' if identities is None else 'IN (SELECT value FROM json_each(?))'
-    args = () if identities is None else (json.dumps(identities),)
-    rows = hydrate_text_rows(conn, conn.execute(
-        'SELECT chunks.*, v.embedding_ref AS _embedding_ref FROM chunks '
-        'LEFT JOIN chunk_search_atoms a ON a.chunk_id=chunks.id '
-        'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id WHERE chunks.memory_id ' + condition, args,
-    ).fetchall())
-    present = [row for row in rows if row['_embedding_ref'] is not None]
-    vectors = payloads(conn).read(row['_embedding_ref'] for row in present)
-    for row in rows:
-        row['_embedding'] = None
-    for row, vector in zip(present, vectors, strict=True):
-        row['_embedding'] = vector
-    indexed = {row['memory_id']: row for row in rows}
-    if len(indexed) != len(rows):
-        raise RuntimeError('memory projection contains duplicate canonical identities')
-    return indexed, read_memory_link_revisions(conn, identities), read_citation_status_keys(conn, identities)
-
-
-def require_projection_profile(conn, config, dimensions):
-    from daecore.inference.model.registry import embed_model_fingerprint
-    from daecore.inference.profile import embed_compat_mismatch
-
-    profiles.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
-    if (metadata.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
-            or embed_compat_mismatch(conn) is not None):
-        raise RuntimeError('memory projection requires a compatible rebuilt index')
-
-
-def project_linked_citations(conn, records, scopes, roots, digest, *, verify=False):
-    from daecore.sqlite_identity import row_digest
-    from daecore.storage.index.citation_reading import linked_citation_statuses
-
-    holders = [(r.id, citing_scope(r), document_citations(r)) for r in records if r.is_current]
-    rows = linked_citation_statuses(conn, holders, scopes=scopes, roots=roots, verify=verify)
-    for row in sorted(rows, key=lambda r: (r[2], r[0])):
-        digest.update(row_digest(row))
-
-
-def verify_projection_absent(conn, identities):
-    """Prove an erased, held or no longer eligible memory has no searchable projection."""
-    indexed, links, statuses = _read_projection_rows(conn, list(identities))
-    if indexed or links or statuses:
-        raise RuntimeError('a withdrawn memory remains in the candidate')
-
-
-def verify_selected_projection(conn, records, *, dimensions, citation_roots):
-    """Verify served payloads and links for precisely this batch, including retired absences."""
-    from daecore.documents.resolution import LinkSource, link_keys
-    from daecore.storage.index.citation_reading import judged_statuses, read_judged_statuses
-    from daecore.storage.index.memory_links import read_selected_links
-
-    ids = [record.id for record in records]
-    indexed, links, statuses = _read_projection_rows(conn, ids)
-    searchable = {row[0] for row in conn.execute(
-        'SELECT c.memory_id FROM chunks c JOIN chunk_search_atoms a ON a.chunk_id=c.id '
-        'JOIN lexical_documents l ON l.atom_id=a.atom_id JOIN vec_codes v ON v.rowid=a.atom_id '
-        'WHERE c.memory_id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
-    if searchable != {record.id for record in records if record.is_current}:
-        raise RuntimeError('the served projection is missing a search entry or serves a retired memory')
-    written, indexed_keys = read_selected_links(conn, ids)
-    expected_keys = set()
-    projected_citations = read_judged_statuses(conn, ids)
-    expected_citations = set()
-    for record in records:
-        identity = record.id
-        if not record.is_current:
-            if identity in indexed or identity in links or identity in statuses:
-                raise RuntimeError(f'a retired memory is still projected: {identity}')
-            continue
-        if not _projection_matches(record, indexed.get(identity), links.get(identity, {}), statuses.get(identity, {}),
-                                   dimensions=dimensions, citation_roots=citation_roots, require_direction=True):
-            raise RuntimeError(f'the served projection differs for {identity}')
-        for owner, _, expected in memory_link_owners(record):
-            expected_keys.update((key, identity, owner, link.ordinal) for link in expected
-                                 for key in link_keys(link, LinkSource()))
-            if tuple(written.pop((identity, owner), ())) != expected:
-                raise RuntimeError(f'the served written links differ for {identity}')
-        expected_citations.update(judged_statuses(conn, identity, document_citations(record),
-                                                   citing_scope=citing_scope(record), roots=citation_roots))
-    if written or indexed_keys != expected_keys or projected_citations != expected_citations:
-        raise RuntimeError('the served links or citation judgements differ from the added memories')
 
 
 def projection_windows(records):
@@ -507,194 +414,13 @@ def _project_window(conn, records, embedder, citation_roots, on_embed):
         remove_record(conn, memory_id)
 
 
-def converge_projection(
-    config, store, *, fence, embed_fn: Callable[[list[str]], Any],
-    on_progress: Callable[[int], None] | None = None,
-) -> dict:
-    """Finish and verify canonical memory projection under a containing fence.
-
-    The existing outbox owns replay and acknowledgement. This explicit update
-    pass can retry previously capped work once the environment has changed;
-    a stalled or failing obligation stops convergence rather than pretending
-    an empty completed-work count means success. Reuse vectors only under
-    unchanged embedding identity and content.
-    """
-    from daecore.memory.consent import consent_state, imported_record_is_eligible
-    from daecore.memory.mirrored_documents import publish_queued_file
-    from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
-    from daecore.operations.context import current_operation_context
-    from daecore.operations.contract import Authority, Effect
-    from daecore.storage.index.generations import generation_lease, index_exists
-
-    if current_operation_context() is not fence.operation_context:
-        raise RuntimeError('projection convergence requires its active containing fence')
-    fence.operation_context.require(Authority.CANONICAL_STORE, Effect.MUTATE)
-    fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
-    records = [] if store is None else store.list_records(include_inactive=True)
-    consent = consent_state()
-    expected = {record.id: record for record in records if record.is_current and imported_record_is_eligible(record, consent)}
-    dimensions = model_policy.infer_embed_dim(config.embedder_model)
-    if not index_exists(config.index_path):
-        if expected or (store is not None and store.database.pending_projection(limit=1)):
-            raise RuntimeError('memory projection requires a serving index')
-        return {'memory_records': 0, 'completed_obligations': 0, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
-
-    def read_rows():
-        with generation_lease(config.index_path):
-            conn = connections.open_db_readonly(config.index_path, allow_wal=True)
-            try:
-                from daecore.storage.index.lexical import require_coverage
-
-                require_projection_profile(conn, config, dimensions)
-                require_coverage(conn)
-                return _read_projection_rows(conn)
-            finally:
-                conn.close()
-    indexed, links, statuses = read_rows()
-    projected_ids = indexed.keys() | links.keys() | statuses.keys()
-    if store is None:
-        if projected_ids:
-            raise RuntimeError('projected memories exist but their canonical store is absent')
-        from daecore.paths import store_presence
-
-        def prove_no_links(_result_ids):
-            if store_presence()[0] != 'absent':
-                raise RuntimeError('canonical store absence was not proven during query withdrawal')
-
-        withdrawals = IndexQueryWithdrawalJournal(config.index_path)
-        completed = 0
-        while pending := withdrawals.pending():
-            for item in pending:
-                if not withdrawals.apply(item, prove_no_links):
-                    raise RuntimeError('corpus query withdrawal did not converge')
-                completed += 1
-        return {'memory_records': 0, 'completed_obligations': completed, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
-    from daecore.memory.citation_upkeep import workspace_roots
-
-    citation_roots = workspace_roots(store=store)
-    for record_id, record in expected.items():
-        if not _projection_matches(
-            record, indexed.get(record_id), links.get(record_id, {}), statuses.get(record_id, {}),
-            dimensions=dimensions, citation_roots=citation_roots,
-        ):
-            store.database.enqueue_projection(record_id)
-    for record_id in projected_ids - expected.keys():
-        store.database.enqueue_projection(record_id, 'delete')
-
-    def project(record):
-        if not record.is_current or not imported_record_is_eligible(record, consent):
-            remove(record.id)
-            return
-        from daecore.storage.index.vector_encoding import encoded_vector_size
-
-        prior = indexed.get(record.id)
-        vector = None
-        if prior is not None and prior['content'] == record.content:
-            candidate = prior.get('_embedding')
-            if candidate is not None and len(candidate) == encoded_vector_size(dimensions):
-                import numpy as np
-
-                if np.isfinite(vector_encoding.unpack_embedding(candidate)).all():
-                    vector = candidate
-        if vector is None:
-            vectors = iter(embed_fn([record.content]))
-            vector = next(vectors)
-            if next(vectors, None) is not None:
-                raise RuntimeError('embedder returned more vectors than requested')
-        with generation_lease(config.index_path):
-            conn = connections.open_db(config.index_path)
-            try:
-                project_record(conn, record, vector, consent=consent, citation_roots=citation_roots)
-                conn.commit()
-            finally:
-                conn.close()
-
-    def remove(record_id):
-        with generation_lease(config.index_path):
-            conn = connections.open_db(config.index_path)
-            try:
-                remove_record(conn, record_id)
-                conn.commit()
-            finally:
-                conn.close()
-
-    def refresh_links(record):
-        with generation_lease(config.index_path):
-            conn = connections.open_db(config.index_path)
-            try:
-                project_links(conn, record, consent=consent, citation_roots=citation_roots)
-                conn.commit()
-            finally:
-                conn.close()
-
-    withdrawals = IndexQueryWithdrawalJournal(config.index_path)
-    drainer = OutboxDrainer(
-        store.database, project=project, remove=remove,
-        withdrawal_journal=withdrawals, withdraw_results=store.database.commit_query_result_link_removal,
-        project_links=refresh_links,
-        publish_file=lambda publication, database: publish_queued_file(config.index_path, database, publication),
-    )
-
-    # One cutoff for the whole update: a file it cannot read is tried once, then waits for the daemon's next try,
-    # so it never fails the update or keeps it running.
-    started = time.time()
-
-    def files_due():
-        return store.database.pending_file_publications(due_at=started)
-
-    # Every file publishes again, so a document the index lost without a queued publication is repaired too.
-    store.database.queue_every_file_publication()
-    completed = 0
-    while store.database.pending_projection(limit=1) or files_due() or withdrawals.pending(limit=1):
-        due = {item.seq for item in files_due()}
-        step = drainer.drain_once(max_attempts=None, files_due_at=started)
-        completed += step
-        if on_progress is not None and step:
-            try:
-                on_progress(completed)
-            except Exception:  # noqa: BLE001 - a display error cannot abort recovery
-                pass
-        # A pass that only paused files it could not read left them no longer due, which is progress too.
-        if step == 0 and {item.seq for item in files_due()} == due:
-            pending = store.database.pending_projection(limit=1) or files_due()
-            detail = pending[0].last_error if pending else 'query withdrawal remains pending'
-            raise RuntimeError(f'memory projection did not converge: {detail or "no progress"}')
-    # Read the canonical rows back independently rather than treating a
-    # projector callback's input as proof of the final store. This full scan
-    # belongs to offline update verification.
-    expected = {
-        record.id: record for record in store.list_records(include_inactive=True)
-        if record.is_current and imported_record_is_eligible(record, consent)
-    }
-    observed, observed_links, observed_statuses = read_rows()
-    if (
-        observed.keys() != expected.keys()
-        or (observed_links.keys() | observed_statuses.keys()) - expected.keys()
-        or any(
-            not _projection_matches(
-                record, observed.get(record_id), observed_links.get(record_id, {}),
-                observed_statuses.get(record_id, {}), dimensions=dimensions, citation_roots=citation_roots,
-            )
-            for record_id, record in expected.items()
-        )
-    ):
-        raise RuntimeError('memory projection readback differs from the canonical population')
-    digest = hashlib.sha256()
-    for record_id, row in sorted(observed.items()):
-        digest.update(record_id.encode('utf-8') + b'\0' + row['_embedding'])
-    return {'memory_records': len(expected), 'completed_obligations': completed, 'vector_sha256': digest.hexdigest()}
-
-
 __all__ = [
     'citing_scope',
-    'converge_projection',
     'document_citations',
     'project_links',
     'project_record',
     'project_selected',
-    'verify_selected_projection',
     'record_to_chunk',
-    'require_projection_profile',
     'remove_record',
     'saved_links',
 ]

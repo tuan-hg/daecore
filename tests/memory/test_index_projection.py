@@ -14,7 +14,8 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
-from daecore.memory.index_projection import converge_projection, record_to_chunk
+from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.projection_convergence import converge_projection
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -37,7 +38,8 @@ def _index(config):
 
 
 def test_selected_projection_probes_each_vector_by_key_and_preserves_missing_rows(tmp_path):
-    from daecore.memory.index_projection import project_record, verify_selected_projection
+    from daecore.memory.index_projection import project_record
+    from daecore.memory.projection_readback import verify_selected_projection
 
     records = [make_record(f'Projection row {i}') for i in range(3)]
     with closing(connections.open_db(tmp_path / 'index.db')) as conn:

@@ -176,7 +176,7 @@ def test_save_after_sealing_is_replayed_only_on_the_selected_generation(tmp_path
 def test_links_only_change_after_the_memory_pass_is_replayed(tmp_path, monkeypatch):
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.citation_upkeep import workspace_roots
-    from daecore.memory.index_projection import verify_selected_projection
+    from daecore.memory.projection_readback import verify_selected_projection
     from daecore.testing import crashpoints
     from tests._helpers.memory_revisions import reviewed_revisions
 

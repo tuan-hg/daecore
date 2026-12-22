@@ -77,7 +77,7 @@ def test_projection_refreshes_cached_support_after_add_links_a_folder(
     from daecore.documents.outline import outline_document
     from daecore.inference.model.registry import embed_model_fingerprint
     from daecore.memory.citation_upkeep import read_citation
-    from daecore.memory.index_projection import converge_projection
+    from daecore.memory.projection_convergence import converge_projection
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.records.citations import CitationInput
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES

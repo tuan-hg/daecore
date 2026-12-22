@@ -22,7 +22,7 @@ def verify(home: Path, expected: dict[str, Any], *, projects=(), scopes=()) -> d
     from daecore.config import load_config
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.memory.citation_upkeep import workspace_roots
-    from daecore.memory.index_projection import (
+    from daecore.memory.projection_readback import (
         project_linked_citations,
         require_projection_profile,
         verify_selected_projection,

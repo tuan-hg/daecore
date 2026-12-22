@@ -234,10 +234,9 @@ def _reconcile_writes(run, window, memory, embedder):
     from dataclasses import replace
     from itertools import batched, chain
 
-    from daecore.memory import index_projection
-    from daecore.memory.index_projection import (
-        project_selected,
-        remove_record,
+    from daecore.memory.index_projection import project_selected, remove_record
+    from daecore.memory.projection_readback import (
+        verify_projection_absent,
         verify_selected_projection,
     )
     from daecore.memory.store import MemoryStore
@@ -281,7 +280,7 @@ def _reconcile_writes(run, window, memory, embedder):
                 for key in missing:
                     remove_record(target, key)
                 if missing:
-                    index_projection.verify_projection_absent(target, missing)
+                    verify_projection_absent(target, missing)
                 # The live drainer embeds one save at a time. Preserve that shape for
                 # late arrivals. Earlier saves can reuse the candidate's own vectors.
                 for record in live:

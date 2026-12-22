@@ -97,7 +97,7 @@ def _build_missing_memory_index(config, store, fence, update_id: str) -> None:
 def _project_memories(config, store, fence, update_id: str) -> dict:
     """Bring searchable memories up to date, loading the embedder only if a change needs it."""
     from daecore import term
-    from daecore.memory.index_projection import converge_projection
+    from daecore.memory.projection_convergence import converge_projection
     from daecore.retrieval.embedders import make_embedder
 
     embedder = None
