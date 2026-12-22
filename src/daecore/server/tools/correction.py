@@ -16,7 +16,6 @@ from daecore.memory.canonical.errors import (
 )
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
-from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 
 # mcp is bound before tools is imported
 from daecore.server.lifecycle import get_context
@@ -25,6 +24,7 @@ from daecore.server.packets import CorrectionPacket, PendingToolResult, correcti
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
+    REASON_LENGTH,
     WORK_NAMING,
     CarriedCitations,
     CorrectionOperation,
@@ -75,8 +75,7 @@ def correct_memory(
         'and `retire`, two or more distinct ones for `merge`.'
     ))],
     correction_reason: Annotated[str, Field(description=(
-        f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: what is wrong or '
-        'duplicated and, ideally, what is true. Longer reasons are refused, never shortened. Write it in '
+        'Why: what is wrong or duplicated and, ideally, what is true. ' + REASON_LENGTH + ' Write it in '
         'words: an id written here links nothing. Name the memory that takes over as `replacement`; put '
         'evidence in `citations`.'
     ))],

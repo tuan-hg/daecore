@@ -20,7 +20,7 @@ _MESSAGES = {
         'The write succeeded; its current link summary could not be read. Inspect links when available.'
     ),
     'related_memories_unavailable': (
-        'Saved. The memories closest to it were not looked up in time, so none is listed; an existing memory '
+        'Saved. The memories closest to it could not be looked up, so none is listed; an existing memory '
         'may state the same claim: recall its opening words to compare.'
     ),
     'search_suggestion_unavailable': (

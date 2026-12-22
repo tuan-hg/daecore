@@ -28,7 +28,7 @@ from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, WithJso
 from daecore import read_vocabulary as vocabulary
 from daecore.link_contract import CitationStatus as CitationStatus
 from daecore.link_contract import LinkDirection as LinkDirection
-from daecore.memory.records.contracts import CORRECTION_REASON_MAX
+from daecore.memory.records.contracts import ANNOTATION_CONTENT_MAX, CORRECTION_REASON_MAX
 from daecore.server import reply_contracts
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_inventory import KEEP_NULL
@@ -51,14 +51,19 @@ class Citation(TypedDict):
     target_quote: NotRequired[str | None]
 
 
+# A target below each limit: models that aim for the limit itself often pass it by a few characters.
+NOTE_LENGTH = f'Aim for 400 characters; {ANNOTATION_CONTENT_MAX} is the most.'
+REASON_LENGTH = (f'Aim for 200 characters; {CORRECTION_REASON_MAX} is the most after trimming outer whitespace, '
+                 'and a longer reason is refused, never shortened.')
+
+
 @with_config(ConfigDict(extra='forbid'))
 class Readopt(TypedDict):
     retirement_revision: Annotated[str, Field(description=(
         'The exact retirement_revision from inspection or the refused exact save you reviewed.'
     ))]
     correction_reason: Annotated[str, Field(description=(
-        f'Why this retained wording applies again; nonempty, at most {CORRECTION_REASON_MAX} characters '
-        'after trimming outer whitespace. Longer reasons are refused.'
+        'Why this retained wording applies again; nonempty. ' + REASON_LENGTH
     ))]
 
 

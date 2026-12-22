@@ -108,9 +108,9 @@ def remember(
     memory overturns one, `replace` that one with this memory as its
     `replacement`. Closeness, even one marked `near_duplicate`, does not
     establish duplication by itself.
-    Saved memory needs no calls to keep it.
 
-    Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
+    Reading the reply: a reply with an `id` means the memory is saved whole;
+    it needs no read-back. `outcome` is `created`, `reaffirmed` (an exact current
     repeat) or `readopted`, with the short `id` and the `memory_revision`
     that later edits take. Readoption adds `adoption_event_id`: an audit
     handle, not an undo target. `outgoing_links` lists up to five citations
@@ -120,7 +120,7 @@ def remember(
     similarity, dates, first 300 bytes (`shortened` with `original_chars`
     when cut), any `annotations` count and, when its citations need a
     look, their `citation_status` as recall flags it, read whole with
-    `inspect`; a notice says when they could not be looked up in time.
+    `inspect`; a notice says when they could not be looked up.
     An exact repeat or a readoption shows the memory's `annotations` and
     `support` flags, as recall does. A notice lists indexed `files` the
     text names without citing them. Recall preserves selected passages and

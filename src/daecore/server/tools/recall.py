@@ -154,8 +154,7 @@ applies. `relevance` `low_confidence` means no item met the threshold,
 and `below_relevance_threshold` marks one below it; with `unconfirmed`
 or `unconfirmed_no_reranker`, judge the items yourself;
 `next` suggests calls, each with the `reason` to make it.
-A new save can rank once indexed. To read it immediately, use
-`inspect` with its ID. An empty result does not prove absence.
+A new save can rank once indexed. An empty result does not prove absence.
 
 Refusals: a query over about 80 words (`query_too_long`): shorten it to
 one question; past 4,000 characters it is `invalid_request`. An unknown

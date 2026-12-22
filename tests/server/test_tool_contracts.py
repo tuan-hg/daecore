@@ -70,6 +70,19 @@ def test_every_argument_that_takes_memory_text_says_how_to_name_work():
         assert tools[name].input_schema['properties'][argument]['description'].endswith(WORK_NAMING), name
 
 
+def test_short_texts_state_a_target_below_the_limit_they_are_refused_past():
+    """Models that aim for the limit itself pass it by a few characters, and the write is refused."""
+    from daecore.memory.records.contracts import ANNOTATION_CONTENT_MAX, CORRECTION_REASON_MAX
+
+    schemas = {tool.name: tool.input_schema['properties'] for tool in _served_tools()}
+    for text, limit in (
+            (schemas['annotate_memory']['content'], ANNOTATION_CONTENT_MAX),
+            (schemas['correct_memory']['correction_reason'], CORRECTION_REASON_MAX),
+            (schemas['remember']['readopt']['properties']['correction_reason'], CORRECTION_REASON_MAX)):
+        target, most = map(int, re.search(r'Aim for (\d+) characters; (\d+) is the most', text['description']).groups())
+        assert target < most == limit
+
+
 def test_every_argument_is_described_within_the_complete_schema_budget():
     for tool in _served_tools():
         schema = tool.input_schema

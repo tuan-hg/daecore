@@ -18,6 +18,7 @@ from daecore.server.packets import AnnotationPacket, annotation_packet
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
+    NOTE_LENGTH,
     WORK_NAMING,
     AnnotationOperation,
     MemoryRevision,
@@ -162,8 +163,8 @@ def annotate_memory(
     model: Model,
     memory_revision: MemoryRevision,
     content: Annotated[str | None, Field(description=(
-        'The note, at most 512 characters, for add and edit, or for acknowledge the reason the memory still '
-        'holds; omit it when withdrawing. '
+        'The note for add and edit, or for acknowledge the reason the memory still holds; omit it when '
+        'withdrawing. ' + NOTE_LENGTH + ' '
         + WORK_NAMING
     ))] = None,
     operation: Annotated[AnnotationOperation, Field(description=(
