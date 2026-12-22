@@ -94,8 +94,9 @@ def _relocate_args(tmp_path, **overrides):
 def _patch_relocate_seams(monkeypatch, tmp_path):
     """Pin the plan the JSON preview reports, and the resolved home; a preview never moves anything."""
     from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.outcome import RelocatePlan
 
-    plan = coordinator.RelocatePlan(
+    plan = RelocatePlan(
         allowed=True,
         source=tmp_path / "source",
         target=tmp_path / "target",
@@ -112,7 +113,7 @@ def _patch_relocate_seams(monkeypatch, tmp_path):
 
 def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
     from daecore.cli import data
-    from daecore.daemon.relocation.coordinator import RelocateResult
+    from daecore.daemon.relocation.outcome import RelocateResult
 
     plan = _patch_relocate_seams(monkeypatch, tmp_path)
     emitted: list[dict[str, object]] = []

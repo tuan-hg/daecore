@@ -75,7 +75,7 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
         outcome = ExportOutcome if route == 'memory export' else ImportOutcome
         payload = outcome(False, message, refusal_code=code).to_dict()
     elif route == 'relocate':
-        from daecore.daemon.relocation.coordinator import RelocateResult
+        from daecore.daemon.relocation.outcome import RelocateResult
         from daecore.paths import home
 
         payload = RelocateResult(home(), Path(args.path or args.to), moved=False, dry_run=args.dry_run,

@@ -17,6 +17,7 @@ LAYERS = {
             'daecore.daemon.tls',
             'daecore.daemon.relocation._backup',
             'daecore.daemon.relocation.state',
+            'daecore.daemon.relocation.outcome',
             'daecore.daemon.update',
             'daecore.daemon.update.state',
             'daecore.daemon.sync_policy',

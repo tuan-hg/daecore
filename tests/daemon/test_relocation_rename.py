@@ -12,6 +12,7 @@ from daecore import home_pointer
 from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_record_path
+from daecore.daemon.relocation.outcome import SERVICE_ON_DEMAND, SERVICE_RUNNING
 from daecore.relay_support import home_location, identity
 from tests._helpers.renames import lands_at
 
@@ -64,7 +65,7 @@ def test_a_move_on_one_drive_renames_the_folder_and_leaves_nothing_behind(tmp_pa
     result = coordinator.relocate_home(plan)
 
     assert result.successful, result.detail
-    assert result.service == coordinator.SERVICE_ON_DEMAND and result.rename_refused is None
+    assert result.service == SERVICE_ON_DEMAND and result.rename_refused is None
     # The folder itself moved: the same directory, under its new name.
     assert not source.exists()
     assert _folder_identity(target) == before
@@ -239,7 +240,7 @@ def test_a_running_service_is_running_again_after_a_refused_rename(tmp_path, mon
     result = coordinator.relocate_home(plan)
 
     if copy == 'possible':
-        assert result.successful and result.service == coordinator.SERVICE_RUNNING, result.detail
+        assert result.successful and result.service == SERVICE_RUNNING, result.detail
         assert starts == [source, target]
         assert home_location.daecore_home() == target
     else:
@@ -257,7 +258,7 @@ def test_a_running_service_is_restarted_at_the_renamed_folder(tmp_path, monkeypa
 
     result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
-    assert result.successful and result.service == coordinator.SERVICE_RUNNING, result.detail
+    assert result.successful and result.service == SERVICE_RUNNING, result.detail
     assert result.plan.method == 'rename' and starts == [target]
 
 

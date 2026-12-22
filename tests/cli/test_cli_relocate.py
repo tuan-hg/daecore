@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.cli.commands.relocate as relocate_command
+from daecore.daemon.relocation.outcome import RelocatePlan, RelocateResult
 from tests.term.shape import closing_verdicts
 
 
@@ -16,10 +17,8 @@ def _args(target, **flags):
 
 
 def _allowed(source, target, **changes):
-    from daecore.daemon.relocation import coordinator
-
-    return coordinator.RelocatePlan(source=source, target=target, allowed=True, reason='local filesystem accepted',
-                                    action_hint=None, payload_bytes=2048, **changes)
+    return RelocatePlan(source=source, target=target, allowed=True, reason='local filesystem accepted',
+                        action_hint=None, payload_bytes=2048, **changes)
 
 
 def _recorded(monkeypatch, tmp_path, *, service='running', raised=None):
@@ -36,8 +35,8 @@ def _recorded(monkeypatch, tmp_path, *, service='running', raised=None):
             copied_bytes(done, 2048)  # The terminal shows the copy's progress; JSON passes no reporter.
         if raised is not None:
             raise raised
-        return coordinator.RelocateResult(source, target, moved=True, dry_run=False, detail='recorded',
-                                          activated=True, service=service, plan=plan)
+        return RelocateResult(source, target, moved=True, dry_run=False, detail='recorded',
+                              activated=True, service=service, plan=plan)
 
     monkeypatch.setattr(coordinator, 'relocate_home', relocate)
     return source, target
@@ -173,7 +172,7 @@ def test_disallowed_relocation_never_enters_apply_stage(monkeypatch, tmp_path, c
     from daecore.daemon.relocation import coordinator
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    refusal = coordinator.RelocatePlan(source=source, target=target, allowed=False,
+    refusal = RelocatePlan(source=source, target=target, allowed=False,
                                        reason='target filesystem refused (drive-remote)',
                                        action_hint='choose a local target')
     monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda _source, _target: refusal)
@@ -333,7 +332,7 @@ def test_a_refused_rename_says_the_home_was_copied_and_why_in_both_outputs(monke
     monkeypatch.setenv('DAECORE_HOME', str(source))
     renaming = _allowed(source, target, method='rename')
     monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: renaming)
-    monkeypatch.setattr(coordinator, 'relocate_home', lambda plan, *, copied_bytes=None: coordinator.RelocateResult(
+    monkeypatch.setattr(coordinator, 'relocate_home', lambda plan, *, copied_bytes=None: RelocateResult(
         source, target, moved=True, dry_run=False, detail='copied', activated=True, service='running',
         plan=replace(plan, method='copy'), rename_refused='a file in it is open'))
     monkeypatch.setattr(assurance_provider, 'inspect_host_integrations', lambda: SimpleNamespace(

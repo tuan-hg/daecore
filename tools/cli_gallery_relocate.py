@@ -11,7 +11,7 @@ _RELOCATE_FROM, _RELOCATE_TO = Path(r'C:\Users\person\.daecore'), Path(r'D:\Daec
 
 
 def _relocate_plan():
-    from daecore.daemon.relocation.coordinator import RelocatePlan
+    from daecore.daemon.relocation.outcome import RelocatePlan
     from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
 
     return RelocatePlan(source=_RELOCATE_FROM, target=_RELOCATE_TO, allowed=True,
@@ -23,7 +23,7 @@ def _relocate_plan():
 
 def _renamed_plan():
     """A move on the drive the home is on, which renames the folder."""
-    from daecore.daemon.relocation.coordinator import RelocatePlan
+    from daecore.daemon.relocation.outcome import RelocatePlan
     from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
 
     return RelocatePlan(source=_RELOCATE_FROM, target=Path(r'C:\Daecore'), allowed=True,
@@ -35,7 +35,7 @@ def _renamed_plan():
 
 def _moved(plan, *, service='running', rename_refused=None):
     """A finished move under ``plan``; a refused rename is copied under a plan of its own."""
-    from daecore.daemon.relocation.coordinator import RelocateResult
+    from daecore.daemon.relocation.outcome import RelocateResult
 
     moved = plan if rename_refused is None else replace(plan, method='copy')
     return RelocateResult(_RELOCATE_FROM, plan.target, moved=True, dry_run=False, activated=True,
@@ -44,7 +44,7 @@ def _moved(plan, *, service='running', rename_refused=None):
 
 def _relocated(plan, result, *, old, connections=()):
     """`daecore relocate D:\\Daecore --yes` whose move is recorded: the plan, then the four-part result."""
-    from daecore.cli.commands.relocate import _approve, _finish, _render_plan
+    from daecore.cli.commands.relocate import Connections, _approve, _finish, _render_plan
 
     with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout,
                         verdicts={'failed': 'Move did not finish'}) as flow:
@@ -52,7 +52,7 @@ def _relocated(plan, result, *, old, connections=()):
         _approve(plan, flow, assume_yes=True)
         with term.task("Moving Daecore's home", stream=sys.stdout) as task:
             task.stop('ok')
-        _finish(result, connections=connections, connections_error=None,
+        _finish(result, connections=Connections(connections),
                 old=None if old is None else {'path': str(_RELOCATE_FROM), 'moved_to': str(plan.target),
                                               'payload_bytes': 6_870_000_000, 'more': False, **old},
                 flow=flow)

@@ -113,6 +113,31 @@ def _save_source_backup(source: Path, record: dict, *, create: bool = False, res
     return sealed
 
 
+def _moved_marker(source: Path, journal_id: str | None):
+    """The marker of an old copy a move left; ``None`` when ``source`` has none, or it is no such copy."""
+    if not file_probe.path_exists(source / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
+        return None
+    with control_directory(source, trusted=True):
+        marker = read_relocation_marker(source)
+    if marker.state == 'decaying':
+        return marker
+    # A copy that never became a home carries the same file; it is not a moved source.
+    if journal_id is not None:
+        raise ValueError('source has another relocation marker')
+    return None
+
+
+def _stored_record(source: Path, journal_id: str, *, read_metadata, wait: float) -> bytes | None:
+    area = WorkArea(relocation_work_home())
+    path = relocation_record_path(journal_id)
+    if not file_probe.path_exists(path, follow_symlinks=False):
+        return None
+    with entered_when_free(lambda: area.open(path, timeout=0), seconds=wait) as group:
+        if group.reference is None or not relocation_paths_equal(group.reference, source):
+            raise ValueError('relocation work reference names another source')
+        return (read_metadata or read_control_bytes)(group.payload, max_bytes=RELOCATION_METADATA_MAX_BYTES)
+
+
 def read_source_backup(source: Path, *, journal_id: str | None = None, check_marker: bool = True,
                        read_metadata=None, wait: float = 0.0) -> dict | None:
     """The record of the move that left ``source``, found by ``journal_id`` or through the old copy's marker.
@@ -121,31 +146,17 @@ def read_source_backup(source: Path, *, journal_id: str | None = None, check_mar
     """
     source = normalize_relocation_path(source)
     try:
-        marker = None
-        if check_marker and file_probe.path_exists(source / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
-            with control_directory(source, trusted=True):
-                marker = read_relocation_marker(source)
-            if marker.state != 'decaying':
-                # A copy that never became a home carries the same file; it is not a moved source.
-                if journal_id is not None:
-                    raise ValueError('source has another relocation marker')
-                return None
-            if journal_id is None:
-                journal_id = marker.journal_id
-        elif journal_id is None:
+        marker = _moved_marker(source, journal_id) if check_marker else None
+        if marker is not None and journal_id is None:
+            journal_id = marker.journal_id
+        if journal_id is None:
             return None
-        area = WorkArea(relocation_work_home())
-        path = relocation_record_path(journal_id)
-        if not file_probe.path_exists(path, follow_symlinks=False):
-            if marker is not None:
-                raise ValueError('the old copy\'s marker has no owned relocation record')
-            return None
-        with entered_when_free(lambda: area.open(path, timeout=0), seconds=wait) as group:
-            if group.reference is None or not relocation_paths_equal(group.reference, source):
-                raise ValueError('relocation work reference names another source')
-            reader = read_control_bytes if read_metadata is None else read_metadata
-            raw = reader(group.payload, max_bytes=RELOCATION_METADATA_MAX_BYTES)
-        return backup.validate_record(json.loads(raw), source, journal_id, marker)
+        raw = _stored_record(source, journal_id, read_metadata=read_metadata, wait=wait)
+        if raw is not None:
+            return backup.validate_record(json.loads(raw), source, journal_id, marker)
+        if marker is not None:
+            raise ValueError('the old copy\'s marker has no owned relocation record')
+        return None
     except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError) as exc:
         raise RelocationStateError(f'relocation source backup is unreadable or unsupported: {exc}') from exc
 
@@ -321,17 +332,37 @@ def recorded_changes(record: dict) -> tuple[CopiedPathChange, ...]:
                                   symlink_target=entry['symlink_target']) for entry in record['changes'])
 
 
+def _is_recorded_directory(path: Path, identity: list[int]) -> bool:
+    """Whether ``path`` is itself the directory the record names, not a link to it."""
+    info = path.lstat()
+    if file_probe.path_is_junction(path) or file_probe.path_is_symlink(path):
+        return False
+    return file_probe.path_is_dir(path) and [info.st_dev, info.st_ino] == identity
+
+
 def renamed_record(journal_id: str) -> dict:
     """The record of a rename that happened: the folder at the target is the one that was the source."""
     record = read_relocation_record(journal_id)
     if record is None or record['method'] != 'rename':
         raise RelocationStateError('the renamed home has no record of its move')
-    target = Path(record['target'])
-    info = target.lstat()
-    if (not file_probe.path_is_dir(target) or file_probe.path_is_junction(target)
-            or file_probe.path_is_symlink(target) or [info.st_dev, info.st_ino] != record['source_identity']):
+    if not _is_recorded_directory(Path(record['target']), record['source_identity']):
         raise RelocationStateError('the folder at the target is not the one this move renamed')
     return record
+
+
+def _write_change(root: Path, change: CopiedPathChange) -> TreeSnapshotEntry | None:
+    """Write one recorded replacement under ``root``; return what the path now holds, ``None`` once removed."""
+    path = root / change.relative_path
+    with control_directory(path.parent, trusted=True):
+        if change.contents is None and change.symlink_target is None:
+            path.unlink(missing_ok=True)
+            return None
+        _publish(root, path, contents=change.contents, link=change.symlink_target)
+        if change.contents is not None:
+            return TreeSnapshotEntry(change.relative_path, 'file', size=len(change.contents),
+                                     content_sha256=hashlib.sha256(change.contents).hexdigest())
+        # The link is read as the system stores it, which is how a tree walk reads it too.
+        return TreeSnapshotEntry(change.relative_path, 'symlink', symlink_target=os.readlink(path))
 
 
 def apply_rename_rewrites(journal_id: str) -> None:
@@ -343,14 +374,8 @@ def apply_rename_rewrites(journal_id: str) -> None:
     from daecore.inference.model.cache import apply_runtime_lease_moves
 
     record = renamed_record(journal_id)
-    target = Path(record['target'])
     for change in recorded_changes(record):
-        path = target / change.relative_path
-        with control_directory(path.parent, trusted=True):
-            if change.contents is None and change.symlink_target is None:
-                path.unlink(missing_ok=True)
-            else:
-                _publish(target, path, contents=change.contents, link=change.symlink_target)
+        _write_change(Path(record['target']), change)
     apply_runtime_lease_moves(record['external_leases'])
 
 
@@ -368,11 +393,21 @@ def require_source_backup(source: Path, *, journal_id: str | None = None) -> dic
     record = read_source_backup(source, journal_id=journal_id)
     if record is None or (journal_id is not None and record['journal_id'] != journal_id):
         raise RelocationStateError('the exact relocation source backup is unavailable')
-    info = source.lstat()
-    if (not file_probe.path_is_dir(source) or file_probe.path_is_junction(source)
-            or file_probe.path_is_symlink(source) or record['source_identity'] != [info.st_dev, info.st_ino]):
+    if not _is_recorded_directory(source, record['source_identity']):
         raise RelocationStateError('the relocation source directory identity changed')
     return record
+
+
+def _require_unchanged(path: Path, expected: tuple | None) -> None:
+    """Refuse a copied path that is no longer the file the copy pass wrote."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if expected is not None:
+            raise RelocationStateError('copied metadata disappeared before rebinding') from None
+        return
+    if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != expected:
+        raise RelocationStateError('copied metadata changed before rebinding')
 
 
 def apply_copy_changes(copy, changes, *, journal_id: str) -> dict[str, TreeSnapshotEntry | None]:
@@ -386,29 +421,9 @@ def apply_copy_changes(copy, changes, *, journal_id: str) -> dict[str, TreeSnaps
         raise RelocationStateError('copied metadata differs from the journaled postimages')
     written: dict[str, TreeSnapshotEntry | None] = {}
     for change in changes:
-        path = copy.destination / change.relative_path
-        expected = copy.destination_stamps.get(change.relative_path)
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            if expected is not None:
-                raise RelocationStateError('copied metadata disappeared before rebinding') from None
-        else:
-            current = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-            if current != expected:
-                raise RelocationStateError('copied metadata changed before rebinding')
-        with control_directory(path.parent, trusted=True):
-            if change.contents is None and change.symlink_target is None:
-                path.unlink(missing_ok=True)
-                written[change.relative_path] = None
-                continue
-            _publish(copy.destination, path, contents=change.contents, link=change.symlink_target)
-            written[change.relative_path] = (
-                TreeSnapshotEntry(change.relative_path, 'file', size=len(change.contents),
-                                  content_sha256=hashlib.sha256(change.contents).hexdigest())
-                if change.contents is not None else
-                # The link is read as the system stores it, which is how a tree walk reads it too.
-                TreeSnapshotEntry(change.relative_path, 'symlink', symlink_target=os.readlink(path)))
+        _require_unchanged(copy.destination / change.relative_path,
+                           copy.destination_stamps.get(change.relative_path))
+        written[change.relative_path] = _write_change(copy.destination, change)
     return written
 
 

@@ -11,6 +11,7 @@ import daecore.daemon.relocation.state as relocation_state
 import daecore.storage.database as database
 from daecore import home_pointer
 from daecore.daemon.relocation.coordinator import plan_relocate_home
+from daecore.daemon.relocation.outcome import SERVICE_ON_DEMAND
 from daecore.relay_support import home_location
 
 # These tests are about the copy; on one drive a move renames the folder unless told otherwise.
@@ -692,7 +693,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     assert home_location.daecore_home() == target
     assert "DAECORE_HOME" not in os.environ
     # It was not running, so an agent app starts it at the new folder when it needs it.
-    assert result.service == coordinator.SERVICE_ON_DEMAND and result.successful
+    assert result.service == SERVICE_ON_DEMAND and result.successful
     assert not source.exists()
     assert real_probe(target).status == 'safe'
     assert (target / "operator-note.txt").read_text(encoding="utf-8") == "preserve\n"
