@@ -58,44 +58,60 @@ def project_linked_citations(conn, records, scopes, roots, digest, *, verify=Fal
 
 def verify_projection_absent(conn, identities):
     """Prove an erased, held or no longer eligible memory has no searchable projection."""
-    indexed, links, statuses = read_projection_rows(conn, list(identities))
-    if indexed or links or statuses:
+    if any(read_projection_rows(conn, list(identities))):
         raise RuntimeError('a withdrawn memory remains in the candidate')
 
 
 def verify_selected_projection(conn, records, *, dimensions, citation_roots):
     """Verify served payloads and links for precisely this batch, including retired absences."""
-    from daecore.documents.resolution import LinkSource, link_keys
-    from daecore.storage.index.citation_reading import judged_statuses, read_judged_statuses
-    from daecore.storage.index.memory_links import read_selected_links
+    _require_only_current_served(conn, records)
+    _require_exact_rows(conn, records, dimensions=dimensions, citation_roots=citation_roots)
+    _require_exact_links(conn, [record for record in records if record.is_current],
+                         [record.id for record in records], citation_roots=citation_roots)
 
-    ids = [record.id for record in records]
-    indexed, links, statuses = read_projection_rows(conn, ids)
+
+def _require_only_current_served(conn, records) -> None:
     searchable = {row[0] for row in conn.execute(
         'SELECT c.memory_id FROM chunks c JOIN chunk_search_atoms a ON a.chunk_id=c.id '
         'JOIN lexical_documents l ON l.atom_id=a.atom_id JOIN vec_codes v ON v.rowid=a.atom_id '
-        'WHERE c.memory_id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
+        'WHERE c.memory_id IN (SELECT value FROM json_each(?))', (json.dumps([record.id for record in records]),))}
     if searchable != {record.id for record in records if record.is_current}:
         raise RuntimeError('the served projection is missing a search entry or serves a retired memory')
-    written, indexed_keys = read_selected_links(conn, ids)
-    expected_keys = set()
-    projected_citations = read_judged_statuses(conn, ids)
-    expected_citations = set()
-    for record in records:
+
+
+def _require_exact_rows(conn, records, *, dimensions, citation_roots) -> None:
+    indexed, links, statuses = read_projection_rows(conn, [record.id for record in records])
+    leftover = sorted({*indexed, *links, *statuses} - {record.id for record in records if record.is_current})
+    if leftover:
+        raise RuntimeError(f'a retired memory is still projected: {leftover[0]}')
+    for record in (record for record in records if record.is_current):
         identity = record.id
-        if not record.is_current:
-            if identity in indexed or identity in links or identity in statuses:
-                raise RuntimeError(f'a retired memory is still projected: {identity}')
-            continue
-        if not _projection_matches(record, indexed.get(identity), links.get(identity, {}), statuses.get(identity, {}),
-                                   dimensions=dimensions, citation_roots=citation_roots, require_direction=True):
+        if not _projection_matches(
+            record, indexed.get(identity), links.get(identity, {}), statuses.get(identity, {}),
+            dimensions=dimensions, citation_roots=citation_roots, require_direction=True,
+        ):
             raise RuntimeError(f'the served projection differs for {identity}')
-        for owner, _, expected in memory_link_owners(record):
-            expected_keys.update((key, identity, owner, link.ordinal) for link in expected
-                                 for key in link_keys(link, LinkSource()))
-            if tuple(written.pop((identity, owner), ())) != expected:
-                raise RuntimeError(f'the served written links differ for {identity}')
-        expected_citations.update(judged_statuses(conn, identity, document_citations(record),
-                                                   citing_scope=citing_scope(record), roots=citation_roots))
-    if written or indexed_keys != expected_keys or projected_citations != expected_citations:
+
+
+def _require_exact_links(conn, current, identities, *, citation_roots) -> None:
+    """Every written link and judged citation is served, and nothing more for these memories."""
+    from daecore.storage.index.citation_reading import judged_statuses, read_judged_statuses
+    from daecore.storage.index.memory_links import read_selected_links
+
+    written, indexed_keys = read_selected_links(conn, identities)
+    expected = {(record.id, owner): links for record in current for owner, _, links in memory_link_owners(record)}
+    for (identity, owner), links in expected.items():
+        if tuple(written.pop((identity, owner), ())) != links:
+            raise RuntimeError(f'the served written links differ for {identity}')
+    citations = {status for record in current for status in judged_statuses(
+        conn, record.id, document_citations(record), citing_scope=citing_scope(record), roots=citation_roots)}
+    if written or indexed_keys != _link_keys(expected) or read_judged_statuses(conn, identities) != citations:
         raise RuntimeError('the served links or citation judgements differ from the added memories')
+
+
+def _link_keys(links_by_owner) -> set[tuple]:
+    """The lookup keys search must hold for these written links."""
+    from daecore.documents.resolution import LinkSource, link_keys
+
+    return {(key, identity, owner, link.ordinal) for (identity, owner), links in links_by_owner.items()
+            for link in links for key in link_keys(link, LinkSource())}

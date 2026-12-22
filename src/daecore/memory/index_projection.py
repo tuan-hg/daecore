@@ -15,10 +15,10 @@ carries no memory rows (fresh install, no daemon, isolated test stores).
 from __future__ import annotations
 
 import dataclasses
-import json
 import time
 from bisect import bisect_right
 from collections.abc import Collection, Iterator
+from itertools import batched, islice
 from typing import Any
 
 from daecore.documents.links import WrittenLink, written_links
@@ -95,19 +95,11 @@ def _stored_links(text: str) -> tuple[WrittenLink, ...]:
     drops are added back to every offset.
     """
     found = written_links(normalize_document_text(text), markdown_text=True, id_mentions=True)
-    if not found or ('\r\n' not in text and not text.startswith('\ufeff')):
+    if not found:
         return found
-    raw = text.encode('utf-8')
-    dropped = [
-        offset for offset, byte in enumerate(raw)
-        if (byte == 0x0D and raw[offset + 1:offset + 2] == b'\n')
-    ]
-    if raw.startswith(b'\xef\xbb\xbf'):
-        dropped = [0, 1, 2, *dropped]
-    # Locate removals in normalized bytes, not the raw byte coordinates.
-    # Every earlier removal shifts the position of the next one; a BOM
-    # contributes three removals at normalized offset zero.
-    dropped = [position - before for before, position in enumerate(dropped)]
+    dropped = _dropped_offsets(text)
+    if not dropped:
+        return found
 
     def stored(offset: int) -> int:
         return offset + bisect_right(dropped, offset)
@@ -116,6 +108,20 @@ def _stored_links(text: str) -> tuple[WrittenLink, ...]:
         dataclasses.replace(link, start=stored(link.start), end=stored(link.end - 1) + 1)
         for link in found
     )
+
+
+def _dropped_offsets(text: str) -> list[int]:
+    """Where normalization drops bytes of ``text``, as offsets in the normalized bytes."""
+    if '\r\n' not in text and not text.startswith('\ufeff'):
+        return []
+    raw = text.encode('utf-8')
+    dropped = [offset for offset, byte in enumerate(raw) if byte == 0x0D and raw[offset + 1:offset + 2] == b'\n']
+    if raw.startswith(b'\xef\xbb\xbf'):
+        dropped = [0, 1, 2, *dropped]
+    # Locate removals in normalized bytes, not the raw byte coordinates.
+    # Every earlier removal shifts the position of the next one; a BOM
+    # contributes three removals at normalized offset zero.
+    return [position - before for before, position in enumerate(dropped)]
 
 
 def _link_texts(record: MemoryRecord) -> tuple[tuple[str, str, str], ...]:
@@ -175,25 +181,41 @@ def current_memory_link_page(conn, record: MemoryRecord, *, after: tuple[int, in
     consume a link allowance. At most limit + 1 link rows are hydrated across
     all owners, and a missing revision contributes one pending entry.
     """
-    from daecore.storage.index.memory_links import read_memory_links
+    return _link_page(_projected_links(conn, record, after=after, allowance=limit + 1), limit)
 
+
+def _link_page(entries, limit: int):
     if limit < 1:
         raise ValueError('a memory link page needs a positive limit')
-    found = []
-    for position, (owner, ready) in enumerate(current_memory_link_owners(conn, record).items()):
-        if after is not None and position < after[0]:
-            continue
-        ordinal = after[1] if after is not None and position == after[0] else -1
-        if not ready:
-            if after is None or position > after[0]:
-                found.append(((position, -1), owner, None))
-        else:
-            found.extend(((position, link.ordinal), owner, link) for link in read_memory_links(
-                conn, record.id, owner, after=ordinal, limit=limit + 1 - len(found),
-            ))
-        if len(found) > limit:
-            break
-    return tuple(found[:limit]), found[limit - 1][0] if len(found) > limit else None
+    found = tuple(islice(entries, limit + 1))
+    return found[:limit], found[limit - 1][0] if len(found) > limit else None
+
+
+def _projected_links(conn, record: MemoryRecord, *, after: tuple[int, int] | None, allowance: int):
+    from daecore.storage.index.memory_links import read_memory_links
+
+    first, delivered = after or (0, -1)
+    owners = enumerate(current_memory_link_owners(conn, record).items())
+    for position, (owner, ready) in islice(owners, first, None):
+        entries = [((position, -1), owner, None)]
+        if ready:
+            links = read_memory_links(
+                conn, record.id, owner, after=delivered if position == first else -1, limit=allowance)
+            entries = [((position, link.ordinal), owner, link) for link in links]
+        found = _undelivered(entries, after)
+        yield from found
+        allowance -= len(found)
+        if allowance <= 0:
+            return
+
+
+def _retained_links(record: MemoryRecord, *, after: tuple[int, int] | None):
+    for position, (owner, _revision, links) in enumerate(memory_link_owners(record)):
+        yield from _undelivered([((position, link.ordinal), owner, link) for link in links], after)
+
+
+def _undelivered(entries: list, after: tuple[int, int] | None) -> list:
+    return entries if after is None else [entry for entry in entries if entry[0] > after]
 
 
 def memory_link_page(conn, record: MemoryRecord, *, after=None, limit=64):
@@ -204,17 +226,7 @@ def memory_link_page(conn, record: MemoryRecord, *, after=None, limit=64):
     """
     if record.is_current:
         return current_memory_link_page(conn, record, after=after, limit=limit)
-    if limit < 1:
-        raise ValueError('a memory link page needs a positive limit')
-    found = []
-    for position, (owner, _revision, links) in enumerate(memory_link_owners(record)):
-        for link in links:
-            key = (position, link.ordinal)
-            if after is None or key > after:
-                found.append((key, owner, link))
-                if len(found) > limit:
-                    return tuple(found[:limit]), found[limit - 1][0]
-    return tuple(found), None
+    return _link_page(_retained_links(record, after=after), limit)
 
 
 def citing_scope(record: MemoryRecord) -> str | None:
@@ -257,29 +269,26 @@ def project_record(
     return written
 
 
-def project_links(conn, record: MemoryRecord, *, consent: dict | None = None, citation_roots=None) -> bool:
+def project_links(conn, record: MemoryRecord, *, consent: dict | None = None, citation_roots=None) -> None:
     """Refresh a projected record's written links and cited statuses after its
     citations or notes changed while its text, and so its index row and
     vector, did not. Advances the links revision its readers walk, since its
     citations of memory have no row to compare. A record not projected yet
     waits for its own publication, which writes both; one no longer eligible
     waits for its removal. Caller owns the transaction.
-
-    Returns False when the record is skipped.
     """
     from daecore.memory.consent import imported_record_is_eligible
     from daecore.storage.index.link_revisions import links_changed, links_key
 
     if not record.is_current or not imported_record_is_eligible(record, consent):
-        return False
+        return
     projected = conn.execute(
         'SELECT 1 FROM chunks WHERE id = ?', (chunk_projection.memory_chunk_id(record.id),),
     ).fetchone()
     if projected is None:
-        return False
+        return
     _project_links(conn, record, roots=citation_roots)
     links_changed(conn, links_key(citing_scope(record)))
-    return True
 
 
 def _project_links(conn, record: MemoryRecord, *, roots=None) -> None:
@@ -321,31 +330,26 @@ def _projection_matches(
     record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int, citation_roots: dict, require_direction=False,
 ) -> bool:
     from daecore.storage.index.citation_reading import citation_status_keys
-    from daecore.storage.index.vector_encoding import encoded_vector_size
 
     if row is None or row['id'] != chunk_projection.memory_chunk_id(record.id):
         return False
     if links != link_revisions(record) or statuses != citation_status_keys(document_citations(record), roots=citation_roots):
         return False
-    vector = row.get('_embedding')
-    if vector is None or len(vector) != encoded_vector_size(dimensions):
+    if not is_usable_vector(row.get('_embedding'), dimensions, require_direction=require_direction):
         return False
+    return all(row.get(field) == value for field, value in record_to_chunk(record).items())
+
+
+def is_usable_vector(vector: bytes | None, dimensions: int, *, require_direction=False) -> bool:
+    """Whether stored vector bytes have the right size and hold only finite numbers."""
     import numpy as np
 
-    decoded = vector_encoding.unpack_embedding(vector)
-    if not np.isfinite(decoded).all() or (require_direction and not np.any(decoded)):
+    from daecore.storage.index.vector_encoding import encoded_vector_size
+
+    if vector is None or len(vector) != encoded_vector_size(dimensions):
         return False
-    expected = record_to_chunk(record)
-    for field, value in expected.items():
-        actual = row.get(field)
-        if field == 'metadata' and actual is not None:
-            try:
-                actual = json.loads(actual)
-            except (ValueError, TypeError):
-                return False
-        if actual != value:
-            return False
-    return True
+    decoded = vector_encoding.unpack_embedding(vector)
+    return bool(np.isfinite(decoded).all() and (not require_direction or np.any(decoded)))
 
 
 def projection_windows(records):
@@ -381,37 +385,44 @@ def project_selected(conn, records, *, embedder, citation_roots, on_embed=None, 
 
 
 def _project_window(conn, records, embedder, citation_roots, on_embed):
-    from itertools import batched
+    from daecore.storage.index.search_atoms import memory_payload_window
 
-    from daecore.memory.consent import consent_state, imported_record_is_eligible
-    from daecore.storage.index.search_atoms import embedded_texts, memory_payload_window
-
-    consent = consent_state() if any(record.origin is Origin.IMPORTED for record in records) else None
-    current = []
-    withdrawn = []
-    for record in records:
-        if record.is_current and imported_record_is_eligible(record, consent):
-            current.append(record)
-        else:
-            withdrawn.append(record.id)
+    consent, current = _searchable(records)
     texts = dict.fromkeys(record.content for record in current)
-    reused = embedded_texts(conn, texts)
-    missing = [text for text in texts if text not in reused]
-    vectors = {}
-    if missing:
-        if on_embed:
-            on_embed(0, len(missing))
-        for batch in batched(missing, 64):
-            embedded = embedder.session().embed(list(batch), batch_size=len(batch), parallel=None)
-            for text, vector in zip(batch, embedded, strict=True):
-                vectors[text] = vector_encoding.pack_embedding(vector)
-                if on_embed:
-                    on_embed(len(vectors), len(missing))
+    vectors = _missing_vectors(conn, texts, embedder, on_embed)
     with memory_payload_window(conn, texts, vectors):
         for record in current:
             project_record(conn, record, vectors.get(record.content), consent=consent, citation_roots=citation_roots)
-    for memory_id in withdrawn:
-        remove_record(conn, memory_id)
+    kept = {record.id for record in current}
+    for record in records:
+        if record.id not in kept:
+            remove_record(conn, record.id)
+
+
+def _searchable(records) -> tuple[dict | None, list[MemoryRecord]]:
+    """The records search may hold, with the consent that decided it; none is read for owned memory alone."""
+    from daecore.memory.consent import consent_state, imported_record_is_eligible
+
+    consent = consent_state() if any(record.origin is Origin.IMPORTED for record in records) else None
+    return consent, [record for record in records if record.is_current and imported_record_is_eligible(record, consent)]
+
+
+def _missing_vectors(conn, texts, embedder, on_embed) -> dict[str, bytes]:
+    """Embed the texts search holds no vector for."""
+    from daecore.storage.index.search_atoms import embedded_texts
+
+    reused = embedded_texts(conn, texts)
+    missing = [text for text in texts if text not in reused]
+    vectors: dict[str, bytes] = {}
+    if missing and on_embed:
+        on_embed(0, len(missing))
+    for batch in batched(missing, 64):
+        embedded = embedder.session().embed(list(batch), batch_size=len(batch), parallel=None)
+        for text, vector in zip(batch, embedded, strict=True):
+            vectors[text] = vector_encoding.pack_embedding(vector)
+            if on_embed:
+                on_embed(len(vectors), len(missing))
+    return vectors
 
 
 __all__ = [

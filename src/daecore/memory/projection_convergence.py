@@ -11,6 +11,7 @@ from typing import Any
 from daecore.memory.consent import consent_state, imported_record_is_eligible
 from daecore.memory.index_projection import (
     _projection_matches,
+    is_usable_vector,
     project_links,
     project_record,
     remove_record,
@@ -18,7 +19,7 @@ from daecore.memory.index_projection import (
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
 from daecore.memory.projection_readback import read_projection_rows, require_projection_profile
 from daecore.memory.records.schema import MemoryRecord
-from daecore.storage.index import connections, model_policy, vector_encoding
+from daecore.storage.index import connections, model_policy
 from daecore.storage.index.generations import generation_lease, index_exists
 
 # How many imported files share one index save. Opening and closing the index costs far more than checking a file.
@@ -195,17 +196,11 @@ class _Projector:
 
     def _stored_vector(self, record: MemoryRecord) -> bytes | None:
         """The vector search already holds for this memory's text, unless it is damaged."""
-        import numpy as np
-
-        from daecore.storage.index.vector_encoding import encoded_vector_size
-
         prior = self._served.rows.get(record.id)
         if prior is None or prior['content'] != record.content:
             return None
         vector = prior.get('_embedding')
-        if vector is None or len(vector) != encoded_vector_size(self.index.dimensions):
-            return None
-        return vector if np.isfinite(vector_encoding.unpack_embedding(vector)).all() else None
+        return vector if is_usable_vector(vector, self.index.dimensions) else None
 
     def _embedded(self, text: str):
         vectors = iter(self._embed([text]))
