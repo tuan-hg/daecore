@@ -1,13 +1,8 @@
-"""Read-only citation support and the owner-specific information needed to repair it.
-
-These judgments describe indexed support, never the truth of a memory. The
-reader supplies its snapshot and visibility; no repair or retargeting happens
-as a side effect of reading.
-"""
+"""The condition of a memory's citations and what repairing one needs. It says nothing of whether the memory is true."""
 from __future__ import annotations
 
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import batched
@@ -31,8 +26,7 @@ class CitationJudgment:
 
     @property
     def followable(self) -> bool:
-        """Whether a reader can follow the citation: its target is held and its
-        condition is known. Walks, recall's hint and post-write summaries agree."""
+        """Whether a reader can follow the citation: its target is held and its condition is known."""
         return bool(self.target_held) and self.status not in ('unresolved', 'unavailable', 'pending')
 
     @property
@@ -52,8 +46,7 @@ class CitationFacts(TypedDict, total=False):
     moved_to: str
 
 
-# A repair block rides on every flagged item of a bounded reply, so each path it carries is cut to this many
-# bytes; `inspect` shows the citation's paths whole.
+# A repair block rides on every flagged item of a bounded reply, so it cuts each path; `inspect` shows them whole.
 REPAIR_PATH_BYTES = 160
 
 
@@ -116,16 +109,10 @@ def support_state(status: str | None, *, moved: bool = False) -> str:
 
 def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
                   reading: CitationReading | None = None, need_target: bool = False) -> CitationJudgment:
-    """Judge a citation within the caller's admitted snapshot.
+    """Judge a citation within the caller's admitted snapshot; every view of a citation goes through here.
 
-    Aggregates use the cached document judgment; a single-item read may ask
-    for a fresh one. An incoming reader may supply the document reading it
-    already obtained under the same visibility and snapshots. A missing or
-    hidden memory is unresolved, while an unavailable check stays unknown.
-    Mirrored citations must retain a current passage as well as matching text.
-    ``need_target`` resolves an uncached destination when the caller needs
-    navigation, including moves and heading changes. Ordinary condition
-    counts keep their cached judgment and need no extra lookup.
+    The index's saved judgment serves unless ``fresh`` asks for one made now, ``reading`` hands over one the caller
+    already obtained, or ``need_target`` must know where an unjudged citation leads.
     """
     check_read_budget()
     target = str(entry['target_id'])
@@ -136,31 +123,31 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
             return CitationJudgment('unresolved', target_held=False)
         if not cited.is_current:
             return CitationJudgment('gone', target_held=cited.pending_winner_for is None)
-    if cites_document(entry):
-        if view is None:
-            return CitationJudgment('unavailable', target_held=True if cited is not None else None)
-        if reading is None:
-            read = view.read if fresh else view.cached
-            reading = read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
-                           target_id=target)
-            if reading is None and need_target:
-                reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
-                                    target_id=target)
-        if reading is None:
-            return CitationJudgment('pending', target_held=True if cited is not None else None)
-        return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
-                                cited is not None or reading.document_id is not None)
-    return CitationJudgment('current' if entry['target_binding']['content_revision'] ==
-                           str(cited.correction_revision_identity) else 'changed', target_held=True)
+    if not cites_document(entry):
+        same = entry['target_binding']['content_revision'] == str(cited.correction_revision_identity)
+        return CitationJudgment('current' if same else 'changed', target_held=True)
+    held = True if cited is not None else None
+    if view is None:
+        return CitationJudgment('unavailable', target_held=held)
+    reading = reading or _document_reading(entry, view, fresh=fresh, need_target=need_target)
+    if reading is None:
+        return CitationJudgment('pending', target_held=held)
+    return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
+                            cited is not None or reading.document_id is not None)
+
+
+def _document_reading(entry, view, *, fresh: bool, need_target: bool) -> CitationReading | None:
+    """A document citation as the index saved it, or as judged now; None while it cannot be judged."""
+    asked = {'quote': entry['target_quote'], 'edge_id': entry['edge_id'], 'target_id': str(entry['target_id'])}
+    reading = None if fresh else view.cached(entry['target_binding'], **asked)
+    if reading is None and (fresh or need_target):
+        reading = view.read(entry['target_binding'], **asked)
+    return reading
 
 
 def citation_record_reader(store_conn, consent, *, references=None):
-    """Resolve each nearby memory once, without retaining a whole population.
-
-    The returned reader belongs to one canonical snapshot. A bounded batch
-    may preload its targets in one query; single-item reads retain a small
-    cache. Eligibility precedes decoding, so hidden and absent targets agree.
-    """
+    """A reader of the memories citations name, within one store snapshot: a batch's ``references`` in one query, or
+    each as it is asked for. A hidden memory reads as an absent one."""
     from daecore.memory.policy import canonical_selection_sql
     from daecore.memory.records.schema import MemoryRecord
 
@@ -187,10 +174,8 @@ def citation_record_reader(store_conn, consent, *, references=None):
 
 
 def citation_facts(entry, status: str, moved_to: str | None = None) -> CitationFacts:
-    """One citation's condition unless current, the file it names and where that file probably moved.
-
-    Every view of a citation and every repair block states these the same way.
-    """
+    """One citation's condition unless current, the file it names and where that file probably moved: every view and
+    every repair block states them the same way."""
     facts: CitationFacts = {}
     if status != 'current':
         facts['status'] = status
@@ -219,33 +204,37 @@ def citation_repair(observation, entry, status: str, *, moved_to: str | None = N
 
 
 def citation_judgments(entries, view, record_for, admit, *, fresh: bool = False) -> list[CitationJudgment]:
-    """Judge each retained citation without losing independent known results.
+    """Judge each citation of one memory, so that one that fails hides no other.
 
-    The index's last judgment serves unless ``fresh`` asks for one made now,
-    as for a retired memory, whose citations the index keeps no judgment of.
+    ``fresh`` judges now, as for a retired memory, whose citations the index keeps no judgment of.
     """
     entries = tuple(entries)
-    documents = [entry for entry in entries if cites_document(entry)]
-    if documents and view is not None and not fresh:
+    if view is not None and not fresh:
+        view = _prefetched(view, entries)
+
+    def judge(entry):
         try:
-            view.prefetch(documents)
-        except Exception:  # noqa: BLE001 -- preserve independent canonical judgments
-            view = None
-    judgments = []
-    for entry in entries:
-        try:
-            judgment = read_citation(entry, view, record_for, admit, fresh=fresh)
+            return read_citation(entry, view, record_for, admit, fresh=fresh)
         except Exception:  # noqa: BLE001 -- one unavailable target cannot hide other known problems
-            judgment = CitationJudgment('unavailable')
-        judgments.append(judgment)
-    return judgments
+            return CitationJudgment('unavailable')
+
+    return [judge(entry) for entry in entries]
+
+
+def _prefetched(view, entries):
+    """The view with its saved judgments of the document citations loaded together, or None when they cannot be."""
+    documents = [entry for entry in entries if cites_document(entry)]
+    try:
+        if documents:
+            view.prefetch(documents)
+    except Exception:  # noqa: BLE001 -- citations of memories are still judged
+        return None
+    return view
 
 
 def citation_support(observation, judgments) -> CitationSupport | None:
-    """Known trouble and unavailable judgments, without claiming live verification.
-
-    ``judgments`` are the memory's citations as ``citation_judgments`` read them.
-    """
+    """The repair for a memory's worst citation, and whether any could not be judged. ``judgments`` are the memory's
+    citations as ``citation_judgments`` read them."""
     found = []
     unavailable = False
     for entry, judgment in zip(observation.record.citations, judgments, strict=True):
@@ -261,60 +250,73 @@ def citation_support(observation, judgments) -> CitationSupport | None:
     return repair
 
 
+class _Backlog:
+    """The counts of a store's citations and each memory's flagged ones, gathered as they are judged."""
+
+    def __init__(self) -> None:
+        self.counts = empty_backlog()
+        self._problems: dict[str, list[tuple[str, dict, str | None]]] = {}
+
+    def add(self, memory_id: str, entry: dict, judgment: CitationJudgment) -> None:
+        state = judgment.status
+        if state == 'unavailable':
+            return
+        self.counts[state] += 1
+        self.counts['checked'] += int(state != 'pending')
+        if state in SUPPORT_PRIORITY:
+            self.counts['needs_rechecking'] += 1
+            self._problems.setdefault(memory_id, []).append((state, entry, judgment.moved_to))
+
+    def flagged(self, saved_at: dict[str, str]) -> list[FlaggedMemory]:
+        """Each flagged memory with its worst citation."""
+        from daecore.time_utils import sortable_time
+
+        rows: list[FlaggedMemory] = []
+        for reference, found in self._problems.items():
+            worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
+            rows.append({'id': reference, 'status': worst, 'entry': entry, 'moved_to': moved_to,
+                         'more': len(found) > 1, 'saved_at': sortable_time(saved_at[reference])})
+        return rows
+
+
+def _citing_memories(store_conn, eligible: str, params):
+    """The save time of each eligible memory that cites something, by id, in batches."""
+    after = ''
+    while rows := store_conn.execute(
+        'SELECT p.id, p.created_at FROM records p JOIN record_queries r ON r.id=p.id '
+        f'WHERE r.id>? AND {eligible} AND EXISTS ('
+        "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id) "
+        'ORDER BY r.id LIMIT 128', (after, *params),
+    ).fetchall():
+        yield dict(rows)
+        after = str(rows[-1][0])
+
+
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> tuple[CitationBacklog, list[FlaggedMemory]]:
     """The counts and worst flagged citation of each eligible memory under the two held snapshots."""
     from daecore.memory.canonical.citation_index import read_assertions
     from daecore.memory.policy import canonical_selection_sql
     from daecore.storage.index.citation_reading import IndexCitationView
-    from daecore.time_utils import sortable_time
 
-    eligible, params = canonical_selection_sql(consent, current=True)
-    counts = empty_backlog()
-    flagged = []
-
-    after = ''
-    while True:
-        rows = store_conn.execute(
-            'SELECT p.id, p.created_at FROM records p JOIN record_queries r ON r.id=p.id '
-            f'WHERE r.id>? AND {eligible} AND EXISTS ('
-            "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id) "
-            'ORDER BY r.id LIMIT 128', (after, *params),
-        ).fetchall()
-        if not rows:
-            break
-        saved_at = dict(rows)
+    selection = canonical_selection_sql(consent, current=True)
+    backlog, saved_at = _Backlog(), {}
+    for memories in _citing_memories(store_conn, *selection):
+        saved_at.update(memories)
+        # A view keeps every document it reads, so each batch of memories takes its own.
         view = IndexCitationView(index_conn, scopes, roots=roots)
-        body_problems = {}
-        with closing(read_assertions(store_conn, saved_at, selection=(eligible, params))) as assertions:
+        with closing(read_assertions(store_conn, memories, selection=selection)) as assertions:
             for batch in batched(assertions, 256):
                 view.prefetch(entry for _reference, _owner, entry in batch)
+                targets = [str(entry['target_id']) for _reference, _owner, entry in batch]
                 record_for = citation_record_reader(store_conn, consent, references=[
-                    str(entry['target_id']) for _reference, _owner, entry in batch
-                    if str(entry['target_id']).startswith(('mem_', 'imp_'))
-                ])
+                    target for target in targets if target.startswith(('mem_', 'imp_'))])
                 for reference, _owner, entry in batch:
-                    judgment = read_citation(entry, view, record_for, lambda _record: True)
-                    state = judgment.status
-                    if state == 'unavailable':
-                        continue
-                    counts[state] += 1
-                    counts['checked'] += int(state != 'pending')
-                    counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
-                    if state in SUPPORT_PRIORITY:
-                        body_problems.setdefault(reference, []).append((state, entry, judgment.moved_to))
-        for reference, found in body_problems.items():
-            worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
-            flagged.append({'id': reference, 'status': worst, 'entry': entry, 'moved_to': moved_to,
-                            'more': len(found) > 1, 'saved_at': sortable_time(saved_at[reference])})
-        after = str(rows[-1][0])
-    return counts, flagged
+                    backlog.add(reference, entry, read_citation(entry, view, record_for, lambda _record: True))
+    return backlog.counts, backlog.flagged(saved_at)
 
 
 def workspace_roots(registry=None, *, store=None) -> dict[str, str]:
-    """Each registered workspace's root, which decides the workspace owning a path.
-
-    ``registry`` is one a caller already read; without it the registry is read here.
-    """
+    """Each registered workspace's root, which decides the workspace owning a path; reads the registry unless given."""
     if registry is None:
         from daecore.workspace.registry import load_registry_cached
 
@@ -325,12 +327,10 @@ def workspace_roots(registry=None, *, store=None) -> dict[str, str]:
 
 
 def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
-    """Each stored document citation's status, judged in one open index snapshot.
+    """Each stored document citation's status, judged in one open index snapshot across every workspace it holds.
 
-    A carried citation keeps its original binding, so it is judged rather than
-    resolved again, as the index's writers judge it: across every workspace it
-    holds, with ``roots`` deciding which workspace owns a path. None for a
-    citation not judged yet, whose imported memory search has not placed.
+    For a carried citation, which keeps its original binding instead of being resolved again. None for one not judged
+    yet, whose imported memory search has not placed.
     """
     from daecore.storage.index.citation_reading import IndexCitationView
 
@@ -340,42 +340,46 @@ def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
     return [reading.status if reading is not None else None for reading in readings]
 
 
+@contextmanager
+def _judging():
+    """An index that is missing or cannot be read is a retryable failure: dropping the citations would lose evidence the
+    index may still hold."""
+    from daecore.memory.records.citations import CitationError
+
+    try:
+        yield
+    except CitationError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
+        raise CitationError('citation_lookup_failed', 'citations could not be judged because the source index '
+                            'could not be read; retry', retryable=True) from exc
+
+
+def _published_path(index_path):
+    """The file of the published index, refused while none has been built."""
+    from daecore.memory.records.citations import CitationError
+    from daecore.storage.index import profiles
+
+    profile = profiles.read_index_profile(index_path)
+    if not profile.exists:
+        raise CitationError('citation_lookup_failed',
+                            'no source index has been built yet; build it, then retry', retryable=True)
+    return profile.resolved_index_path
+
+
 def index_document_judge(index_path, *, store=None):
-    """Judge document citations against the published index without a server.
-
-    Each call reads one read-only snapshot, as the server's judge reads its
-    searcher's. An index that is missing or cannot be read is a retryable
-    lookup failure: dropping the citations instead would lose evidence the
-    index may still hold.
-    """
+    """Judge document citations against the published index without a server, each call in its own snapshot."""
     def judge(entries):
-        from daecore.memory.records.citations import CitationError
-        from daecore.storage.index import connections, profiles
+        from daecore.storage.index import connections
 
-        try:
-            profile = profiles.read_index_profile(index_path)
-            if not profile.exists:
-                raise CitationError('citation_lookup_failed',
-                                    'no source index has been built yet; build it, then retry', retryable=True)
-            roots = workspace_roots(store=store)
-            conn = connections.open_db_readonly(profile.resolved_index_path, allow_wal=True, require_current_schema=True)
-        except CitationError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
-            raise CitationError('citation_lookup_failed', 'citations could not be judged because the source index '
-                                'could not be read; retry', retryable=True) from exc
-        try:
-            conn.execute('BEGIN')
-            return judge_document_entries(conn, entries, roots=roots)
-        except CitationError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
-            raise CitationError('citation_lookup_failed', 'citations could not be judged because the source index '
-                                'could not be read; retry', retryable=True) from exc
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
+        with _judging():
+            published, roots = _published_path(index_path), workspace_roots(store=store)
+            with closing(connections.open_db_readonly(
+                    published, allow_wal=True, require_current_schema=True)) as conn:
+                conn.execute('BEGIN')
+                try:
+                    return judge_document_entries(conn, entries, roots=roots)
+                finally:
+                    conn.rollback()
 
     return judge
