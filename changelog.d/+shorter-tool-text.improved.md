@@ -1,0 +1,1 @@
+Improved how much of an agent's context Daecore's tools take: about a fifth less for an agent that loads them all. A tool's description no longer lists every refusal and reply field. A refusal says what to do next, and the reference pages keep the full lists.

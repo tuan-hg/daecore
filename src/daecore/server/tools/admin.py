@@ -173,64 +173,39 @@ def health(
 
     Use for unexpectedly empty, incomplete, slow or refused retrieval,
     unconfirmed writes, or to review citations and missing code references.
-    Historical reports can still be accurate when the code they name moves.
     Recall needs no routine health check. Use `fetch_stats` for filtered
     counts and `daecore doctor` for integrity checks.
 
     After an empty or failed recall, check `readiness`, `memory_search` and
-    `notices`. Service health alone cannot establish whether relevant
-    evidence exists. To recover a lost write result, repeat the identical
-    call within the hour. Code reference acknowledgments and withdrawals
-    run again against current state instead of replaying.
+    `notices`. Service health alone cannot establish whether relevant evidence
+    exists. To recover a lost write result, repeat the identical call within
+    the hour. Code reference acknowledgments and withdrawals run again against
+    current state instead of replaying.
 
     For `recheck`, read each claim unless already reviewed, then check its
     cited source. Correct a claim that no longer holds. Otherwise use the
-    named repair tool and supplied tokens. Flags reflect the index and
-    this reader's access.
+    named repair tool and supplied tokens. Flags reflect the index and this
+    reader's access, and a historical report can still be accurate when the
+    code it names moves.
 
     Reading the reply:
-    - Totals always appear. Zero problem counts are omitted. An unreadable
-      count is null. Durations are whole milliseconds, omitted if rounded to 0.
-    - `outcome` is `healthy`, `degraded`, or `unavailable` when neither
-      memory nor the document index can serve; `notices` name each problem.
-      It describes the service, not the review queues.
-    - `readiness` says whether memory and the index can serve; `content`
-      counts current memories and the passages recall can return;
-      `memory_search` appears while search updates are pending, failed or
-      held.
-    - `content.workspace_files` lists a workspace only with out-of-date,
-      not-indexed-yet or left-out files, or with `offer_cleanup` and its
-      `flagged_files`: only then offer the management skill's document
-      cleanup.
-    - `models` gives each model's state and configured `routes` (provider,
-      then realization), not a fresh inference test; `serving` names a
-      route whose latest inference ran elsewhere. A model is `warming` until
-      its recall route first serves. A `degraded` model may name its
-      `failure` (when, and the route's last success), which only a later
-      real inference on that route clears, or its `recovery`: phase, failed
-      attempts and milliseconds until the next use retries.
-      `semantic_retrieval` and `calibrated_reranking` appear, as false, only
-      while recall lacks that complete result.
-      After successful CUDA reranking, `models.reranker.scorer` names
-      the path used (`fused_cuda` for fused operations or `original` for
-      the original model graph).
-    - `citations` counts current memory citations needing rechecking
-      (`gone`, `changed`, probably `moved`, or `unresolved`: missing or
-      hidden here, so check before removing; `pending` is not yet judged).
-      `recheck` gives the first five memories holding them, owned first,
-      then by worst flag, latest recall return and newest, each with the
-      repair its worst citation needs as recall's `support` shows it.
-    - `code_references` counts `flagged_memories` (owned memories whose
-      written code names no check has found for 24 hours),
-      `recently_missing` names (gone for less), and names `awaiting_check`
-      or last `inconclusive`; `complete` appears, as false, until the first
-      check publishes, and `published_at` dates the counts. `review` gives
-      the first five flagged memories with how many names each is
-      `missing` and `since` when; a notice explains the flag.
-    - Saved items show the three recall return facts defined by `browse`; a
-      memory with notes carries `annotations` counting them. Follow `next`
-      to list a queue from its start. An unreadable queue is named in
-      `notices`. During an integrity breach nothing is read but the breach.
+    - `outcome` describes the service, not the review queues: `unavailable`
+      when neither memory nor the document index can serve. `notices` name
+      each problem. Zero problem counts are omitted; an unreadable count is
+      null.
+    - `models` gives each model's last known state, not a fresh test.
+      `warming` means it has not served yet, not a fault. `semantic_retrieval`
+      and `calibrated_reranking` appear, as false, only while recall works
+      without that step.
+    - Offer the management skill's document cleanup only for a workspace that
+      shows `offer_cleanup`.
+    - `citations` counts current memory citations to recheck: `gone`,
+      `changed`, probably `moved`, or `unresolved` (missing or hidden here, so
+      check before removing); `pending` is not yet judged. `recheck` gives the
+      first five memories holding them, worst first, each with its repair.
+    - `code_references` counts memories whose written code names no check has
+      found for 24 hours; `review` gives the first five. Follow `next` to list
+      a whole queue.
     """
     if queue is not None or cursor is not None:
         try:

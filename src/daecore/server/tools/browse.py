@@ -33,13 +33,16 @@ _RETRYABLE_CODES = frozenset({'retrieval_changed', 'cursor_stale', 'links_unavai
 logger = logging.getLogger(__name__)
 
 
-_RECALL_RETURNS = """Recall returns: completed replies that ranked a saved memory 1–20, once per reply and memory id, so a
-correction's new wording starts at zero. Optional expansion counts on delivery. Unopened offers, ranks past 20,
-other reads and replies to writes never count. Earlier versions recorded only confident replies.
-- `returned_by_recall`: a return within these local days, optionally to one exact `client` (null: unknown).
+_RECALL_RETURNS = """Recall returns count completed recall replies that ranked
+a saved memory 1–20, once per reply and memory id, so a correction's new
+wording starts at zero. Other reads never count.
+- `returned_by_recall`: a return within these local days, optionally to one
+  exact `client` (null: unknown).
 - `last_returned_by_recall`: the local days of the latest return.
-- `times_returned_by_recall`: replies; a maximum of 0 means never returned by recall.
-- `distinct_returns`: confident results of confident replies at ranks 1–10, current wording, 24 hours apart."""
+- `times_returned_by_recall`: replies; a maximum of 0 means never returned by
+  recall.
+- `distinct_returns`: confident results of confident replies at ranks 1–10,
+  current wording, 24 hours apart."""
 
 
 def _read_registry():
@@ -112,56 +115,58 @@ def _lanes(filters, *, linked: bool, reported: bool = False, support: bool = Fal
         return store, None
 
 
-_BROWSE_DESCRIPTION = """List exact matches. Use `fetch_stats` to count, `recall` for relevance and `inspect` for one item in full.
+_BROWSE_DESCRIPTION = """List saved memories and file passages by exact match.
+Use `fetch_stats` to count, `recall` for relevance and `inspect` for one item
+in full.
 
-Default: current memory and selected passages, newest first. Memory is global; `workspaces` scopes documents and
-named files. Broaden it only for a reason in the task; an empty result alone is not one.
+Default: current memory and selected passages, newest first. Memory is global;
+`workspaces` scopes documents and named files. Broaden it only for a reason in
+the task; an empty result alone is not one.
 
 {recall_returns}
 
 What the schema cannot say:
 - Records that cannot carry a `where` key are left out.
 - Name `doc_` in `id_prefix` for whole documents, including whole-text search.
-- `state` is `current` unless given. `inapplicable` selects records a field cannot describe.
+- `state` is `current` unless given. `inapplicable` selects records a field
+  cannot describe.
 - `contains` matches words in a record's own text or one note
-  (`matched_note`), ignoring case, accents and punctuation; a word with
-  `_`, `.`, `/` or `-` matches only as that whole identifier. `match` is
-  `all` unless given.
+  (`matched_note`), ignoring case, accents and punctuation; a word with `_`,
+  `.`, `/` or `-` matches only as that whole identifier. `match` is `all`
+  unless given.
 - `created_by` is who recorded an owned memory; `source_provider` is an
-  import's tool. A `client` matches its stored name or that name's first
-  word, or with `exact` true that name alone; null matches unknown
-  attribution. The parts of `contributed_by` all match one retained
-  event, or for `annotated` one current note.
-- Day bounds are inclusive local days, YYYY-MM-DD. Recorded dates use save, import write or document time.
-  `dated` false selects undated sources.
-- `size` counts own-text characters; `lineage_members` counts memories sharing a correction history.
-- Each `links` condition matches independently. Defaults: any kind, both directions, held or missing targets.
-  Outside references need `resolution`. `status`, `resolution`, `target` and `target_in` (a `doc_` ID)
-  describe outgoing links. `items` counts distinct held items, `occurrences` counts links, `absent` means none.
-- `from` `links` lists one row per link under each selected record it
-  joins: its ends, direction, owner, status or resolution, and text.
-- `named_file` is a path or filename in the selected workspaces; a bare
-  name in a memory applies only to its own workspace and is never a
-  `clear` match. `source_path` is a file's exact path; `format` and
-  `heading` (an exact title) hold for whole documents only.
-- Order by recorded time (undated last), `last_returned_by_recall_first` (missing times last), or `by` a number
-  (largest first unless `desc` is false), among records carrying it.
+  import's tool. A `client` matches its stored name or that name's first word,
+  or with `exact` true that name alone; null matches unknown attribution. The
+  parts of `contributed_by` all match one retained event, or for `annotated`
+  one current note.
+- Day bounds are inclusive local days, YYYY-MM-DD. Recorded dates use save,
+  import write or document time. `dated` false selects undated sources.
+- `size` counts own-text characters; `lineage_members` counts memories sharing
+  a correction history.
+- Each `links` condition matches independently. Defaults: any kind, both
+  directions, held or missing targets. Outside references need `resolution`.
+  `status`, `resolution`, `target` and `target_in` (a `doc_` ID) describe
+  outgoing links. `items` counts distinct held items, `occurrences` counts
+  links, `absent` means none.
+- `from` `links` lists one row per link under each selected record it joins:
+  its ends, direction, owner, status or resolution, and text.
+- `named_file` is a path or filename in the selected workspaces; a bare name
+  in a memory applies only to its own workspace and is never a `clear` match.
+  `source_path` is a file's exact path; `format` and `heading` (an exact
+  title) hold for whole documents only.
+- Order by recorded time (undated last), `last_returned_by_recall_first`
+  (missing times last), or `by` a number (largest first unless `desc` is
+  false), among records carrying it.
 - `include`: `record_facts` adds citation count and recall return facts;
-  `link_counts`, each condition's `items` and `occurrences`;
-  `full_text`, whole bodies and fewer items per page; `totals` sizes the
-  listing exactly, or says why it cannot; past about 60, narrow by date
-  or workspace.
+  `link_counts`, each condition's `items` and `occurrences`; `full_text`,
+  whole bodies and fewer items per page; `totals` sizes the listing exactly,
+  or says why it cannot; past about 60, narrow by date or workspace.
 
-Rows carry `id`, `recorded_at`, `time_basis` and a preview; memories `memory_revision` and recall's
-`support`, retired ones their retirement and successor.
-With `full_text`, bodies replace previews; inspect a `shortened` one whole.
-A cursor means more may remain, even after
-a short or empty page. No cursor ends the listing; its notices name what
-it could not read, and nothing outside the selection was searched.
-
-Refusals: fix what `invalid_request` or `invalid_filter` names. Restart
-without the cursor after `cursor_stale` or `invalid_cursor`; retry one
-marked `retryable`.
+Rows carry a preview, or the whole body with `full_text`: inspect a
+`shortened` one before relying on it or editing it. A cursor means more may
+remain, even after a short or empty page. No cursor ends the listing; its
+notices name what it could not read, and nothing outside the selection was
+searched.
 """.replace('{recall_returns}', _RECALL_RETURNS)
 
 
@@ -238,61 +243,54 @@ def _rows_read(totals: dict) -> int:
     return int(totals.get('records', totals.get('links', 0)))
 
 
-_FETCH_STATS_DESCRIPTION = """Count exact matches, optionally grouped by up to two dimensions; it returns numbers, never the records. Use
-`recall` for relevant answers.
+_FETCH_STATS_DESCRIPTION = """Count saved memories and file passages by exact
+match, optionally grouped by up to two dimensions; it returns numbers, never
+the records. Use `recall` for relevant answers.
 
-`where` means what it means in `browse`: `state` is `current` unless
-given, so retired memory counts only under `retired` or `all`. Without a
-query it counts current memory and the selected workspaces' passages;
-whole documents (`doc_`) count only when `id_prefix` names them. Memory
-is global; `workspaces` scopes documents and named files. Broaden it
-only for a reason in the task; an empty result alone is not one.
+`where` means what it means in `browse`: `state` is `current` unless given, so
+retired memory counts only under `retired` or `all`. Without a query it counts
+current memory and the selected workspaces' passages; whole documents (`doc_`)
+count only when `id_prefix` names them. Memory is global; `workspaces` scopes
+documents and named files. Broaden it only for a reason in the task; an empty
+result alone is not one.
 
 {recall_returns}
 
-To list what a count counted, call `browse` with the same
-`from`, `where` and `workspaces`, adding a bucket's values; a bucket of a
-field `where` already sets must meet both. Where copying would list other
-records and `browse` can express the bucket, the reply's `next` gives its
-query and how to write the others.
+To list what a count counted, call `browse` with the same `from`, `where` and
+`workspaces`, adding a bucket's values; a bucket of a field `where` already
+sets must meet both. Where copying would list other records and `browse` can
+express the bucket, the reply's `next` gives its query and how to write the
+others.
 
 What the schema cannot say:
-- A record counts once per bucket. Buckets of `recall_returns_to_client`, `named_file`,
-  `origin_workspace`, `recorded_within`, contributor and link dimensions
-  overlap, so they may sum above the total.
+- A record counts once per bucket. Buckets of `recall_returns_to_client`,
+  `named_file`, `origin_workspace`, `recorded_within`, contributor and link
+  dimensions overlap, so they may sum above the total.
 - Recall returns group as 0, 1, 2-4, 5-9, 10+.
-- `last_returned_by_recall_month`, `week`, `month` and `year` split by local date, a week named by its
-  Monday; undated records form a null bucket.
-- Two link dimensions read one link; paired, `link_items` counts held
-  items within the other's value. `link_status`, `link_resolution` and
-  `link_target` read links a record writes, the others both directions.
-- With `from` `links`, a link counts once in every bucket of its own and
-  its record's values, under each selected record it joins, so one link
-  can count at both ends.
-- `measure` aggregates its number over the kinds that carry it, overall
-  and per bucket, largest value first.
-- Contributor dimensions refer to one retained event or note.
-  `named_file` buckets count memory only, rank by `clear` matches and
-  keep `possible` ones apart. `document` splits passages by their file,
-  `format` whole documents.
-- Unknown attribution is a null bucket, and `inapplicable` means that
-  kind of record cannot carry the fact. Model names ignore case and
-  separators; the most frequent spelling is shown.
+- `last_returned_by_recall_month`, `week`, `month` and `year` split by local
+  date, a week named by its Monday; undated records form a null bucket.
+- Two link dimensions read one link; paired, `link_items` counts held items
+  within the other's value. `link_status`, `link_resolution` and `link_target`
+  read links a record writes, the others both directions.
+- With `from` `links`, a link counts once in every bucket of its own and its
+  record's values, under each selected record it joins, so one link can count
+  at both ends.
+- `measure` aggregates its number over the kinds that carry it, overall and
+  per bucket, largest value first.
+- Contributor dimensions refer to one retained event or note. `named_file`
+  buckets count memory only, rank by `clear` matches and keep `possible` ones
+  apart. `document` splits passages by their file, `format` whole documents.
+- Unknown attribution is a null bucket, and `inapplicable` means that kind of
+  record cannot carry the fact. Model names ignore case and separators; the
+  most frequent spelling is shown.
 - `reports`: `links` counts citations by status and written links by
-  resolution; `citations`, the owned memories citing at least one
-  source; `attribution`, known, unknown and inapplicable creators;
-  `snapshot`, the revisions read. Each report states its population.
+  resolution; `citations`, the owned memories citing at least one source;
+  `attribution`, known, unknown and inapplicable creators; `snapshot`, the
+  revisions read.
 
-Reading the reply: `totals` counts records by kind, or with `from`
-`links` link occurrences. Group pages hold at most 100 buckets, largest
-first (without a `measure`, `named_file` puts most `clear` matches
-first), and a `cursor` reaches the rest. `complete` false means the count
-could not finish, and no partial total is given. A notice names a report
-left out.
-
-Refusals: fix what `invalid_request`, `invalid_filter` or
-`invalid_group` names. Restart without the cursor after `cursor_stale`
-or `invalid_cursor`; retry one marked `retryable`.
+A page holds at most 100 buckets, largest first, and a `cursor` reaches the
+rest. `complete` false means the count could not finish, and no partial total
+is given.
 """.replace('{recall_returns}', _RECALL_RETURNS)
 
 

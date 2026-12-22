@@ -27,6 +27,23 @@ def registered_tools():
     return asyncio.run(create_application().list_tools())
 
 
+def refusal_table() -> list[str]:
+    """Each next step once, with every code it answers."""
+    from daecore.server.refusals import failure_codes, next_step
+
+    codes: dict = {}
+    for code in sorted(failure_codes()):
+        codes.setdefault(next_step(code), []).append(f'`{code}`')
+    return [
+        '## Refusal codes', '',
+        'Every refusal and error carries a code, a message, the next step and who takes it. '
+        'This table lists the usual next step for each code. A tool can give a more precise one for its own case, '
+        'so follow the `action` in the reply.', '',
+        '| Code | Next step | Who |', '|---|---|---|',
+        *(f'| {", ".join(named)} | {step.action} | {step.by} |' for step, named in codes.items()), '',
+    ]
+
+
 def render(tools=None) -> str:
     tools = sorted(registered_tools() if tools is None else tools, key=lambda tool: tool.name)
     lines = [
@@ -39,6 +56,7 @@ def render(tools=None) -> str:
         'See [reply contracts](mcp-results.md) for result discovery, omission rules, '
         'reviewed-state tokens and recovery.', '',
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',
+        'When a call is refused, see the [refusal codes](#refusal-codes).', '',
     ]
     for tool in tools:
         # Served descriptions are plain prose, code spans and dash lists, so
@@ -49,6 +67,7 @@ def render(tools=None) -> str:
             json.dumps(tool.input_schema, ensure_ascii=False, indent=2, sort_keys=True),
             '```', '', '</details>', '',
         ])
+    lines.extend(refusal_table())
     return '\n'.join(lines)
 
 

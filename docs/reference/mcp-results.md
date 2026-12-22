@@ -73,6 +73,9 @@ milliseconds. A refusal or error has one `error` object:
 | `action_by` | Who takes it: `agent`, or `operator`, meaning you |
 | `field` | On `invalid_request` only: the argument at fault, such as `targets[1].id` or `query.order` |
 
+The tool reference lists the usual next step for each
+[refusal code](mcp-tools.md#refusal-codes).
+
 A committed write whose search publication is unavailable still reports its
 saved outcome, with a notice. An interrupted operation can instead report that
 recovery must finish: do not infer a rollback from a timeout or a missing
@@ -255,6 +258,102 @@ query.
   history; those records can also be inspected by their own ids.
 - A source neighborhood known to be empty adds no context block; a failed lookup
   is reported as unknown.
+
+### Fields by tool
+
+The tool descriptions explain only the fields that change what an agent does
+next. These are the others.
+
+**`recall`**
+
+| Field | Meaning |
+|---|---|
+| `shortened`, `original_chars` | The item was cut, and its full length. Items 1 to 10 arrive whole when they fit; items 11 to 20 are excerpts of about 500 bytes |
+| `corrected`, `correction` | What the memory replaced, and why. `older_history` means more lies further back |
+| `first_recorded_at` | When the claim a replacement took over was first saved |
+| `links` | What a memory cites, points to and mentions |
+| `file_links` | The links in a passage's file |
+| `support` | The flagged citation's edge id, its file (`target_path`, `moved_to`), and the repair tool and tokens. `more` counts further flags; `unavailable` means support could not be checked |
+| `workspace`, `origin_workspaces` | Where the item came from |
+| `relevance` | `low_confidence`: no item met the threshold. `unconfirmed` or `unconfirmed_no_reranker`: the final ranking step did not finish, or none is set up |
+
+**`inspect`**
+
+| Field | Meaning |
+|---|---|
+| `source_path`, `section_path` | The file and section an imported memory came from |
+| `piece` | One part of a longer imported file: its `number` of `count`, with the `previous_id` and `next_id` parts |
+| `workspace_offset`, `workspaces_total` | Mark a code reference whose workspaces continue on another page |
+| `watched_files` | Up to 32 files that Daecore watches because the memory names them |
+| `original_chars`, `offset_chars` | A document's full length, and where this page of its text starts |
+| `root`, `items` | With `links=true`: the item, and each link's kind, direction, owner, `edge_id`, `status`, unavailable `reason` and `repair` |
+
+For a `corr_` id, the reply gives the correction's `operation`, `at`, `reason`
+and `created_by`, the memories it `retired`, its `replacement`, the
+`citations_added` and the `notes_left`. Its `undo` is `possible`, `blocked` with
+up to five `blockers`, or `unchecked` with a `note`. A correction that was undone
+shows `undone` and `undone_at`, without its reason.
+
+**`explore_link`**
+
+| Field | Meaning |
+|---|---|
+| `items` | Each reached item's `id`, `depth`, dates and compact content. A retired memory adds `state` and, when known, `current_id` |
+| `lineage_members` | How many memories share the item's correction history, when more than one |
+| `links` | Rows of [from, kind, to]. The optional fourth object holds a `quote`, a citation `status`, `moved_to`, `route`, or `occurrences` when one row stands for several identical links |
+| `levels` | Reached items by depth |
+| `counts` | The root's links by kind and direction, plus outside references |
+| `root_parts` | The section path of each root heading this page's links name |
+| `attention`, `attention_total` | Up to five problems on this page, and how many were seen |
+| `skipped` | Links or items this page could not follow or show |
+| `complete`, `reason` | Whether the walk finished, and why not. `links_changed` means a link changed while pages were read |
+
+A page holds at most 60 items. `levels`, `counts` and `attention_total` add up
+across pages.
+
+**`recent_context`**
+
+| Field | Meaning |
+|---|---|
+| `activity_at`, `activity_kind` | When and how the item changed, such as `source_changed`, `created`, `imported`, `annotated`, `replaced`, `merged` or `retired_outright` |
+| `note` | The note an `annotated` entry is about |
+| `span` | The oldest and newest change the listing has covered |
+| `newer_changes` | Changes made since the first page, up to 100 |
+| `history_starts` | Each kind of change whose kept history begins later than `since` |
+
+A page ends at twenty entries or 24,000 bytes. A document or imported file
+appears once however much of it changed. A note withdrawn between pages can let
+its memory appear again.
+
+**`health`**
+
+| Field | Meaning |
+|---|---|
+| `outcome` | `healthy`, `degraded`, or `unavailable` when neither memory nor the document index can serve |
+| `readiness` | Whether memory and the index can serve |
+| `memory_search` | Present while search updates are pending, failed or held |
+| `models` | Each model's state and its configured `routes`. `serving` names a route whose latest work ran elsewhere |
+| `failure`, `recovery` | When a model last failed and its route last worked, or how many attempts failed and when the next use retries |
+| `models.reranker.scorer` | `fused_cuda` or `original`: which CUDA path ran the last successful reranking |
+| `code_references` | `flagged_memories` and `recently_missing` names, and names `awaiting_check` or last `inconclusive`. `complete` is false until the first check publishes, and `published_at` dates the counts |
+
+Durations are whole milliseconds, left out when they round to 0.
+
+**Tools that change memory**
+
+| Field | Meaning |
+|---|---|
+| `outcome` | What was done, such as `created`, `reaffirmed`, `replaced`, `retired`, `merged`, `reverted`, `annotated` or `unchanged` |
+| `retry.replayed` | The reply repeats a result already saved by an identical call within the hour |
+| `adoption_event_id` | A record of making retired wording current again. It cannot be undone by this id |
+| `outgoing_links` | Up to five citations and written links of the new memory |
+| `related_memories` | Up to three saved memories on the same subject, each with its similarity, dates and first 300 bytes. `citation_status` shows when its citations need a look |
+| `citations_dropped` | The targets' citations a correction left behind, by `target_id` and `reason`: `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text`, `stale` or `over_limit` |
+| `notes_left`, `referrers` | The notes each target keeps, and up to five current citations or mentions of a retired target |
+| `restored`, `memory_revisions` | The memories an undo made current again, with their new edit tokens |
+| `removed_count`, `retired`, `citations_removed` | What an undo took back |
+| `blockers`, `blockers_total` | Up to five later items that prevent an undo, and how many there are |
+| `active_notes`, `still_flagged` | Notes the memory now holds, or code references still flagged after an acknowledgment |
 
 ## Select records and follow their evidence
 

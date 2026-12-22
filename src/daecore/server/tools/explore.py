@@ -52,7 +52,7 @@ def explore_link(
     root: Annotated[str, Field(description=(
         'Exactly one starting item: an id a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`; the short '
         'form shown or any unique prefix of at least 8 characters after the underscore), or an indexed '
-        'file path (absolute, workspace-relative, unique suffix or filename), optionally `path#heading`.'
+        "document's path (absolute, workspace-relative, unique suffix or filename), optionally `path#heading`."
     ))],
     direction: Annotated[Direction, Field(description='`both` (default), `out` or `in`.')] = 'both',
     max_depth: Annotated[int, Field(description='Traversal depth, 1 to 3; default 2. Items at the limit are shown, not expanded.')] = 2,
@@ -72,69 +72,32 @@ def explore_link(
     outline, up to 3 hops, without ranking, a model or any write.
 
     Use to trace a memory's evidence, follow a decision's replacements, or
-    find what relies on a file or decision before changing it. Start from one
-    returned id or indexed path, not every recall result. Not for finding
-    items by topic (`recall`, `browse`). `inspect` reads one item whole;
-    with links=true it lists the item's citations and written links both
-    ways, including ones that cannot be followed.
+    find what relies on an indexed document or a decision before changing it.
+    For source code, or any file no index holds, `browse` with `named_file`
+    finds the memories naming it. Start from one returned id or indexed path,
+    not every recall result. Not for finding items by topic (`recall`,
+    `browse`). `inspect` reads one item whole; with links=true it lists the
+    item's citations and written links both ways, including ones that cannot
+    be followed.
 
-    Effective use: a file root with `direction` `in` finds what refers to
-    the file or any of its headings; a memory root with `out` and `kinds`
+    Effective use: a file root with `direction` `in` finds what refers to the
+    file or any of its headings; a memory root with `out` and `kinds`
     ["cites"] traces its evidence; ["replaces"] follows correction history;
     ["contains"] and ["next"] map the outline: `contains` points from parent
-    to child, `next` from a heading to the following one. A heading root
-    finds outgoing written links in its text and subsections, a passage
-    root in its own text only. Continue only when a page returns a
-    `cursor`.
+    to child, `next` from a heading to the following one. A heading root finds
+    outgoing written links in its text and subsections, a passage root in its
+    own text only. Continue only when a page returns a `cursor`.
 
-    Reading the reply: `items` hold each reached item's `id`, `depth`,
-    `recorded_at`, `time_basis` and compact content, marked `shortened` when
-    cut. A retired memory adds `state` `retired` and a proven `current_id`
-    when one exists; `lineage_members` appears when its correction history
-    holds more than one memory, `annotations` gives only a note count, and a
-    document item adds `source_path`, with `section_path` for a heading.
-    `links` rows are
-    [from, kind, to], with an optional fourth object for a `quote`, a
-    citation `status` other than current, `moved_to`, `route` true, or
-    `occurrences` when one row stands for several identical links; their
-    direction never reverses, and a document-written link names its file as
-    writer. Each item and link occurrence appears once across pages, with
-    stable ids; an endpoint a link names need not be reached, and `inspect`
-    opens it.
-
-    `levels` counts reached items by depth; `counts` gives the root's links
-    by kind and direction plus outside references, links into a file root's
-    headings included; `root_parts` maps each root heading this page's links
-    name to its section path. `attention` lists up to five problems seen on
-    this page, worst first, with a repair only where one exists, and
-    `attention_total` appears when more were seen. `skipped` counts what this
-    page could not follow or show, including unresolved, pending and
-    oversized links or items. `levels`, `counts` and `attention_total` accumulate
-    across pages and are exact only when `complete` is true. Outside files
-    and web addresses are references, not items; a missing completed file
-    scan gives a notice, not a guessed answer.
-
-    The root and current items expand every selected kind; other retired
-    items expand only replacements, and incoming sources must be current
-    except for replacements. Items at `max_depth` are shown but not
-    expanded, and links among them are not sought. A changed, gone or moved
-    citation can still reach a held target and also appear in `attention`.
-    A page holds at most 60 items. `complete` false comes with a `cursor`,
-    or a `reason` such as `limit_reached`; `links_changed` means pages read
-    changed links, so completion describes the links observed during this
-    walk. A link records a written reference or structural relationship,
-    never proof.
-
-    Refusals: no indexed document matches the path in the selected
-    workspaces (`not_indexed`): `browse` with `named_file` finds memories
-    naming it. Several match (`ambiguous_name`): narrow the workspaces or
-    give a longer path; an ambiguous id prefix (`ambiguous_id`): give a
-    longer id. For `invalid_id`, `not_found` or `stale_id`, check the id or
-    `#heading` against what a read returned. For `invalid_request`, fix the
-    named argument. After `cursor_stale`, `invalid_cursor`,
-    `cursor_expired`, `path_changed`, `scope_changed` or
-    `generation_retired`, start again without the cursor.
-    `retrieval_changed` and `read_incomplete` are retryable.
+    Reading the reply: `links` rows are [from, kind, to], with an optional
+    fourth object of details; their direction never reverses, and `inspect`
+    opens an end `items` does not hold. `counts` gives the root's links by
+    kind and direction. `attention` lists up to five problems, worst first,
+    with a repair only where one exists, and `skipped` counts what this page
+    could not follow or show. Links into an item come only from current items,
+    and a retired item other than the root expands only its replacements.
+    Totals are exact only when `complete` is true; false comes with a `cursor`
+    or a `reason`. A link records a written reference or structural
+    relationship, never proof.
     """
     from daecore.server.reads.continuations import CursorRestart
     from daecore.server.reads.link_walks import WalkRequest, WalkRootError

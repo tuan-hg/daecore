@@ -197,16 +197,15 @@ WORK_NAMING = (
 )
 
 Model = Annotated[str | None, Field(description=(
-    'The model making this change, as your request, session or instructions name it; a display name such '
-    'as "Claude Opus 5.5" counts, and case, spaces, dots and dashes do not matter. Pass null only when '
-    'nothing names it, never a guess from the host name, a default setting or another agent.'
+    'The model making this change, as your request or instructions name it; a display name such as "Claude '
+    'Opus 5.5" counts. Pass null when nothing names it: never guess from the host name, a default or another '
+    'agent.'
 ), json_schema_extra=KEEP_NULL)]
 
 MemoryRevision = Annotated[str, Field(description=(
-    'The exact memory_revision your last read or write of this memory returned; a `support` repair block '
-    'carries it too. Before changing its text or notes, read it whole: inspect a `shortened` one first. A '
-    'changed, removed or recreated instance refuses the write; after that refusal, inspect it again before '
-    'deciding. Never shorten or manufacture this token.'
+    'The whole `memory_revision`, exactly as your last read or write of this memory returned it. Before '
+    'changing its text or notes, read it whole: inspect a `shortened` one first. If it is refused as changed, '
+    'inspect the memory again before deciding.'
 ))]
 
 

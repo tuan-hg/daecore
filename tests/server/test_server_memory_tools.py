@@ -134,7 +134,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         remember_doc = ' '.join((server_tools_memory.remember.__doc__ or '').lower().split())
 
-        self.assertIn('save one durable fact, decision, preference, plan or verified finding', remember_doc)
+        self.assertIn('save one fact, decision, preference or insight to memory for future sessions', remember_doc)
         tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
         # The argument that takes the text states how much one memory may hold.
         content = tools['remember'].input_schema['properties']['content']['description']

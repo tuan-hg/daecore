@@ -42,6 +42,15 @@ def test_reference_preserves_the_registered_inventory_descriptions_and_complete_
     assert 'outputSchema' not in content
 
 
+def test_reference_gives_every_refusal_code_its_next_step():
+    from daecore.server.refusals import failure_codes, next_step
+
+    rows = [row.strip('| ').split(' | ') for row in _load_generator().render().split('## Refusal codes')[1].splitlines()
+            if row.startswith('| `')]
+    listed = {code.strip('`'): (action, by) for codes, action, by in rows for code in codes.split(', ')}
+    assert listed == {code: tuple(next_step(code)) for code in failure_codes()}
+
+
 # What Markdown would act on outside a code span, beyond the dash lists the
 # descriptions use: emphasis, HTML, links, escapes, tables, headings, quotes,
 # numbered lists and fences. A bracket alone stays literal.

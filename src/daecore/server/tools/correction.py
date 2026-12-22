@@ -93,60 +93,35 @@ def correct_memory(
 ) -> CorrectionPacket:
     """Correct owned memory whose claim is wrong, stale or duplicated:
     `replace` one memory with new text, `retire` one from recall, or `merge`
-    two or more that state one fact into one. Each call is one correction
-    that `revert_correction` can undo whole.
+    two or more that state one fact into one. Each call is one correction that
+    `revert_correction` can undo whole.
 
     Use when checked evidence shows a stored claim is wrong or stale, not
     because of its age, low use or a hint alone, and not to revise a draft
     still being discussed. Not for a claim that still holds but needs context
     (`annotate_memory`), changed evidence behind a correct claim
     (`update_citations`), or imported `imp_` memory and `corp_` passages,
-    which change at their source. Nothing is erased: targets stay retained
-    for inspection and history, linked to their replacement.
-    A correction clears the targets' code reference warnings; its replacement
-    starts a new observation history. A note alone does not clear a warning.
+    which change at their source. Nothing is erased: targets stay retained for
+    inspection and history, linked to their replacement. A correction clears
+    the targets' code reference warnings; its replacement starts a new
+    observation history. A note alone does not clear a warning.
 
     Effective use: read each target whole and keep its revision. Merge only
     one fact; similar headings or nearby passages are not duplicates. Keep
-    independent decisions separate; workspace origins may differ. Target
-    notes stay on the target: carry valid context into the replacement or
-    a new note. When the memory that states what is now true is already
-    saved, name it as `replacement` instead of retiring the old one: only
-    then are the two linked. It is asserted again as a new decision with its
-    dated context; a retired one reopens only when its current replacement
-    is a target.
+    independent decisions separate; workspace origins may differ. Target notes
+    stay on the target: carry valid context into the replacement or a new
+    note. When the memory that states what is now true is already saved, name
+    it as `replacement` instead of retiring the old one: only then are the two
+    linked. It is asserted again as a new decision with its dated context; a
+    retired one reopens only when its current replacement is a target.
 
-    Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
-    `correction_id` (what `revert_correction` takes), the `retired` targets
-    and, with a replacement, its short `id` and `memory_revision`.
-    `citations_dropped` groups dropped citations by `target_id` and `reason`:
-    `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text`
-    (its quoted words are not once in the new text), `stale` or
-    `over_limit`. `notes_left` shows the notes each target keeps.
-    `referrers` shows up to five current citations or mentions of retired
-    targets. After a `retire` whose reason names a current memory, `next`
-    says how to make that memory the replacement instead. An identical retry
-    within an hour replays the committed result (`retry.replayed`).
-
-    Refusals: a retired memory (`target_retired`): if the message names a
-    citation, such as `citations[0]`, revise or drop that citation, citing
-    the `current_id` in `retirement` or other current evidence; otherwise a
-    target retired: `retirement` says how and names its current replacement
-    when one exists; correct that one. An unknown id (`not_found`), one that
-    is not an owned `mem_` memory (`invalid_id`) or a prefix several share
-    (`ambiguous_id`): use an id a read tool returned.
-    One that re-syncs from a source document (`authority_denied`): change it
-    at its source. An empty or over-long reason, a wrong target count, two
-    ids naming one memory, or text missing or given against the operation
-    (`invalid_request`): fix the call. A named citation of a document, a
-    passage or an imported memory without a `target_quote`
-    (`quote_required`): quote the words the claim rests on. A target changed since you read it
-    (`memory_changed`): read it again and decide. Retired wording whose
-    current replacement is not a target (`current_replacement_required`
-    names it): make that replacement a target. New text an existing memory
-    already holds (`replacement_exists` names it): name that memory as
-    `replacement`, or change the text. Text identical to a target
-    (`identical_content`): change the text, or retire instead.
+    Reading the reply: `correction_id` is what `revert_correction` takes.
+    `citations_dropped` lists the targets' citations that did not carry over,
+    each with its `reason`: cite again only what the new claim still rests on.
+    `notes_left` shows the notes each target keeps, and `referrers` up to five
+    current memories that cite or mention a retired target. If a result is
+    lost, repeat the identical call within the hour: it replays the saved
+    result.
     """
     packet = functools.partial(correction_packet, 'correct_memory')
     problem = _correction_shape_problem(operation, targets, new_content, replacement)
@@ -307,39 +282,20 @@ def revert_correction(
     Use only for an accidental or mistaken `correct_memory` call. A genuine
     later change of mind, including a return to older wording, needs a new
     correction with its own reason. It cannot undo an erasure, remove a note,
-    or undo another undo.
+    or undo another undo. Later corrections, notes, citations or written
+    references that rely on the replacement block it: correct the replacement
+    forward instead.
 
-    What it changes: every target of a merge returns; a created replacement
-    is removed and cannot be inspected or revived by an old backup or
-    transfer; a reopened older replacement returns to its prior retirement;
-    a reused current replacement stays current. Only the selected
-    correction's citations and provenance are undone;
-    independent later work and delivery history are preserved. There is no
-    expiry time.
+    What it changes: every target of a merge returns; a created replacement is
+    removed and cannot be inspected or revived by an old backup or transfer; a
+    reopened older replacement returns to its prior retirement; a reused
+    current replacement stays current. Only the selected correction's
+    citations and provenance are undone; independent later work and delivery
+    history are preserved. There is no expiry time.
 
-    Reading the reply: `outcome` `reverted`, the `restored` targets with their
-    new `memory_revisions`, `removed_count`, any retained replacement returned
-    to its prior retirement (`retired`), and `citations_removed`. An
-    identical retry within an hour replays the committed result
-    (`retry.replayed`).
-
-    Refusals: a malformed id or a memory id (`invalid_id`): pass the `corr_`
-    id from the correction's reply or a target's inspected history; for a
-    memory id, follow the message's hint about its latest change. An unknown
-    id (`not_found`)
-    or a prefix several share (`ambiguous_id`): check it against the
-    correction's reply or a target's history. A correction already reverted,
-    or whose targets are current again (`correction_inactive`): nothing is
-    left to undo. One with no saved state to return to, or a target that
-    cannot be read (`correction_unrecoverable`): make a new correction
-    instead. Later corrections, authored edits, citations or
-    written references that rely on the replacement
-    (`correction_has_dependents`): `blockers` names up to five, with
-    `blockers_total`, and `next` corrects the replacement forward instead;
-    reads and deliveries never block. A complete check covers retained
-    memory, note history and indexed sources; incomplete or busy evidence
-    refuses with `correction_isolation_unavailable` and a repair or retry
-    action.
+    The reply lists the `restored` targets with the new `memory_revisions`
+    later edits take. If a result is lost, repeat the identical call within
+    the hour: it replays the saved result.
     """
     packet = functools.partial(correction_packet, 'revert_correction')
     if not correction_id or not isinstance(correction_id, str):

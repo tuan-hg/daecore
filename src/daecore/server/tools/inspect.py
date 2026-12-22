@@ -82,70 +82,39 @@ def inspect(
     """Read one item by id: a memory's whole body, history, notes, citations
     and edit tokens, or an indexed passage, file or heading.
 
-    Use for exact wording, provenance or edit tokens. Find ids with `recall`, `browse` or `recent_context`; follow
-    connections with `explore_link`.
+    Use for exact wording, provenance or edit tokens. Find ids with `recall`,
+    `browse` or `recent_context`; follow connections with `explore_link`.
 
     Effective use: request ["lineage", "bodies"] to see how a memory changed:
     correction reasons, dates, branches and every other retained wording;
     ["provenance", "events"] for authorship; ["occurrence"] for passage
-    location. Follow `cursor`
-    until absent; paged sections share it, and bodies page up to 32 whole records toward 24,000 bytes,
-    dated in `body_dates`. links=true lists its citations and written links both ways, followed or
-    not; `explore_link` also walks
-    replacements and outlines, up to 3 hops.
+    location. Follow `cursor` until absent; paged sections share it.
+    links=true lists its citations and written links both ways, followed or
+    not; `explore_link` also walks replacements and outlines, up to 3 hops.
 
     Reading the reply:
-    - A retained memory's first page returns its whole body even when
-      retired, with origin, dates, citations and active notes. Copy
-      `memory_revision` into edits; a note edit also names its `note_id`. `state` describes retention, not truth.
-    - An imported memory names its `source_path` and `section_path`; a piece
-      of a longer file adds `piece`: its `number` of `count` and the
-      `previous_id` and `next_id` pieces.
-    - A saved memory's first page shows `last_returned_by_recall`, `times_returned_by_recall` and
-      `distinct_returns`; `browse` defines them.
+    - A retained memory's first page returns its whole body even when retired:
+      `state` describes retention, not truth. Copy `memory_revision` into
+      edits; a note edit also names its `note_id`.
     - `correction` separates the immediate `replaced_by` from the resolved
-      `current_id`, and its events carry each correction's id and reason.
+      `current_id`.
     - A citation shows `status` unless it is current, the file it cites
       (`target_path`) and `moved_to` when that file probably moved.
       `support` names citation problems and their repair route, or
       says the lookup was unavailable.
-    - `support.code_references.missing` counts written code names no check
-      has found since `since`; ["code_references"] lists them with
-      spellings, workspaces, dates and exact-move hints. `workspace_offset`
-      and `workspaces_total` mark split groups; `total` counts distinct
-      references. Check current code and any Git history before correcting.
-    - `watched_files`: up to 32 files the name watch tracks.
-    - `more` lists omitted sections.
-    - A `corp_` shows its indexed text and document date; a native file's
-      `source_document` names its reader, locations and omissions.
-      A `doc_` pages the
-      indexed file or heading within 24,000 bytes: join `content` in
-      `offset_chars` order; `original_chars` is the full length.
-    - With links=true, the reply holds `root`, `items` (`kind`, direction,
-      `owner` body, note with its `note_id` or document, `edge_id`,
-      `status`, unavailable `reason`, `repair`) and `cursor`.
-    - A `corr_` id takes no other argument and shows one correction: its
-      `operation`, `at`, `reason` and `created_by`; the memories it
-      `retired` with their state now; its `replacement` (created, reused or
-      reopened); `citations_added` to the replacement; `notes_left` on the
-      retired memories; and `undo`: `possible`, `blocked` with up to five
-      `blockers` (such as saved work relying on the replacement), or
-      `unchecked` with a `note` when that work cannot be read now. One that
-      was undone shows `undone` and `undone_at`, without its reason.
-
-    Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
-    from a read reply. Nothing you can read has the id (`not_found`): check it
-    and its workspaces against the reply that returned it; if that reply is
-    old, recall again. An erased memory is not found too. Nothing current has
-    it (`stale_id`): its source changed, so recall again for a current id. An
-    ambiguous prefix (`ambiguous_id`): give more characters.
-    A repeated section or one from the other lane, or an argument the view
-    does not take (`invalid_request`): fix `include` or drop the argument. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
-    start again without it. Similar content is never substituted.
+    - `support.code_references.missing` counts written code names no check has
+      found since `since`; ["code_references"] lists them with exact-move
+      hints. Check current code and any Git history before correcting.
+    - `more` lists omitted sections. A piece of a longer imported file names
+      its `previous_id` and `next_id`.
+    - A `doc_` pages the indexed file or heading: join `content` in
+      `offset_chars` order.
+    - A `corr_` id takes no other argument and shows one correction, with
+      whether its `undo` is `possible`, `blocked` or `unchecked`.
 
     Sources are snapshots: check live files when currency matters. Dates and
-    hashes establish neither currency nor truth. Read-only, and never a
-    recall return.
+    hashes establish neither currency nor truth. Read-only, and never a recall
+    return.
     """
 
     from daecore.evidence_identity import EvidenceIdentityError

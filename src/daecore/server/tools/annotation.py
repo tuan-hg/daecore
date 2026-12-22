@@ -158,7 +158,8 @@ def _annotation_request_problem(id, memory_revision, operation, content, referen
 def annotate_memory(
     id: Annotated[str, Field(description=(
         'The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique '
-        'prefix of at least 8 characters works.'
+        'prefix of at least 8 characters works. A retired memory takes no new or edited note: note its current '
+        'replacement.'
     ))],
     model: Model,
     memory_revision: MemoryRevision,
@@ -185,12 +186,12 @@ def annotate_memory(
     need, leaving the memory's text unchanged.
 
     Use when the memory is right but incomplete. A recall or inspection alone
-    does not justify a note, and one that repeats the record adds nothing.
-    Not for a wrong or stale claim: correct owned memory with
-    `correct_memory` and imported text at its source; a note must never keep
-    a wrong claim alive. Owned `mem_` and imported `imp_` memory take notes; a
-    note on `imp_` is local context and never rewrites its source text.
-    `corp_` passages take none; change their source.
+    does not justify a note, and one that repeats the record adds nothing. Not
+    for a wrong or stale claim: correct owned memory with `correct_memory` and
+    imported text at its source; a note must never keep a wrong claim alive.
+    Owned `mem_` and imported `imp_` memory take notes; a note on `imp_` is
+    local context and never rewrites its source text. `corp_` passages take
+    none; change their source.
 
     Effective use: note a memory you have read whole; inspect one a reply
     showed `shortened` first. A note carries no citations: to point at a
@@ -205,38 +206,13 @@ def annotate_memory(
     memory names have disappeared but its claim still holds, check the code,
     then `acknowledge` those `references`, each with the `disappearance`
     inspect shows, with the reason in `content`; the flag leaves every view
-    until the text changes or a name returns and goes again. Correct a memory the change made wrong instead. `withdraw` with
-    `references` undoes an acknowledgment, which needs no free note slot.
+    until the text changes or a name returns and goes again. Correct a memory
+    the change made wrong instead. `withdraw` with `references` undoes an
+    acknowledgment, which needs no free note slot.
 
-    Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
-    `acknowledged` or `unchanged` (a note with the same text, or no change),
-    with the memory's short `id`, the note's `note_id` and `active_notes`;
-    an acknowledgment or its withdrawal instead counts the references
-    `still_flagged` and leaves `memory_revision` unchanged. Notes leave the
-    memory's body and ranking unchanged; recall shows a
-    bounded preview and inspect every note. An identical retry within an hour
-    replays the committed result (`retry.replayed`); an acknowledgment or its
-    withdrawal sets the references' state and runs again instead.
-
-    Refusals: an unknown memory (`not_found`) or a `corp_` passage
-    (`invalid_id`): use an owned or imported memory id a read tool returned;
-    a passage changes at its source.
-    Four notes (`annotation_capacity`): the refusal lists each note's
-    `note_id`, text and time in `notes`; edit one, or withdraw one before
-    adding. A retired memory (`target_retired`) takes no new or edited note;
-    note its current replacement when `retirement` names one. Its notes can
-    still be withdrawn.
-    A memory or note
-    changed since you read it (`memory_changed`): inspect again and decide
-    again. An unknown note (`annotation_unknown`): copy its `note_id` from
-    inspect's `notes`.
-    References neither flagged nor acknowledged now
-    (`code_references_not_flagged`), or that returned or disappeared again
-    since you read them (`code_references_changed`, which changes none): the
-    refusal lists them in `references`; inspect with include
-    ["code_references"] again. Before the first check publishes
-    (`code_references_unavailable`), nothing can be acknowledged: retry
-    after the next check.
+    Notes leave the memory's body and ranking unchanged. If a result is lost,
+    repeat the identical call within the hour: it replays the saved result,
+    except that an acknowledgment or its withdrawal runs again.
     """
 
     from daecore.memory.action_preflight import (

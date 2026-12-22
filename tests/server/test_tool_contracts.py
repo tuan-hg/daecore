@@ -34,6 +34,11 @@ from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 DESCRIPTION_CHARS = 4_000
 CODEX_SCHEMA_BYTES = 5_000
+# Every description's characters plus every schema's bytes. A host that loads all tools sends them with each request,
+# so text that a reply already gives, or that another argument repeats, is cut before this is raised.
+ALL_TOOLS_SIZE = 60_000
+# Hermes lists a tool it has not loaded by its name and about this many characters of its description.
+LISTED_CHARS = 60
 
 
 def _served_tools():
@@ -51,6 +56,38 @@ def test_every_description_is_within_budget_unindented_and_unwrapped():
         assert description == description.strip() and '\n ' not in description, tool.name
         # Each line break ends a paragraph or starts a list item.
         assert not re.findall(r'[^\n]\n(?!\n|- )[^\n]*', description), tool.name
+
+
+def _schema_bytes(tool) -> int:
+    return len(json.dumps(tool.input_schema, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+
+def test_all_tools_together_stay_within_the_shared_budget():
+    """Each tool can fit its own limits while the set still grows with every release."""
+    sizes = {tool.name: len(tool.description) + _schema_bytes(tool) for tool in _served_tools()}
+    assert sum(sizes.values()) <= ALL_TOOLS_SIZE, sizes
+
+
+def test_a_listing_that_shows_only_the_opening_still_says_what_each_tool_is_for():
+    """An agent that sees one cut line per tool picks by these words, so each must come before the cut."""
+    listed = {tool.name: tool.description[:LISTED_CHARS] for tool in _served_tools()}
+    for name, words in {
+        'recall': ('Search', 'memory', 'documents', 'decisions'),
+        'remember': ('Save', 'fact', 'decision', 'preference', 'insight', 'memory'),
+        'browse': ('List', 'memories', 'file passages', 'exact match'),
+        'fetch_stats': ('Count', 'memories', 'file passages', 'exact match'),
+    }.items():
+        assert [word for word in words if word not in listed[name]] == [], (name, listed[name])
+
+
+def test_descriptions_leave_refusals_to_the_refusal_itself():
+    """Every refusal carries its own next step, so a description that lists codes repeats it before anything failed."""
+    from daecore.server.refusals import failure_codes
+
+    for tool in _served_tools():
+        if tool.name != 'update_citations':
+            named = set(re.findall(r'`([a-z_]+)`', tool.description))
+            assert named.isdisjoint(failure_codes()) and 'Refusals:' not in tool.description, tool.name
 
 
 def test_descriptions_that_list_citation_problems_name_every_one():
@@ -88,8 +125,7 @@ def test_every_argument_is_described_within_the_complete_schema_budget():
         schema = tool.input_schema
         for argument, spec in schema['properties'].items():
             assert spec.get('description'), (tool.name, argument)
-        size = len(json.dumps(schema, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
-        assert size <= CODEX_SCHEMA_BYTES, (tool.name, size)
+        assert _schema_bytes(tool) <= CODEX_SCHEMA_BYTES, (tool.name, _schema_bytes(tool))
 
 
 def test_remember_distinguishes_applicability_dates_from_its_write_time():
