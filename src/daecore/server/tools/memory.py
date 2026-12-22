@@ -19,7 +19,7 @@ from daecore.server.mutations import mutation_author
 from daecore.server.packets import PendingToolResult, RememberPacket, remember_packet
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import WORK_NAMING, CitationList, Model, Readopt
+from daecore.server.tools._arguments import MEMORY_WRITING, CitationList, Model, Readopt
 from daecore.server.tools._evidence import corpus_citation_resolver
 from daecore.server.tools._mutation_replies import (
     admit_model,
@@ -50,16 +50,7 @@ def _readoption(readopt):
 
 @mcp_tool_guard('remember')
 def remember(
-    content: Annotated[str, Field(description=(
-        'The memory body, which as new text must fit one search passage (about 4,000 characters of prose): '
-        'coherent free-form prose, leading with '
-        'the claim, then who it '
-        'concerns, its reason and any condition that limits it. Include event or applicability dates, including '
-        'future plans; Daecore records the write time. Distinguish what was reported from what was verified. '
-        'One fact or decision per call: a bundle can only be corrected whole, so leave out details that will '
-        'change before the decision does. '
-        + WORK_NAMING
-    ))],
+    content: Annotated[str, Field(description=MEMORY_WRITING)],
     model: Model,
     citations: CitationList = (),
     readopt: Annotated[Readopt | None, Field(description=(
@@ -77,19 +68,22 @@ def remember(
     Use in the same turn when a point settles, the user asks you to keep
     something, or work will continue in a later session. Use evidence already
     available: search first only when a material gap remains about the claim
-    or a related memory. Skip guesses and unsettled proposals. Not for
-    changing what is saved: a wrong or duplicated claim takes
-    `correct_memory`, added context on a claim that still holds
-    `annotate_memory`, and changed evidence `update_citations`.
+    or a related memory. Skip guesses and unsettled proposals. A defect you
+    are about to fix settles when the fix is checked: save it once, then. If
+    the work stops first, save what you found. Not for changing what is saved:
+    a wrong or duplicated claim takes `correct_memory`, added context on a
+    claim that still holds `annotate_memory`, and changed evidence
+    `update_citations`.
 
     What to save: what only this conversation knows, such as a decision and
-    its reason, a preference, a lesson or a dated observation. Memory is not a
-    task log: the progress, status and next steps of work in hand stay in its
-    own record (files, version control, a plan document). When a source a
-    later session can read keeps a value current, such as a version number in
-    code, name where it lives instead of copying the value; a copy goes stale
-    unnoticed. For work that continues later, save the decisions, constraints
-    and open questions it will need, each on its own.
+    its reason, a lesson, a dated observation, or a fact about a person, a
+    place or a preference. Memory is not a task log: the progress, status and
+    next steps of work in hand stay in its own record (files, version control,
+    a plan document). When a source a later session can read keeps a value
+    current, such as a version number in code, name where it lives instead of
+    copying the value; a copy goes stale unnoticed. For work that continues
+    later, save the decisions, constraints and open questions it will need,
+    each on its own.
 
     Effective use: save one settled insight per call, citing the files,
     headings, passages or memories it rests on, so later changes to them

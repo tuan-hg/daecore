@@ -189,11 +189,19 @@ ReadWorkspaces = _workspaces(
     'Select documents by `current` (default), `all` or enabled workspace names.'
 )
 
-# Every argument that takes memory text ends with this: it binds at the moment of writing,
-# on every host, and two of those tools have no room left in their own descriptions.
-WORK_NAMING = (
-    'Name work by its date and what changed, not by a commit hash, which tells a later reader '
-    'nothing and does not survive rewritten history.'
+# Every argument that takes memory text ends with this, because it binds at the moment of writing on every host.
+WORK_NAMING = 'Name work by its date and what changed, not by a commit hash.'
+
+# How to write a whole memory, for `remember` and `correct_memory` alike.
+MEMORY_WRITING = (
+    'Write for an agent that has none of this conversation and may first see only your opening sentence, listed '
+    'among others. Open with the fact or decision itself, in the words someone would search for. Then say who it '
+    'concerns, why, how you know (reported or checked), and when it applies or stops applying. Keep exact names, '
+    'numbers and dates, including dates for future plans; Daecore records the write time. A restriction needs its '
+    'reason and scope, or later agents will apply it too widely. Three to five sentences usually do; if it needs '
+    'headings or a list, it is probably several memories. New text must fit one search passage (about 4,000 '
+    'characters of prose). Leave out progress such as built, installed or pushed, which changes within hours. '
+    + WORK_NAMING
 )
 
 Model = Annotated[str | None, Field(description=(

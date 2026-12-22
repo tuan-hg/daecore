@@ -23,8 +23,8 @@ from daecore.server.packets import CorrectionPacket, PendingToolResult, correcti
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
+    MEMORY_WRITING,
     REASON_LENGTH,
-    WORK_NAMING,
     CarriedCitations,
     CorrectionOperation,
     CorrectionTarget,
@@ -76,10 +76,9 @@ def correct_memory(
     ))],
     model: Model,
     new_content: Annotated[str | None, Field(description=(
-        'The corrected body, which as new text must fit one search passage (about 4,000 characters of '
-        'prose): required for `replace` and `merge` unless `replacement` names an existing memory, '
-        'refused for `retire`. '
-        + WORK_NAMING
+        'The corrected memory: required for `replace` and `merge` unless `replacement` names an existing memory, '
+        'refused for `retire`. Write what is true now, not a history of the correction, which Daecore keeps. '
+        + MEMORY_WRITING
     ))] = None,
     replacement: ExistingReplacement = None,
     citations: CarriedCitations = None,

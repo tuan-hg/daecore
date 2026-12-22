@@ -29,7 +29,7 @@ import re
 
 from daecore.server.application import create_application
 from daecore.server.tool_inventory import KEEP_NULL, PUBLIC_MCP_TOOL_NAMES
-from daecore.server.tools._arguments import WORK_NAMING, Workspaces
+from daecore.server.tools._arguments import MEMORY_WRITING, WORK_NAMING, Workspaces
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 DESCRIPTION_CHARS = 4_000
@@ -105,6 +105,19 @@ def test_every_argument_that_takes_memory_text_says_how_to_name_work():
     for name, argument in (('remember', 'content'), ('correct_memory', 'new_content'),
                            ('annotate_memory', 'content')):
         assert tools[name].input_schema['properties'][argument]['description'].endswith(WORK_NAMING), name
+
+
+def test_a_corrected_memory_is_written_by_the_same_guidance_as_a_new_one():
+    """A correction takes the place of what recall shows, so weaker guidance there would undo the first writing."""
+    schemas = {tool.name: tool.input_schema['properties'] for tool in _served_tools()}
+    assert schemas['remember']['content']['description'] == MEMORY_WRITING
+    assert schemas['correct_memory']['new_content']['description'].endswith(MEMORY_WRITING)
+
+
+def test_recall_says_a_weak_match_can_still_hold_the_answer():
+    """Requests about everyday life are nearly always marked low confidence, even when the answer ranks first."""
+    description = next(tool.description for tool in _served_tools() if tool.name == 'recall')
+    assert 'They can still hold the answer: read them before you call a fact missing.' in description
 
 
 def test_short_texts_state_a_target_below_the_limit_they_are_refused_past():

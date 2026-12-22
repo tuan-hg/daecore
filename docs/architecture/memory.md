@@ -12,13 +12,18 @@ arguments.
 
 ## Save information worth retaining
 
-`remember` saves information useful in future sessions: user facts and
-preferences, events and plans, decisions and verified findings. A good memory:
+`remember` saves information useful in future sessions: facts about people and
+places, preferences, events and plans, decisions and verified findings. The
+agent that reads it later has none of the conversation, and may first see only
+its opening sentence in a list. A good memory:
 
-- holds one fact or decision, so it can be corrected without retiring unrelated
-  information;
-- says who it concerns, when it applies and where it came from;
-- keeps what someone reported apart from what was independently verified.
+- opens with the fact or decision itself, in words someone would search for;
+- holds one fact or decision, usually in three to five sentences, so it can be
+  corrected without retiring unrelated information;
+- says who it concerns, why, and when it applies or stops applying;
+- keeps what someone reported apart from what was independently verified;
+- gives a restriction its reason and scope, so later agents do not apply it too
+  widely.
 
 Consider this hypothetical decision: **“Keep the last successful site build
 until a replacement passes its checks, so a failed build does not remove the
@@ -29,7 +34,8 @@ A session transcript, an unfinished proposal or an unrelated collection of facts
 is a poor substitute for that focused record. Memory is not a task log either:
 
 - The progress, status and next steps of work in hand stay in its own record,
-  such as version control or a plan document.
+  such as version control or a plan document. A defect about to be fixed is
+  saved once, when the fix has been checked.
 - A value another readable source keeps current, such as a version number in
   code, is better named than copied, because a copy goes stale unnoticed.
 - Work is named by its date and what changed, not by a commit hash, which tells
