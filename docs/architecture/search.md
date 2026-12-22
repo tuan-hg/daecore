@@ -381,7 +381,8 @@ The composer still preserves those selected identities, and the reply marks the
 selection unconfirmed and reports its reason. You can inspect those passages and try
 the suggested exact listing. Recall's `next` keeps its date bounds, record kinds
 and workspaces, but reduces the question to an all-words search of up to four
-terms: its identifiers and distinctive spellings, else its longest topic words.
+terms: its identifiers and distinctive spellings, else a name of several words
+such as Park Slope, else its longest topic words.
 A file path in the question instead selects the memories that name that file.
 Browse cannot filter by the question's meaning. A
 plausible passage in either reply is evidence to check, not proof that better

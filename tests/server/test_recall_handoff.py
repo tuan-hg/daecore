@@ -61,6 +61,25 @@ def test_without_identifiers_the_four_longest_topic_words_keep_their_order():
         'retry payment gateway chosen')
 
 
+def test_a_name_of_several_words_is_searched_instead_of_the_longest_words():
+    # The longest words here describe the question, and no saved memory holds them all.
+    assert _contains("What is Alex's usual Park Slope cafe, including its identifying location details?") == 'Park Slope'
+    # The longest name wins, the first of two equally long ones, and never more than four of its words.
+    assert _contains('Where did Alex and Riley meet Sam Ortiz at Park Slope Cafe?') == 'Park Slope Cafe'
+    assert _contains('Did Sam Ortiz visit Park Slope?') == 'Sam Ortiz'
+    assert _contains('Who runs the Greater New York Harbor Trust today?') == 'Greater New York Harbor'
+    # Words a mark or another word parts are not one name.
+    assert _contains('Was the supplier Acme, Borealis or Cobalt chosen?') == 'supplier Borealis Cobalt chosen'
+    # An identifier or a distinctive spelling still narrows more than a name.
+    assert _contains('Why did Sam Ortiz replace BM25?') == 'BM25'
+
+
+def test_the_capital_that_opens_a_sentence_names_nothing():
+    assert _contains('Summarize Riley notes about the budget') == 'Summarize Riley notes budget'
+    assert _contains('It moved. Find Riley notes about the budget') == 'moved Riley notes budget'
+    assert _contains('Summarize Sam Ortiz notes') == 'Sam Ortiz'
+
+
 def test_terms_keep_their_spelling_since_folding_can_change_an_indexed_word():
     assert _contains('Where is the Straße depot, or the STRASSE?') == 'Straße depot'
     assert _contains('Is x_y read before a_b_c?') == 'x_y a_b_c'

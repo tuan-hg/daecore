@@ -1,15 +1,7 @@
 """Recall's handoff to exact search when relevance falls short.
 
-A recall without a confident selection, or with nothing to return, suggests
-first the ``browse`` call that searches each record's own text for the
-query's terms: its identifiers and distinctive spellings, else its longest
-topic words. A file path in the question selects the memories that name
-that file instead of being searched as words; browse resolves the path when
-the call runs, and refuses one that matches several files by listing them.
-Its reason reports a limit of this one result. The call keeps the request's workspaces and date bounds,
-reads no session state and never follows a confident result, nor results
-ranked with reranking turned off, whose unconfirmed ranking is their normal
-state.
+The suggested ``browse`` call keeps the request's workspaces and date bounds. It never follows a confident
+result, nor one ranked with reranking turned off, whose unconfirmed ranking is its normal state.
 """
 from __future__ import annotations
 
@@ -34,6 +26,8 @@ _FALLBACK_WORDS = 4
 _FILE_NAME = re.compile(r'[^/\\]*[^/\\.]\.[^\W\d_][^\W_]*')
 # The question's words, with a double-quoted or backticked span kept as one.
 _TOKEN = re.compile(r'"[^"]*"\S*|`[^`]*`\S*|\S+')
+# What stands before a word that opens the text or a sentence, whose capital says nothing about it.
+_SENTENCE_START = re.compile(r'(?:^|[.?!]["\')\]]*\s)["\'`(\[\s]*$')
 # How the line opens, by what the recall delivered.
 _LEADS = {
     'empty': 'Nothing matched by relevance.',
@@ -47,6 +41,25 @@ _LEADS = {
 def _distinctive(word: str) -> bool:
     """A spelling that names one thing: a capital past its first letter, or a digit."""
     return any(char.isupper() for char in word[1:]) or any(char.isdigit() for char in word)
+
+
+def _name(text: str, spans) -> list[str]:
+    """The first longest run of two or more neighboring capitalized words, such as Park Slope, or nothing.
+
+    One capitalized word alone does not count: it is often who asks, whom the record calls "the user".
+    """
+    longest, run, end = [], [], 0
+    for span in spans:
+        word = text[span.start:span.end]
+        if (len(word) < 2 or not word[0].isupper() or word.casefold() in _STOP_WORDS
+                or _SENTENCE_START.search(text[:span.start])):
+            run = []
+            continue
+        run = [*run, word] if run and text[end:span.start].isspace() else [word]
+        end = span.end
+        if len(run) > max(1, len(longest)):
+            longest = run
+    return longest
 
 
 def _file_path(token: str) -> str | None:
@@ -104,7 +117,7 @@ def _terms(text: str) -> list[str]:
     # an all-words search most; words inside an identifier are not repeated.
     named = [*identifiers.values(), *(word for key, word in words.items()
                                       if _distinctive(word) and not any(key in name for name in identifiers))]
-    if named:
+    if named := named or _name(text, spans):
         return named[:_FALLBACK_WORDS]
     # A stable sort keeps the earlier of two equally long words.
     longest = set(sorted(words.values(), key=len, reverse=True)[:_FALLBACK_WORDS])
