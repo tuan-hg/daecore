@@ -332,7 +332,7 @@ def test_connected_decisions_follow_each_new_members_own_history(homes, case, ex
         assert any(k == 'correction' for k, _ in history) == (
             expected == 'carried_whole' or case == 'different_local_correction')
         if expected == 'winner_stands_alone':
-            from daecore.memory.records.citations import (
+            from daecore.memory.records.citation_history import (
                 citations_match,
                 citations_revision_for,
                 reduce_citations,
@@ -730,11 +730,8 @@ def test_citation_of_a_skipped_memory_keeps_its_revision_and_onward_undo(homes, 
     import json
 
     from daecore.memory.correction import revert_correction
-    from daecore.memory.records.citations import (
-        CitationInput,
-        citations_revision_for,
-        reduce_citations,
-    )
+    from daecore.memory.records.citation_history import citations_revision_for, reduce_citations
+    from daecore.memory.records.citations import CitationInput
     from tests.transfer._harness import DESTINATION_USER, TransferHomes
 
     homes.seed_source(imported=False, owned=0)

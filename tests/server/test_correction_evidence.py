@@ -6,7 +6,7 @@ from contextlib import closing
 import pytest
 
 from daecore.server.lifecycle import get_context
-from daecore.server.tools import correction, memory
+from daecore.server.tools import citations, correction, memory
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import (
@@ -31,11 +31,11 @@ def correction_store(tmp_path):
     return serving, store, target
 
 
-def _cite(store, record, citations):
+def _cite(store, record, added):
     """Add citations to one memory through the real tool, after reading its tokens."""
-    return shown_packet(memory.update_citations(
+    return shown_packet(citations.update_citations(
         record.id, model='claude-test',
-        add=citations, **tool_revision_arguments(record.id),
+        add=added, **tool_revision_arguments(record.id),
     ))
 
 
@@ -105,7 +105,7 @@ def test_a_stale_citation_change_is_refused_as_changed_before_any_source_is_read
     _cite(store, target, [{'target_id': store.remember('More evidence.').record.id}])
     monkeypatch.setattr(serving, 'searcher', lambda **_: pytest.fail('a stale call read the source index'))
 
-    result = shown_packet(memory.update_citations(
+    result = shown_packet(citations.update_citations(
         target.id, model='claude-test', add=[{'target_id': corp_ref('passage')}], **arguments))
 
     assert (result['ok'], result['code']) == (False, 'memory_changed')
@@ -378,7 +378,7 @@ def test_a_stale_call_citing_a_path_is_refused_as_changed_before_the_index_is_re
     _cite(store, target, [{'target_id': store.remember('Evidence saved after the read.').record.id}])
     monkeypatch.setattr(serving, 'searcher', lambda **_: pytest.fail('a stale call read the source index'))
 
-    result = shown_packet(memory.update_citations(
+    result = shown_packet(citations.update_citations(
         target.id, model='claude-test', add=[{'target_path': 'docs/guide.md'}], **arguments))
 
     assert (result['ok'], result['code']) == (False, 'memory_changed')
@@ -406,7 +406,7 @@ def test_remember_correct_memory_and_an_edit_each_cite_a_file_by_its_path(correc
     (made,) = store.get(replacement_id).citations
     assert made['target_id'] == document_id('ws-test', 'docs/notes.md')
 
-    edited = shown_packet(memory.update_citations(
+    edited = shown_packet(citations.update_citations(
         replacement_id, model='claude-test', edit=[{'edge_id': made['edge_id'], 'target_path': 'docs/guide.md#Install',
                                          'target_quote': 'Run the installer.'}],
         **tool_revision_arguments(replacement_id)))
@@ -452,7 +452,7 @@ def test_a_relative_path_is_read_in_the_callers_own_workspace(correction_store):
 
     def cite(written, cwd):
         ctx, _ = request_context('codex', meta={CWD_META_KEY: cwd} if cwd else None)
-        return shown_packet(memory.update_citations(
+        return shown_packet(citations.update_citations(
             target.id, model='claude-test', add=[{'target_path': written, 'target_quote': 'Hello.'}], ctx=ctx,
             **tool_revision_arguments(target.id)))
 
@@ -541,7 +541,7 @@ def test_renewing_a_document_citation_binds_it_to_the_document_as_it_reads_now(c
 
     # The section changes around the quoted words, which still occur once.
     _publish_guide(serving, '# Guide\n\n## Install\n\nFirst download it. Run the installer.\n')
-    renewed = shown_packet(memory.update_citations(
+    renewed = shown_packet(citations.update_citations(
         target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
 
     assert renewed['ok'] is True and renewed['reasserted'] == [shown(made['edge_id'])]
@@ -554,7 +554,7 @@ def test_renewing_a_document_citation_binds_it_to_the_document_as_it_reads_now(c
 
     # Quoted words that occur twice cannot stay bound: the renewal refuses and names the citation's quote.
     _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer. If it fails, Run the installer.\n')
-    refused = shown_packet(memory.update_citations(
+    refused = shown_packet(citations.update_citations(
         target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
     assert (refused['ok'], refused['code']) == (False, 'ambiguous_quote')
     assert refused['error'].startswith('renew[0]: ') and 'field' not in refused
@@ -573,7 +573,7 @@ def test_renewing_quoted_words_the_document_respaced_pairs_the_old_id_with_the_n
 
     # The quoted words are respaced; a document quote is kept as the document spaces it.
     _publish_guide(serving, '# Guide\n\n## Install\n\nRun  the installer.\n')
-    renewed = shown_packet(memory.update_citations(
+    renewed = shown_packet(citations.update_citations(
         target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
 
     (now,) = store.get(target.id).citations
@@ -719,12 +719,12 @@ def test_a_quoted_passage_reindexed_under_a_new_id_renews_in_the_text_that_holds
     # The passage changes, so it is indexed again under a new id; its quoted words are still there.
     second = _publish_passage(serving, 'Restart the worker after each deploy. Restart the worker first.')
     assert second != first
-    refused = shown_packet(memory.update_citations(
+    refused = shown_packet(citations.update_citations(
         target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
     assert (refused['ok'], refused['code']) == (False, 'ambiguous_quote'), 'the words occur twice in the file'
 
     _publish_passage(serving, 'Always: Restart the worker after each deploy.')
-    renewed = shown_packet(memory.update_citations(
+    renewed = shown_packet(citations.update_citations(
         target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
 
     assert renewed['ok'] is True and renewed['reasserted'] == [shown(made['edge_id'])], (renewed.get('code'), renewed.get('error'))
@@ -744,7 +744,7 @@ def test_a_renewed_passage_citation_stays_in_the_section_that_held_its_words(cor
     (made,) = store.get(target.id).citations
 
     def renew():
-        return shown_packet(memory.update_citations(
+        return shown_packet(citations.update_citations(
             target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
 
     # The passage is indexed again under a new id, and its words now lie only under another heading.
@@ -782,7 +782,7 @@ def test_a_renewed_heading_citation_finds_its_heading_by_its_words_when_renamed(
     (made,) = store.get(target.id).citations
 
     def renew():
-        return shown_packet(memory.update_citations(
+        return shown_packet(citations.update_citations(
             target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
 
     # The file changes elsewhere: the heading still holds the words.
@@ -815,7 +815,7 @@ def test_a_renewed_citation_of_the_whole_file_finds_its_words_anywhere_in_it(cor
     # The words move under another heading: a citation of the file still holds them.
     _publish_passage(serving, 'Drain the queue first.', document=(
         '# Runbook\n\nDrain the queue first.\n\n# Later\n\nRestart the worker after each deploy.\n'))
-    renewed = shown_packet(memory.update_citations(
+    renewed = shown_packet(citations.update_citations(
         target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
     assert renewed['ok'] is True, (renewed.get('code'), renewed.get('error'))
     (now,) = store.get(target.id).citations

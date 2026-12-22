@@ -16,7 +16,7 @@ from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES
-from daecore.server.tools import memory, recall
+from daecore.server.tools import citations, memory, recall
 from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import shown, stored
@@ -466,7 +466,7 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
     elif operation == 'annotate':
         tool, kwargs = annotation.annotate_memory, {**kwargs, 'id': target.id, 'content': 'A note.'}
     elif operation == 'citations':
-        tool, kwargs = memory.update_citations, {**kwargs, 'id': target.id,
+        tool, kwargs = citations.update_citations, {**kwargs, 'id': target.id,
             'add': [{'target_id': peer.id}]}
     elif operation in {'replace', 'merge'}:
         tool, kwargs = correction.correct_memory, {**kwargs, 'operation': operation,

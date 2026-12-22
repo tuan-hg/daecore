@@ -15,6 +15,7 @@ from daecore.server.tools import (
     admin,
     annotation,
     browse,
+    citations,
     correction,
     explore,
     inspect,
@@ -250,7 +251,7 @@ def create_application() -> _DaemonServer:
         admin.health, browse.browse, browse.fetch_stats,
         correction.correct_memory,
         correction.revert_correction, annotation.annotate_memory,
-        explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
+        explore.explore_link, inspect.inspect, memory.remember, citations.update_citations,
         recall.recall, recall.recent_context,
     ):
         mcp.tool(description=cleandoc(tool.__doc__ or ''), structured_output=False,

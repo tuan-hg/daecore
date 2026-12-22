@@ -1364,12 +1364,8 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
     copies of one passage in two files become one owned memory, so of two
     citations quoting the same words the same way only one can convert; the
     other keeps its locator into the old file."""
-    from daecore.memory.records.citations import (
-        CitationInput,
-        CitationTarget,
-        edge_identity,
-        reduce_citations,
-    )
+    from daecore.memory.records.citation_history import reduce_citations
+    from daecore.memory.records.citations import CitationInput, CitationTarget, edge_identity
     from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
@@ -1584,7 +1580,8 @@ def test_a_memory_citing_the_native_note_it_absorbs_keeps_that_citation_as_writt
     """The note folds into the very memory citing it, and a memory never cites
     itself, so the citation keeps its locator into the note file, in the record
     and in the history that replays to it, and the move goes through."""
-    from daecore.memory.records.citations import CitationInput, reduce_citations
+    from daecore.memory.records.citation_history import reduce_citations
+    from daecore.memory.records.citations import CitationInput
     from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
@@ -1616,12 +1613,8 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
     history bound to the destination's identity for that memory, edge and
     binding included, and it still replays to the empty set it holds."""
     from daecore.config import load_config
-    from daecore.memory.records.citations import (
-        CitationInput,
-        CitationTarget,
-        edge_identity,
-        reduce_citations,
-    )
+    from daecore.memory.records.citation_history import reduce_citations
+    from daecore.memory.records.citations import CitationInput, CitationTarget, edge_identity
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.store import MemoryStore
     from tests.transfer._harness import canonical_mutation

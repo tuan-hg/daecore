@@ -13,13 +13,12 @@ from daecore.memory.correction import (
 )
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
+from daecore.memory.records.citation_history import CitationRevertConflict, reduce_citations
 from daecore.memory.records.citations import (
     CITATIONS_PER_RECORD_MAX,
     CitationError,
     CitationInput,
-    CitationRevertConflict,
     record_citations,
-    reduce_citations,
 )
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent

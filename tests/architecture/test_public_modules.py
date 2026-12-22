@@ -214,6 +214,8 @@ PUBLIC_MODULES = {
         'daecore.memory.records.authoring',
         'daecore.memory.records.authorship',
         'daecore.memory.records.citation_changes',
+        'daecore.memory.records.citation_history',
+        'daecore.memory.records.citation_inputs',
         'daecore.memory.records.citations',
         'daecore.memory.records.cancellation',
         'daecore.memory.records.contracts',

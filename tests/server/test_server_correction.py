@@ -340,7 +340,7 @@ class CitationCarryOverTests(_CorrectionToolCase):
         assert sorted(entry['target_id'] for entry in self._winner(reply).citations) == sorted([shared.id, own.id])
 
     def test_a_merge_carries_at_most_the_citation_limit(self):
-        from daecore.memory.records.citations import CITATION_DELTA_MAX
+        from daecore.memory.records.citation_inputs import CITATION_DELTA_MAX
 
         store = self._fresh_store()
         cited = [store.remember(f'Reference fact number {index}.').record for index in range(CITATION_DELTA_MAX + 1)]

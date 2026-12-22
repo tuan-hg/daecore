@@ -774,7 +774,7 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
-    from daecore.server.tools.memory import update_citations
+    from daecore.server.tools.citations import update_citations
     from daecore.storage.index.document_writers import (
         IndexedDocument,
         delete_document,

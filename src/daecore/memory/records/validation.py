@@ -11,7 +11,7 @@ from daecore.evidence_identity import (
     derive,
     require_canonical_kind,
 )
-from daecore.memory.records.citations import (
+from daecore.memory.records.citation_validation import (
     validate_citation_entries,
     validate_citations_revision,
 )

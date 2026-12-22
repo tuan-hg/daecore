@@ -1,12 +1,8 @@
-"""Resolving cited ids to current evidence.
-
-A citation names an owned or imported memory, a mirrored note passage, or an
-indexed source passage; resolution finds what each id names now and refuses a
-whole list when any target is missing, stale or ineligible.
-"""
+"""Resolving cited ids and paths to current evidence, refusing a whole list when any target is missing or ineligible."""
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cached_property
 from typing import Any
 
 from daecore.documents.locators import REFIND_PASSAGE
@@ -56,62 +52,52 @@ def _mirrored_target(record: Any, files: Any, database: Any) -> CitationTarget:
     )
 
 
-def _consent_snapshot():
-    """One lazily-read consent ledger shared by a whole citation list.
+class _Targets:
+    """The current targets one citation list names.
 
-    Resolution runs under the canonical writer lock, so re-reading the ledger
-    per target would both hold that lock through repeated disk reads and let
-    a consent change mid-list admit some targets under the old policy and
-    refuse the rest under the new one.
+    ``corpus_resolver`` reads passages, documents and paths from the published index: it refuses an id nothing readable
+    carries and returns None when the id matched but no current occurrence carries it. The consent ledger and each note
+    file are read once: resolution runs under the writer lock, and a change mid-list must not split its verdict.
     """
-    cached: list[dict] = []
 
-    def read() -> dict:
-        if not cached:
-            from daecore.memory.consent import consent_state
+    def __init__(self, store: Any, corpus_resolver: Any | None) -> None:
+        self._store, self._corpus_resolver = store, corpus_resolver
 
-            cached.append(consent_state())
-        return cached[0]
+    @cached_property
+    def _consent(self) -> dict:
+        from daecore.memory.consent import consent_state
 
-    return read
+        return consent_state()
 
+    @cached_property
+    def _mirrored_files(self) -> Any:
+        from daecore.memory.mirrored_documents import MirroredFiles
 
-def resolve_citation_target(
-    reference: str | None,
-    *,
-    store: Any,
-    corpus_resolver: Any | None,
-    consent: Any = None,
-    mirrored_files: Any = None,
-    path: str | None = None,
-) -> CitationTarget | WatchedFile:
-    """Resolve a cited id to its current target.
+        return MirroredFiles()
 
-    Memory targets come from the canonical store and must be current and
-    eligible; a mirrored record is placed in its note file, read now. Corpus
-    passages and indexed documents come from the caller's read-only index
-    resolver, which refuses an id nothing readable carries, returns ``None``
-    when the id matched but no current occurrence carries it, and otherwise
-    returns the document to place the citation in: ``id``, ``content``,
-    ``scope``, ``path``, ``outline``, ``input_digest``, ``entry``, ``passage`` and ``runs``.
-    A ``path`` names an indexed document or heading, or a workspace file no
-    index holds, which is watched instead of cited.
-    """
-    if path is not None:
-        # The index resolver reads a path with the ids it reads.
-        return _indexed_target(corpus_resolver, ('path', path), 'the file at target_path')
-    parsed = parse_lookup(reference)
-    if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
+    def resolve(self, item: CitationInput) -> CitationTarget | WatchedFile:
+        if item.target_path is not None:
+            return self._indexed(('path', item.target_path), 'the file at target_path')
+        parsed = parse_lookup(item.target_id)
+        if parsed.kind not in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
+            return self._indexed(parsed.text, parsed.text)
+        record = self._memory(parsed)
+        if record.is_owned:
+            return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
+        return _mirrored_target(record, self._mirrored_files, self._store.database)
+
+    def _memory(self, parsed: Any) -> Any:
+        """The current, eligible memory a reference names."""
         from daecore.memory.policy import memory_context_filter_reason
         from daecore.memory.reference import resolve_record_reference
 
         try:
             canonical = resolve_record_reference(
-                store, parsed.text, expected=parsed.kind, operation='citation',
+                self._store, parsed.text, expected=parsed.kind, operation='citation',
             )
         except EvidenceIdentityError as exc:
             raise CitationError(exc.code, str(exc)) from exc
-        record = store.get(canonical)
+        record = self._store.get(canonical)
         if record is None:
             raise CitationError(
                 'not_found',
@@ -124,90 +110,50 @@ def resolve_citation_target(
                 'if inspect shows a replacement cite that, otherwise cite other current evidence',
                 memory_id=canonical,
             )
-        if not record.is_owned and memory_context_filter_reason(record, consent=(consent or _consent_snapshot())()):
+        if not record.is_owned and memory_context_filter_reason(record, consent=self._consent):
             raise CitationError(
                 'source_disconnected',
                 f'{canonical} belongs to a disconnected source and cannot be cited',
             )
-        if not record.is_owned:
-            from daecore.memory.mirrored_documents import MirroredFiles
+        return record
 
-            return _mirrored_target(record, mirrored_files if mirrored_files is not None else MirroredFiles(),
-                                    store.database)
-        return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
-    return _indexed_target(corpus_resolver, parsed.text, parsed.text)
-
-
-def _indexed_target(corpus_resolver: Any | None, key: Any, named: str) -> CitationTarget | WatchedFile:
-    """A passage, document or heading the index resolver reads under ``key``, or the unindexed file a path
-    names; ``named`` names it in a refusal."""
-    if corpus_resolver is None:
-        raise CitationError(
-            'citation_lookup_failed',
-            f'{named} cannot be cited: no serving source index is available; retry when the index is ready',
-            retryable=True,
-        )
-    resolved = corpus_resolver(key)
-    if isinstance(resolved, WatchedFile):
-        return resolved
-    if resolved is None:
-        raise CitationError(
-            'stale_id',
-            f'{named} is not a current source occurrence and cannot be cited; {REFIND_PASSAGE}',
-        )
-    return CitationTarget(
-        id=str(resolved['id']),
-        content=str(resolved['content']),
-        document=DocumentTarget(
-            scope=str(resolved['scope']),
-            path=str(resolved['path']),
-            outline=resolved['outline'],
-            input_digest=str(resolved['input_digest']),
-            entry=resolved.get('entry'),
-            passage=resolved.get('passage'),
-            runs=resolved.get('runs'),
-        ),
-    )
-
-
-def _resolve_entries(
-    inputs: tuple[CitationInput, ...],
-    build: Any,
-    *,
-    store: Any,
-    corpus_resolver: Any | None,
-    watching: bool,
-) -> list[dict[str, Any]]:
-    from daecore.memory.mirrored_documents import MirroredFiles
-
-    entries: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    consent = _consent_snapshot()
-    mirrored_files = MirroredFiles()
-    for item in inputs:
-        try:
-            target = resolve_citation_target(
-                item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent,
-                mirrored_files=mirrored_files, path=item.target_path,
+    def _indexed(self, key: Any, named: str) -> CitationTarget | WatchedFile:
+        """What the index resolver reads under ``key``, or the unindexed file a path names; ``named`` names it in a
+        refusal."""
+        if self._corpus_resolver is None:
+            raise CitationError(
+                'citation_lookup_failed',
+                f'{named} cannot be cited: no serving source index is available; retry when the index is ready',
+                retryable=True,
             )
-            if isinstance(target, WatchedFile):
-                _require_watchable(item, target, watching=watching)
-                continue
-            if item.renewing is not None and target.document is not None:
-                target = replace(target, document=replace(target.document, renewing=item.renewing))
-            entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
-        except CitationError as exc:
-            if item.entry is None:
-                raise
-            # A refusal names the citation where the request wrote it; a malformed argument, such as its
-            # target_quote, is named as the field at fault.
-            raise CitationError(exc.code, f'{item.entry}: {exc}', retryable=exc.retryable, memory_id=exc.memory_id,
-                                field=f'{item.entry}.{exc.field}' if exc.field is not None else None) from exc
-        if entry['edge_id'] in seen:
-            continue
-        seen.add(entry['edge_id'])
-        entries.append(entry)
-    return entries
+        resolved = self._corpus_resolver(key)
+        if isinstance(resolved, WatchedFile):
+            return resolved
+        if resolved is None:
+            raise CitationError(
+                'stale_id',
+                f'{named} is not a current source occurrence and cannot be cited; {REFIND_PASSAGE}',
+            )
+        return CitationTarget(
+            id=str(resolved['id']),
+            content=str(resolved['content']),
+            document=DocumentTarget(
+                scope=str(resolved['scope']),
+                path=str(resolved['path']),
+                outline=resolved['outline'],
+                input_digest=str(resolved['input_digest']),
+                entry=resolved.get('entry'),
+                passage=resolved.get('passage'),
+                runs=resolved.get('runs'),
+            ),
+        )
+
+
+def resolve_citation_target(
+    reference: str | None, *, store: Any, corpus_resolver: Any | None, path: str | None = None,
+) -> CitationTarget | WatchedFile:
+    """Resolve one cited id, or the ``path`` of a file, to its current target."""
+    return _Targets(store, corpus_resolver).resolve(CitationInput(reference, target_path=path))
 
 
 def _require_watchable(item: CitationInput, watched: WatchedFile, *, watching: bool) -> None:
@@ -238,15 +184,35 @@ def resolve_citation_entries(
 ) -> list[dict[str, Any]]:
     """Resolve every requested body citation against current evidence, or refuse all.
 
-    A path naming a file no index holds yields no entry: the memory's text
-    must name it, and with ``watching`` false, where the entry would replace a
-    citation, it refuses.
+    A path naming a file no index holds yields no entry: the memory's text must name it, and with ``watching`` false,
+    where the entry would replace a citation, it refuses.
     """
-    return _resolve_entries(
-        inputs,
-        lambda **quotes: build_citation_entry(source_record=source_record, now=now, **quotes),
-        store=store, corpus_resolver=corpus_resolver, watching=watching,
-    )
+    targets = _Targets(store, corpus_resolver)
+
+    def resolved(item: CitationInput) -> dict[str, Any] | None:
+        target = targets.resolve(item)
+        if isinstance(target, WatchedFile):
+            _require_watchable(item, target, watching=watching)
+            return None
+        if item.renewing is not None and target.document is not None:
+            target = replace(target, document=replace(target.document, renewing=item.renewing))
+        return build_citation_entry(source_record=source_record, target=target, now=now,
+                                    source_quote=item.source_quote, target_quote=item.target_quote)
+
+    entries: dict[str, dict[str, Any]] = {}
+    for item in inputs:
+        try:
+            entry = resolved(item)
+        except CitationError as exc:
+            if item.entry is None:
+                raise
+            # A refusal names the citation where the request wrote it; a malformed argument, such as its
+            # target_quote, is named as the field at fault.
+            raise CitationError(exc.code, f'{item.entry}: {exc}', retryable=exc.retryable, memory_id=exc.memory_id,
+                                field=f'{item.entry}.{exc.field}' if exc.field is not None else None) from exc
+        if entry is not None:
+            entries.setdefault(entry['edge_id'], entry)
+    return list(entries.values())
 
 
 def cite_record(
@@ -261,13 +227,9 @@ def cite_record(
     correction_id: str | None = None,
     retired: frozenset[str] = frozenset(),
 ) -> list[Any]:
-    """Give a record the citations a write names, in that write's commit.
-
-    The citation step of every write: ``record`` is the fresh copy read under
-    the writer lock, and the returned event commits with it, so a refused
-    citation leaves nothing behind. ``retired`` names the records this write
-    retires, which committed rows still show as current.
-    """
+    """Give a record the citations a write names, as the event that commits with it, so a refused citation leaves
+    nothing behind. ``record`` is the fresh copy read under the writer lock. ``retired`` names the records this write
+    retires, which committed rows still show as current."""
     if not citations:
         return []
     entries = resolve_citation_entries(

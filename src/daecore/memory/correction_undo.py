@@ -37,9 +37,7 @@ from daecore.memory.records.authorship import (
     reaffirm_provenance,
 )
 from daecore.memory.records.citation_changes import apply_citation_delta
-from daecore.memory.records.citations import (
-    correction_citation_inverse,
-)
+from daecore.memory.records.citation_history import correction_citation_inverse
 from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MemoryEventType,

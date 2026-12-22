@@ -23,19 +23,37 @@ if TYPE_CHECKING:
     from daecore.documents.locators import DocumentLocator
 
 
-def _resolved_edge(edge: str, *, record: MemoryRecord, candidates: list[str], field: str) -> str:
-    """The active citation edge a caller's reference, written at ``field``, names among ``candidates``."""
-    try:
-        parsed = require_kind(edge, EvidenceKind.EDGE, operation='update_citations')
-        found = parsed.text if parsed.is_canonical else resolve(parsed.text, candidates, operation='update_citations')
-    except EvidenceIdentityError as exc:
-        if isinstance(exc, UnknownEvidenceReference):
-            raise CitationError('citation_edge_unknown',
-                                f'{field}: {edge} is not an active citation of {record.id}') from exc
-        raise CitationError(exc.code, f'{field}: {exc}') from exc
-    if found not in candidates:
-        raise CitationError('citation_edge_unknown', f'{field}: {edge} is not an active citation of {record.id}')
-    return found
+class _Named:
+    """The active citations one call names, each at most once."""
+
+    def __init__(self, record: MemoryRecord) -> None:
+        self._record_id = record.id
+        self._active = [entry['edge_id'] for entry in record.citations]
+        self._fields: dict[str, str] = {}
+
+    def once(self, edge: str, field: str) -> str:
+        """The edge a caller's reference, written at ``field``, names."""
+        found = self._resolved(edge, field)
+        if self._fields.setdefault(found, field) != field:
+            raise CitationError('invalid_request', f'{field} names the citation {self._fields[found]} already names; '
+                                'name each citation once', field=field)
+        return found
+
+    def _resolved(self, edge: str, field: str) -> str:
+        try:
+            parsed = require_kind(edge, EvidenceKind.EDGE, operation='update_citations')
+            found = parsed.text if parsed.is_canonical else resolve(
+                parsed.text, self._active, operation='update_citations')
+        except EvidenceIdentityError as exc:
+            if isinstance(exc, UnknownEvidenceReference):
+                raise self._unknown(edge, field) from exc
+            raise CitationError(exc.code, f'{field}: {exc}') from exc
+        if found not in self._active:
+            raise self._unknown(edge, field)
+        return found
+
+    def _unknown(self, edge: str, field: str) -> CitationError:
+        return CitationError('citation_edge_unknown', f'{field}: {edge} is not an active citation of {self._record_id}')
 
 
 def renewal_sources(entry: dict[str, Any]) -> tuple[str, ...]:
@@ -45,12 +63,17 @@ def renewal_sources(entry: dict[str, Any]) -> tuple[str, ...]:
     return (entry['target_id'], _file_of(entry)) if sought else (entry['target_id'],)
 
 
+def _in_document(entry: dict[str, Any]) -> bool:
+    """Whether a citation names an indexed document, one of its headings or one of its passages."""
+    return cites_document(entry) and entry['target_id'].startswith(('corp_', 'doc_'))
+
+
 def _quotes_nothing_in_part(entry: dict[str, Any]) -> bool:
-    """Whether a citation of a text file's passage or heading quotes nothing: a renewal seeks it through its
-    file once its own id no longer resolves. A records file's passage, bound to the whole file, is not one."""
-    return (cites_document(entry) and not entry.get('target_quote')
-            and entry['target_id'].startswith(('corp_', 'doc_')) and entry['target_id'] != _file_of(entry)
-            and entry['target_binding'].get('cited') != 'file')
+    """Whether a citation of a text file's passage or heading quotes nothing: a renewal seeks it through its file once
+    its own id no longer resolves. A records file's passage, bound to the whole file, is not one."""
+    if entry.get('target_quote') or not _in_document(entry):
+        return False
+    return entry['target_id'] != _file_of(entry) and entry['target_binding'].get('cited') != 'file'
 
 
 def _file_of(entry: dict[str, Any]) -> str:
@@ -60,17 +83,13 @@ def _file_of(entry: dict[str, Any]) -> str:
 
 
 def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
-    """Where a quoted passage or heading citation's words were bound, which a renewal keeps them to; None for any
-    other citation.
-
-    A passage id names one indexing of its text, and a heading id its title and duplicate number, so either can
-    name other text after an edit; the stored binding names the heading and scope the words were bound in. A
-    citation of the whole file whose words lay under a heading renews anywhere in the file. One whose words lay
-    before the first heading is held to that text, since a passage renewed there names the file too.
-    """
+    """Where a quoted passage or heading citation's words were bound, which a renewal keeps them to, since after an edit
+    its id can name other text; None for any other citation. A citation of the whole file whose words lay under a
+    heading renews anywhere in the file; one whose words lay before the first heading is held to that text, since a
+    passage renewed there names the file too."""
     from daecore.documents.locators import locator_from_binding
 
-    if not (cites_document(entry) and entry.get('target_quote') and entry['target_id'].startswith(('corp_', 'doc_'))):
+    if not entry.get('target_quote') or not _in_document(entry):
         return None
     place = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
     if entry['target_id'] == _file_of(entry) and place.heading is not None:
@@ -79,27 +98,23 @@ def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
 
 
 def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationInput | None, CitationInput | None]:
-    """One active citation asked for again: as it was made, its target and quotes bound as its source reads now,
-    and for quoted words bound in a section, those words sought again only there, in its file as it reads now.
+    """One active citation asked for again: as it was made, and as it is sought when its id no longer resolves.
 
-    A quoted heading citation is never asked for as made, since a heading binds a quote found anywhere in its
-    file; a quoted passage is, since a passage binds only its own words. A passage or heading citation that
-    quotes nothing is sought through its file once its own id no longer resolves, so renewing one in a text
-    file is refused for the quote it lacks, not for an id that reindexing replaced."""
+    A quoted heading citation is never asked for as made, since a heading binds a quote found anywhere in its file; a
+    quoted passage is, since a passage binds only its own words.
+    """
     entry = next(entry for entry in record.citations if entry['edge_id'] == edge)
     quotes = dict(source_quote=entry.get('source_quote'), target_quote=entry.get('target_quote'), entry=field)
+    as_made = CitationInput(entry['target_id'], **quotes)
     place = _bound_place(entry)
     if place is None:
-        return CitationInput(entry['target_id'], **quotes), (CitationInput(_file_of(entry), **quotes)
-                                                             if _quotes_nothing_in_part(entry) else None)
+        return as_made, CitationInput(_file_of(entry), **quotes) if _quotes_nothing_in_part(entry) else None
     again = CitationInput(_file_of(entry), **quotes, renewing=place)
-    return (CitationInput(entry['target_id'], **quotes) if entry['target_id'].startswith('corp_') else None), again
+    return as_made if entry['target_id'].startswith('corp_') else None, again
 
 
 def _bound(resolved_entries, change: CitationInput | None, again: CitationInput | None) -> dict[str, Any]:
-    """The entry a renewal resolves to: as made, and for quoted words bound in a section, a passage whose id no
-    longer resolves, or a heading, binds them again where they were bound; a passage or heading citation that
-    quotes nothing whose id no longer resolves is sought through its file."""
+    """The entry an edit or renewal resolves to: as asked, or ``again`` once a passage's own id no longer resolves."""
     if change is None:
         return resolved_entries((again,), watching=False)[0]
     try:
@@ -108,6 +123,19 @@ def _bound(resolved_entries, change: CitationInput | None, again: CitationInput 
         if again is None or exc.code not in {'stale_id', 'not_found'}:
             raise
         return resolved_entries((again,), watching=False)[0]
+
+
+def _changeable(observation, record_id: str) -> MemoryRecord:
+    """The memory an observation holds, when its citations may be edited."""
+    record = observation.record if observation is not None else None
+    if record is None:
+        raise CitationError('not_found', f'{record_id} is not a memory you can change')
+    if not record.is_owned:
+        raise CitationError('authority_denied', f'{record_id} is read from its source; its evidence changes there')
+    if not record.is_current:
+        raise CitationError('target_retired', f'{record_id} is retired; only a current memory edits its citations',
+                            memory_id=record_id)
+    return record
 
 
 def update_citations(
@@ -123,62 +151,36 @@ def update_citations(
     renew: tuple[str, ...] = (),
     now=None,
 ) -> dict[str, Any]:
-    """Change one current owned memory's citation set under its memory_revision.
+    """Change one current owned memory's citation set, and nothing else of it, under its memory_revision.
 
-    Everything is validated under the writer lock against the fresh
-    record: ownership, currency, the token, every target and quote, and
-    the add/remove sets. A stale token refuses before any target is
-    resolved, since resolving reads the source index under the lock. An
-    edit pairs one active citation's edge with its new form: it removes the
-    one and adds the other, which renews the citation when nothing changed.
-    A renewal names an active citation to bind again to its source as it
-    reads now, with its target and quotes; a quote no longer found exactly
-    once, or a source gone, refuses it. A citation is named once per call.
-    A path to a file no index holds adds nothing, since the text keeps it
-    watched, so a call that changes nothing else writes nothing.
-    The body, creator and ``updated_at`` stay untouched; only the
-    citation set, the memory's revision and its event change.
+    Everything is validated under the writer lock against the fresh record, and a stale token refuses before any target
+    is resolved, since resolving reads the source index under that lock. An edit pairs an active citation's edge with
+    its new form. A renewal binds an active citation again to its source as it reads now.
     """
     require_revision_token(memory_revision)
     with store._locked():
         at = now or utc_now()
         observation = store.database.observe_record(record_id)
-        record = observation.record if observation is not None else None
-        if record is None:
-            raise CitationError('not_found', f'{record_id} is not a memory you can change')
-        if not record.is_owned:
-            raise CitationError('authority_denied', f'{record_id} is read from its source; its evidence changes there')
-        if not record.is_current:
-            raise CitationError('target_retired', f'{record_id} is retired; only a current memory edits its citations',
-                                memory_id=record_id)
-        if not add and not remove and not edit and not renew:
+        record = _changeable(observation, record_id)
+        if not any((add, remove, edit, renew)):
             raise CitationError('empty_request', 'update_citations needs at least one addition, removal, edit or '
                                 'renewal')
         require_observed_revision(observation.memory_revision, memory_revision)
-        edge_of = partial(_resolved_edge, record=record, candidates=[entry['edge_id'] for entry in record.citations])
         resolved_entries = partial(
             resolve_citation_entries, source_record=record, store=store, corpus_resolver=corpus_resolver, now=at,
         )
-        named: dict[str, str] = {}
-
-        def named_once(edge: str, field: str) -> str:
-            found = edge_of(edge, field=field)
-            if named.setdefault(found, field) != field:
-                raise CitationError('invalid_request', f'{field} names the citation {named[found]} already names; '
-                                    'name each citation once', field=field)
-            return found
-
-        removals = [named_once(edge, f'remove[{index}]') for index, edge in enumerate(remove)]
-        requested = [(named_once(edge, f'edit[{index}].edge_id'), change, None)
-                     for index, (edge, change) in enumerate(edit)]
-        for index, edge in enumerate(renew):
-            old = named_once(edge, f'renew[{index}]')
-            requested.append((old, *_renewal(record, old, field=f'renew[{index}]')))
+        named = _Named(record)
+        removals = [named.once(edge, f'remove[{index}]') for index, edge in enumerate(remove)]
+        edits = [(named.once(edge, f'edit[{index}].edge_id'), change) for index, (edge, change) in enumerate(edit)]
+        renewals = [named.once(edge, f'renew[{index}]') for index, edge in enumerate(renew)]
         # Each edit and renewal resolves alone, so its new form stays paired
         # with the citation it replaces even when two produce the same one.
-        changed = [(old, _bound(resolved_entries, change, section)) for old, change, section in requested]
+        edited = [(old, _bound(resolved_entries, change, None)) for old, change in edits]
+        renewed = [(old, _bound(resolved_entries, *_renewal(record, old, field=f'renew[{index}]')))
+                   for index, old in enumerate(renewals)]
         # A renewal keeps its id unless the document respaced the quoted words; then it is paired like an edit.
-        edits = [pair for index, pair in enumerate(changed) if index < len(edit) or pair[0] != pair[1]['edge_id']]
+        paired = [*edited, *((old, entry) for old, entry in renewed if old != entry['edge_id'])]
+        changed = [*edited, *renewed]
         removed = list(dict.fromkeys([*removals, *(old for old, _ in changed)]))
         entries = [*resolved_entries(add), *(entry for _, entry in changed)]
         if not entries and not removed:
@@ -192,16 +194,19 @@ def update_citations(
             [record], [event], enqueue_projection=False,
             expected_revisions={record_id: memory_revision}, revision_ids=(record_id,),
         )
-        metadata = event.metadata
-        return {
-            'outcome': 'updated',
-            'memory_revision': revisions[record_id],
-            'added': [entry['edge_id'] for entry in metadata['added']
-                      if entry['edge_id'] not in metadata['reasserted']],
-            'removed': list(metadata['removed']), 'reasserted': list(metadata['reasserted']),
-            'edited': [{'from': old, 'to': entry['edge_id']} for old, entry in edits],
-            'active_citations': len(record.citations),
-        }
+        return _updated(event.metadata, revisions[record_id], paired, len(record.citations))
+
+
+def _updated(change: dict[str, Any], memory_revision: str, paired, active: int) -> dict[str, Any]:
+    """What one committed change did, as its reply states it."""
+    return {
+        'outcome': 'updated',
+        'memory_revision': memory_revision,
+        'added': [entry['edge_id'] for entry in change['added'] if entry['edge_id'] not in change['reasserted']],
+        'removed': list(change['removed']), 'reasserted': list(change['reasserted']),
+        'edited': [{'from': old, 'to': entry['edge_id']} for old, entry in paired],
+        'active_citations': active,
+    }
 
 
 __all__ = ['renewal_sources', 'update_citations']

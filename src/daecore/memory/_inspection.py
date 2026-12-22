@@ -110,7 +110,7 @@ def projection_faults(connection, records, holds, record_ids):
 
 
 def _citations_agree(record, events):
-    from daecore.memory.records.citations import (
+    from daecore.memory.records.citation_history import (
         citations_match,
         citations_revision_for,
         reduce_citations,

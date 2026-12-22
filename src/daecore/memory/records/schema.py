@@ -375,7 +375,7 @@ class MemoryEvent:
                     or type(self.metadata['created_pending_correction']) is not bool):
                 raise ValueError('created_pending_correction must be a boolean on a created event')
         if self.event_type is MemoryEventType.CITATIONS_CHANGED:
-            from daecore.memory.records.citations import validate_citations_event_metadata
+            from daecore.memory.records.citation_validation import validate_citations_event_metadata
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
         elif self.event_type is MemoryEventType.ARRIVED:

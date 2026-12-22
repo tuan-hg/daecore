@@ -5,14 +5,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from daecore.memory.records.authorship import MemoryAuthor
-from daecore.memory.records.citations import (
-    CITATIONS_PER_RECORD_MAX,
-    CitationError,
-    _delta_payload,
-    _same_assertion,
+from daecore.memory.records.citation_history import (
     citations_revision_for,
     next_citations_revision,
+    same_assertion,
 )
+from daecore.memory.records.citations import CITATIONS_PER_RECORD_MAX, CitationError
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 
@@ -56,7 +54,7 @@ def apply_citation_delta(
     changed_entries: list[dict[str, Any]] = []
     for entry in added:
         prior = remaining.get(entry['edge_id'])
-        if prior is not None and _same_assertion(prior, entry):
+        if prior is not None and same_assertion(prior, entry):
             continue
         # The event carries new or refreshed entries. Existing edge identities
         # also appear in reasserted, preserving their ownership and public counts.
@@ -71,10 +69,14 @@ def apply_citation_delta(
             f'{record.id} would exceed {CITATIONS_PER_RECORD_MAX} active citations',
         )
     previous = citations_revision_for(record)
-    delta = _delta_payload(
-        operation=operation, added=changed_entries, removed=removed, reasserted=reasserted,
-        attribution=author.attribution, correction_id=correction_id,
-    )
+    delta = {
+        'operation': operation,
+        'added': [dict(entry) for entry in changed_entries],
+        'removed': list(removed),
+        'reasserted': list(reasserted),
+        **author.attribution,
+        'correction_id': correction_id,
+    }
     revision = next_citations_revision(previous, delta)
     record.citations = list(remaining.values())
     record.citations_revision = revision

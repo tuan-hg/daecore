@@ -17,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import ConfigDict, TypeAdapter, ValidationError, with_config
 
 from daecore import read_vocabulary as vocabulary
-from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
+from daecore.memory.records.citation_inputs import CITATION_INPUT_FIELDS
 from daecore.server import reply_contracts, tool_requests
 from daecore.server.reads import exact
 from daecore.server.tools._arguments import Workspaces
@@ -118,7 +118,7 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'), ('update_citations', 'add')):
         citation = _branch(served[tool]['properties'][argument], 'array')['items']
         assert citation['additionalProperties'] is False, (tool, argument)
-        assert set(citation['properties']) == _CITATION_INPUT_FIELDS, (tool, argument)
+        assert set(citation['properties']) == CITATION_INPUT_FIELDS, (tool, argument)
 
 
 def test_a_served_schema_leaves_nothing_for_the_host_to_resolve(served):

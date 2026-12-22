@@ -18,7 +18,8 @@ from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
 from daecore.memory.read_facts import replacement_link
-from daecore.memory.records.citations import citations_revision_for, record_citations
+from daecore.memory.records.citation_history import citations_revision_for
+from daecore.memory.records.citations import record_citations
 from daecore.memory.records.schema import MemoryRecord
 from daecore.server.reads.link_items import WalkDocument, WalkItems
 from daecore.server.reads.link_presentation import ItemPresentation

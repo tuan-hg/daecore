@@ -3,7 +3,8 @@ from contextlib import closing
 
 from daecore.config import load_config
 from daecore.memory.citation_resolution import resolve_citation_target
-from daecore.memory.records.citations import CitationInput, reduce_citations
+from daecore.memory.records.citation_history import reduce_citations
+from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now

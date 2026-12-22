@@ -55,7 +55,8 @@ def _carried(result):
 
 def _admit_citations(factory, raw, *, name: str):
     """Normalize one citation list before any side effect; a bad value refuses."""
-    from daecore.memory.records.citations import CitationError, normalize_citation_inputs
+    from daecore.memory.records.citation_inputs import normalize_citation_inputs
+    from daecore.memory.records.citations import CitationError
 
     try:
         return normalize_citation_inputs(raw, field=name), None
@@ -411,10 +412,11 @@ def _undo(packet, store, correction_id: str, *, ctx, model) -> PendingToolResult
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         return failed(packet, 'correction_failed', str(e), refused=False)
+    return _restored(packet, result)
 
-    restored_ids = result.get('target_ids') or [result['target_id']]
-    return finish(packet, outcome='reverted', restored=list(restored_ids),
-                 memory_revisions=result['memory_revisions'],
-                 removed_count=result['removed_count'],
-                 retired=[result['winner_id']] if result.get('replacement_retired') else [],
-                 citations_removed=list(result.get('citations_removed') or []))
+
+def _restored(packet, result) -> PendingToolResult:
+    return finish(packet, outcome='reverted', restored=list(result.get('target_ids') or [result['target_id']]),
+                  memory_revisions=result['memory_revisions'], removed_count=result['removed_count'],
+                  retired=[result['winner_id']] if result.get('replacement_retired') else [],
+                  citations_removed=list(result.get('citations_removed') or []))

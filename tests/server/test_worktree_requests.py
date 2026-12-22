@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.server.attribution import CWD_META_KEY, request_cwd
-from daecore.server.tools import correction, memory
+from daecore.server.tools import citations, correction, memory
 from daecore.workspace.registry import load_registry
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.git import linked_checkout
@@ -181,7 +181,7 @@ def test_worktree_refusal_covers_correction_add_edit_and_watched_files(worktree_
     relative = {'target_path': 'docs/guide.md#Release guide', 'target_quote': 'Deploy on Friday.'}
     for field, entry in [('add', {'target_path': 'src/worker.py'}),
                          ('edit', dict(relative, edge_id=before['citations'][0]['edge_id']))]:
-        result = shown_packet(memory.update_citations(
+        result = shown_packet(citations.update_citations(
             reference, model='test', ctx=ctx, **{field: [entry]}, **tool_revision_arguments(reference)))
         assert not result['ok'] and result['field'] == f'{field}[0].target_path', result
     replacement = 'A changed schedule is under review.'

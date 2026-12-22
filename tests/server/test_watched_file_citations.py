@@ -12,7 +12,7 @@ from daecore.file_read import lexical_path
 from daecore.name_presence import NameMatcher
 from daecore.named_references import extract_names
 from daecore.server.lifecycle import get_context
-from daecore.server.tools import correction, memory
+from daecore.server.tools import citations, correction, memory
 from daecore.storage.index import connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import write_records_document, write_source_document
@@ -199,7 +199,7 @@ def test_update_citations_naming_only_watched_files_changes_nothing(workspace):
     target = store.remember('The pool size lives in src/app.py.').record
     arguments = tool_revision_arguments(target.id)
 
-    result = shown_packet(memory.update_citations(
+    result = shown_packet(citations.update_citations(
         target.id, model='claude-test', add=[{'target_path': 'src/app.py'}], **arguments))
 
     assert (result['ok'], result['outcome']) == (True, 'unchanged'), result
@@ -211,14 +211,14 @@ def test_update_citations_naming_only_watched_files_changes_nothing(workspace):
 def test_a_watched_file_never_replaces_a_citation(workspace):
     store, _inventory = workspace('src/app.py')
     target = store.remember('The pool size lives in src/app.py, as the guide says.').record
-    added = shown_packet(memory.update_citations(
+    added = shown_packet(citations.update_citations(
         target.id, model='claude-test', add=[{'target_path': 'docs/guide.md', 'target_quote': 'Run it.'}],
         **tool_revision_arguments(target.id)))
     assert added['ok'] is True, added
     (made,) = store.get(target.id).citations
     before = store.get(target.id).to_dict()
 
-    refused = shown_packet(memory.update_citations(
+    refused = shown_packet(citations.update_citations(
         target.id, model='claude-test', edit=[{'edge_id': made['edge_id'], 'target_path': 'src/app.py'}],
         **tool_revision_arguments(target.id)))
 

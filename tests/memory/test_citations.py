@@ -15,15 +15,13 @@ from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records import citations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
-from daecore.memory.records.citations import (
-    CitationError,
-    CitationInput,
+from daecore.memory.records.citation_history import (
     citations_revision_for,
     initial_citations_revision,
-    normalize_citation_inputs,
-    quote_span,
     reduce_citations,
 )
+from daecore.memory.records.citation_inputs import normalize_citation_inputs
+from daecore.memory.records.citations import CitationError, CitationInput, quote_span
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.memory.records.validation import RecordValidationError, validate_record

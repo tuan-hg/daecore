@@ -101,26 +101,10 @@ class ItemPresentation:
         return shown
 
     def present(self, reached: Reached) -> Mapping[str, Any]:
-        from daecore.memory.records.annotations import annotation_count
-
         shown: dict[str, Any] = {'id': reached.item, 'depth': reached.depth}
         if reached.kind == 'memory':
             record = self._items.record(reached.item)
-            if record is not None:
-                shown.update(memory_date(record.origin, record.created_at, record.metadata))
-                if record.workspace_id is not None:
-                    shown['workspace_id'] = record.workspace_id
-                if not record.is_current:
-                    shown['state'] = 'retired'
-                    successor = self._items.memory_read.successor(record)
-                    if successor.state == 'current' and successor.last_available.id != record.id:
-                        shown['current_id'] = successor.last_available.id
-                if record.is_owned:
-                    members = self._items.memory_read.lineage_members(record.id)
-                    if members > 1:
-                        shown['lineage_members'] = members
-                if total := annotation_count(record):
-                    shown['annotations'] = {'total': total}
+            shown.update(self._memory_facts(record) if record is not None else {})
             text, cut = self._excerpt(record.content if record is not None else '')
         else:
             text, cut = self._document_excerpt(reached, shown)
@@ -128,6 +112,25 @@ class ItemPresentation:
         if cut:
             shown['shortened'] = True
         return shown
+
+    def _memory_facts(self, record) -> dict[str, Any]:
+        from daecore.memory.records.annotations import annotation_count
+
+        shown = dict(memory_date(record.origin, record.created_at, record.metadata))
+        if record.workspace_id is not None:
+            shown['workspace_id'] = record.workspace_id
+        if not record.is_current:
+            shown.update(self._retirement(record))
+        if record.is_owned and (members := self._items.memory_read.lineage_members(record.id)) > 1:
+            shown['lineage_members'] = members
+        if total := annotation_count(record):
+            shown['annotations'] = {'total': total}
+        return shown
+
+    def _retirement(self, record) -> dict[str, str]:
+        successor = self._items.memory_read.successor(record)
+        replaced = successor.state == 'current' and successor.last_available.id != record.id
+        return {'state': 'retired', **({'current_id': successor.last_available.id} if replaced else {})}
 
     def _document_excerpt(self, reached: Reached, shown: dict[str, Any]) -> tuple[str, bool]:
         document = self._items.document(reached.item)
