@@ -145,6 +145,47 @@ def test_projection_refreshes_cached_support_after_add_links_a_folder(
                 assert cached == live
 
 
+def test_a_quoted_source_file_is_judged_in_the_folder_linked_to_its_project(
+    tmp_path, monkeypatch, index_and_store_write_authority,
+):
+    """A project added again, or arriving from another computer, has a new id. Once linked, its folder judges the old
+    quotes."""
+    from daecore.documents.identity import document_id
+    from daecore.memory.citation_upkeep import read_citation
+    from daecore.memory.records.citations import CitationInput
+    from daecore.storage.index import connections
+    from daecore.storage.index.citation_reading import IndexCitationView
+    from tests._helpers.serving_index import publish_index
+
+    folder, path, text = tmp_path / 'Atlas', 'src/client.py', 'MAX_RETRIES = 3\n'
+    (folder / 'src').mkdir(parents=True)
+    (folder / path).write_text(text, encoding='utf-8')
+    assert add(folder) == 0
+    old = load_registry().workspaces[0].workspace_id
+    assert remove(old) == 0
+    assert add(folder) == 0
+    quoted = {'id': document_id(old, path), 'content': '', 'scope': old, 'path': path, 'outline': None,
+              'input_digest': '', 'source_text': text}
+    config = load_config()
+    publish_index(config.index_path)
+    with closing(MemoryStore(config)) as store:
+        (entry,) = store.remember('The client retries three times.', corpus_resolver=lambda _: quoted, citations=[
+            CitationInput(None, target_path=path, target_quote='MAX_RETRIES = 3')]).record.citations
+
+        def status():
+            roots = store.database.project_view(load_registry()).roots()
+            with closing(connections.open_db_readonly(config.index_path)) as conn:
+                return read_citation(entry, IndexCitationView(conn, None, roots=roots), store.get, lambda _: True).status
+
+        assert status() == 'unresolved'
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+        monkeypatch.setattr('builtins.input', lambda: 'y')
+        assert add(folder, yes=False) == 0
+        assert status() == 'current'
+        (folder / path).write_text('MAX_RETRIES = 30\n', encoding='utf-8')
+        assert status() == 'changed'
+
+
 def test_readding_a_project_keeps_each_original_and_asks_again_after_a_decline(tmp_path, monkeypatch, capsys):
     folder = tmp_path / 'Atlas'
     folder.mkdir()
