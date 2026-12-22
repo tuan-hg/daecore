@@ -152,17 +152,18 @@ def test_every_read_says_when_a_chain_goes_further_back(served):
             assert item['correction']['older_history'] is True, name
 
 
-def test_known_source_problem_has_the_same_body_repair_handle_everywhere(served):
+@pytest.mark.parametrize(('now', 'status'), [('', 'gone'), ('Run the installer once.', 'changed')])
+def test_known_source_problem_has_the_same_body_repair_handle_everywhere(served, now, status):
     tools, base, store = served
     memory_id = _remember(store, base, 'The installer guide requires two runs.',
                           CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', now))
     supports = []
     for name, item in _views(tools, memory_id):
         if name == 'explore_link':
             assert 'support' not in item
             continue
-        assert item['support']['status'] == 'gone', name
+        assert (item['support']['status'], item['support'].get('now', '')) == (status, now), name
         assert item['support']['tool'] == 'update_citations', name
         assert item['support']['memory_revision'] == item['memory_revision'], name
         supports.append(item['support'])

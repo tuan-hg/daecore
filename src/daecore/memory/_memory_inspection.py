@@ -105,7 +105,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     # memory's as they read now.
     judged = zip(record.citations, read.citation_judgments(record, fresh=not record.is_current), strict=True)
     stated = {entry['edge_id']: facts for entry, judgment in judged
-              if (facts := citation_facts(entry, judgment.status, judgment.moved_to))}
+              if (facts := citation_facts(entry, judgment))}
     if stated:
         payload['citation_facts'] = stated
     from daecore.memory.name_state import tracks_code_references

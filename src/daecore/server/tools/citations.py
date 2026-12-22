@@ -76,10 +76,9 @@ def update_citations(
     Effective use: read the memory's claim, unless already reviewed, and the
     cited source first; indexed targets are snapshots, not a live check. If
     the claim no longer holds, correct it with `correct_memory` instead. To
-    repair a flagged citation: `changed`, renew it once the source still
-    supports the claim, or, when it quotes nothing from a file other than a
-    records file, edit it, naming its target again with the words the
-    claim rests on; `moved`, edit it to the target and quotes it should
+    repair a flagged citation: `changed`, once the source still supports the
+    claim, renew it while its quoted words still stand, or edit it to quote
+    them as they read `now`; `moved`, edit it to the target and quotes it should
     have now; `gone`, remove it, which is the repair when the source no
     longer exists; `unresolved`, the cited target is missing or hidden from
     you, perhaps behind a disconnected source or workspace: check access

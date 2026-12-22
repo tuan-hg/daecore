@@ -65,25 +65,29 @@ def _page(reader, flags, *, offset, limit):
 def citation_queue(store, index_path, *, config, offset=0, limit=None) -> ReviewPage:
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids
+    from daecore.storage.index.citation_reading import IndexCitationView
     from daecore.workspace.registry import load_registry_cached
 
     if store is None:
         return ReviewPage(citation_upkeep.empty_backlog(), [], 0, 'unprovisioned')
     consent, registry = consent_state(), load_registry_cached()
     scopes = frozenset((*consented_source_ids(consent), *(entry.workspace_id for entry in registry.serving_workspaces())))
-    with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, conn):
+    # Quoted words that are gone are sought where they stood, which needs their document's text.
+    with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True, include_text=True) as (reader, conn):
         roots = reader.project_view(registry).roots()
         counts, flagged = citation_upkeep.citation_backlog(
             reader._connection(), conn, scopes=scopes, roots=roots, consent=consent)
         by_id = {item['id']: item for item in flagged}
-        flags = [(item['id'], SUPPORT_PRIORITY.index(item['status']), item['saved_at']) for item in flagged]
-        state = _state(reader.delivery_revision(), reader.record_revision(), sorted(scopes), roots, counts,
-                       [(f['id'], f['status'], f['entry']['edge_id'], f['more'], f['moved_to']) for f in flagged])
+        flags = [(item['id'], SUPPORT_PRIORITY.index(item['judgment'].status), item['saved_at']) for item in flagged]
+        state = _state(reader.delivery_revision(), reader.record_revision(), sorted(scopes), roots, counts, [
+            (f['id'], f['judgment'].status, f['entry']['edge_id'], f['more'], f['judgment'].moved_to) for f in flagged])
+        view = IndexCitationView(conn, scopes, roots=roots)
         rows = []
         for observation, row in _page(reader, flags, limit=limit, offset=offset):
             flag = by_id[row['id']]
+            judgment = citation_upkeep.with_words(flag['entry'], flag['judgment'], view)
             row.update(content=observation.record.content, repair=citation_upkeep.citation_repair(
-                observation, flag['entry'], flag['status'], moved_to=flag['moved_to'], more=flag['more']))
+                observation, flag['entry'], judgment, more=flag['more']))
             rows.append(row)
         return ReviewPage(dict(counts), rows, len(flags), state)
 

@@ -120,7 +120,7 @@ def world(tmp_path, store):
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
     conn.commit()
     # The quoted words of one citation leave their file.
-    _write(conn, 'docs/deploy.md', DEPLOY.replace('Rebuild the index before every deploy.', 'Rebuild first.'))
+    _write(conn, 'docs/deploy.md', DEPLOY.replace('Rebuild the index before every deploy.\n\n', ''))
     with closing(conn):
         yield conn, {name: store.get(record.id) for name, record in memories.items()}
 

@@ -141,7 +141,7 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
         quoted: None, logs: 'changed', plain: None,
     }
     # The other quoted words go: that citation's support is gone.
-    _write(base, longer.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, longer.replace('Run the installer twice.', ''))
     gone = _recall(recall)
     assert {item['id']: item.get('support', {}).get('status') for item in gone['items']} == {
         quoted: 'gone', logs: 'changed', plain: None,
@@ -151,13 +151,32 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
     assert _order(changed) == _order(before) == _order(gone)
 
 
+def test_an_edited_sentence_is_changed_and_shows_its_words_then_and_now(served):
+    from daecore.memory.review_queues import citation_queue
+
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer runs twice.',
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    expected = ('changed', 'Run the installer twice.', 'Run the installer once.')
+    support = _recall(tools['recall'])['items'][0]['support']
+    assert (support['status'], support['was'], support['now']) == expected
+    (cited,) = rendered(tools['inspect'](id=memory))['citations']
+    assert (cited['status'], cited['was'], cited['now']) == expected
+    # The review queue opens the index itself and agrees.
+    queue = citation_queue(store, base, config=serving_context().config())
+    (row,) = queue.rows
+    assert (row['repair']['status'], row['repair']['was'], row['repair']['now']) == expected
+    assert (queue.counts['changed'], queue.counts['gone']) == (1, 0)
+
+
 def test_links_add_only_the_flags(served, monkeypatch):
     tools, base, store = served
     recall = tools['recall']
     _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     _remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID, target_quote='Keep the logs'))
     _remember(store, base, 'The installer has no flags of its own.')
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', ''))
     linked = recall('installer', workspaces='all')
     assert any('support' in item for item in json.loads(linked.content[0].text)['items'])
     monkeypatch.setattr('daecore.server.reads.links.recall_support', lambda *_args, **_kwargs: ({}, {}))
@@ -192,7 +211,7 @@ def test_every_returned_memory_flagged_still_fits_the_response(served):
     for number in range(20):
         _remember(store, base, f'Installer note {number} relies on the guide.',
                   CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', ''))
     packet = _recall(recall)
     assert packet['ok'] and packet['items']
     assert all(item['support']['status'] == 'gone' for item in packet['items'])
@@ -365,7 +384,7 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
     memory = _remember(store, base, 'Installer ' + ' '.join(quotes), *(
         CitationInput(GUIDE_ID, source_quote=quote, target_quote='Run the installer twice.') for quote in quotes
     ))
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', ''))
     statements = []
     link_snapshot = links.link_snapshot
 
@@ -826,7 +845,7 @@ def test_a_saves_related_memories_show_their_citation_status_from_one_read(serve
     cited = _remember(store, base, 'The installer runs twice.',
                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     plain = _remember(store, base, 'The installer keeps its logs.')
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', ''))
     monkeypatch.setattr(serving_context(), 'similarity_warmup_pending', lambda: False)
     monkeypatch.setattr(serving_context(), 'probe_similar_memory',
                         lambda _content, *, limit, on_ready: [(cited, 0.9), (plain, 0.8)])

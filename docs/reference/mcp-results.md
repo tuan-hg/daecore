@@ -318,12 +318,23 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 
 | Status | Repair |
 |---|---|
-| `changed`, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
-| `changed`, the source still supports the claim, and the citation quotes nothing from a file other than a records file | Edit it in place by its edge id, naming its target again with the words the claim rests on as `target_quote`; it cannot be renewed |
+| `changed`, the quoted words still stand, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
+| `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit it in place by its edge id, quoting the words as they stand `now` |
 | `moved` | Edit it in place by its edge id, with the target and quotes it should have now |
 | `gone`, because the source no longer exists | Remove it |
 | The claim is wrong | Correct the memory instead |
 
+- A `changed` citation shows what the quoted words `was` and what stands there
+  `now`, each at most 200 characters around the difference. When the words
+  themselves still stand, both show the text beside them, or the headings above
+  them, that changed.
+- `gone` means the file or heading is missing, or nothing stands where the quoted
+  words stood. An edited quote is found by the text beside it, so one whose
+  surroundings were rewritten too reads `gone`.
+- A citation saved without a quote, as older versions allowed, only points at its
+  file or heading. An edit there does not flag it, and it cannot be renewed: edit
+  it to quote the words the claim rests on. A records file, which is cited whole,
+  reads `changed` when its content does.
 - A repair block cuts a path longer than 160 bytes and marks it
   `target_path_truncated` or `moved_to_truncated`; `inspect` shows the path
   whole.

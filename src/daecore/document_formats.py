@@ -40,6 +40,9 @@ READER_PACKAGES = {
     'pptx': {'python-pptx': ('pptx',), 'lxml': ('lxml',)},
 }
 
+# Structured data and logs: the index keeps their records without a text to quote from.
+RECORDS_DOCUMENT_SUFFIXES: frozenset[str] = frozenset({".log", ".jsonl", ".ndjson", ".csv", ".json"})
+
 # Formats with an explicit parser dispatch contract. Parser support does not imply
 # automatic discovery: plain `.txt`, `.log`, HTML and structured records are
 # declared-source only.
@@ -47,7 +50,7 @@ PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
     MARKDOWN_DOCUMENT_SUFFIXES
     | PLAINTEXT_DOCUMENT_SUFFIXES
     | DOCUMENT_EXTRACTION_SUFFIXES
-    | {".log", ".jsonl", ".ndjson", ".csv", ".json"}
+    | RECORDS_DOCUMENT_SUFFIXES
 )
 
 # Automatic discovery takes formats people write documents in, everywhere,
@@ -67,6 +70,7 @@ __all__ = [
     "PARSER_DOCUMENT_SUFFIXES",
     "PLAINTEXT_DOCUMENT_SUFFIXES",
     "READER_PACKAGES",
+    "RECORDS_DOCUMENT_SUFFIXES",
     "TEXT_HEAD_BYTES",
     "text_format_refusal",
 ]

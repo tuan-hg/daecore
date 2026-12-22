@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import json
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import batched
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
+from daecore.document_formats import RECORDS_DOCUMENT_SUFFIXES
+from daecore.documents.edited_quotes import compare_quote, read_edited_quote
 from daecore.link_contract import SUPPORT_PRIORITY, LinkProblem
 from daecore.memory.records.citations import cites_document
 from daecore.request_deadline import check_read_budget
@@ -23,6 +26,8 @@ class CitationJudgment:
     status: str
     reading: CitationReading | None = None
     target_held: bool | None = None
+    # What a changed citation's words were and what stands there now, once a reply that shows it asks (``with_words``).
+    words: tuple[str, str] | None = None
 
     @property
     def followable(self) -> bool:
@@ -44,6 +49,9 @@ class CitationFacts(TypedDict, total=False):
     target_path: str
     # Where that file probably moved; only re-citing confirms it.
     moved_to: str
+    # The quoted words, or the text or headings beside them, as cited and as they stand now.
+    was: str
+    now: str
 
 
 # A repair block rides on every flagged item of a bounded reply, so it cuts each path; `inspect` shows them whole.
@@ -56,6 +64,8 @@ class CitationRepair(TypedDict):
     target_path_truncated: NotRequired[Literal[True]]
     moved_to: NotRequired[str]
     moved_to_truncated: NotRequired[Literal[True]]
+    was: NotRequired[str]
+    now: NotRequired[str]
     memory_id: str
     memory_revision: str
     edge_id: str
@@ -85,12 +95,11 @@ class CitationBacklog(TypedDict):
 
 
 class FlaggedMemory(TypedDict):
-    """The evidence for a memory's worst citation, before its place on a review page is known."""
+    """A memory's worst citation, before its place on a review page is known."""
 
     id: str
-    status: LinkProblem
     entry: dict
-    moved_to: str | None
+    judgment: CitationJudgment
     more: bool
     saved_at: str
 
@@ -132,6 +141,7 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
     reading = reading or _document_reading(entry, view, fresh=fresh, need_target=need_target)
     if reading is None:
         return CitationJudgment('pending', target_held=held)
+    reading = _reconsidered(entry, view, reading)
     return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
                             cited is not None or reading.document_id is not None)
 
@@ -143,6 +153,30 @@ def _document_reading(entry, view, *, fresh: bool, need_target: bool) -> Citatio
     if reading is None and (fresh or need_target):
         reading = view.read(entry['target_binding'], **asked)
     return reading
+
+
+def _reconsidered(entry, view, reading: CitationReading) -> CitationReading:
+    """What the index's strict judgment leaves out. A citation without a quote points at its source, so an edit there
+    changes nothing about it; a records file, which cannot be quoted, stays judged whole. Quoted words that are gone
+    may have been replaced where they stood, except in an imported memory, which is judged by its own words alone."""
+    if entry['target_quote'] is None:
+        points = PurePosixPath(entry['target_binding']['path']).suffix.lower() not in RECORDS_DOCUMENT_SUFFIXES
+        return replace(reading, status='current') if points and reading.status == 'modified' else reading
+    if reading.status != 'stale' or str(entry['target_id']).startswith('imp_'):
+        return reading
+    cited = view.cited_text(entry['target_binding'], quote=entry['target_quote'], reading=reading)
+    found = read_edited_quote(*cited) if cited is not None else None
+    if found is None:
+        return reading
+    return replace(reading, status=found.status, heading=found.heading, span=found.span, entry=found.entry)
+
+
+def with_words(entry, judgment: CitationJudgment, view) -> CitationJudgment:
+    """A changed document citation's judgment with its words then and now, for a reply that shows it."""
+    if judgment.status != 'changed' or judgment.reading is None or judgment.reading.span is None:
+        return judgment
+    cited = view.cited_text(entry['target_binding'], quote=entry['target_quote'], reading=judgment.reading)
+    return judgment if cited is None else replace(judgment, words=compare_quote(*cited, judgment.reading.span))
 
 
 def citation_record_reader(store_conn, consent, *, references=None):
@@ -173,26 +207,27 @@ def citation_record_reader(store_conn, consent, *, references=None):
     return record_for
 
 
-def citation_facts(entry, status: str, moved_to: str | None = None) -> CitationFacts:
-    """One citation's condition unless current, the file it names and where that file probably moved: every view and
-    every repair block states them the same way."""
+def citation_facts(entry, judgment: CitationJudgment) -> CitationFacts:
+    """One citation's condition unless current, the file it names, where that file probably moved and what its words
+    became: every view and every repair block states them the same way."""
     facts: CitationFacts = {}
-    if status != 'current':
-        facts['status'] = status
+    if judgment.status != 'current':
+        facts['status'] = judgment.status
     if cites_document(entry):
         facts['target_path'] = entry['target_binding']['path']
-    if moved_to:
-        facts['moved_to'] = moved_to
+    if judgment.moved_to:
+        facts['moved_to'] = judgment.moved_to
+    if judgment.words is not None:
+        facts['was'], facts['now'] = judgment.words
     return facts
 
 
-def citation_repair(observation, entry, status: str, *, moved_to: str | None = None,
-                    more: bool = False) -> CitationRepair:
+def citation_repair(observation, entry, judgment: CitationJudgment, *, more: bool = False) -> CitationRepair:
     """Bind the repair to the body citation it names, its paths cut to ``REPAIR_PATH_BYTES``."""
     from daecore.memory.name_support import shorten_field
 
     record = observation.record
-    facts = citation_facts(entry, status, moved_to)
+    facts = citation_facts(entry, judgment)
     for field in ('target_path', 'moved_to'):
         if field in facts:
             shorten_field(facts, field, REPAIR_PATH_BYTES)
@@ -214,7 +249,7 @@ def citation_judgments(entries, view, record_for, admit, *, fresh: bool = False)
 
     def judge(entry):
         try:
-            return read_citation(entry, view, record_for, admit, fresh=fresh)
+            return with_words(entry, read_citation(entry, view, record_for, admit, fresh=fresh), view)
         except Exception:  # noqa: BLE001 -- one unavailable target cannot hide other known problems
             return CitationJudgment('unavailable')
 
@@ -244,7 +279,7 @@ def citation_support(observation, judgments) -> CitationSupport | None:
     if not found:
         return {'status': 'unavailable'} if unavailable else None
     _, entry, judgment = min(found, key=lambda item: item[0])
-    repair = citation_repair(observation, entry, judgment.status, moved_to=judgment.moved_to, more=len(found) > 1)
+    repair = citation_repair(observation, entry, judgment, more=len(found) > 1)
     if unavailable:
         repair['unchecked'] = True
     return repair
@@ -255,7 +290,7 @@ class _Backlog:
 
     def __init__(self) -> None:
         self.counts = empty_backlog()
-        self._problems: dict[str, list[tuple[str, dict, str | None]]] = {}
+        self._problems: dict[str, list[tuple[dict, CitationJudgment]]] = {}
 
     def add(self, memory_id: str, entry: dict, judgment: CitationJudgment) -> None:
         state = judgment.status
@@ -265,7 +300,7 @@ class _Backlog:
         self.counts['checked'] += int(state != 'pending')
         if state in SUPPORT_PRIORITY:
             self.counts['needs_rechecking'] += 1
-            self._problems.setdefault(memory_id, []).append((state, entry, judgment.moved_to))
+            self._problems.setdefault(memory_id, []).append((entry, judgment))
 
     def flagged(self, saved_at: dict[str, str]) -> list[FlaggedMemory]:
         """Each flagged memory with its worst citation."""
@@ -273,9 +308,9 @@ class _Backlog:
 
         rows: list[FlaggedMemory] = []
         for reference, found in self._problems.items():
-            worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
-            rows.append({'id': reference, 'status': worst, 'entry': entry, 'moved_to': moved_to,
-                         'more': len(found) > 1, 'saved_at': sortable_time(saved_at[reference])})
+            entry, judgment = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[1].status))
+            rows.append({'id': reference, 'entry': entry, 'judgment': judgment, 'more': len(found) > 1,
+                         'saved_at': sortable_time(saved_at[reference])})
         return rows
 
 

@@ -26,7 +26,7 @@ def _changed_support(served):
     tools, base, store = served
     memory = _remember(store, base, 'The installer runs twice.',
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', ''))
     packet = _recall(tools['recall'])
     assert packet['items'][0]['support']['status'] == 'gone'
     return store, memory, packet

@@ -8,6 +8,7 @@ from daecore.memory import index_projection
 from daecore.memory.citation_resolution import resolve_citation_target
 from daecore.memory.records.citations import CitationInput
 from daecore.storage.index import connections
+from daecore.storage.index.document_writers import delete_document
 from daecore.time_utils import utc_now
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import corp_ref, shown
@@ -76,10 +77,9 @@ def test_every_write_refuses_a_document_citation_without_a_quote_and_saves_nothi
     assert shown_packet(call(target_quote='Keep the logs.'))['ok'] is True
 
 
-def test_a_citation_saved_without_a_quote_is_repaired_by_naming_its_words(served):
-    """A citation of the whole file, as an older save may hold, flags an edit anywhere in it. It cannot be renewed
-    as it is; an edit that names its target again with the words the claim rests on leaves later edits elsewhere
-    unflagged."""
+def test_a_citation_saved_without_a_quote_only_points_at_its_file(served):
+    """An older save can hold a citation of the whole file. An edit in that file leaves it unflagged, and only the
+    file's removal flags it. Renewing it asks for the words the claim rests on, which later edits are judged by."""
     tools, base, store = served
     memory = _remember(store, base, 'The installer runs twice.')
     store_unquoted_citations(store, memory, [resolve_citation_target(GUIDE_ID, store=store, corpus_resolver=_resolve)],
@@ -87,7 +87,7 @@ def test_a_citation_saved_without_a_quote_is_repaired_by_naming_its_words(served
     _project(store, base, memory)
     week = GUIDE.replace('Keep the logs.', 'Keep the logs for a week.')
     _write(base, week)
-    assert _flag(tools, memory) == 'changed'
+    assert _flag(tools, memory) is None
     (edge,) = [entry['edge_id'] for entry in store.get(memory).citations]
 
     before = _saved(store)
@@ -104,6 +104,21 @@ def test_a_citation_saved_without_a_quote_is_repaired_by_naming_its_words(served
     assert _flag(tools, memory) is None
     _write(base, week.replace('for a week', 'for two weeks'))
     assert _flag(tools, memory) is None
+    _write(base, week.replace(QUOTE, 'Run it once.'))
+    assert _flag(tools, memory) == 'changed'
+
+
+def test_a_citation_without_a_quote_is_gone_with_its_file(served):
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer runs twice.')
+    store_unquoted_citations(store, memory, [resolve_citation_target(GUIDE_ID, store=store, corpus_resolver=_resolve)],
+                             now=utc_now())
+    _project(store, base, memory)
+    assert _flag(tools, memory) is None
+    with closing(connections.open_db(base)) as conn:
+        delete_document(conn, WS, 'docs/guide.md')
+        conn.commit()
+    assert _flag(tools, memory) == 'gone'
 
 
 def test_renewing_a_passage_citation_without_a_quote_asks_for_one_after_reindexing(served):

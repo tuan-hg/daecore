@@ -69,19 +69,19 @@ class ItemPresentation:
 
     def repair_for(self, link: Link) -> dict | None:
         """An inspection row's actionable body citation repair, whichever direction it faces."""
-        from daecore.memory.citation_upkeep import citation_repair, support_state
+        from daecore.memory.citation_upkeep import citation_repair, read_citation, with_words
 
-        if link.kind != 'cites':
+        if link.kind != 'cites' or link.detail.get('status') not in SUPPORT_PRIORITY:
             return None
-        status = support_state(link.detail.get('status'), moved=bool(link.detail.get('moved_to')))
         record = self._items.visible(link.source)
-        if status not in SUPPORT_PRIORITY or record is None or not record.is_current:
+        if record is None or not record.is_current:
             return None
         found = next((entry for entry in record.citations if entry['edge_id'] == link.detail.get('edge')), None)
         if found is None:
             return None
-        return citation_repair(self._items.observations[record.id], found, status,
-                               moved_to=link.detail.get('moved_to'))
+        judgment = read_citation(found, self._items.citations, self._items.visible, lambda _record: True, fresh=True)
+        return citation_repair(self._items.observations[record.id], found,
+                               with_words(found, judgment, self._items.citations))
 
     def describe(self, item: str, kind: str) -> dict[str, Any]:
         """One item as the inspection view names it: its id and kind, for a

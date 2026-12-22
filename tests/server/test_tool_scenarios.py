@@ -213,16 +213,18 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
 
         found = await call('recall', query='cache rebuilt nightly', workspaces='all')
         (memory,) = [item for item in found['items'] if item['id'] == saved['id']]
-        # The quoted words are gone from the file.
-        assert memory['support']['status'] == 'gone'
+        # The flag shows the words that stand there now, which the citation then quotes.
+        support = memory['support']
+        assert (support['status'], support['now']) == ('changed', 'Restores must finish within sixty minutes.')
 
         detail = await call('inspect', id=memory['id'])
         (edge,) = [citation['edge_id'] for citation in detail['citations']]
+        assert edge == support['edge_id']
         recited = await call('update_citations', id=memory['id'], model=MODEL,
                              memory_revision=detail['memory_revision'],
-                             remove=[edge], add=[{'target_id': shown(GUIDE_ID),
-                                                 'target_quote': 'Restores must finish within sixty minutes.'}])
-        assert recited['outcome'] == 'updated' and recited['removed'] == [edge] and len(recited['added']) == 1
+                             edit=[{'edge_id': edge, 'target_id': support['target_id'],
+                                    'target_quote': support['now']}])
+        assert recited['outcome'] == 'updated' and [change['from'] for change in recited['edited']] == [edge]
         assert recited['memory_revision'] != detail['memory_revision']
 
         # A second change on the token the first consumed is refused; the stated

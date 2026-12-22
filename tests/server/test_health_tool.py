@@ -629,17 +629,16 @@ def test_health_pins_the_resolved_generation(configured):
     assert packet['capacity']['state'] == 'unmeasured'
 
 
-def _counts(*, current=0, gone=0, changed=0, moved=0, unresolved=0, pending=0):
-    """Every count the shared citation upkeep keeps, as the command line shows them."""
-    return {'needs_rechecking': gone + changed + unresolved + moved, 'gone': gone, 'changed': changed,
-            'moved': moved, 'unresolved': unresolved, 'current': current, 'pending': pending,
-            'checked': current + gone + changed + unresolved + moved}
+def _counts(**found):
+    """Every count the shared citation upkeep keeps, as the command line shows them: those ``found``, else zero."""
+    counts = dict.fromkeys(('gone', 'changed', 'moved', 'unresolved', 'current', 'pending'), 0) | found
+    flagged = sum(counts[status] for status in ('gone', 'changed', 'moved', 'unresolved'))
+    return {'needs_rechecking': flagged, **counts, 'checked': flagged + counts['current']}
 
 
-def _backlog(*, gone=0, changed=0, moved=0, unresolved=0, pending=0, recheck=()):
+def _backlog(recheck=(), **found):
     """Health's citation block: how many need rechecking, then each problem count that is not zero."""
-    counts = {key: value for key, value in _counts(gone=gone, changed=changed, moved=moved, unresolved=unresolved,
-                                                   pending=pending).items()
+    counts = {key: value for key, value in _counts(**found).items()
               if key == 'needs_rechecking' or value and key not in ('current', 'checked')}
     if recheck:
         # Replies show the 16-character short id that inspect takes.
@@ -672,18 +671,14 @@ def _citations(packet=None):
                                  for entry in shown['recheck']]}
 
 
-@pytest.mark.usefixtures('canonical_store_authority')
-def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypatch):
+def _flagged_memories():
+    """Twelve memories, every fourth one imported, and the flag of each: gone, changed or moved in turn."""
     from datetime import UTC, datetime, timedelta
 
+    from daecore.memory.citation_upkeep import CitationJudgment
     from daecore.memory.records.coordinates import Origin
-    from daecore.status.memory_health import build_memory_health
-    from tests._helpers.evidence_ids import shown
-    from tests._helpers.recall_returns import deliver
-    from tests._helpers.records import commit_test_records, make_record
+    from tests._helpers.records import make_record
 
-    assert _citations() == _backlog()
-    observed = []
     start = datetime(2026, 8, 1, tzinfo=UTC)
     records, flags = [], []
     for n in range(12):
@@ -693,11 +688,46 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         record = make_record(f'Cited claim {n}.', created_at=saved, origin=Origin.IMPORTED if imported else Origin.AUTHORED,
                              **({'origin_subtype': 'codex'} if imported else {}))
         records.append(record)
-        flags.append({'id': record.id, 'status': ('gone', 'changed', 'moved')[n % 3], 'saved_at': saved.isoformat(),
+        flags.append({'id': record.id, 'saved_at': saved.isoformat(),
+                      'judgment': CitationJudgment(('gone', 'changed', 'moved')[n % 3]),
                       'entry': {'edge_id': 'edge_' + f'{n:02x}' * 8, 'target_id': records[0].id,
                                 'target_binding': {'incarnation_id': records[0].incarnation_id,
                                                    'content_revision': records[0].correction_revision_identity}},
-                      'more': False, 'moved_to': None})
+                      'more': False})
+    return records, flags
+
+
+def _every_recheck(packet):
+    """Every row of the citation queue, through the call each page names."""
+    (listing,) = packet['next']
+    rows = []
+    while listing:
+        assert listing['tool'] == 'health' and listing['arguments']['queue'] == 'citations'
+        page, _ = surfaces(**listing['arguments'])
+        rows.extend(page['citations']['recheck'])
+        listing = next(iter(page.get('next', ())), None)
+    return rows
+
+
+def _assert_returns(row, *, owned, returned, distinct):
+    """A queue row says how often recall returned an owned memory, and nothing of the kind for an imported one."""
+    if not owned:
+        assert not {'last_returned_by_recall', 'times_returned_by_recall', 'distinct_returns'} & row.keys()
+        return
+    assert (row['times_returned_by_recall'], row['distinct_returns']) == (int(returned), int(distinct))
+    assert (row['last_returned_by_recall'] is None) == (not returned)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypatch):
+    from daecore.status.memory_health import build_memory_health
+    from tests._helpers.evidence_ids import shown
+    from tests._helpers.recall_returns import deliver
+    from tests._helpers.records import commit_test_records
+
+    assert _citations() == _backlog()
+    observed = []
+    records, flags = _flagged_memories()
 
     def count(store_conn, index_conn, *, scopes, roots, consent):
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
@@ -715,18 +745,13 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         expected = [*tied, 9, 1, 10, 4, 8, 5, 2, 3, 7, 11]
         assert _citations(packet) == {
             **_backlog(gone=4, changed=4, moved=4, pending=3),
-            'recheck': [{'memory_id': shown(records[n].id), 'status': flags[n]['status']} for n in expected[:5]],
+            'recheck': [{'memory_id': shown(records[n].id), 'status': flags[n]['judgment'].status}
+                        for n in expected[:5]],
             'recheck_more': 7,
         }
         assert len(observed) == 1
         assert 'citations' not in surfaces()[0] and len(observed) == 1
-        (listing,) = packet['next']
-        rows = []
-        while listing:
-            assert listing['tool'] == 'health' and listing['arguments']['queue'] == 'citations'
-            page, _ = surfaces(**listing['arguments'])
-            rows.extend(page['citations']['recheck'])
-            listing = next(iter(page.get('next', ())), None)
+        rows = _every_recheck(packet)
         assert rows[:5] == packet['citations']['recheck']
         cli = build_memory_health(store=store)['citations']['memories']
         assert [item['id'] for item in cli] == [records[n].id for n in expected]
@@ -734,16 +759,11 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         keys = ('last_returned_by_recall', 'times_returned_by_recall', 'distinct_returns')
         for n, item, row in zip(expected, cli, rows, strict=True):
             assert {k: item[k] for k in keys if k in item} == {k: row[k] for k in keys if k in row}
-            if records[n].is_owned:
-                assert row['times_returned_by_recall'] == int(n in (0, 1, 6))
-                assert row['distinct_returns'] == int(n in (0, 6))
-                assert (row['last_returned_by_recall'] is None) == (n not in (0, 1, 6))
-            else:
-                assert all(k not in row for k in keys)
+            _assert_returns(row, owned=records[n].is_owned, returned=n in (0, 1, 6), distinct=n in (0, 6))
         # The same totals, records and delivery revision, but the index now flags different repairs.
-        flags[0]['status'], flags[1]['status'] = flags[1]['status'], flags[0]['status']
+        flags[0]['judgment'], flags[1]['judgment'] = flags[1]['judgment'], flags[0]['judgment']
         assert _served(health(**packet['next'][0]['arguments']))['error']['code'] == 'cursor_stale'
-        flags[0]['status'], flags[1]['status'] = flags[1]['status'], flags[0]['status']
+        flags[0]['judgment'], flags[1]['judgment'] = flags[1]['judgment'], flags[0]['judgment']
         deliver(store, [records[9].id], name='new', at='2026-10-02T00:00:00Z')
         assert _served(health(**packet['next'][0]['arguments']))['error']['code'] == 'cursor_stale'
 

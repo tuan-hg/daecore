@@ -368,9 +368,9 @@ its claim rests on, and one without a quote is refused: a citation of a whole
 section or file would be flagged by any later edit to it. A records file, which
 keeps no text to quote, is cited whole. A passage that holds only lines the
 decoder wrote, such as a page heading, has no words to quote, so the agent cites
-its file or a heading instead. A citation saved without a quote is still judged
-by its whole section or file and cannot be renewed; editing it to quote the
-words fixes both.
+its file or a heading instead. A citation saved without a quote only points at
+its file or heading: an edit there does not flag it, and it cannot be renewed
+until it is edited to quote the words.
 
 Quote matching tolerates differences in whitespace and line endings. The words
 must still identify one span; an ambiguous match is refused with the matching
@@ -383,7 +383,12 @@ evidence, not the truth of the saved claim, and the original file may have
 changed again since indexing. Because a citation is judged by its quoted words,
 the text right beside them and the headings above them, an edit elsewhere in
 the file leaves it `current`, while an edit to those words or their
-surroundings flags it. This is why keeping both document structure and passage
+surroundings flags it. When the words are gone, the reader looks where they
+stood: whatever now stands between the text stored on either side of them
+replaced them, so the citation reads `changed` and shows both wordings. When
+nothing stands there, or its surroundings were rewritten as well, it reads
+`gone`. The index keeps only the stricter answer, whether the words still stand,
+so this needs no rebuild. This is why keeping both document structure and passage
 identity matters beyond ranking search results.
 
 ## Following one edited guide

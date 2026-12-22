@@ -18,6 +18,7 @@ from daecore.documents.locators import (
     locator_from_binding,
     read_locator,
 )
+from daecore.documents.outline import DocumentOutline
 from daecore.source_identity import is_native_source_id
 from daecore.storage.index.document_reads import StoredDocument, member_place, read_document_by_id
 from daecore.storage.index.document_visibility import DocumentVisibility
@@ -157,6 +158,16 @@ class IndexCitationView:
         if locator is None:
             return NOT_AVAILABLE
         return self._cached(edge_id, locator, _binding_text(binding), _cited_memory(target_id))
+
+    def cited_text(self, binding: Mapping[str, Any], *, quote: str | None,
+                   reading: CitationReading) -> tuple[DocumentLocator, DocumentOutline] | None:
+        """A citation's locator and the text it was judged in; None for a records file, which keeps none."""
+        locator = self._locate(binding, quote)
+        if locator is None or reading.document_id is None:
+            return None
+        stored = self._document(reading.document_id, self.visibility(locator.scope))
+        outline = stored.outline() if stored is not None else None
+        return None if outline is None else (locator, outline)
 
     def prefetch(self, citations: Iterable[Mapping[str, Any]]) -> None:
         """Load the visible citations' cache rows together, remembering the missing ones; ``cached`` still checks each."""

@@ -31,7 +31,7 @@ def _gone_citation(tools, store, base):
     """A memory whose citation reads `gone` only through the index, inspected once with no searcher open."""
     identity = _remember(store, base, 'The installer runs twice.',
                          CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    _write(base, GUIDE.replace('Run the installer twice.', ''))
     assert get_context()._searcher is None
     alone = rendered(tools['inspect'](id=identity))
     assert alone['citations'][0]['status'] == 'gone', alone
