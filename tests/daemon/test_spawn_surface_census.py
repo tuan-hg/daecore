@@ -204,7 +204,11 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'src/daecore/daemon/update/transaction.py', '_finish_execution',
     )
     assert 'enter_offline_maintenance(' in fenced
-    assert 'verify(' in fenced
+    # Whether the update went forward or was undone, it proves the stored data before it reopens, and only after its
+    # decision is saved.
+    for verified_reopen in ('fence.verify_current_and_reopen(', 'fence.verify_frozen_and_reopen('):
+        assert fenced.count(verified_reopen) == 1
+        assert fenced.index('update_recovery.record_decision(journal)') < fenced.index(verified_reopen)
     assert 'fence.restart_on_reopen = False' in fenced
     assert transaction.index('_run_fenced_update(') < transaction.index('_finish_execution(')
     service = _function_source(

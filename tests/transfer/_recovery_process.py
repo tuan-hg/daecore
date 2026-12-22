@@ -28,9 +28,10 @@ if mode == 'recover':
     from daecore.operations.runtime import operation_scope
     from daecore.paths import home
     read_identity = MemoryStore.read_identity_snapshot
-    def observed_identity(self):
+    def observed_identity(self, **options):
+        # Daecore reads an identity that raises as a damaged store, so this must accept every argument the real one does.
         print('scanned the live memory identity', file=sys.stderr, flush=True)
-        return read_identity(self)
+        return read_identity(self, **options)
     MemoryStore.read_identity_snapshot = observed_identity
     original = verification.verify_in_fresh_process
     def verify(*args, **kwargs):
