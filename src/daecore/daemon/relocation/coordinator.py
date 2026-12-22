@@ -17,12 +17,12 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, file_probe, home_pointer, term
+from daecore import exception_text, file_probe, home_pointer
+from daecore.daemon.relocation import planning
 from daecore.daemon.relocation import state as relocation_state
 from daecore.daemon.relocation.copy import (
     apply_copy_changes,
     bind_target_directory,
-    read_source_backup,
     record_copied_payload,
     record_relocation_phase,
     record_rename_rewrites,
@@ -37,12 +37,10 @@ from daecore.daemon.relocation.outcome import (
 )
 from daecore.daemon.relocation.state import (
     RelocationStateError,
-    classify_relocation_residual,
     normalize_relocation_path,
     publish_final_receipt,
     publish_relocation_marker,
     read_final_receipt,
-    read_relocation_marker,
     relocation_paths_equal,
     relocation_staging_path,
 )
@@ -50,7 +48,6 @@ from daecore.home_pointer import HOME_ENV_VAR
 from daecore.paths import home as daecore_home
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
-from daecore.storage import database
 from daecore.storage.database import invalidate_path
 from daecore.tree_copy import CopiedPathChange
 
@@ -69,259 +66,6 @@ class HandedToLauncher(RelocationStateError):
     def __init__(self, journal_id: str):
         super().__init__(f'the launcher renames the home for move {journal_id}')
         self.journal_id = journal_id
-
-
-RENAME_HERE = 'here'
-RENAME_BY_LAUNCHER = 'launcher'
-
-
-def rename_route(source: Path, target: Path) -> str | None:
-    """Who can rename the home onto ``target``: this program, the launcher waiting outside the home,
-    or nobody, in which case the home is copied.
-
-    A rename needs the target on the home's filesystem. A program running from inside the home
-    would afterwards look for every module it has not imported yet at its old path, so it leaves
-    the rename to a launcher that waits outside and says it can do it.
-    """
-    from daecore.relay_support.environment import LAUNCHER_RENAMES, handoff_value
-
-    existing = target
-    while not file_probe.path_exists(existing):
-        if existing == existing.parent:
-            return None
-        existing = existing.parent
-    if source.stat().st_dev != existing.stat().st_dev:
-        return None
-    if not Path(sys.prefix).resolve().is_relative_to(source.resolve()):
-        return RENAME_HERE
-    return RENAME_BY_LAUNCHER if handoff_value(LAUNCHER_RENAMES) == '1' else None
-
-
-def _work_refusal(source: Path, target: Path, error: Exception) -> RelocatePlan:
-    return RelocatePlan(
-        source, target, False, f'operation work prevents relocation: {error}',
-        'Finish pending operations and allow automatic cleanup to complete, then retry. '
-        'Preserve any unknown work that still requires review.',
-    )
-
-
-_MODELS_ENV_VAR = 'DAECORE_MODELS_HOME'
-_CLEAR_HERE = 'Remove it for this terminal (PowerShell: `Remove-Item Env:{name}`; other shells: `unset {name}`) and retry.'
-_CLEAR_SAVED = ("Remove it from your account's saved variables (PowerShell: "
-                "`[Environment]::SetEnvironmentVariable('{name}', $null, 'User')`), open a new terminal and retry.")
-_RECORD_FIRST = (' If Daecore lives in the folder it names and that folder is not recorded yet, run '
-                 '`daecore setup` once first.')
-
-
-def _variable_refusal(source: Path) -> tuple[str, str] | None:
-    """Why a set variable stops the move, and how to clear it.
-
-    The move activates by recording the new folder, and ``DAECORE_HOME`` outranks that record
-    wherever it is set, so a program holding it would keep using the old folder. A model folder
-    named explicitly inside the home would likewise still point at the old folder afterwards.
-    """
-    if os.environ.get(HOME_ENV_VAR, '').strip():
-        return (f'{HOME_ENV_VAR} is set in this terminal, and it outranks the recorded location',
-                _CLEAR_HERE.format(name=HOME_ENV_VAR) + _RECORD_FIRST)
-    if home_pointer.saved_variable(HOME_ENV_VAR) is not None:
-        return (f'{HOME_ENV_VAR} is saved for your account, and it outranks the recorded location',
-                _CLEAR_SAVED.format(name=HOME_ENV_VAR) + _RECORD_FIRST)
-    for value, hint in ((os.environ.get(_MODELS_ENV_VAR), _CLEAR_HERE),
-                        (home_pointer.saved_variable(_MODELS_ENV_VAR), _CLEAR_SAVED)):
-        if value and value.strip() and Path(value.strip()).expanduser().resolve().is_relative_to(source.resolve()):
-            return (f'{_MODELS_ENV_VAR} names a folder inside the home being moved',
-                    hint.format(name=_MODELS_ENV_VAR) + ' Models inside the home then move with it.')
-    return None
-
-
-def _launcher_refusal() -> tuple[str, str] | None:
-    """Why the installed ``daecore`` command stops the move, and what brings it up to date.
-
-    That command finds the home before any of this version runs. One older than this version
-    may not read the recorded location, and would then look in the default folder after the move.
-    """
-    from daecore.daemon.runtime import RuntimeCustodyError, inspect_seed_launcher
-
-    try:
-        launcher = inspect_seed_launcher()
-    except RuntimeCustodyError as exc:
-        return f'the installed `daecore` command could not be checked: {exc}', 'Run `daecore update`, then retry.'
-    if launcher.launcher_executable is None or launcher.current:
-        return None
-    return (f'the installed `daecore` command would not find the moved home ({launcher.detail})',
-            'Run `daecore update`, which brings that command up to date, then retry.')
-
-
-def _kept_folder_refusal(target: Path) -> tuple[str, str] | None:
-    """Why ``target`` overlaps the per-user folder whose files outlive every home, if it does.
-
-    That folder holds the private Python and the agent connection program. A home inside it would carry them
-    away on its next move, and a purge of that home would delete them.
-    """
-    from _daecore_entry import managed_python_root
-
-    final, kept = target.resolve(strict=False), managed_python_root().parent.resolve(strict=False)
-    if final == kept or final.is_relative_to(kept) or kept.is_relative_to(final):
-        return (f"the target overlaps {kept}, which holds Daecore's private Python and the agent connection program",
-                'Choose a folder outside it: those files stay where they are when the home moves.')
-    return None
-
-
-def plan_relocate_home(source: Path, target: Path, *, method: str | None = None) -> RelocatePlan:
-    """Resolve the complete relocation plan, refusing before anything is copied.
-
-    A move that some program would not follow is a stranded installation, so a variable that
-    outranks the recorded location, or a command too old to read it, refuses here.
-    """
-
-    source = normalize_relocation_path(source)
-    target = normalize_relocation_path(target)
-    refused = _variable_refusal(source) or _launcher_refusal()
-    if refused is not None:
-        return RelocatePlan(source, target, False, *refused)
-    source_final = source.resolve(strict=False)
-    target_final = target.resolve(strict=False)
-    if (
-        source_final == target_final
-        or target_final.is_relative_to(source_final)
-        or source_final.is_relative_to(target_final)
-    ):
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason="source and target paths overlap",
-            action_hint="Choose a target outside the current Daecore home tree.",
-        )
-    refused = _kept_folder_refusal(target)
-    if refused is not None:
-        return RelocatePlan(source, target, False, *refused)
-    if file_probe.path_is_symlink(source) or file_probe.path_is_junction(source) or not file_probe.path_is_dir(source):
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason="source home is missing or is not a real directory",
-            action_hint=(
-                "Preserve the target and retry the same relocation command; "
-                "Daecore recovers only from its sealed journal."
-            ),
-        )
-    try:
-        if read_source_backup(source) is not None:
-            return RelocatePlan(
-                source, target, False, 'this folder is the old copy a finished move left behind',
-                'Daecore runs from its new folder; this one is being removed.',
-            )
-        source_marker = read_relocation_marker(source)
-    except RelocationStateError as exc:
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason=f"source home has invalid relocation state: {exc}",
-            action_hint="Retry the same relocation command after reviewing `daecore status`.",
-        )
-    if source_marker is not None:
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason="source home is inert under an interrupted relocation",
-            action_hint="Retry the same relocation command after reviewing `daecore status`.",
-        )
-    # The work area is reached only on this path, as in every other
-    # command module that touches it.
-    from daecore.operation_files import WorkArea, WorkError
-
-    try:
-        WorkArea(source).require_relocation_ready()
-    except (OSError, WorkError) as exc:
-        return _work_refusal(source, target, exc)
-    try:
-        from daecore.lifecycle_gate import lifecycle_state_dir
-        from daecore.relay_support.startup_files import validate_external_control_dir
-
-        validate_external_control_dir(lifecycle_state_dir(), (source, target))
-        from daecore.daemon.relocation.capacity import assess_relocation_capacity
-
-        # A rename asked for again by an approved plan is checked again too; one no longer
-        # possible plans a copy, which differs from the approved plan and so is refused.
-        route = None if method == 'copy' else rename_route(source, target)
-        method = 'copy' if route is None else 'rename'
-        capacity, payload_bytes = assess_relocation_capacity(source, target, renaming=method == 'rename')
-    except (OSError, RuntimeError, ValueError) as exc:
-        return RelocatePlan(source, target, False, f'relocation prerequisites are unavailable: {exc}',
-                            'Repair the named runtime or choose a target outside lifecycle control storage.')
-    try:
-        residual = classify_relocation_residual(source, target)
-    except RelocationStateError as exc:
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason=f"target cannot be safely restarted: {exc}",
-            action_hint="Preserve the target and inspect its relocation state.",
-        )
-    probe_target = target.parent if residual and residual.location == "target" else target
-    verdict = database.probe_path_safety(probe_target)
-    if verdict.status != "safe":
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason=(
-                f"target filesystem refused ({verdict.rule}): {verdict.detail}; "
-                f"final path: {verdict.final_path}"
-            ),
-            action_hint=(
-                "Choose a folder on a fixed local drive that no sync client manages, and run "
-                "`daecore relocate <folder>` again."
-            ),
-        )
-    drive = database.fixed_drive_refusal(probe_target)
-    if drive is not None:
-        return RelocatePlan(
-            source, target, False, f'the target is not on a fixed local drive: {drive}',
-            'Choose a folder on a fixed local drive: Daecore stops working whenever its drive is unplugged.',
-        )
-    if capacity.sufficient is not True:
-        shortfall, error = capacity.shortfall, capacity.error
-        reason = (f'the move needs {term.format_bytes(shortfall.required_bytes)} on {shortfall.path}, and only '
-                  f'{term.format_bytes(shortfall.free_bytes)} is free; nothing was changed' if shortfall is not None else
-                  f'relocation capacity is unknown: {error.cause}' if error is not None else
-                  'relocation storage requirements are incomplete')
-        hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
-                if shortfall is not None else 'Resolve the missing capacity information before relocating.')
-        return RelocatePlan(source, target, False, reason, hint, residual=residual, capacity=capacity,
-                            payload_bytes=payload_bytes, method=method, by_launcher=route == RENAME_BY_LAUNCHER)
-    if residual is not None:
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=True,
-            reason=(
-                "target has an empty staging directory that can be "
-                "removed under offline maintenance"
-            ),
-            action_hint="The owned residual will be discarded and recopied.",
-            residual=residual,
-            capacity=capacity,
-            payload_bytes=payload_bytes,
-            # An interrupted copy's staging is discarded and recopied.
-            method='copy',
-        )
-    return RelocatePlan(
-        source=source,
-        target=target,
-        allowed=True,
-        reason="target is local-only and available",
-        action_hint="Every Daecore program finds the new folder as soon as the move is recorded.",
-        capacity=capacity,
-        payload_bytes=payload_bytes,
-        method=method,
-        by_launcher=route == RENAME_BY_LAUNCHER,
-    )
 
 
 def restart_daemon(target: Path) -> bool:
@@ -362,7 +106,7 @@ def move_home_payload(
     source, target = plan.source, plan.target
     if not plan.allowed:
         return RelocateResult(plan.source, plan.target, False, False, plan.reason, plan=plan)
-    current = plan_relocate_home(source, target, method=plan.method)
+    current = planning.plan_relocate_home(source, target, method=plan.method)
     if current != plan:
         refused = replace(
             plan, allowed=False,
@@ -384,15 +128,10 @@ def move_home_payload(
 
     # The coordinator already holds the offline fence. Recheck work before
     # creating the rollback backup or changing the source.
-    from daecore.operation_files import WorkArea, WorkError
-
-    try:
-        WorkArea(source).require_relocation_ready()
-    except (OSError, WorkError) as exc:
-        refusal = _work_refusal(source, target, exc)
-        return RelocateResult(
-            source, target, False, False, refusal.reason, plan=refusal,
-        )
+    blocked = planning.work_refusal(source)
+    if blocked is not None:
+        return RelocateResult(source, target, False, False, blocked[0],
+                              plan=RelocatePlan(source, target, False, *blocked))
 
     from daecore.daemon.runtime import (
         relocation_runtimes,
@@ -544,21 +283,19 @@ def rename_home_payload(
     """
     from daecore.daemon.runtime import relocation_runtimes, runtime_relocation_changes
     from daecore.inference.model.cache import plan_runtime_lease_moves
-    from daecore.operation_files import WorkArea, WorkError
     from daecore.relay_support.home_rename import rename_by_note
 
     source, target = plan.source, plan.target
-    current = plan_relocate_home(source, target, method='rename')
+    current = planning.plan_relocate_home(source, target, method='rename')
     if current != plan:
         refused = replace(plan, allowed=False,
                           reason=(current.reason if not current.allowed else 'the approved relocation plan changed'),
                           action_hint='Review the current relocation plan and approve it again.')
         return RelocateResult(source, target, False, False, refused.reason, plan=refused)
-    try:
-        WorkArea(source).require_relocation_ready()
-    except (OSError, WorkError) as exc:
-        refusal = _work_refusal(source, target, exc)
-        return RelocateResult(source, target, False, False, refusal.reason, plan=refusal)
+    blocked = planning.work_refusal(source)
+    if blocked is not None:
+        return RelocateResult(source, target, False, False, blocked[0],
+                              plan=RelocatePlan(source, target, False, *blocked))
     runtimes = relocation_runtimes(source)
     changes = runtime_relocation_changes(source, target)
     lease_moves = plan_runtime_lease_moves(source, target, runtimes)
@@ -621,7 +358,7 @@ def relocate_home(plan: RelocatePlan, *,
         if undone.state is not AutomaticRecoveryState.RECOVERED:
             raise RelocationStateError(
                 f'the refused rename could not be undone ({undone.reason}); run `daecore status`') from refused
-        copying = plan_relocate_home(plan.source, plan.target, method='copy')
+        copying = planning.plan_relocate_home(plan.source, plan.target, method='copy')
         if not copying.allowed:
             return RelocateResult(plan.source, plan.target, False, False,
                                   f'the folder could not be renamed ({refused}), and copying it is not possible: '
@@ -649,7 +386,7 @@ def _relocate(plan: RelocatePlan, copied_bytes) -> RelocateResult:
             return RelocateResult(source, target, False, False, plan.reason, plan=plan)
 
         def inspect():
-            current = plan_relocate_home(source, target, method=plan.method)
+            current = planning.plan_relocate_home(source, target, method=plan.method)
             if (current.capacity is not None
                     and replace(current, allowed=plan.allowed, reason=plan.reason, action_hint=plan.action_hint) != plan):
                 return replace(current, allowed=False, capacity=None, reason='the approved relocation plan changed',

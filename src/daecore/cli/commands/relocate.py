@@ -15,7 +15,7 @@ from typing import NamedTuple
 from daecore import exit_codes, term
 from daecore._exclusive_lock import lock_fault
 from daecore.cli import data
-from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation import coordinator, planning
 from daecore.daemon.relocation.coordinator import HandedToLauncher, MoveCommittedError
 from daecore.daemon.relocation.outcome import (
     SERVICE_FAILED,
@@ -145,7 +145,7 @@ def cmd_relocate_home(args) -> int:
     with term.lifecycle(f'Moving Daecore to {target}', stream=sys.stdout, verdicts={'failed': _UNFINISHED}) as flow:
         if outcome is not None:
             return _after_launcher(outcome, source, target, flow)
-        return _on_screen(coordinator.plan_relocate_home(source, target), flow, dry_run=dry_run,
+        return _on_screen(planning.plan_relocate_home(source, target), flow, dry_run=dry_run,
                           assume_yes=assume_yes)
 
 
@@ -285,7 +285,7 @@ def _launcher_result(outcome: dict, source: Path, target: Path) -> RelocateResul
     if not outcome['renamed']:
         if record['phase'] != 'rolled-back':
             raise RelocationStateError('the refused rename is not undone yet; run `daecore status`')
-        return coordinator.plan_relocate_home(source, target, method='copy')
+        return planning.plan_relocate_home(source, target, method='copy')
     if home_pointer.moved_by(outcome['journal']) is None or not relocation_paths_equal(record['target'], target):
         raise RelocationStateError('the location record does not name the folder the launcher renamed')
     return _renamed_result(record)
@@ -365,7 +365,7 @@ def _json(source: Path, target: Path, outcome: dict | None, *, dry_run: bool, ap
             detail='relocation with --json is non-interactive and requires --yes to approve the resolved plan',
         ).to_dict())
         return exit_codes.USAGE
-    return _run_json(coordinator.plan_relocate_home(source, target), dry_run=dry_run)
+    return _run_json(planning.plan_relocate_home(source, target), dry_run=dry_run)
 
 
 def _run_json(plan: RelocatePlan, *, dry_run: bool, rename_refused: str | None = None) -> int:

@@ -333,13 +333,13 @@ def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime
 
 
 def test_relocated_runtime_starts_with_an_independent_process_gate(tmp_path, monkeypatch):
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     home_pointer.record_home(source)
     root = make_managed_runtime(source)
     record_runtime_outcome(root, verified=True)
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert plan.allowed, plan.reason
     with runtime_use.RuntimeUsePin(root) as previous:
         result = coordinator.move_home_payload(plan)

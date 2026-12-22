@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator, last_move
+from daecore.daemon.relocation import coordinator, last_move, planning
 from daecore.daemon.relocation import copy as relocation_copy
 from daecore.daemon.relocation.copy import (
     read_relocation_record,
@@ -52,7 +52,7 @@ def _handed_over(tmp_path, monkeypatch) -> tuple[Path, Path, str]:
     source = _home(tmp_path, monkeypatch)
     target = tmp_path / 'moved' / 'daecore'
     _launcher_waits(monkeypatch)
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert (plan.allowed, plan.method, plan.by_launcher) == (True, 'rename', True), plan.reason
     with pytest.raises(coordinator.HandedToLauncher) as handed:
         coordinator.relocate_home(plan)

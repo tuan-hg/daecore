@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation import coordinator, planning
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
 from daecore.operation_files import WorkArea
@@ -107,7 +107,7 @@ def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source
 
     with monkeypatch.context() as held:
         held.setattr(Path, 'rename', busy)
-        result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+        result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
     assert result.successful and source.exists(), result.detail
     records = [path for path in WorkArea(relocation_work_home()).root.iterdir()
                if path.name.startswith('relocation-') and not path.name.startswith('relocation-prune-')]
@@ -157,7 +157,7 @@ def test_a_complete_move_leaves_nothing_at_the_old_place_and_never_hashes_it(tmp
 
     monkeypatch.setattr(tree_snapshot, 'sha256_file', hash_file)
 
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
 
     assert result.successful and not source.exists(), result.detail
     assert hashed == []
@@ -204,7 +204,7 @@ def test_the_last_move_is_remembered_until_the_next_one(tmp_path, monkeypatch):
     assert not _unfinished(_collect())
 
     final = tmp_path / 'final'
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(middle, final))
+    result = coordinator.relocate_home(planning.plan_relocate_home(middle, final))
     assert result.successful and not middle.exists(), result.detail
     _collect()
 
@@ -455,7 +455,7 @@ def test_removal_takes_a_link_itself_and_never_what_it_points_at(tmp_path, monke
 
     swapped = False
     monkeypatch.setattr(Path, 'rename', busy)
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
     assert result.successful and source.exists(), result.detail
     if replaced == 'folder':
         (source / 'memory' / 'records.jsonl').unlink()
@@ -621,7 +621,7 @@ def test_a_second_move_does_not_strand_the_first_copy(tmp_path, monkeypatch):
 
     with monkeypatch.context() as fault:
         fault.setattr(Path, 'rename', busy)
-        result = coordinator.relocate_home(coordinator.plan_relocate_home(middle, final))
+        result = coordinator.relocate_home(planning.plan_relocate_home(middle, final))
     assert result.successful
     (final / 'accepted').write_bytes(b'accepted after both moves')
     outcomes = _collect()
@@ -738,7 +738,7 @@ def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeyp
 
     monkeypatch.setattr(relocation_state, 'copy_relocation_payload', interrupted)
     with pytest.raises(OSError, match='interrupted copy'):
-        coordinator.move_home_payload(coordinator.plan_relocate_home(source, target))
+        coordinator.move_home_payload(planning.plan_relocate_home(source, target))
     observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
     staging = relocation_state.relocation_staging_path(target)
     assert {str(source), str(staging)} <= {item.path for item in observations if item.owner == 'relocation'}
@@ -778,7 +778,7 @@ def test_low_or_unknown_space_refuses_before_cutover(tmp_path, monkeypatch, avai
         return available
 
     monkeypatch.setattr(disk_capacity, 'free_bytes', free)
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert not plan.allowed and ('capacity is unknown' in plan.reason or 'the move needs' in plan.reason)
     assert (source / 'accepted').read_bytes() == b'original'
     assert not target.exists() and not (source / 'daecore.retired.json').exists()
@@ -883,7 +883,7 @@ def test_copy_preflight_discloses_location_dependent_links(tmp_path, monkeypatch
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f'this host cannot create the required symbolic link: {exc}')
     home_pointer.record_home(source)
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert plan.allowed is (kind in {'relative-internal', 'absolute-external'}), plan.reason
     if not plan.allowed:
         assert 'link depends on the original home location' in plan.reason

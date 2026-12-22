@@ -4,7 +4,7 @@ import pytest
 
 import daecore.storage.database as database
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation import coordinator, planning
 from daecore.operation_files import WorkArea
 from daecore.storage.database import FsSafetyVerdict
 
@@ -38,12 +38,12 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
             payload = group.payload
             payload.write_bytes(b'preserve')
     before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert not plan.allowed
     assert 'work' in plan.reason
     assert 'automatic cleanup' in plan.action_hint
     result = coordinator.move_home_payload(
-        coordinator.plan_relocate_home(source, target),
+        planning.plan_relocate_home(source, target),
     )
     assert not result.moved
     assert {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()} == before
@@ -56,10 +56,10 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
 ):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    approved = coordinator.plan_relocate_home(source, target)
+    approved = planning.plan_relocate_home(source, target)
     assert approved.allowed
 
-    real_plan = coordinator.plan_relocate_home
+    real_plan = planning.plan_relocate_home
 
     def new_dependency(source, target, **kwargs):
         plan = real_plan(source, target, **kwargs)
@@ -67,7 +67,7 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
             group.payload.write_bytes(b'keep')
         return plan
 
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', new_dependency)
+    monkeypatch.setattr(planning, 'plan_relocate_home', new_dependency)
     result = coordinator.move_home_payload(approved)
     assert not result.moved
     assert 'work' in result.detail
@@ -83,7 +83,7 @@ def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe
         group.payload.write_bytes(b'disposable')
     assert WorkArea(source).publication_areas() == ()
     result = coordinator.move_home_payload(
-        coordinator.plan_relocate_home(source, target),
+        planning.plan_relocate_home(source, target),
     )
     assert result.moved, result.detail
     moved = WorkArea(target)

@@ -9,8 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import home_pointer
-from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+from daecore.daemon.relocation.coordinator import move_home_payload
 from daecore.daemon.relocation.copy import read_source_backup, relocation_record_path
+from daecore.daemon.relocation.planning import plan_relocate_home
 from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER
 from daecore.daemon.relocation.state import relocation_staging_path
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryRequest

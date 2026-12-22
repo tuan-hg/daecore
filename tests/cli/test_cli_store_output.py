@@ -93,7 +93,7 @@ def _relocate_args(tmp_path, **overrides):
 
 def _patch_relocate_seams(monkeypatch, tmp_path):
     """Pin the plan the JSON preview reports, and the resolved home; a preview never moves anything."""
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
     from daecore.daemon.relocation.outcome import RelocatePlan
 
     plan = RelocatePlan(
@@ -106,7 +106,7 @@ def _patch_relocate_seams(monkeypatch, tmp_path):
     monkeypatch.setattr(
         relocate_command, "daecore_home", lambda: tmp_path / "source"
     )
-    monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a, **_k: plan)
+    monkeypatch.setattr(planning, "plan_relocate_home", lambda *_a, **_k: plan)
     monkeypatch.setattr(coordinator, "relocate_home", lambda *_a, **_k: pytest.fail("a preview moved the home"))
     return plan
 

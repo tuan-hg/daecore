@@ -61,8 +61,9 @@ def test_no_managed_runtime_needs_no_runtime_relocation(tmp_path):
 def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path, monkeypatch, source_kind):
     import subprocess
 
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
     from daecore.daemon.relocation.copy import read_relocation_record
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.daemon.relocation.state import read_final_receipt
     from daecore.daemon.update.state import UpdateState, read_update_state, update_state_payload
     from daecore.package_install import runtime_executable
@@ -108,7 +109,8 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
 
 
 def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tmp_path, monkeypatch):
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.daemon.update.state import UpdateState, read_update_state, update_state_payload
 
     source, target = tmp_path / 'source', tmp_path / 'target'
@@ -129,7 +131,7 @@ def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tm
 
 
 def test_a_profile_naming_an_unknown_runtime_in_the_home_refuses_relocation(tmp_path):
-    from daecore.daemon.relocation.coordinator import plan_relocate_home
+    from daecore.daemon.relocation.planning import plan_relocate_home
 
     source = tmp_path / 'source'
     source.mkdir()
@@ -140,7 +142,7 @@ def test_a_profile_naming_an_unknown_runtime_in_the_home_refuses_relocation(tmp_
 
 
 def test_pending_update_refuses_relocation_before_creating_a_backup(tmp_path, monkeypatch):
-    from daecore.daemon.relocation.coordinator import plan_relocate_home
+    from daecore.daemon.relocation.planning import plan_relocate_home
 
     source = tmp_path / 'source'
     source.mkdir()
@@ -153,7 +155,8 @@ def test_pending_update_refuses_relocation_before_creating_a_backup(tmp_path, mo
 
 @pytest.mark.parametrize('unknown_content', [False, True])
 def test_relocation_omits_only_wholly_recognized_runtime_caches(tmp_path, monkeypatch, unknown_content):
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
+    from daecore.daemon.relocation.planning import plan_relocate_home
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     home_pointer.record_home(source)
@@ -175,7 +178,8 @@ def test_relocation_omits_only_wholly_recognized_runtime_caches(tmp_path, monkey
 
 
 def test_relocation_leaves_the_package_cache_behind(tmp_path, monkeypatch):
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.package_install import PACKAGE_CACHE_NAME
 
     source, target = tmp_path / 'source', tmp_path / 'target'
@@ -198,8 +202,9 @@ def test_executing_original_can_import_after_copy_without_making_the_copy_look_c
     see the copy as holding nothing the source lacks."""
     import subprocess
 
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
     from daecore.daemon.relocation.copy import target_is_redundant
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.daemon.relocation.state import read_final_receipt
     from daecore.subprocesses import no_window_kwargs
 
@@ -244,7 +249,8 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
     import hashlib
     import sys
 
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
     from daecore.inference.model.cache import inspect_model_cache, record_runtime_lease
     from daecore.paths import models_home
@@ -290,7 +296,8 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
 
 
 def test_copied_diagnostic_identity_changes_but_retention_evidence_does_not(tmp_path, monkeypatch):
-    from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+    from daecore.daemon.relocation.coordinator import move_home_payload
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.storage.index import diagnostics
     from tests._helpers.index_diagnostics import write_diagnostic
 

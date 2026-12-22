@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation import coordinator, planning
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_record_path
 from daecore.daemon.relocation.outcome import SERVICE_ON_DEMAND, SERVICE_RUNNING
@@ -60,7 +60,7 @@ def test_a_move_on_one_drive_renames_the_folder_and_leaves_nothing_behind(tmp_pa
     before = _folder_identity(source)
     target = tmp_path / 'moved' / 'daecore'
 
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert plan.allowed and plan.method == 'rename', plan.reason
     result = coordinator.relocate_home(plan)
 
@@ -115,7 +115,7 @@ def test_a_renamed_home_finds_its_runtime_and_models_at_the_new_name(tmp_path, m
     monkeypatch.setattr(candidate_checks, 'validate_runtime_candidate', lambda _root: None)
     target = tmp_path / 'target-home'
 
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
 
     assert result.successful, result.detail
     assert _last_record()['method'] == 'rename'
@@ -133,7 +133,7 @@ def test_a_refused_rename_is_undone_and_the_home_is_copied_instead(tmp_path, mon
     source = _home(tmp_path, monkeypatch)
     before = _folder_identity(source)
     target = tmp_path / 'target-home'
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     assert plan.method == 'rename'
     refused_journal = []
     rename = os.rename
@@ -184,7 +184,7 @@ def test_a_location_that_cannot_be_recorded_renames_the_folder_back_and_copies(t
         return real_replace(staged, destination, **directories)
 
     monkeypatch.setattr(os, 'replace', refuse_first_record)
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
 
     # The record failed right after the rename, with the folder at its new name; it was renamed back.
     assert seen[0] == (True, False)
@@ -220,7 +220,7 @@ def test_a_running_service_is_running_again_after_a_refused_rename(tmp_path, mon
     source = _home(tmp_path, monkeypatch)
     starts = _service_running(monkeypatch)
     target = tmp_path / 'target-home'
-    plan = coordinator.plan_relocate_home(source, target)
+    plan = planning.plan_relocate_home(source, target)
     rename = os.rename
     monkeypatch.setattr(os, 'rename', lambda old, new: (_ for _ in ()).throw(PermissionError(13, 'injected busy'))
                         if Path(old) == source else rename(old, new))
@@ -256,7 +256,7 @@ def test_a_running_service_is_restarted_at_the_renamed_folder(tmp_path, monkeypa
     starts = _service_running(monkeypatch)
     target = tmp_path / 'target-home'
 
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
 
     assert result.successful and result.service == SERVICE_RUNNING, result.detail
     assert result.plan.method == 'rename' and starts == [target]
@@ -265,11 +265,11 @@ def test_a_running_service_is_restarted_at_the_renamed_folder(tmp_path, monkeypa
 def test_a_folder_on_another_filesystem_or_holding_this_program_is_copied(tmp_path, monkeypatch):
     source = _home(tmp_path, monkeypatch)
     target = tmp_path / 'elsewhere' / 'daecore'
-    assert coordinator.rename_route(source, target) == coordinator.RENAME_HERE
+    assert planning.rename_route(source, target) == planning.RENAME_HERE
     # A program running from the home would look for its own modules at the old name after a rename.
     with monkeypatch.context() as running_inside:
         running_inside.setattr(sys, 'prefix', str(source / 'runtime' / 'daecore-test'))
-        assert coordinator.rename_route(source, target) is None
+        assert planning.rename_route(source, target) is None
     real_stat = Path.stat
 
     def other_device(path, *args, **kwargs):
@@ -280,7 +280,7 @@ def test_a_folder_on_another_filesystem_or_holding_this_program_is_copied(tmp_pa
 
     with monkeypatch.context() as two_filesystems:
         two_filesystems.setattr(Path, 'stat', other_device)
-        assert coordinator.rename_route(source, target) is None
+        assert planning.rename_route(source, target) is None
 
 
 def test_work_bookkeeping_outside_the_home_survives_a_rename(tmp_path, monkeypatch):
@@ -292,7 +292,7 @@ def test_work_bookkeeping_outside_the_home_survives_a_rename(tmp_path, monkeypat
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
 
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
 
     assert result.successful and result.plan.method == 'rename', result.detail
     moved = WorkArea(target)
@@ -310,12 +310,12 @@ def test_a_home_copied_and_then_renamed_remembers_only_the_rename(tmp_path, monk
     first = _home(tmp_path, monkeypatch)
     copied, renamed = tmp_path / 'copied', tmp_path / 'renamed'
     with monkeypatch.context() as copying:
-        copying.setattr(coordinator, 'rename_route', lambda *_a: None)
-        assert coordinator.relocate_home(coordinator.plan_relocate_home(first, copied)).successful
+        copying.setattr(planning, 'rename_route', lambda *_a: None)
+        assert coordinator.relocate_home(planning.plan_relocate_home(first, copied)).successful
     copy_journal = _last_record()['journal_id']
     assert (copied / 'relocation.json').is_file()
 
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(copied, renamed))
+    result = coordinator.relocate_home(planning.plan_relocate_home(copied, renamed))
 
     assert result.successful and result.plan.method == 'rename', result.detail
     assert home_location.daecore_home() == renamed and not copied.exists()
@@ -363,7 +363,7 @@ def test_a_real_runtime_starts_from_the_renamed_home(tmp_path, monkeypatch):
     _real_runtime(source, tmp_path, monkeypatch)
     target = tmp_path / 'target-home'
 
-    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
 
     assert result.successful and result.plan.method == 'rename', result.detail
     moved = target / 'runtime' / 'daecore-test'
@@ -391,7 +391,7 @@ def test_a_program_running_from_the_home_makes_the_move_copy(tmp_path, monkeypat
     )
     try:
         assert child.stdout.readline().strip() == 'ready'
-        result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+        result = coordinator.relocate_home(planning.plan_relocate_home(source, target))
         assert result.successful, result.detail
         assert result.plan.method == 'copy' and 'a program is running from' in result.rename_refused
         assert home_location.daecore_home() == target

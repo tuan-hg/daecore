@@ -149,7 +149,8 @@ def test_a_folder_list_that_names_the_home_is_not_a_launch_path(wired, tmp_path,
 
 def test_a_home_move_leaves_every_host_file_as_it_was(wired, tmp_path, monkeypatch):
     from daecore import home_pointer
-    from daecore.daemon.relocation.coordinator import plan_relocate_home, relocate_home
+    from daecore.daemon.relocation.coordinator import relocate_home
+    from daecore.daemon.relocation.planning import plan_relocate_home
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.relay_support import identity

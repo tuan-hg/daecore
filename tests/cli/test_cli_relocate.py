@@ -23,12 +23,12 @@ def _allowed(source, target, **changes):
 
 def _recorded(monkeypatch, tmp_path, *, service='running', raised=None):
     """A move whose location was recorded, with the service in ``service``; the plan and the move are stubbed."""
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda *_a: _allowed(source, target))
 
     def relocate(plan, *, copied_bytes=None):
         for done in (1024, 2048) if copied_bytes is not None else ():
@@ -86,12 +86,12 @@ def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
 def test_a_declined_move_is_cancelled_and_a_refused_one_did_not_finish(tmp_path, monkeypatch, capsys):
     """Approval reads as it does for every reviewed plan: a no cancels, and no terminal to ask on names why."""
     from daecore import approval
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda *_a: _allowed(source, target))
     monkeypatch.setattr(coordinator, 'relocate_home', lambda *_a, **_k: pytest.fail('an unapproved move ran'))
 
     monkeypatch.setattr(approval, 'approve_binary',
@@ -130,7 +130,7 @@ def test_a_lock_fault_goes_to_the_command_boundary_in_both_outputs(monkeypatch, 
     from daecore import approval
     from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
     from daecore.daemon.fence import MaintenanceFenceError
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
@@ -140,7 +140,7 @@ def test_a_lock_fault_goes_to_the_command_boundary_in_both_outputs(monkeypatch, 
         raise MaintenanceFenceError(f'offline maintenance entry failed: {fault}') from fault
 
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda *_a: _allowed(source, target))
     monkeypatch.setattr(coordinator, 'relocate_home', denied)
     monkeypatch.setattr(approval, 'approve_binary',
                         lambda **_k: approval.ApprovalDecision(approval.ApprovalStatus.APPROVED))
@@ -169,13 +169,13 @@ def test_a_lock_fault_before_relocation_begins_keeps_its_code_in_json(monkeypatc
 
 
 def test_disallowed_relocation_never_enters_apply_stage(monkeypatch, tmp_path, capsys):
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     refusal = RelocatePlan(source=source, target=target, allowed=False,
                                        reason='target filesystem refused (drive-remote)',
                                        action_hint='choose a local target')
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda _source, _target: refusal)
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda _source, _target: refusal)
     monkeypatch.setattr(coordinator, 'relocate_home', lambda *_args, **_kwargs: pytest.fail('apply must not run'))
 
     rc = relocate_command.cmd_relocate_home(_args(target))
@@ -187,11 +187,11 @@ def test_disallowed_relocation_never_enters_apply_stage(monkeypatch, tmp_path, c
 
 
 def test_relocate_dry_run_has_one_connected_lifecycle_verdict(monkeypatch, tmp_path, capsys):
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda *_a: _allowed(source, target))
     monkeypatch.setattr(coordinator, 'relocate_home',
                         lambda *_a, **_kw: pytest.fail('a preview must not enter the fenced workflow'))
 
@@ -306,12 +306,12 @@ def test_a_move_on_one_drive_renames_through_the_whole_command(monkeypatch, tmp_
 
 
 def test_a_rename_preview_shows_no_copy_and_no_old_copy(monkeypatch, tmp_path, capsys):
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import planning
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target, method='rename'))
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda *_a: _allowed(source, target, method='rename'))
 
     assert relocate_command.cmd_relocate_home(_args(target, dry_run=True)) == 0
 
@@ -324,14 +324,14 @@ def test_a_rename_preview_shows_no_copy_and_no_old_copy(monkeypatch, tmp_path, c
 def test_a_refused_rename_says_the_home_was_copied_and_why_in_both_outputs(monkeypatch, tmp_path, capsys):
     from dataclasses import replace
 
-    from daecore.daemon.relocation import coordinator, last_move
+    from daecore.daemon.relocation import coordinator, last_move, planning
     from daecore.setup import assurance_provider
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(source))
     renaming = _allowed(source, target, method='rename')
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: renaming)
+    monkeypatch.setattr(planning, 'plan_relocate_home', lambda *_a: renaming)
     monkeypatch.setattr(coordinator, 'relocate_home', lambda plan, *, copied_bytes=None: RelocateResult(
         source, target, moved=True, dry_run=False, detail='copied', activated=True, service='running',
         plan=replace(plan, method='copy'), rename_refused='a file in it is open'))

@@ -165,9 +165,9 @@ def moves_copy(monkeypatch):
 
     Every test folder sits on one drive, where a move renames the folder unless told otherwise.
     """
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import planning
 
-    monkeypatch.setattr(coordinator, 'rename_route', lambda *_args: None)
+    monkeypatch.setattr(planning, 'rename_route', lambda *_args: None)
 
 
 @pytest.fixture

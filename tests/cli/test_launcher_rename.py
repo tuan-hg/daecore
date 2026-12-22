@@ -9,7 +9,7 @@ import pytest
 
 import _daecore_entry as entry
 from daecore import home_pointer
-from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation import coordinator, planning
 from daecore.relay_support import environment, home_location, identity
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -31,7 +31,7 @@ def _handed_over(tmp_path, monkeypatch):
         inside.setattr(environment, 'handoff_value',
                        lambda name, *, consume=False: '1' if name == environment.LAUNCHER_RENAMES else None)
         with pytest.raises(coordinator.HandedToLauncher) as handed:
-            coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+            coordinator.relocate_home(planning.plan_relocate_home(source, target))
     return source, target, handed.value.journal_id
 
 

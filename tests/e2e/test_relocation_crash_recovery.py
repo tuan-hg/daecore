@@ -14,7 +14,7 @@ _DRIVER = textwrap.dedent('''
     from pathlib import Path
 
     from daecore import home_pointer
-    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation import coordinator, planning
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
@@ -42,11 +42,11 @@ _DRIVER = textwrap.dedent('''
     identity.tcp_alive = lambda *_a, **_k: False
     if not action.startswith('rename-'):
         # These drills are about the copy; on one drive a move renames the folder instead.
-        coordinator.rename_route = lambda *_a, **_k: None
+        planning.rename_route = lambda *_a, **_k: None
 
     if action == 'occupied-before-start':
         from daecore.daemon import fence as fence_module
-        approved = coordinator.plan_relocate_home(source, target)
+        approved = planning.plan_relocate_home(source, target)
         assert approved.allowed
         target.mkdir()
         (target / 'foreign').write_bytes(b'keep foreign data')
@@ -61,7 +61,7 @@ _DRIVER = textwrap.dedent('''
         raise SystemExit(0)
     if action.startswith('refuse-'):
         from daecore.daemon import fence as fence_module
-        approved = coordinator.plan_relocate_home(source, target)
+        approved = planning.plan_relocate_home(source, target)
         assert approved.allowed
         enter = fence_module.enter_offline_maintenance
 
@@ -109,7 +109,7 @@ _DRIVER = textwrap.dedent('''
             os._exit(97)
 
         coordinator.move_home_payload = crash_before_payload
-        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+        coordinator.relocate_home(planning.plan_relocate_home(source, target))
         raise AssertionError('move never reached its fenced payload stage')
     if action.startswith('move-'):
         from daecore.daemon.relocation import recovery
@@ -140,7 +140,7 @@ _DRIVER = textwrap.dedent('''
                 os._exit(97)
 
             OfflineMaintenanceFence.reopen = crash_before_reopen
-        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+        coordinator.relocate_home(planning.plan_relocate_home(source, target))
         raise AssertionError('move never reached its crash point')
     if action.startswith('rename-'):
         from daecore.daemon.relocation import recovery
@@ -163,7 +163,7 @@ _DRIVER = textwrap.dedent('''
                 os._exit(97)
 
             recovery.finish_committed_move = crash_after_recording
-        plan = coordinator.plan_relocate_home(source, target)
+        plan = planning.plan_relocate_home(source, target)
         assert plan.method == 'rename', plan.reason
         coordinator.relocate_home(plan)
         raise AssertionError('rename never reached its crash point')
