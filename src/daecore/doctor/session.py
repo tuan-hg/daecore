@@ -16,7 +16,6 @@ from daecore.assurance.access import (
     resolve_assurance_home,
 )
 from daecore.assurance.campaign import digest_identity, path_identity
-from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.intent import load_validated_intent_registry
 from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance_runtime.authority import open_assurance_authority, resolve_assurance_master
@@ -27,16 +26,15 @@ from daecore.assurance_runtime.provider_set import (
 )
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.doctor.contracts import (
-    CheckResult,
     DoctorResult,
     DoctorVerdict,
-    ProviderRecord,
     ScanCompleteness,
     ScanResult,
     ScanTerminal,
 )
 from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.identity import SubjectIdentity
+from daecore.doctor.records import reported_check, unobserved_record
 from daecore.doctor.results import summarize_checks
 from daecore.doctor.runner import CampaignRunner
 from daecore.doctor.store import ReceiptStore
@@ -69,49 +67,20 @@ def _unsealed_result(
     started_at: datetime,
     started_monotonic: float,
 ) -> DoctorResult:
-    area_order = {area: index for index, area in enumerate(AssuranceArea)}
-    proofs = tuple(
-        sorted(
-            catalog.health_contracts.values(),
-            key=lambda proof: (area_order[proof.area], proof.health_id),
-        )
-    )
+    proofs = catalog.ordered_health_contracts
+    ended_at = utc_now()
     terminal = (
         ScanTerminal.INTERRUPTED
         if completeness is ScanCompleteness.INTERRUPTED
         else ScanTerminal.MISSING
     )
-    records = tuple(
-        ProviderRecord(
-            health_id=proof.health_id,
-            provider_id=proof.provider_id,
-            provider_version=None,
-            terminal=terminal,
-            verdict=None,
-            work_units=0,
-            completed_units=0,
-            work_unit="units",
-            identity_digest=None,
-            evidence_digest=None,
-            reason_code=reason_code,
-        )
-        for proof in proofs
-    )
+    records = tuple(unobserved_record(proof, terminal, reason_code) for proof in proofs)
     checks = tuple(
-        CheckResult(
-            check_id=proof.health_id,
-            name=proof.public_name,
-            area=proof.area,
-            verdict=DoctorVerdict.FAILED,
-            available=False,
-            reason_code=reason_code,
-            action=action_for_reason(reason_code),
-        )
-        for proof in proofs
+        reported_check(proof, record, None, ended_at)
+        for proof, record in zip(proofs, records, strict=True)
     )
     duration_ms = max(0, round((time.monotonic() - started_monotonic) * 1000))
     summary = summarize_checks(checks)
-    ended_at = utc_now()
     baseline = digest_identity(
         {
             "schema": "daecore.deep-unsealed-subject.v1",
