@@ -60,10 +60,8 @@ def remember(
     ctx: Context | None = None,
 ) -> RememberPacket:
     """Save one fact, decision, preference or insight to memory for future
-    sessions, with citations to its sources. Settled plans and verified
-    findings count too; an insight is a lesson or finding that would change
-    later work. Returns the memory's id and `memory_revision`, and related
-    memories to compare.
+    sessions, with citations to its sources. Returns the memory's id and
+    `memory_revision`, and related memories to compare.
 
     Use in the same turn when a point settles, the user asks you to keep
     something, or work will continue in a later session. Use evidence already
@@ -75,15 +73,17 @@ def remember(
     claim that still holds `annotate_memory`, and changed evidence
     `update_citations`.
 
-    What to save: what only this conversation knows, such as a decision and
-    its reason, a lesson, a dated observation, or a fact about a person, a
-    place or a preference. Memory is not a task log: the progress, status and
-    next steps of work in hand stay in its own record (files, version control,
-    a plan document). When a source a later session can read keeps a value
-    current, such as a version number in code, name where it lives instead of
-    copying the value; a copy goes stale unnoticed. For work that continues
-    later, save the decisions, constraints and open questions it will need,
-    each on its own.
+    What to save: what only this conversation knows, such as a decision or
+    settled plan with its reason, a verified finding or lesson that would
+    change later work, a dated observation, or a fact about a person, a
+    place or a preference, even one mentioned in passing. Memory is not a
+    task log: the progress, status and next steps of work in hand stay in
+    its own record (files, version control, a plan document). When a source
+    a later session can read keeps a value current, such as a version
+    number in code, name where it lives instead of copying the value; a
+    copy goes stale unnoticed. For work that continues later, save the
+    decisions, constraints and open questions it will need, each on its
+    own.
 
     Effective use: save one settled insight per call, citing the files,
     headings, passages or memories it rests on, so later changes to them

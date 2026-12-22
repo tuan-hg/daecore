@@ -88,17 +88,12 @@ def update_citations(
     changes in one call apply or none do, and each citation is named once.
     Citations you do not mention stay; removing one retracts only the link.
 
-    Reading the reply: `outcome` is `updated`, with the new full
-    `memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`
-    (renewed in place), `edited`, which pairs each citation's old id
-    (`from`) with its id now (`to`) when an edit, or a renewal of respaced
-    quoted words, changed it, and `active_citations`, the memory's citations
-    now, at most 32. An identical retry within an hour replays the committed
-    result (`retry.replayed`).
+    A citation whose source is gone, or whose quoted words no longer stand
+    once where they were, cannot be renewed: edit or remove it instead.
 
-    Refusals name the citation where the call wrote it, such as `renew[0]`.
-    One whose source is gone, or whose quoted words no longer stand once
-    where they were, cannot be renewed: edit or remove it instead.
+    Reading the reply: a changed citation gets a new id, so `edited` pairs its
+    old id (`from`) with the new one (`to`). If a result is lost, repeat the
+    identical call within the hour: it replays the saved result.
     """
 
     if not isinstance(id, str) or not id.strip():

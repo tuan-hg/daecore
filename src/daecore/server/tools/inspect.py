@@ -38,28 +38,21 @@ def inspect(
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
     memory_revision: Annotated[str | None, Field(description=(
-        'Optional: require the exact memory state returned by an earlier read. If it changed, inspection '
-        'refuses rather than substituting another state. Omit to read the current retained instance by id.'
+        'Optional: read the memory only if it is still as an earlier read returned it; a changed one is refused. '
+        'Omit to read it as it is now.'
     ))] = None,
     include: Annotated[Sequence[InspectSection], Field(description=(
-        'Distinct requested sections; [] requests no explicit expansion. Small useful context may appear '
-        'automatically; more names available omitted sections. Memory: events (this page\'s '
-        'projected history, total and cursor); delivered_queries (every reply Daecore wrote with it, not proof '
-        'the app used it, newest first, with its asking app, rank and whether it was a distinct return); '
-        'lineage (paged correction '
-        'relationships across the retained component, '
-        'including merge branches and the dates and reasons of corrections whose predecessors were forgotten); '
-        'hashes (revision and citation target bindings, and an '
-        "imported memory's file and piece hashes); bodies (exact "
-        'wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); '
-        'provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing '
-        'code reference, its '
-        'workspaces and observation dates, paged). Lineage, bodies and code_references apply '
-        'to owned memory only. '
-        'Passage: context (the containing section and nearby passages in file order), hashes (identities), occurrence '
-        '(source occurrence details). Keep include '
-        'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
-        'other lane are invalid_request.'
+        "Sections to add, each named once; a reply's `more` names any it left out. For a memory: events (what was "
+        'done to it, with the total); delivered_queries (every reply Daecore wrote with it, newest first, with the '
+        'asking app, its rank and whether it was a distinct return; no proof that the app used it); lineage (its '
+        'corrections, earlier and later, merges included, with dates and reasons even where the earlier memory was '
+        'erased); bodies (the exact wording of every other memory in that history, up to 32 a page); provenance '
+        '(workspace, origin, saved metadata and whether it came from another device); hashes (of its revision, its '
+        "citations' targets and an imported memory's file); code_references (each missing file its text names but "
+        'does not cite, with workspaces and dates). lineage, bodies and code_references need a saved `mem_` memory. '
+        'For a passage: context (its section and the passages around it), occurrence (its file, section, workspace '
+        'and dates) and hashes. Keep include unchanged while a cursor continues. Leave it empty for a `doc_` or '
+        'with links=true.'
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
         'The preceding reply\'s cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies, '

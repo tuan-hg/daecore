@@ -736,11 +736,13 @@ Reading the reply: `correction_id` is what `revert_correction` takes. `citations
 
 ## `explore_link`
 
-Map the links around one known memory, passage, file or heading: what it cites or names, what cites or names it, its replacements and its outline, up to 3 hops, without ranking, a model or any write.
+Map the links around one known memory or indexed document: what it cites or names, what cites or names it, its replacements and its outline, up to 3 hops, without ranking, a model or any write.
 
-Use to trace a memory's evidence, follow a decision's replacements, or find what relies on an indexed document or a decision before changing it. For source code, or any file no index holds, `browse` with `named_file` finds the memories naming it. Start from one returned id or indexed path, not every recall result. Not for finding items by topic (`recall`, `browse`). `inspect` reads one item whole; with links=true it lists the item's citations and written links both ways, including ones that cannot be followed.
+It cannot start from source code or another file no index holds: `browse` with `named_file` finds the memories naming that file.
 
-Effective use: a file root with `direction` `in` finds what refers to the file or any of its headings; a memory root with `out` and `kinds` ["cites"] traces its evidence; ["replaces"] follows correction history; ["contains"] and ["next"] map the outline: `contains` points from parent to child, `next` from a heading to the following one. A heading root finds outgoing written links in its text and subsections, a passage root in its own text only. Continue only when a page returns a `cursor`.
+Use to trace a memory's evidence, follow a decision's replacements, or find what relies on an indexed document or a decision before changing it. Start from one returned id or indexed path, not every recall result. Not for finding items by topic (`recall`, `browse`). `inspect` reads one item whole; with links=true it lists the item's citations and written links both ways, including ones that cannot be followed.
+
+Effective use: a document root with `direction` `in` finds what refers to it or any of its headings; a memory root with `out` and `kinds` ["cites"] traces its evidence; ["replaces"] follows correction history; ["contains"] and ["next"] map the outline: `contains` points from parent to child, `next` from a heading to the following one. A heading root finds outgoing written links in its text and subsections, a passage root in its own text only. Continue only when a page returns a `cursor`.
 
 Reading the reply: `links` rows are [from, kind, to], with an optional fourth object of details; their direction never reverses, and `inspect` opens an end `items` does not hold. `counts` gives the root's links by kind and direction. `attention` lists up to five problems, worst first, with a repair only where one exists, and `skipped` counts what this page could not follow or show. Links into an item come only from current items, and a retired item other than the root expands only its replacements. Totals are exact only when `complete` is true; false comes with a `cursor` or a `reason`. A link records a written reference or structural relationship, never proof.
 
@@ -1466,7 +1468,7 @@ Sources are snapshots: check live files when currency matters. Dates and hashes 
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (every reply Daecore wrote with it, not proof the app used it, newest first, with its asking app, rank and whether it was a distinct return); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, bodies and code_references apply to owned memory only. Passage: context (the containing section and nearby passages in file order), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Sections to add, each named once; a reply's `more` names any it left out. For a memory: events (what was done to it, with the total); delivered_queries (every reply Daecore wrote with it, newest first, with the asking app, its rank and whether it was a distinct return; no proof that the app used it); lineage (its corrections, earlier and later, merges included, with dates and reasons even where the earlier memory was erased); bodies (the exact wording of every other memory in that history, up to 32 a page); provenance (workspace, origin, saved metadata and whether it came from another device); hashes (of its revision, its citations' targets and an imported memory's file); code_references (each missing file its text names but does not cite, with workspaces and dates). lineage, bodies and code_references need a saved `mem_` memory. For a passage: context (its section and the passages around it), occurrence (its file, section, workspace and dates) and hashes. Keep include unchanged while a cursor continues. Leave it empty for a `doc_` or with links=true.",
       "items": {
         "enum": [
           "events",
@@ -1489,7 +1491,7 @@ Sources are snapshots: check live files when currency matters. Dates and hashes 
       "type": "boolean"
     },
     "memory_revision": {
-      "description": "Optional: require the exact memory state returned by an earlier read. If it changed, inspection refuses rather than substituting another state. Omit to read the current retained instance by id.",
+      "description": "Optional: read the memory only if it is still as an earlier read returned it; a changed one is refused. Omit to read it as it is now.",
       "type": "string"
     },
     "workspaces": {
@@ -1679,11 +1681,11 @@ Read-only: no model runs, and nothing counts as a recall return.
 
 ## `remember`
 
-Save one fact, decision, preference or insight to memory for future sessions, with citations to its sources. Settled plans and verified findings count too; an insight is a lesson or finding that would change later work. Returns the memory's id and `memory_revision`, and related memories to compare.
+Save one fact, decision, preference or insight to memory for future sessions, with citations to its sources. Returns the memory's id and `memory_revision`, and related memories to compare.
 
 Use in the same turn when a point settles, the user asks you to keep something, or work will continue in a later session. Use evidence already available: search first only when a material gap remains about the claim or a related memory. Skip guesses and unsettled proposals. A defect you are about to fix settles when the fix is checked: save it once, then. If the work stops first, save what you found. Not for changing what is saved: a wrong or duplicated claim takes `correct_memory`, added context on a claim that still holds `annotate_memory`, and changed evidence `update_citations`.
 
-What to save: what only this conversation knows, such as a decision and its reason, a lesson, a dated observation, or a fact about a person, a place or a preference. Memory is not a task log: the progress, status and next steps of work in hand stay in its own record (files, version control, a plan document). When a source a later session can read keeps a value current, such as a version number in code, name where it lives instead of copying the value; a copy goes stale unnoticed. For work that continues later, save the decisions, constraints and open questions it will need, each on its own.
+What to save: what only this conversation knows, such as a decision or settled plan with its reason, a verified finding or lesson that would change later work, a dated observation, or a fact about a person, a place or a preference, even one mentioned in passing. Memory is not a task log: the progress, status and next steps of work in hand stay in its own record (files, version control, a plan document). When a source a later session can read keeps a value current, such as a version number in code, name where it lives instead of copying the value; a copy goes stale unnoticed. For work that continues later, save the decisions, constraints and open questions it will need, each on its own.
 
 Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; if this memory overturns one, `replace` that one with this memory as its `replacement`. Closeness, even one marked `near_duplicate`, does not establish duplication by itself.
 
@@ -1821,9 +1823,9 @@ Effective use: read the memory's claim, unless already reviewed, and the cited s
 
 Renewing records support again; it cannot prove the source's claims. All changes in one call apply or none do, and each citation is named once. Citations you do not mention stay; removing one retracts only the link.
 
-Reading the reply: `outcome` is `updated`, with the new full `memory_revision`, the `edge_` ids `added`, `removed` and `reasserted` (renewed in place), `edited`, which pairs each citation's old id (`from`) with its id now (`to`) when an edit, or a renewal of respaced quoted words, changed it, and `active_citations`, the memory's citations now, at most 32. An identical retry within an hour replays the committed result (`retry.replayed`).
+A citation whose source is gone, or whose quoted words no longer stand once where they were, cannot be renewed: edit or remove it instead.
 
-Refusals name the citation where the call wrote it, such as `renew[0]`. One whose source is gone, or whose quoted words no longer stand once where they were, cannot be renewed: edit or remove it instead.
+Reading the reply: a changed citation gets a new id, so `edited` pairs its old id (`from`) with the new one (`to`). If a result is lost, repeat the identical call within the hour: it replays the saved result.
 
 <details>
 <summary>Input schema (Click to expand)</summary>

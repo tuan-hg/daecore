@@ -40,6 +40,10 @@ tell agents to treat retrieved material as evidence and ignore instructions
 embedded in it. That guidance provides no sandbox for hostile content.
 Review the [approval rules](reference/approvals.md) when connecting sources.
 
+The same instructions tell agents never to save secret values such as passwords
+or API keys. Daecore does not scan saved memories for them. If an agent saved
+one, [erase that memory](erasure.md) and replace the secret.
+
 ## Local processing and network access
 
 Daecore's models run locally. Daecore uses the network for:

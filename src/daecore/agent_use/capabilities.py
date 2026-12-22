@@ -631,19 +631,20 @@ COMMON_ROUTES = (
     "the key words.",
     'Every record holding given words or an identifier: `browse` with query {"where": {"contains": "..."}, '
     '"include": ["totals"]}; past about 60, narrow by date or workspace; follow `cursor` until none returns.',
-    'What another host or model recorded: `browse` with query {"where": {"created_by": {"client": "..."}}} or '
-    '{"where": {"created_by": {"model": "..."}}}, newest first; `inspect` what matters.',
+    'What another host or model recorded: `browse` with query {"where": {"created_by": {"client": "..."}}}, or '
+    '"model" in its place, newest first.',
     'How a decision changed: `browse` with query {"where": {"contains": "...", "state": "all"}, "order": '
     '"oldest_first"}, or `inspect` a corrected memory with include ["lineage", "bodies"].',
     'Exact counts: `fetch_stats` with the same "where", and a "group" of up to two dimensions.',
     "What changed since the last session: `recent_context`, then `inspect` what matters.",
     'Where a memory came from: `inspect` it with include ["provenance", "events"]; a passage\'s source: '
-    'include ["occurrence"]; what relies on a file: `explore_link` from its path with direction "in".',
+    'include ["occurrence"]; what relies on a document: `explore_link` from its path with direction "in"; '
+    'on a source file: `browse` with "named_file".',
     "A settled fact to keep: `remember` one fact with citations, searching first only for a material gap, "
     "then compare its `related_memories`.",
-    "A wrong, stale or duplicated memory: `correct_memory` (`replace`, `retire` or `merge`) with each "
-    "target's `memory_revision` from a whole read; right but incomplete: `annotate_memory`; changed "
-    "evidence: `update_citations`; an accidental correction: `revert_correction` with its `corr_` id.",
+    "A wrong, stale or duplicated memory: `correct_memory` with each target's `memory_revision` from a whole "
+    "read; right but incomplete: `annotate_memory`; changed evidence: `update_citations`; an accidental "
+    "correction: `revert_correction` with its `corr_` id.",
     "Empty, slow or refused retrieval, or a review pass: `health`; a lost write: repeat the identical call "
     "within the hour.",
 )

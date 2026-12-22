@@ -67,21 +67,22 @@ def explore_link(
     ))] = None,
     ctx: Context | None = None,
 ) -> ExplorePacket:
-    """Map the links around one known memory, passage, file or heading: what
-    it cites or names, what cites or names it, its replacements and its
-    outline, up to 3 hops, without ranking, a model or any write.
+    """Map the links around one known memory or indexed document: what it
+    cites or names, what cites or names it, its replacements and its outline,
+    up to 3 hops, without ranking, a model or any write.
+
+    It cannot start from source code or another file no index holds: `browse`
+    with `named_file` finds the memories naming that file.
 
     Use to trace a memory's evidence, follow a decision's replacements, or
     find what relies on an indexed document or a decision before changing it.
-    For source code, or any file no index holds, `browse` with `named_file`
-    finds the memories naming it. Start from one returned id or indexed path,
-    not every recall result. Not for finding items by topic (`recall`,
-    `browse`). `inspect` reads one item whole; with links=true it lists the
-    item's citations and written links both ways, including ones that cannot
-    be followed.
+    Start from one returned id or indexed path, not every recall result. Not
+    for finding items by topic (`recall`, `browse`). `inspect` reads one item
+    whole; with links=true it lists the item's citations and written links
+    both ways, including ones that cannot be followed.
 
-    Effective use: a file root with `direction` `in` finds what refers to the
-    file or any of its headings; a memory root with `out` and `kinds`
+    Effective use: a document root with `direction` `in` finds what refers to
+    it or any of its headings; a memory root with `out` and `kinds`
     ["cites"] traces its evidence; ["replaces"] follows correction history;
     ["contains"] and ["next"] map the outline: `contains` points from parent
     to child, `next` from a heading to the following one. A heading root finds

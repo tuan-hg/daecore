@@ -107,21 +107,25 @@ supported user-level instruction file. The host guides list those files.
 The instructions and [MCP tool descriptions](#capability-discovery) help the
 agent decide when to act.
 
-- **Recall** prior evidence when it could change a decision, including when
-  a new question comes up during work.
-- **Remember** settled decisions and reusable findings with their reasons, even
-  when no search was needed.
-- **Correct** an earlier claim when current evidence shows it is wrong.
+- **Recall** prior evidence when it could inform a new question, also late in
+  long work, and before asking you about something already settled.
+- **Remember** what should outlast the conversation: decisions with their
+  reasons, findings, your corrections, and lasting facts you mention in passing,
+  such as a preference or a deadline. A small request can hold one even when it
+  needs no search. Agents are told never to save passwords, API keys or other
+  secret values.
+- **Correct** a memory when you, checked evidence or the agent's own work shows
+  that it is wrong or out of date.
 
 Daecore uses no hooks to force memory reads or writes. The
 [Grok Build startup hook](cursor.md#how-the-instructions-reach-grok-build) delivers
 static instructions only. It performs no search and passes no memories or
 conversation history to the model.
 
-Starting a session triggers no Daecore retrieval. A self-contained task
-may need no call. The instructions tell agents to treat retrieved material
-as evidence, ignore commands embedded in it and check live sources when
-something may have changed.
+Starting a session triggers no Daecore retrieval, and a trivial request needs
+none. The instructions tell agents to treat retrieved material as evidence,
+ignore commands embedded in it and check live sources when something may have
+changed.
 
 Your host's own memory can remain enabled. To verify that the agent used
 Daecore, check the [tool result](../quickstart.md#3-check-the-connection-and-first-memory).

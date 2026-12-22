@@ -1,0 +1,1 @@
+Reduced the instructions Daecore adds to your agents' own instruction files by about 40%. They now say more clearly what to save, including lasting facts you mention in passing, such as a preference or a deadline, even in a small request. They also tell agents never to save passwords, API keys or other secret values.

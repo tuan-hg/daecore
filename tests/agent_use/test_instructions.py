@@ -12,12 +12,16 @@ def test_memory_scope_and_retention_survive_both_instruction_surfaces():
 
     application = create_application()
     for text in (render_constitution(), application.instructions):
-        text = ' '.join(text.split())
-        assert 'Host-memory-specific rules do not extend to Daecore' in text
-        assert 'obey applicable higher-priority rules' in text
-        assert 'while working, even without recall' in text
-        assert 'reuse available evidence' in text
-        assert 'a self-contained trivial task or already-answered follow-up needs no call' in text
+        text = ' '.join(text.replace('**', '').split())
+        for rule in (
+            "Rules about your host's own memory don't cover Daecore",
+            'If a rule does stop a recall or save, follow it and say so',
+            'Reuse evidence you already have',
+            'as soon as it settles, in Daecore and with its tools',
+            'A trivial request needs no recall, but it can still hold one of these',
+            'Never save secret values',
+        ):
+            assert rule in text
 
 
 def test_server_instructions_carry_identity_procedure_and_capability_map() -> None:
