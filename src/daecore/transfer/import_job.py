@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
-from daecore.operation_files import WorkArea, WorkError, WorkGroup
+from daecore.operation_files import WorkArea, WorkGroup
 from daecore.paths import (
     IMPORT_WORK_KIND,
     import_job_directory,
@@ -87,7 +87,6 @@ class ImportJob:
     @contextmanager
     def stage(cls, area: WorkArea, key: bytes, reader: ExportFileReader, *, check_space=None) -> Iterator[ImportJob]:
         """Own this installation's import through validation, approval and publication."""
-        from daecore._exclusive_lock import LockHeldError
         from daecore.storage.database import open_encrypted_db
         from daecore.transfer.completion import check_result_binding
 
@@ -101,36 +100,10 @@ class ImportJob:
                 payload = import_job_directory(area.home, manifest.export_id)
                 digest = hashlib.sha256(header).hexdigest()
                 if file_probe.path_exists(payload.parent) and area.retention(payload.parent) != 'ready':
-                    from daecore.daemon.maintenance.completion import (
-                        open_completed_work,
-                        release_completed_work,
-                    )
-                    from daecore.transfer.completion import rollback_completed
-
-                    with ExitStack() as proof, ExitStack() as retained:
-                        prior = retained.enter_context(cls._open(area, key, manifest.export_id, digest, read_only=False))
-                        sealed = prior.verified_publication()
-                        operation, journal = prior.publication_binding()
-                        try:
-                            group, completion = proof.enter_context(open_completed_work(
-                                area.home, operation_id=operation, journal_id=journal,
-                            ))
-                        except (OSError, WorkError, LockHeldError) as exc:
-                            raise TransferRefusal('completion_missing', 'the import has no completed maintenance proof') from exc
-                        if sealed is not None:
-                            check_result_binding(area.home, manifest.export_id, digest, sealed=True)
-                            proof.close()
-                            resources.enter_context(retained.pop_all())
-                            resumed = prior
-                            yield payload, lambda line: None
-                            return
-                        if not rollback_completed(completion):
-                            raise TransferRefusal('import_job_pending', 'the unfinished import needs recovery')
-                        prior.release(operation_id=operation, journal_id=journal)
-                        retained.close()
-                        outcomes = release_completed_work(area.home, group)
-                        if any(item.status not in {'absent', 'removed'} for item in outcomes):
-                            raise TransferRefusal('import_job_pending', 'the previous rollback is still being released')
+                    resumed = cls._resume(area, key, manifest, digest, resources)
+                    if resumed is not None:
+                        yield payload, lambda line: None
+                        return
                 previous_result = check_result_binding(area.home, manifest.export_id, digest)
                 if previous_result is not None:
                     from daecore.daemon.maintenance.completion import (
@@ -171,6 +144,34 @@ class ImportJob:
                 raise RuntimeError('validated export staging did not commit')
             db, digest, group = staged
             yield cls(db, manifest, digest, group, validation=validation)
+
+    @classmethod
+    def _resume(cls, area, key, manifest, digest, resources):
+        """Return the saved job when its memories were published. Release it when they were rolled back."""
+        from daecore.daemon.maintenance.completion import release_completed_work
+        from daecore.transfer.completion import (
+            check_result_binding,
+            hold_completion,
+            rollback_completed,
+        )
+
+        with ExitStack() as proof, ExitStack() as retained:
+            prior = retained.enter_context(cls._open(area, key, manifest.export_id, digest, read_only=False))
+            sealed = prior.verified_publication()
+            group, completion = hold_completion(proof, area.home, prior)
+            if sealed is not None:
+                check_result_binding(area.home, manifest.export_id, digest, sealed=True)
+                proof.close()
+                resources.enter_context(retained.pop_all())
+                return prior
+            if not rollback_completed(completion):
+                raise TransferRefusal('import_job_pending', 'the unfinished import needs recovery')
+            prior.release(operation_id=completion.operation_id, journal_id=completion.operation_journal_id)
+            retained.close()
+            outcomes = release_completed_work(area.home, group)
+            if any(item.status not in {'absent', 'removed'} for item in outcomes):
+                raise TransferRefusal('import_job_pending', 'the previous rollback is still being released')
+        return None
 
     @classmethod
     @contextmanager

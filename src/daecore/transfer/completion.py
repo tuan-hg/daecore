@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,10 +17,12 @@ from daecore.transfer.contracts import (
     PUBLICATION_OPERATION_TYPE,
     TransferRefusal,
 )
-from daecore.transfer.members import REPAIR_DOCTOR
 
 if TYPE_CHECKING:
     from daecore.transfer.import_job import ImportJob, VerifiedPublication
+
+# One cleanup pass can hold the record for a few seconds on a slow machine.
+_COMPLETION_WAIT_SEC = 10.0
 
 
 def _sealed(state: ImportJob):
@@ -79,23 +82,40 @@ def _require_sealed_completion(home: Path, sealed: VerifiedPublication, completi
     raise TransferRefusal('completion_missing', 'the completion proof does not bind the recorded publication')
 
 
+def hold_completion(leases: ExitStack, home: Path, state: ImportJob):
+    """Join the import's terminal proof. The service starts by cleaning up, so it may be reading that proof now."""
+    from daecore.daemon.maintenance.completion import open_completed_work
+
+    operation, journal = state.publication_binding()
+    deadline = time.monotonic() + _COMPLETION_WAIT_SEC
+    delay = 0.01
+    while True:
+        try:
+            return leases.enter_context(open_completed_work(home, operation_id=operation, journal_id=journal))
+        except LockHeldError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TransferRefusal(
+                    'import_job_pending', f'The completion record for export {state.manifest.export_id} is in use. '
+                    'Keep the export and code. Wait for cleanup to finish, then retry the same file.',
+                    repair='daecore status -v',
+                ) from exc
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.1)
+        except (OSError, WorkError) as exc:
+            raise TransferRefusal(
+                'completion_missing', 'Daecore cannot verify how maintenance ended for export '
+                f'{state.manifest.export_id}. Keep the file and code. Check the interrupted operation '
+                'and report its ID to support if recovery cannot finish.', repair='daecore status -v',
+            ) from exc
+
+
 @contextmanager
 def publication_completion(home: Path, state: ImportJob):
     """Keep exact terminal proof alive through import completion and cleanup."""
-    from daecore.daemon.maintenance.completion import open_completed_work
-
-    sealed = _sealed(state)
-    operation_id, journal_id = sealed.operation_id, sealed.journal_id
+    _sealed(state)
     with ExitStack() as held:
-        try:
-            group, completion = held.enter_context(open_completed_work(
-                home, operation_id=operation_id, journal_id=journal_id,
-            ))
-        except (OSError, WorkError, LockHeldError) as exc:
-            raise TransferRefusal(
-                'completion_missing', f'the publication completion proof is unavailable: {exc}', repair=REPAIR_DOCTOR,
-            ) from exc
-        yield group, completion
+        yield hold_completion(held, home, state)
 
 
 def result_path(home: Path, export_id: str) -> Path:

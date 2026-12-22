@@ -717,6 +717,9 @@ An interrupted import can finish cleaning up even after the device accepts more
 memories. The result then describes the original verified import, and later
 writes stay in place.
 
+- If the completion record is in use, Daecore waits briefly for cleanup.
+  If it stays busy, keep the export and code, then retry the same file
+  when cleanup finishes.
 - If the completion record is missing or inconsistent, the encrypted job and its
   recovery files are kept for investigation; check `daecore status -v`.
 - If the result could not be saved, run `daecore memory import FILE` again with
