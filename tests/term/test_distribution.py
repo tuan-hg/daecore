@@ -47,9 +47,10 @@ def test_a_legacy_encoding_draws_ascii_cells(no_colour):
     assert '  past week  [#...........]    9%  174' in _render(Plain()).splitlines()
 
 
-def test_a_part_under_one_percent_is_not_shown_as_zero(no_colour):
-    lines = _render(Utf8Pipe(), rows=[('scripts', 1), ('agents', 999)], total=1000).splitlines()
-    assert lines[2].endswith(' <1%    1') and lines[3].endswith('100%  999')
+def test_every_part_under_one_percent_says_so_instead_of_zero_or_one(no_colour):
+    parts = [0, 1, 5, 6, 9, 10, 969]
+    lines = _render(Utf8Pipe(), rows=[(str(part), part) for part in parts], total=1000).splitlines()
+    assert [line.split()[-2] for line in lines[2:]] == ['0%', '<1%', '<1%', '<1%', '<1%', '1%', '97%']
 
 
 def test_no_parts_draw_nothing(no_colour):

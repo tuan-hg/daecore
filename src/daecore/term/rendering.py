@@ -404,6 +404,8 @@ def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, 
 
 # A line that starts a list item, heading, quote or table row keeps its own row.
 _BLOCK_START = re.compile(r'(?:[-*+] |#{1,6} |> |\||\d+[.)] )')
+# A bullet with the spaces after it; the item's later rows start under its text.
+_BULLET = re.compile(r'[-*+] +')
 # A line that opens with a short label, like ``Reason:`` or ``**Why:**``, is a
 # field: it starts a new row, and its own soft-wrapped lines still join it.
 _FIELD = re.compile(r"(?:\*\*)?[A-Za-z][\w ./()'-]{0,30}:(?:\*\*)?(?: |$)")
@@ -449,15 +451,15 @@ def excerpt(text: str, *, max_lines: int, inspect: str, complete: bool = True, i
     shown: list[str] = []
     for row, verbatim in _reflow(safe_text(text)):
         lead = len(row) - len(row.lstrip(' '))
-        body = row[lead:]
-        if not width or not body or lead >= width:
+        bullet = _BULLET.match(row, lead)
+        hang = bullet.end() if bullet else lead
+        if not width or not row or hang >= width:
             # A pipe gets each row whole, as on a wide terminal; so does a
             # row with no room left.
             shown.append(row)
             continue
-        hang = lead + (2 if body[:2] in ('- ', '* ', '+ ') else 0)
-        pieces = wrap_text(body, max(1, width - lead), preserve_whitespace=verbatim)
-        shown.extend(' ' * (lead if index == 0 else hang) + piece for index, piece in enumerate(pieces))
+        first, *rest = wrap_text(row[hang:], width - hang, preserve_whitespace=verbatim)
+        shown.extend([row[:hang] + first, *(' ' * hang + piece for piece in rest)])
     hidden = shown[max_lines:]
     shown = shown[:max_lines]
     while shown and not shown[-1].strip():
@@ -842,14 +844,20 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
+def share(part: int, whole: int) -> str:
+    """A part of a whole as a percentage. A part under one percent reads
+    ``<1%``, so a few among many never read as none."""
+    percent = 100 * part / whole if whole > 0 else 0.0
+    return '<1%' if 0 < percent < 1 else f'{round(percent)}%'
+
+
 def distribution(title: str, rows, *, total: int, subtitle: str | None = None, stream=None) -> None:
     """A titled share of a whole: each part's bar cells, percentage and count.
 
     ``rows`` holds ``(label, count)`` pairs in display order and ``total`` is
     the whole they share. Labels align like a :func:`panel`'s; the bar is the
     progress row's own cells, so colour reaches only a capable terminal and a
-    pipe keeps the same glyphs without escape codes. A part under one percent
-    reads ``<1%`` rather than an empty-looking ``0%``.
+    pipe keeps the same glyphs without escape codes.
     """
     s = _resolve(stream)
     norm = [(safe_text(label), int(count)) for label, count in rows]
@@ -861,11 +869,9 @@ def distribution(title: str, rows, *, total: int, subtitle: str | None = None, s
     if subtitle:
         out.append(style(safe_text(subtitle), 'dim', stream=s))
     for label, count in norm:
-        share = 100 * count / total if total > 0 else 0.0
-        shown = '<1%' if 0 < share < 0.5 else f'{round(share)}%'
         prefix = '  ' + ' ' * (label_w - _visible_len(label)) + label + '  '
         out.append(style(prefix, 'dim', stream=s) + _bar(count, total, _DISTRIBUTION_CELLS, stream=s)
-                   + f'  {shown:>4}  {count:>{count_w},}')
+                   + f'  {share(count, total):>4}  {count:>{count_w},}')
     _emit_text(s, '\n'.join(out) + '\n')
 
 

@@ -229,8 +229,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
                 (f"{composition['imported']:,}",
                  *(f"{provider['name']} {provider['count']:,}" for provider in composition['providers'])))))
         if saved['current']:
-            share = round(100 * composition['cited'] / saved['current'])
-            rows.append(('cite a source', f"{composition['cited']:,} of {saved['current']:,} saved ({share}%)"))
+            share = term.share(composition['cited'], saved['current'])
+            rows.append(('cite a source', f"{composition['cited']:,} of {saved['current']:,} saved ({share})"))
     else:
         term.step('warn', 'Memory totals unavailable', detail=composition['error'], stream=stream)
     nothing_saved = composition['state'] == 'available' and not composition['saved']['current']

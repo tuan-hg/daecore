@@ -191,6 +191,12 @@ def test_composition_reads_as_plain_counts():
     assert not any('saving app unknown' in line for line in lines)
 
 
+def test_a_few_cited_memories_among_many_never_read_as_none():
+    composition = {**REPORT['composition'], 'cited': 5}
+    composition['saved'] = {**composition['saved'], 'current': 1000}
+    assert '   cite a source  5 of 1,000 saved (<1%)' in _screen(_changed(composition=composition))
+
+
 def test_unreadable_return_counts_leave_the_totals_shown():
     lines = _screen(_changed(recall_returns={'state': 'unavailable', 'error': 'a forget is due'}))
     assert 'saved  40' in [line.strip() for line in lines]

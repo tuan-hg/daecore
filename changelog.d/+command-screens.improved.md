@@ -1,0 +1,1 @@
+Improved two command screens: `daecore memory health` shows `<1%` instead of `0%` or `1%` for a share under one percent, and long list items in search results no longer run past the edge of the terminal.
