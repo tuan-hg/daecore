@@ -5,12 +5,14 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
+from daecore import decoder_tree
 from daecore.decoder_tree import DecoderTree
 from daecore.document_formats import READER_PACKAGES
 
@@ -76,8 +78,6 @@ def test_a_wheel_with_two_import_roots_copies_its_native_payload(tmp_path, monke
 
 
 def test_start_checks_metadata_without_opening_package_contents(tmp_path, monkeypatch):
-    from daecore import decoder_tree
-
     tree, _ = installed(tmp_path)
     bound = publish(tree)
     manifest = tree.manifest()
@@ -128,6 +128,107 @@ def test_hardlink_in_private_tree_refuses_before_replacement(tmp_path):
         with tree.replacement(identity(tree.runtime), bound):
             pytest.fail('a hardlinked private tree reached publication')
     assert outside.read_bytes() == b'unrelated'
+
+
+@pytest.fixture
+def watch_opens(monkeypatch):
+    """Call back with each opened file, and whether the checked read on the calling thread opened it."""
+    real = decoder_tree.open_checked_regular
+
+    def install(callback):
+        def opened(path):
+            callback(path, threading.current_thread() is threading.main_thread())
+            return real(path)
+        monkeypatch.setattr(decoder_tree, 'open_checked_regular', opened)
+    return install
+
+
+def test_every_new_file_is_opened_with_others_before_its_checked_read(tmp_path, watch_opens):
+    tree, site = installed(tmp_path)
+    for number in range(5):
+        (site / 'lxml' / f'part{number}.py').write_bytes(b'part')
+    seen = {True: [], False: []}
+    late = []
+    first, together = threading.Semaphore(8), threading.Barrier(8)
+
+    def opened(path, checked):
+        if checked and path not in seen[False]:
+            late.append(path)
+        seen[checked].append(path)
+        # One at a time, the first opener would wait here for others that never come.
+        if not checked and first.acquire(blocking=False):
+            together.wait(30)
+
+    watch_opens(opened)
+    publish(tree)
+    assert not late
+    assert sorted(seen[False]) == sorted(seen[True])
+    # Each of the 12 files is opened where it is installed and again in the copy.
+    assert len(seen[True]) == len(set(seen[True])) == 2 * 12
+
+
+def test_a_file_that_cannot_be_opened_early_is_still_copied(tmp_path, watch_opens):
+    tree, site = installed(tmp_path)
+
+    def refused(_path, checked):
+        if not checked:
+            raise PermissionError(13, 'held by another program')
+
+    watch_opens(refused)
+    publish(tree)
+    assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
+
+
+@pytest.mark.parametrize('copied', [False, True], ids=['installed-file', 'private-copy'])
+def test_a_file_changed_after_its_early_open_is_judged_by_its_new_bytes(tmp_path, watch_opens, copied):
+    tree, site = installed(tmp_path)
+    target = Path('lxml/__init__.py')
+    opened_early = []
+
+    def change(path, checked):
+        if checked and opened_early:
+            opened_early.pop().write_bytes(b'changed later')
+        elif not checked and path.parts[-2:] == target.parts and (path != site / target) == copied:
+            opened_early.append(path)
+
+    watch_opens(change)
+    if copied:
+        with pytest.raises(OSError, match='differs'):
+            publish(tree)
+        assert not tree.root.exists()
+    else:
+        publish(tree)
+        assert (tree.root / target).read_bytes() == b'changed later'
+
+
+@pytest.mark.parametrize(('damage', 'refusal'), [
+    pytest.param('junction', 'linked decoder path',
+                 marks=pytest.mark.skipif(sys.platform != 'win32', reason='Windows junction')),
+    ('package is a file', 'unexpected reader package layout'),
+    ('entry missing', 'decoder entry or required reader package is missing'),
+])
+def test_an_unsafe_installed_reader_is_never_copied(tmp_path, damage, refusal):
+    tree, site = installed(tmp_path)
+    package = site / 'lxml'
+    if damage == 'entry missing':
+        (site / DecoderTree.ENTRY).unlink()
+    else:
+        shutil.rmtree(package)
+    if damage == 'junction':
+        import _winapi
+
+        _winapi.CreateJunction(str(site / 'unrelated'), str(package))
+    elif damage == 'package is a file':
+        package.write_bytes(b'')
+    with pytest.raises(OSError, match=refusal):
+        publish(tree)
+
+
+def test_a_private_copy_replaced_by_another_folder_is_refused(tmp_path):
+    tree, site = installed(tmp_path)
+    publish(tree)
+    with pytest.raises(OSError, match='rebound'), tree.replacement(identity(tree.runtime), identity(site)):
+        pytest.fail('an unknown folder reached publication')
 
 
 @pytest.fixture(scope='module')
