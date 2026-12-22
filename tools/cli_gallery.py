@@ -14,7 +14,7 @@ import os
 import sys
 from contextlib import redirect_stderr
 from dataclasses import replace
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +24,47 @@ from daecore import term  # noqa: E402
 from daecore.cli.commands.update.receipt import show_installation_check  # noqa: E402
 from daecore.cli.help_screens import render_front_door  # noqa: E402
 from daecore.cli.parser.builder import build_parser  # noqa: E402
+from tools.cli_gallery_installation import (  # noqa: E402
+    _restart_rows,
+    capacity,
+    disable,
+    enable,
+    failure,
+    first_run,
+    install_ends,
+    not_set_up,
+    recovery,
+    refused,
+    restart,
+    setup,
+    uninstall,
+    update,
+    version_notice,
+)
+from tools.cli_gallery_memory import (  # noqa: E402
+    _answer_yes,
+    backup,
+    correct,
+    forget,
+    memory_export,
+    memory_health,
+    memory_import,
+    preview,
+    rebuild_word_index,
+    remember,
+    restore,
+    restore_plan,
+    revert,
+)
+from tools.cli_gallery_relocate import (  # noqa: E402
+    relocate,
+    relocate_preview,
+    relocate_refused,
+    relocate_rename_refused,
+    relocate_renamed,
+    relocate_restart_failed,
+    relocate_waiting,
+)
 
 
 def _search_response():
@@ -222,175 +263,6 @@ def doctor(*, verbose=False):
             render_human(result, flow=flow, stream=sys.stdout, times=times, verbose=verbose)
 
 
-def memory_health():
-    from daecore.cli.commands.memory.health import render_memory_health
-    from tests._helpers.evidence_ids import mem_ref
-
-    flagged = [{'id': mem_ref(f'flagged-{index}'), 'status': status, 'opening': opening,
-                'last_returned_by_recall': None, 'times_returned_by_recall': 0, 'distinct_returns': 0}
-               for index, (status, opening) in enumerate((
-                   ('gone', 'The retry budget for writes is three…'),
-                   ('changed', 'Recall reads the published index…'),
-                   ('changed', 'Workspaces are added explicitly; setup…'),
-                   ('changed', 'Backups are encrypted with the store key')))]
-    render_memory_health({
-        'observed_at': '2026-10-24T09:00:00-05:00',
-        'code_references': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 2, 'unchecked': 0, 'not_tracked': 0},
-        'citations': {'state': 'available', 'memories': flagged,
-                      'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
-                                 'current': 40, 'checked': 45}},
-        'composition': {'state': 'available',
-                        'saved': {'current': 982},
-                        'imported': 266, 'providers': [{'name': 'Claude Code', 'count': 200},
-                                                       {'name': 'Codex', 'count': 66}],
-                        'usable': 1248, 'cited': 64},
-        'recall_returns': {'state': 'available', 'returned_in_last_30_days': 84,
-                           'shared': {'returned_to_another_app': 38, 'saved_and_returned_to_agent_apps': 120}},
-        'age': {'state': 'available', 'buckets': [{'from_days': 0, 'to_days': 7, 'count': 120},
-                                                  {'from_days': 7, 'to_days': 30, 'count': 310},
-                                                  {'from_days': 30, 'to_days': 90, 'count': 552},
-                                                  {'from_days': 90, 'to_days': None, 'count': 0}]},
-        'clients': {'state': 'available', 'unknown': 402,
-                    'counts': [{'name': 'claude-code', 'count': 320}, {'name': 'codex-mcp-client', 'count': 190},
-                               {'name': 'operator', 'count': 61}, {'name': 'cursor-vscode', 'count': 9}]},
-        'models': {'state': 'available', 'unknown': 610,
-                   'counts': [{'name': 'claude-opus-5-5', 'count': 251}, {'name': 'gpt-6-astra', 'count': 121}]},
-        'changes': {'state': 'available', 'days': 7,
-                    'actions': {'created': 140, 'corrected': 31, 'cited': 22, 'annotated': 18, 'reaffirmed': 3}},
-    })
-
-
-def restore():
-    """The real non-interactive picker: retained exclusions and selectable metadata."""
-    import io
-    from unittest import mock
-
-    from daecore.cli.commands.memory import backup
-    from tests._helpers.recovery_gallery import recovery_gallery
-
-    recovery = recovery_gallery()
-    engine = SimpleNamespace(managed_root=recovery.home / 'recovery' / 'checkpoints',
-                             artifact_census=lambda **_kwargs: recovery.census)
-    # Only input acquisition is replaced. The picker and all rendering stay real.
-    with mock.patch.object(backup, '_checkpoint_engine', return_value=engine), mock.patch.object(sys, 'stdin', io.StringIO()):
-        backup._pick_checkpoint(None, as_json=False)
-
-
-def _file_preview(converted=24, combined=0):
-    return SimpleNamespace(
-        device_label='LAPTOP-OLD', created_at='2026-11-13T22:52:00Z',
-        counts={'records': 1204 - combined, 'preserved_records': 1204 - converted, 'converted_native_records': converted,
-                'combined_native_duplicates': combined, 'events': 1805, 'corrections': 2},
-    )
-
-
-def _answer_yes():
-    term.emit_line('y', stream=sys.stdout)
-    return 'y'
-
-
-def memory_export(*, converted=24, combined=0, scheduled=False):
-    from daecore.cli.commands.memory.transfer import FileScreen
-    from daecore.transfer.contracts import ExportOutcome
-    from daecore.transfer.export import ExportPreview
-    from daecore.transfer.export_file import parse_code
-
-    folder = PureWindowsPath('E:/')
-    preview = ExportPreview(folder, _file_preview(converted, combined), 0, ('claude-code', 'codex') if converted else ())
-    outcome = ExportOutcome(True, 'Export file saved', path=folder / 'daecore-memories-2026-11-13.daecore',
-                            total_bytes=3565158)
-    with FileScreen(stream=sys.stdout) as screen:
-        screen.progress('Preparing saved memories', None)
-        if scheduled:
-            request = SimpleNamespace(scope={'kind': 'workspace', 'workspace_label': 'Atlas'}, status='pending',
-                                      record_count=2, execute_after='2026-11-14T09:00:00Z')
-            screen.approve_forget(request, input_fn=_answer_yes)
-            screen.progress('Running permanent forgets', (1, 1))
-            screen.progress('Preparing saved memories', None)
-        screen.approve_export(preview, input_fn=_answer_yes)
-        screen.progress('Writing the export file', (outcome.total_bytes, outcome.total_bytes))
-        screen.saved(parse_code('amber lantern copper museum velvet pebble'), outcome)
-        screen.finish(outcome)
-
-
-def memory_import(*, mixed=False, finish='kept', enough_space=True):
-    from dataclasses import replace
-
-    from daecore.cli.commands.memory.transfer import FileScreen
-    from daecore.disk_capacity import VolumeCapacity
-    from daecore.transfer.capacity import space_detail
-    from daecore.transfer.contracts import ImportOutcome
-    from daecore.transfer.import_flow import ImportPreview
-
-    manifest = _file_preview()
-    skipped, kept, withheld, links = (6, 90, 24, 2) if mixed else (0, 0, 0, 0)
-    added = manifest.counts['records'] - kept - skipped - withheld
-    volume = VolumeCapacity(PureWindowsPath('C:/'), 800 << 20, (4096 if enough_space else 200) << 20)
-    with FileScreen(stream=sys.stdout) as screen:
-        screen.enter_code(1, None, read=lambda prompt, stream: term.emit_line(prompt, stream=stream))
-        screen.progress('Checking the export file', None)
-        if not enough_space:
-            screen.finish(ImportOutcome(False, f'the import {space_detail(volume)}',
-                                        refusal_code='insufficient_space'))
-            return
-        from daecore.workspace.project_links import ProjectOffer, ProjectTarget
-
-        offers = (ProjectOffer('ws-old', 'Atlas (from LAPTOP-OLD)', 'same Git remote', (ProjectTarget('ws-local', 'Atlas', 'code.example/atlas'),)),) if mixed else ()
-        screen.approve_import(ImportPreview(manifest, added, kept, skipped, withheld, links, (volume,), offers),
-                              input_fn=_answer_yes)
-        for offer in offers:
-            screen.approve_link(offer, input_fn=_answer_yes)
-        screen.progress('Updating search', None)
-        screen.progress('Verifying saved memories', None)
-        outcome = ImportOutcome(True, 'Saved memories added', exporting_device=manifest.device_label,
-                                counts={'records': added}, verified=True)
-        def answer_delete():
-            answer = 'n' if finish == 'kept' else 'y'
-            term.emit_line(answer, stream=sys.stdout)
-            return answer
-
-        screen.offer_delete(outcome, PureWindowsPath('E:/memories.daecore'), input_fn=answer_delete)
-        screen.finish(replace(outcome, file_disposition=finish))
-
-
-def preview():
-    from daecore.cli.commands.remove import _UNCHANGED, _render_plan
-
-    # A string path keeps one spelling on every platform.
-    with term.lifecycle('Previewing removal of Atlas', stream=sys.stdout) as flow:
-        _render_plan(SimpleNamespace(entry=SimpleNamespace(root_path=r'C:\work\Atlas', availability='active'),
-                                    inventory=SimpleNamespace(chunk_count=986, documents=range(124))), 'Atlas',
-                     stream=sys.stdout)
-        flow.finish('complete', title='Preview only', detail=_UNCHANGED)
-
-
-def _memory_id(number: int) -> str:
-    return f'mem_{number}{"0a1b2c3d" * 8}'[:68]
-
-
-def forget():
-    """Scheduling permanent erasure: the impact under review, its question answered, then the verdict naming the
-    request that undo takes."""
-    from datetime import UTC, datetime
-
-    from daecore.cli.commands.forget import _approve, _emit_schedule_receipt, _render_impact
-    from daecore.memory.forget import short_request_ids
-    from daecore.time_utils import calendar
-
-    ids = tuple(_memory_id(index) for index in range(3))
-    plan = SimpleNamespace(record_count=3, scope={'kind': 'record', 'reference': ids[0]}, direct_match_count=1,
-                           historical_count=2, shared_origin_count=0, record_ids=ids, quarantined_count=0,
-                           unattributable_held_count=0)
-    with term.lifecycle('Scheduling permanent erasure', stream=sys.stdout) as flow:
-        _render_impact(plan)
-        _approve(plan, flow, assume_yes=False, input_fn=_answer_yes)
-        request = 'fg_3f9c0d2e8a7b41c6905d1e2f3a4b5c6d'
-        _emit_schedule_receipt(SimpleNamespace(request_id=request, record_count=3,
-                                               execute_after=datetime(2026, 10, 21, 17, tzinfo=UTC)),
-                               json_mode=False, show=calendar().show, flow=flow,
-                               shown_id=short_request_ids([request])[request])
-
-
 def sync():
     """A catch-up with a source it could not fully read and one not yet connected."""
     from unittest import mock
@@ -418,25 +290,6 @@ def sync():
             term.lifecycle('Syncing sources', stream=sys.stdout) as flow:
         # The result as the catch-up builds it from its lanes.
         _emit_result(_lanes_to_result('manual', lanes, success=''), json_mode=False, flow=flow)
-
-
-def remember():
-    """`daecore remember` saving a new memory from the command line."""
-    from unittest import mock
-
-    from daecore.cli.commands.memory.remember import _render_success
-    from daecore.memory.records.remember import RememberDisposition
-    from daecore.workspace import registry as workspace_registry
-
-    saved = SimpleNamespace(
-        disposition=RememberDisposition.CREATED, similar_memory_id=None, warnings=(),
-        as_payload=lambda: {'memory_id': f'mem_{"0a1b2c3d" * 8}', 'workspace_id': 'ws-0a1b2c3d',
-                            'origin_subtype': 'cli'})
-    atlas = SimpleNamespace(workspace_id='ws-0a1b2c3d', display_name='atlas')
-    registry = SimpleNamespace(workspaces=(atlas,), get={'ws-0a1b2c3d': atlas}.get)
-    with mock.patch.object(workspace_registry, 'load_registry_cached', lambda: registry), \
-            term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
-        _render_success(saved, json_mode=False, flow=flow)
 
 
 def errors():
@@ -513,109 +366,6 @@ def add_moved():
         flow.finish('ready', detail=f'it now lives at {new} (986 passages)')
 
 
-def _installed(title: str) -> None:
-    """The install code's screen once its work settled: the title the new version's screen continues."""
-    import json
-
-    from daecore import _handover
-
-    working, done = _handover.install_rows({'mode': 'provision' if title.startswith('Setting up') else 'update'})
-    screen = _handover.Screen()
-    screen.title(title)
-    screen.work(working)
-    screen.done(done)
-    term.continue_screen(json.dumps({'started': screen.started}))
-
-
-def update():
-    from daecore.cli.commands.update.receipt import UpdateReceipt, render_receipt
-
-    # Show a pause that requires the operator to repair the shared index.
-    paused = ('paused', {'detail': 'the index uses a different passage geometry',
-                         'required_action': 'daecore refresh --all'})
-    for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
-        _installed(r'Updating from C:\Users\person\daecore')
-        with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-            show_installation_check(flow)
-            term.step('info', 'Verifying installation', stream=sys.stdout)
-            render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
-                                         ok=True, source_refresh=True, remains_disabled=disabled,
-                                         index_rebuild=rebuild), flow=flow)
-            flow.finish('complete', title='Updated')
-
-
-def recovery():
-    """A prepared installation fails its recall check and the previous installation is restored."""
-    from daecore.cli.commands.update.receipt import render_activation_problem
-    from daecore.daemon.update.progress import VERIFICATION_STAGE
-    from daecore.daemon.update.proof import recall_failure
-
-    _installed(r'Updating from C:\Users\person\daecore')
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
-        term.step('fail', VERIFICATION_STAGE,
-                  detail=recall_failure({'error': {'message': 'service unavailable'}}), elapsed='12.4s')
-        render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
-                                  flow=flow, remains_disabled=False)
-
-
-def failure():
-    """A failure told once: the failing step with its path and fix, then the update's verdict.
-
-    The model row comes from the real refusal wording and model observer.
-    """
-    from unittest import mock
-
-    from daecore import paths
-    from daecore.cli.commands.update.receipt import render_activation_problem
-    from daecore.inference.model_preparation import RolePrepareOutcome
-    from daecore.inference.model_progress import model_preparation_observer
-    from daecore.private_files import ControlCustodyError, custody_refusal
-
-    home = Path('C:/Users/person/.daecore')
-    # A string path keeps one spelling on every platform.
-    refusal = ControlCustodyError('control path has untrusted write access',
-                                  'C:/Users/person/.daecore/models/managed', 'write')
-    with mock.patch.object(paths, 'home', lambda: home), mock.patch.object(paths, 'models_home', lambda: home / 'models'):
-        problem, remedy = custody_refusal(refusal)
-    _installed(r'Updating from C:\Users\person\daecore')
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
-        observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
-        with observe('embedder', 'example') as report:
-            report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
-        render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=False),
-                                  flow=flow, remains_disabled=True)
-
-
-def refused():
-    """A refusal before any change: the cause with its remedy, then an honest verdict."""
-    from daecore.cli.commands.update.receipt import render_not_applied
-
-    _installed(r'Updating from C:\Users\person\daecore')
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
-        render_not_applied(SimpleNamespace(
-            notes=(), detail='Daecore could not be paused safely: it did not confirm the pause and is accepting work again',
-            repair='daecore disable, then daecore update'), flow=flow)
-
-
-def capacity():
-    """Model pressure and uncertainty rendered by the shared production owner."""
-    from daecore.artifact_cleanup import CapacityPreparation
-    from daecore.inference.model_preparation import PlannedTransfer, PreparePlan
-    from daecore.inference.model_progress import report_capacity_preparation
-
-    transfer = PlannedTransfer('embedder', 'example/model', ('model.onnx',), 128 << 20, 128 << 20)
-    before, after = PreparePlan((transfer,), 192 << 20), PreparePlan((transfer,), 512 << 20)
-    report_capacity_preparation(CapacityPreparation(before, after, after.disk_sufficient, {
-        'bytes_removed': 320 << 20, 'deferred': 1, 'errors': (),
-    }), rerun='daecore update --models', stream=sys.stdout)
-    unknown = PreparePlan((replace(transfer, download_bytes=None),), 512 << 20)
-    report_capacity_preparation(CapacityPreparation(unknown, unknown, unknown.disk_sufficient),
-                                rerun='daecore update --models', stream=sys.stdout)
-
-
 def progress():
     """The shared loader and bar: transient inside a flow, one settled row outside."""
     with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
@@ -629,26 +379,6 @@ def progress():
         pass
     with term.Progress('Rebuilding the word index', 4, stream=sys.stdout) as bar:
         bar.update(4)
-
-
-def _setup_receipt(*, existing):
-    from unittest.mock import patch
-
-    from daecore.inference import profile
-    from daecore.setup.bootstrap.receipt import render_completion
-    from daecore.setup.bootstrap.types import InstallReadiness, InstallResult, StepResult
-
-    result = InstallResult(0, steps=(StepResult('doctor', 'ok'),),
-                           readiness=InstallReadiness('memory-ready', True, 0, 'Memory tools verified'))
-    plan = SimpleNamespace(existing_setup=existing, setup_hosts=('example',), refresh=None)
-    active = SimpleNamespace(profile=profile.profile_for_mode('cuda'))
-    with patch.object(profile, 'active_profile', return_value=active):
-        render_completion(plan, result, home=r'C:\Users\person\.daecore')
-
-
-def setup():
-    for existing in (False, True):
-        _setup_receipt(existing=existing)
 
 
 def live():
@@ -684,137 +414,6 @@ def live():
         time.sleep(2)
 
 
-def first_run():
-    """`daecore setup` on a new machine: the install under setup's title, then setup's receipt
-    once its full-screen pages close."""
-    _installed(r'Setting up C:\Users\person\.daecore')
-    _setup_receipt(existing=False)
-
-
-def install_ends():
-    """An install that fails under its title, one stopped with Ctrl-C, and a machine with no build."""
-    from unittest import mock
-
-    from daecore import _handover
-
-    failed = _handover.Screen()
-    failed.title('Updating to v0.3.1')
-    failed.work('Installing')
-    failed.failed('Could not install Daecore', 'package installation failed (exit 2)\n'
-                  'error: Failed to fetch: https://pypi.org/simple/onnxruntime/')
-    stopped = _handover.Screen()
-    stopped.title('Updating to v0.3.1')
-    stopped.work('Installing')
-    stopped.cancelled('nothing changed')
-    with mock.patch.object(_handover, 'this_platform', lambda: ('aarch64-pc-windows-msvc', 'Windows on Arm')):
-        _handover.Screen().problem(*_handover.platform_refusal())
-
-
-def not_set_up():
-    """Before setup: the launcher's answers for a command, `setup --guide` and an agent host,
-    then doctor's answer where setup was undone, all one sentence."""
-    import _daecore_entry as launcher
-
-    fresh = launcher.RuntimeSelection(None, False)
-    for command, args in (('daecore', ['status']), ('daecore', ['setup', '--guide']), ('daecore-mcp', [])):
-        launcher.answer_without_runtime(command, args, fresh)
-    term.precondition(launcher.NOT_SET_UP, 'setup', stream=sys.stdout)
-
-
-def version_notice():
-    """The line before an interactive command: a newer Daecore command, then the daily notices
-    for a newer release and for a newer commit in a source install's folder."""
-    import argparse
-    from unittest import mock
-
-    from daecore.cli import version_notice as notice
-    from daecore.daemon import release_notices
-
-    newer = SimpleNamespace(seed_version='0.3.1', active_version='0.3.0')
-    claims = (release_notices.ReleaseNotice('0.3.2', False, '0.3.1', 'daecore update'),
-              release_notices.ReleaseNotice('1a2b3c4d5e6f7a8b', True, '0.3.0+src1f2e',
-                                            r'daecore update --source C:\Users\person\daecore'))
-    with mock.patch('daecore.daemon.runtime.detect_seed_drift', lambda: newer):
-        notice.show(argparse.Namespace(cmd='status'))
-    for claimed in claims:
-        with mock.patch('daecore.daemon.runtime.detect_seed_drift', lambda: None), \
-                mock.patch.object(release_notices, 'claim_human_release_notice', lambda claimed=claimed: claimed):
-            notice.show(argparse.Namespace(cmd='status'))
-
-
-def correct():
-    """`daecore memory correct --replace`: the review, then the correction and how to undo it."""
-    from daecore.approval import approve_binary, ask
-    from daecore.cli.commands.memory.verbs import (
-        _correction_question,
-        _finish_correction,
-        _show_corrected,
-        _show_review,
-    )
-
-    current = SimpleNamespace(record=SimpleNamespace(id=_memory_id(1), is_current=True,
-                                                     content='The nightly sync runs at 2 a.m.'))
-    with term.lifecycle('Replacing a memory', stream=sys.stdout) as flow:
-        _show_review([current], None, 'The nightly sync runs at 3 a.m.', 'the schedule moved')
-        ask(flow, lambda: approve_binary(prompt=_correction_question('replace', [current], None), assume_yes=True,
-                                         dry_run=False, stream=sys.stdout), step='Approve correction', stream=sys.stdout)
-        detail = _show_corrected({'outcome': 'replaced', 'retired': [_memory_id(1)], 'id': _memory_id(2),
-                                  'correction_id': 'corr_0a1b2c3d4e5f'}, replayed=False)
-        _finish_correction(None, flow=flow, detail=detail)
-
-
-def revert():
-    """`daecore memory revert`: the restored memory, with the replacement the correction made removed."""
-    from daecore.cli.commands.memory.verbs import _finish_revert, _show_reverted
-
-    with term.lifecycle('Reverting correction corr_0a1b2c3d4e5f', stream=sys.stdout) as flow:
-        detail = _show_reverted({'target_ids': [_memory_id(1)], 'removed_count': 1}, None)
-        _finish_revert(flow, stream=sys.stdout, detail=detail)
-
-
-def backup():
-    """`daecore memory backup`: a checked snapshot of memory and settings."""
-    from daecore.cli.commands.memory.backup import BackupOutcome, _finish_backup
-
-    destination = Path(r'D:\backups\daecore')
-    with term.lifecycle(f'Backing up to {destination}', stream=sys.stdout,
-                        verdicts={'failed': 'Backup did not finish'}) as flow:
-        flow.stage('resolved', 'Checking the backup folder', detail=str(destination))
-        flow.stage('apply', 'Saving memory and settings', detail='encrypted; search indexes are left out')
-        with term.task('Copying memory and settings', stream=sys.stdout) as task:
-            task.stop('ok', detail='copied and checked')
-        _finish_backup(BackupOutcome(ok=True, destination=destination, detail='', project_count=1,
-                                     record_count=1204, meta_included=True), flow=flow)
-
-
-def restore_plan():
-    """`daecore memory restore <checkpoint>`: the plan approved before the question, here as its preview, for a
-    checkpoint whose live store is damaged."""
-    from daecore.cli.commands.memory.backup import _restore_review
-
-    checkpoint = Path(r'C:\Users\person\.daecore\recovery\checkpoints\cp-20261020T150000000000Z-1a2b3c4d5e6f-m')
-    plan = SimpleNamespace(path=checkpoint, created_at='2026-10-20T15:00:00Z', record_count=1204,
-                           meta_included=True, destination_home=Path(r'C:\Users\person\.daecore'),
-                           damaged_live_stores=[SimpleNamespace(
-                               path=r'C:\Users\person\.daecore\projects\default\store.enc',
-                               reason='its integrity check failed', erasure_floor_unknown=False)])
-    with term.lifecycle(f'Previewing restore from {checkpoint}', stream=sys.stdout) as flow:
-        term.review(*_restore_review(plan), stream=sys.stdout)
-        flow.finish('complete', title='Preview only', detail='nothing was replaced')
-
-
-def rebuild_word_index():
-    """`daecore memory rebuild-word-index`: a check that matches, one that finds drift, then the rebuild."""
-    from daecore.cli.commands.memory.word_index import _finish
-
-    drift = {'entry_faults': 3, 'text_error': None, 'rebuilt': False}
-    for title, found in (('Checking the word index', {**drift, 'entry_faults': 0}),
-                         ('Checking the word index', drift),
-                         ('Rebuilding the word index', {**drift, 'rebuilt': True})):
-        with term.lifecycle(title, stream=sys.stdout) as flow:
-            _finish(found, flow=flow)
-
-
 def refresh():
     """`daecore refresh --all`: the index rebuilt and published, then Daecore restarted to serve it."""
     from daecore.cli.commands.restart import _report_verified
@@ -836,41 +435,53 @@ def refresh():
                                            status=PublicationStatus.from_result({}), finish=True)
 
 
+def _find_files(finding, root: str, files: int, wait) -> None:
+    folders = ('docs', 'docs/cli', 'docs/setup', 'notes')
+    for index in range(files):
+        finding.found(rf'{root}\{folders[index * len(folders) // files]}\{index}.md')
+        wait(0.004)
+    finding.close()
+
+
+def _compare_files(watch, files: int, changed: int, wait) -> None:
+    for index in range(1, files + 1):
+        watch.compare(index, files, f'docs/{index}.md')
+        wait(0.004)
+    if changed:
+        _index_changed_files(watch, changed, wait)
+
+
+def _index_changed_files(watch, changed: int, wait) -> None:
+    from daecore.retrieval.ledger_comparison import SweepResult
+
+    due = {f'docs/new-{index}.md': 'new' for index in range(3)}
+    due.update({f'docs/{index}.md': 'changed' for index in range(changed - 4)})
+    due['docs/retired.md'] = 'gone'
+    watch.looked(SweepResult(due, {}, {}, True))
+    watch.reads(len(due))
+    for index, key in enumerate(due):
+        watch.turn(key)
+        wait(3 if index == 14 else 0.1)  # one slow file stays named while it runs
+        watch.turned(key, 'withdrawn' if key == 'docs/retired.md' else 'indexed')
+
+
 def _refreshed_workspaces(*, pause: float = 0.0) -> None:
     """The build's own display fed a fixture's events: a workspace that changed, one that did not, then
     memory search. ``pause`` slows each step so the live rows can be watched in a terminal."""
     import time
 
     from daecore.retrieval.build.workspace_progress import WorkspaceProgress, report_memory_search
-    from daecore.retrieval.ledger_comparison import SweepResult
 
     def wait(scale=1.0):
         if pause:
             time.sleep(pause * scale)
 
     workspaces = ((r'C:\work\handbook', 'Handbook', 312, 32), (r'C:\work\research', 'Research', 1024, 0))
-    folders = ('docs', 'docs/cli', 'docs/setup', 'notes')
     for position, (root, name, files, _changed) in enumerate(workspaces, 1):
-        finding = WorkspaceProgress(name, position, len(workspaces), root, stream=sys.stdout)
-        for index in range(files):
-            finding.found(rf'{root}\{folders[index * len(folders) // files]}\{index}.md')
-            wait(0.004)
-        finding.close()
+        _find_files(WorkspaceProgress(name, position, len(workspaces), root, stream=sys.stdout), root, files, wait)
     for position, (root, name, files, changed) in enumerate(workspaces, 1):
         with WorkspaceProgress(name, position, len(workspaces), root, stream=sys.stdout) as watch:
-            for index in range(1, files + 1):
-                watch.compare(index, files, f'docs/{index}.md')
-                wait(0.004)
-            due = {f'docs/new-{index}.md': 'new' for index in range(3)}
-            due.update({f'docs/{index}.md': 'changed' for index in range(changed - 4)})
-            due['docs/retired.md'] = 'gone'
-            if changed:
-                watch.looked(SweepResult(due, {}, {}, True))
-                watch.reads(len(due))
-                for index, key in enumerate(due):
-                    watch.turn(key)
-                    wait(3 if index == 14 else 0.1)  # one slow file stays named while it runs
-                    watch.turned(key, 'withdrawn' if key == 'docs/retired.md' else 'indexed')
+            _compare_files(watch, files, changed, wait)
     with term.Progress('Indexing memories', None, tally='indexed', heading=('Memory search', None),
                        settle=False, stream=sys.stdout) as memories:
         for count in range(0, 4216, 107):
@@ -888,204 +499,6 @@ def refresh_live():
         flow.finish('complete', title='Ready')
 
 
-def _restart_rows(flow, *, running: bool) -> None:
-    """The rows `daecore restart` shows while it works, typed here because they wrap that work."""
-    endpoint = '127.0.0.1:7424'
-    flow.stage('resolved', 'Resolved the Daecore endpoint', detail=endpoint)
-    flow.stage('preflight', 'Verifying Daecore ownership', detail='before termination')
-    if running:
-        flow.stage('apply', 'Draining and stopping Daecore', detail=endpoint)
-        with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:
-            step.stop('ok')
-    flow.stage('apply', 'Starting Daecore', detail=endpoint)
-    with term.task('Starting Daecore', stream=sys.stdout) as step:
-        step.stop('ok')
-
-
-def restart():
-    """`daecore restart` replacing a running Daecore."""
-    from daecore.cli.commands.restart import _report_verified
-
-    with term.lifecycle(None, stream=sys.stdout) as flow:
-        _restart_rows(flow, running=True)
-        _report_verified(flow, was_running=True, lingering_pid=None, finish=True)
-
-
-def _disabled_state(status: str):
-    from daecore.enablement import SentinelResult
-
-    return [SentinelResult('user', Path(r'C:\Users\person\.daecore\disabled'), status)]
-
-
-def enable():
-    """`daecore enable` starting Daecore again, then `daecore enable atlas` for one workspace."""
-    from daecore.cli.commands.lifecycle import (
-        _run_lifecycle_transition,
-        _show_workspace_availability,
-    )
-    from daecore.cli.commands.restart import _report_verified
-    from daecore.daemon.disable import DaemonControlResult
-
-    def started():
-        with term.child_flow(stream=sys.stdout) as flow:
-            _restart_rows(flow, running=False)
-            _report_verified(flow, was_running=False, lingering_pid=None, finish=False)
-        return DaemonControlResult('started', 'Daecore is running and verified')
-
-    _run_lifecycle_transition(action='enable', sentinel_stage='Removing disabled state',
-                              daemon_stage='Restarting Daecore', daemon_stage_detail='waiting for verified health',
-                              transition=lambda: _disabled_state('removed'), daemon_control=started)
-    _show_workspace_availability(disable=False, already=False, label='atlas', root=r'C:\Users\person\atlas',
-                                 token='atlas', warning=None)
-
-
-def disable():
-    """`daecore disable` stopping Daecore, then `daecore disable atlas` for one workspace."""
-    from daecore.cli.commands.lifecycle import (
-        _run_lifecycle_transition,
-        _show_workspace_availability,
-    )
-    from daecore.daemon.disable import DaemonControlResult
-
-    _run_lifecycle_transition(action='disable', sentinel_stage='Creating disabled state',
-                              daemon_stage='Stopping Daecore', daemon_stage_detail='waiting for shutdown',
-                              transition=lambda: _disabled_state('created'),
-                              daemon_control=lambda: DaemonControlResult('stopped', '127.0.0.1:7424 is down'))
-    _show_workspace_availability(disable=True, already=False, label='atlas', root=r'C:\Users\person\atlas',
-                                 token='atlas', warning=None)
-
-
-_RELOCATE_FROM, _RELOCATE_TO = Path(r'C:\Users\person\.daecore'), Path(r'D:\Daecore')
-
-
-def _relocate_plan():
-    from daecore.daemon.relocation.coordinator import RelocatePlan
-    from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
-
-    return RelocatePlan(source=_RELOCATE_FROM, target=_RELOCATE_TO, allowed=True,
-                        reason='target is local-only and available', action_hint='daecore status',
-                        capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('D:\\'), 6_980_000_000,
-                                                                            872_000_000_000),)),
-                        payload_bytes=6_870_000_000)
-
-
-def _renamed_plan():
-    """A move on the drive the home is on, which renames the folder."""
-    from daecore.daemon.relocation.coordinator import RelocatePlan
-    from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
-
-    return RelocatePlan(source=_RELOCATE_FROM, target=Path(r'C:\Daecore'), allowed=True,
-                        reason='target is local-only and available', action_hint='daecore status',
-                        capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('C:\\'), 1_048_576,
-                                                                            212_000_000_000),)),
-                        payload_bytes=6_870_000_000, method='rename')
-
-
-def _relocated(service, *, old, connections=(), plan=None, rename_refused=None):
-    """`daecore relocate D:\\Daecore --yes` whose move is recorded: the plan, then the four-part result."""
-    from daecore.cli.commands.relocate import _approve, _finish, _render_plan
-    from daecore.daemon.relocation.coordinator import RelocateResult
-
-    plan = plan or _relocate_plan()
-    # A refused rename is copied under a plan of its own.
-    moved = plan if rename_refused is None else replace(plan, method='copy')
-    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout,
-                        verdicts={'failed': 'Move did not finish'}) as flow:
-        _render_plan(plan, stream=sys.stdout)
-        _approve(plan, flow, assume_yes=True)
-        with term.task("Moving Daecore's home", stream=sys.stdout) as task:
-            task.stop('ok')
-        _finish(RelocateResult(_RELOCATE_FROM, plan.target, moved=True, dry_run=False, activated=True,
-                               service=service, plan=moved, detail='', rename_refused=rename_refused),
-                connections=connections, connections_error=None,
-                old=None if old is None else {'path': str(_RELOCATE_FROM), 'moved_to': str(plan.target),
-                                              'payload_bytes': 6_870_000_000, 'more': False, **old},
-                flow=flow)
-
-
-def relocate():
-    """A move to another drive: the service restarts and the old copy is already gone."""
-    _relocated('running', old={'removed': True, 'waiting': None, 'left': []})
-
-
-def relocate_waiting():
-    """A move whose old copy waits on a file in use, with an agent app entry someone edited by hand."""
-    _relocated('running', old={'removed': False, 'waiting': 'a file is open in another program', 'left': []},
-               connections=(Path(r'C:\Users\person\.codex\config.toml'),))
-
-
-def relocate_renamed():
-    """`daecore relocate C:\\Daecore --yes` on the home's drive: the folder is renamed, so nothing is left behind."""
-    _relocated('running', old=None, plan=_renamed_plan())
-
-
-def relocate_rename_refused():
-    """A rename refused because a program held a file in the home open: Daecore copied the home instead."""
-    _relocated('running', old={'removed': False, 'waiting': None, 'left': []}, plan=_renamed_plan(),
-               rename_refused='The process cannot access the file because it is being used by another process')
-
-
-def relocate_restart_failed():
-    """A recorded move whose service did not start at the new folder: the command fails and names the fix."""
-    _relocated('failed', old={'removed': True, 'waiting': None, 'left': []})
-
-
-def relocate_refused():
-    """`daecore relocate E:\\Daecore` on a USB drive: refused before anything is copied."""
-    from daecore.cli.commands.relocate import _refused
-
-    plan = replace(_relocate_plan(), allowed=False, target=Path(r'E:\Daecore'),
-                   reason='the target is not on a fixed local drive: E:\\ is a drive attached over USB',
-                   action_hint='Choose a folder on a fixed local drive: Daecore stops working whenever its drive '
-                               'is unplugged.')
-    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout,
-                        verdicts={'failed': 'Move did not finish'}) as flow:
-        _refused(plan, flow)
-
-
-def relocate_preview():
-    """`daecore relocate D:\\Daecore --dry-run`: the plan, and nothing moved."""
-    from daecore.cli.commands.relocate import _preview
-
-    with term.lifecycle(f'Moving Daecore to {_RELOCATE_TO}', stream=sys.stdout,
-                        verdicts={'failed': 'Move did not finish'}) as flow:
-        _preview(_relocate_plan(), flow)
-
-
-def uninstall():
-    """`daecore uninstall`, which keeps memory: what goes and what stays, its one question answered, then the
-    receipt. Its notices are typed here from the removal step's wording."""
-    from daecore.cli.commands import setup as command
-    from daecore.setup.uninstall_types import UninstallNotice
-
-    home = r'C:\Users\person\.daecore'
-    files = [SimpleNamespace(target_path=Path(name), planned_status='removed', planned_detail='')
-             for name in ('.claude.json', 'CLAUDE.md', 'config.toml', 'AGENTS.md')]
-    notices = [('ok', 'Stop Daecore', 'Daecore stopped'),
-               ('ok', 'Host wiring', '4 artifacts unwired'),
-               ('ok', 'System removed', '9 paths — runtime, index, model caches, config/registry, backups'),
-               ('ok', 'Memory bundle', rf'preserved — 1,204 records at {home}\projects'),
-               ('ok', 'Keychain', 'preserved — bundle stays decryptable'),
-               ('ok', 'Uninstall result', 'uninstalled')]
-    with command._uninstall_flow(home, dry_run=False, purge=False) as flow:
-        flow.stage('resolved', 'Planning the removal')
-        flow.stage('preflight', 'Checking what is safe to remove')
-        command._review_uninstall(files, purge=False, record_count=1204, key_plan=None, moves_left=())
-        command._confirm_uninstall(flow, purge=False, home_path=home, assume_yes=False, confirm_purge=None,
-                                   input_fn=_answer_yes)
-        flow.stage('apply', 'Removing Daecore', detail='Daecore stays stopped until this finishes')
-        for level, label, detail in notices:
-            command._render_uninstall_notice(UninstallNotice(level, label, detail))
-        command._render_uninstall_notice(UninstallNotice(
-            'info', 'Memory kept', 'a later `daecore setup` adopts it; other workspaces were de-registered',
-            persistent=True))
-        command._render_uninstall_notice(UninstallNotice(
-            'info', 'Daecore command', 'removed once this command exits; if it stays, run `pipx uninstall daecore`',
-            persistent=True))
-        flow.stage('verify', 'Checking nothing was left behind')
-        flow.finish('complete', detail='only your encrypted memory remains in this folder once this command exits')
-
-
 def help_all():
     """`daecore --help --all`: plain help plus the advanced commands and options."""
     parser = build_parser()
@@ -1093,32 +506,32 @@ def help_all():
     parser.print_help()
 
 
-def help_pages():
-    """Each command's `--help` page, for every command some help lists; the root page has its own
-    screens. A page that `--all` changes follows in that form too."""
-    import io
-
+def _listed_pages(parser, path=()):
+    """Every command some help lists, with its parser, a group's own page before its members."""
     from daecore.cli.parser.visibility import (
         _GROUP_VISIBILITY,
         VisibilityClass,
         listed_with_all_help,
     )
 
-    def pages(parser, path=()):
-        for action in parser._actions:
-            if isinstance(action, argparse._SubParsersAction):
-                for name, page in action.choices.items():
-                    command = (*path, name)
-                    if (_GROUP_VISIBILITY[path][name] is VisibilityClass.OPERATOR
-                            or listed_with_all_help(' '.join(command))):
-                        yield command, page
-                    yield from pages(page, command)
+    groups = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+    for name, page in (choice for group in groups for choice in group.choices.items()):
+        command = (*path, name)
+        if _GROUP_VISIBILITY[path][name] is VisibilityClass.OPERATOR or listed_with_all_help(' '.join(command)):
+            yield command, page
+        yield from _listed_pages(page, command)
+
+
+def help_pages():
+    """Each command's `--help` page, for every command some help lists; the root page has its own
+    screens. A page that `--all` changes follows in that form too."""
+    import io
 
     def rendered(page, show_all, stream=None):
         page.help_all = show_all
         page.print_help(file=stream)
 
-    for command, page in pages(build_parser()):
+    for command, page in _listed_pages(build_parser()):
         shown = None
         for show_all in (False, True):
             text = io.StringIO()
