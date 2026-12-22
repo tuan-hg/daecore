@@ -40,7 +40,8 @@ daecore doctor
   repairing anything. When the service refuses agents' reads, for example
   during an integrity breach or with a search index it cannot use, status
   says why on the state row, names the fix and ends with `▲`. It also ends
-  with `▲` whenever the state row says `needs attention`. For example,
+  with `▲` whenever the state row says `needs attention`, or when an update,
+  restore or similar work stopped part way and needs recovery. For example,
   `runtime ownership unresolved` can mean that the service was killed and left
   its record behind; run `daecore restart`.
 - **`daecore doctor`** runs its checks and reports each problem with its fix; it

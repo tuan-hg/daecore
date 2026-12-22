@@ -41,6 +41,12 @@ def _setup_unfinished(snapshot: SystemStatusSnapshot) -> bool:
     return daemon.state == 'running' and (daemon.readiness or {}).get('posture') == 'model-free'
 
 
+def _stopped_operation(snapshot: SystemStatusSnapshot) -> bool:
+    """An update, restore or similar work whose process ended before it finished. Records that
+    cannot be read also ask for recovery; they are their own problem."""
+    return snapshot.maintenance.get('integrity') == 'ok' and bool(snapshot.maintenance.get('recovery_required'))
+
+
 # In the order the JSON lists them.
 PROBLEMS: dict[str, Problem] = {
     'not_set_up': Problem('Daecore is not set up', own_row=True),
@@ -84,6 +90,8 @@ PROBLEMS: dict[str, Problem] = {
     'maintenance_evidence_invalid': Problem(
         'maintenance records need attention',
         lambda s: s.maintenance.get('integrity') not in {None, 'ok', 'control_unsafe'}),
+    'maintenance_recovery_required': Problem(
+        'an operation stopped part way', _stopped_operation, own_row=True),
     'setup_unfinished': Problem(
         'setup has not prepared the models', _setup_unfinished, state='setup not finished', fix='daecore setup'),
     'models_unavailable': Problem(
