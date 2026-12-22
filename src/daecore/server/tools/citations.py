@@ -76,9 +76,9 @@ def update_citations(
     the claim no longer holds, correct it with `correct_memory` instead. To
     repair a flagged citation:
     - `changed`: `was` and `now` show its words, or the text beside them.
-      Renew it while the quoted words still stand, or edit it to quote the
-      words that stand `now`.
-    - `moved`: edit it to `moved_to`, with its quote.
+      Renew it while the quoted words still stand, or edit its
+      `target_quote` to the words that stand `now`.
+    - `moved`: edit its `target_path` to `moved_to`.
     - `gone`: edit it to where its words stand now, or remove it when the
       source no longer exists.
     - `unresolved`: the source is missing or hidden from you, perhaps behind
@@ -121,15 +121,14 @@ def _change(memory_id: str, memory_revision: str, changes: CitationChanges, auth
     from daecore.memory.store import MemoryStoreWriteError
 
     store = get_context().memory_store()
-    # A renewal binds a citation's own target again, so its source joins the one lookup this write makes. The reviewed
-    # memory_revision refuses the write if this memory is no longer current.
-    held = store.get(memory_id) if changes.renew else None
+    # An edit keeps what it leaves out, and a renewal keeps everything, so what they keep joins the one lookup this write
+    # makes. The reviewed memory_revision refuses the write if this memory is no longer current.
+    held = store.get(memory_id) if changes.edit or changes.renew else None
     try:
         result = store.update_citations(
             memory_id, memory_revision=memory_revision,
             add=changes.add, remove=changes.remove, edit=changes.edit, renew=changes.renew, author=author,
-            corpus_resolver=corpus_citation_resolver(
-                (*changes.targets, *changes.renewed_targets(held)), home=author.workspace_id),
+            corpus_resolver=corpus_citation_resolver(changes.lookups(held), home=author.workspace_id),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
         return failed_from(citations_packet, exc)

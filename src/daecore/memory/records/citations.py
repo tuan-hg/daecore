@@ -27,6 +27,7 @@ from daecore.source_identity import is_native_source_id
 from daecore.time_utils import format_time
 
 CITATION_RELATION = 'cites'
+CITATION_QUOTES = ('source_quote', 'target_quote')
 EDGE_IDENTITY_SCHEMA = 'edge.v1'
 CITATIONS_PER_RECORD_MAX = 32
 CITATION_QUOTE_MAX_CHARS = 512
@@ -35,9 +36,8 @@ CITED_KINDS = (
 )
 _RECORD_BINDING_FIELDS = frozenset({'incarnation_id', 'content_revision'})
 _QUOTE_REQUIRED = (
-    'a citation of a document, a passage or an imported memory needs target_quote: the phrase or sentence this '
-    'claim rests on, copied as the document writes it; a citation saved without one cannot be renewed: edit '
-    'it, naming its target again with a target_quote'
+    'a citation of a file, a passage or an imported memory needs target_quote: the words this claim rests on, copied '
+    'as the file writes them; a citation saved without one cannot be renewed: edit it, adding a target_quote'
 )
 _NOTHING_TO_QUOTE = (
     "this passage holds only lines the file's reader wrote, such as a page heading, so it has no words to quote "
@@ -75,8 +75,10 @@ class CitationInput:
     target_path: str | None = None
     # The workspace and path of the source file a saved citation quotes, for a renewal of it.
     source: tuple[str, str] | None = None
-    # For a renewal: the locator the citation was bound under; its words are sought again only where it names.
+    # For kept words: the locator the citation was bound under; they are sought again only where it names.
     renewing: DocumentLocator | None = None
+    # The quotes an edit leaves out, which stay as the saved citation has them.
+    keeps: frozenset[str] = frozenset()
 
     @property
     def lookup(self) -> str | tuple[str, ...]:
@@ -191,13 +193,13 @@ def record_binding(record: Any) -> dict[str, str]:
 def _located(document: DocumentTarget, content: str, quote: str | None) -> DocumentLocator:
     """The locator of a citation's words in its document. It must quote them, because without them any edit to its whole
     section or file would flag it; an indexed records file keeps no text to quote and is cited whole."""
-    if document.source_text is not None:
-        return _quoted_in_source(document, quote or '')
-    if document.outline is not None and quote is None:
+    if quote is None and (document.outline is not None or document.source_text is not None):
         nothing_to_quote = document.runs is not None and not document.runs
         raise CitationError('quote_required', _NOTHING_TO_QUOTE if nothing_to_quote else _QUOTE_REQUIRED,
                             field='target_quote')
     try:
+        if document.source_text is not None:
+            return locate_source_quote(document.source_text, quote or '', scope=document.scope, path=document.path)
         if document.outline is None:
             return locate_records_file(
                 scope=document.scope, path=document.path,
@@ -218,13 +220,6 @@ def _located(document: DocumentTarget, content: str, quote: str | None) -> Docum
                 "such as a page heading or a page's links, is not the file's words at all; quote the "
                 'words as the document writes them'
             )) from exc
-        raise CitationError(exc.code, str(exc), field=exc.field) from exc
-
-
-def _quoted_in_source(document: DocumentTarget, quote: str) -> DocumentLocator:
-    try:
-        return locate_source_quote(document.source_text or '', quote, scope=document.scope, path=document.path)
-    except LocatorError as exc:
         raise CitationError(exc.code, str(exc), field=exc.field) from exc
 
 
@@ -360,6 +355,7 @@ def refuse_held_retired_targets(record: Any, retired: frozenset[str]) -> None:
 __all__ = [
     'CITATIONS_PER_RECORD_MAX',
     'CITATION_QUOTE_MAX_CHARS',
+    'CITATION_QUOTES',
     'CITATION_RELATION',
     'CITED_KINDS',
     'CitationError',

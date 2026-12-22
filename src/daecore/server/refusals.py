@@ -114,8 +114,7 @@ _STEPS: dict[str, NextStep] = {
     'ambiguous_quote': NextStep(_QUOTE, _AGENT),
     'quote_required': NextStep('Add target_quote: the words the claim rests on, copied as the file writes them; '
                                'if the error says the passage has none, cite its file or a heading instead. To '
-                               'renew a citation saved without one, edit it, naming its target again with a '
-                               'target_quote.', _AGENT),
+                               'renew a citation saved without one, edit it with a target_quote.', _AGENT),
     'self_citation': NextStep('Cite other evidence: a memory cannot cite itself.', _AGENT),
     'replacement_cites_target': NextStep('Drop the citation of a memory this correction retires: from this call, '
                                          'or from the existing replacement with update_citations; then correct '

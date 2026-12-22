@@ -514,6 +514,19 @@ def test_a_document_quote_keeps_the_files_spacing_so_retyping_it_renews_the_cita
     assert result['edited'] == [{'from': entry['edge_id'], 'to': entry['edge_id']}]
 
 
+def test_an_edit_of_the_memorys_own_words_keeps_the_cited_passage(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    record = store.remember('the deployment needs an index rebuild', corpus_resolver=_corpus(CORPUS),
+                            citations=(CitationInput(PASSAGE, target_quote='index was stale'),)).record
+    (made,) = record.citations
+    store.update_citations(
+        record.id, corpus_resolver=_corpus(CORPUS), memory_revision=store.observe(record.id).memory_revision,
+        edit=((made['edge_id'], CitationInput(None, source_quote='index rebuild', keeps=frozenset({'target_quote'}))),))
+    (entry,) = store.get(record.id).citations
+    assert (entry['source_quote'], entry['target_id']) == ('index rebuild', PASSAGE)
+    assert entry['target_binding'] == made['target_binding']
+
+
 @pytest.mark.parametrize('cited', ['passage', 'file'])
 def test_the_fixture_for_citations_without_a_quote_binds_as_a_save_does(cited) -> None:
     """Tests that need a citation without a quote build it outside the binder, so a quoted one pins the two

@@ -4,6 +4,7 @@ from contextlib import closing
 
 import pytest
 
+from daecore.documents.identity import heading_id
 from daecore.memory import index_projection
 from daecore.memory.citation_resolution import resolve_citation_target
 from daecore.memory.records.citations import CitationInput
@@ -42,6 +43,19 @@ def _project(store, base, memory):
         conn.commit()
 
 
+def _edit(tools, store, memory, **change):
+    """Edit the memory's one citation; the reply, and the citation as it is afterwards."""
+    (entry,) = store.get(memory).citations
+    reply = shown_packet(tools['update_citations'](
+        id=memory, model=MODEL, edit=[{'edge_id': entry['edge_id'], **change}], **tool_revision_arguments(memory)))
+    (entry,) = store.get(memory).citations
+    return reply, entry
+
+
+def _kept(entry):
+    return entry['target_id'], entry.get('source_quote'), entry.get('target_quote')
+
+
 def _flag(tools, memory):
     (item,) = [item for item in _recall(tools['recall'])['items'] if item['id'] == shown(memory)]
     return item.get('support', {}).get('status')
@@ -71,7 +85,8 @@ def test_every_write_refuses_a_document_citation_without_a_quote_and_saves_nothi
         return tools['update_citations'](id=memory, model=MODEL, **change, **tool_revision_arguments(memory))
 
     before = _saved(store)
-    refused = shown_packet(call())
+    # An edit that leaves the quote out keeps it, so only dropping it asks for one.
+    refused = shown_packet(call(**({'target_quote': None} if write == 'edit' else {})))
     assert (refused['ok'], refused['code'], refused['field']) == (False, 'quote_required', field), refused
     assert _saved(store) == before
     assert shown_packet(call(target_quote='Keep the logs.'))['ok'] is True
@@ -138,3 +153,47 @@ def test_renewing_a_passage_citation_without_a_quote_asks_for_one_after_reindexi
                                                      **tool_revision_arguments(memory)))
     assert (refused['ok'], refused['code'], refused['field']) == (False, 'quote_required', 'renew[0].target_quote')
     assert _saved(store) == before
+
+
+def test_an_edit_keeps_what_it_leaves_out(served):
+    tools, base, store = served
+    other = _remember(store, base, 'The installer guide was read twice.')
+    memory = _remember(store, base, 'The installer runs twice, as the guide says.',
+                       CitationInput(GUIDE_ID, source_quote='runs twice', target_quote=QUOTE))
+
+    def edit(**change):
+        return _edit(tools, store, memory, **change)
+
+    # New words of the source alone, then of the memory alone; null drops a quote.
+    assert _kept(edit(target_quote='Keep the logs.')[1]) == (GUIDE_ID, 'runs twice', 'Keep the logs.')
+    assert _kept(edit(source_quote='as the guide says')[1]) == (GUIDE_ID, 'as the guide says', 'Keep the logs.')
+    assert _kept(edit(source_quote=None)[1]) == (GUIDE_ID, None, 'Keep the logs.')
+    # A document needs its quote, and an edit that changes nothing says how to bind the citation again.
+    for change, code, field, step in [({'target_quote': None}, 'quote_required', 'edit[0].target_quote', 'target_quote'),
+                                      ({}, 'invalid_request', 'edit[0]', 'renew')]:
+        refused, entry = edit(**change)
+        assert (refused['code'], refused['field']) == (code, field) and step in refused['error'], refused
+        assert _kept(entry) == (GUIDE_ID, None, 'Keep the logs.')
+    # The old source's words never follow to another memory, which is cited whole.
+    assert _kept(edit(target_id=shown(other))[1]) == (other, None, None)
+
+
+def test_an_edit_of_other_words_leaves_a_quote_where_it_was_bound(served):
+    """One sentence stands in two sections, so only the saved place tells which of them the citation means."""
+    tools, base, store = served
+    _write(base, f'# Guide\n\n## Install\n\n{QUOTE}\n\n## Repair\n\n{QUOTE}\n\nCheck the log.\n')
+    memory = _remember(store, base, 'The installer runs twice.')
+    repair = heading_id(WS, 'docs/guide.md', ('Guide', 'Repair'), 0)
+    added = shown_packet(tools['update_citations'](
+        id=memory, model=MODEL, add=[{'target_id': shown(repair), 'target_quote': QUOTE}],
+        **tool_revision_arguments(memory)))
+    assert added['ok'], added
+    (made,) = store.get(memory).citations
+
+    reply, entry = _edit(tools, store, memory, source_quote='runs twice')
+    assert reply['ok'], reply
+    assert _kept(entry) == (repair, 'runs twice', QUOTE) and entry['target_binding'] == made['target_binding']
+    # New words may stand anywhere in the file.
+    reply, entry = _edit(tools, store, memory, target_quote='Check the log.')
+    assert reply['ok'], reply
+    assert _kept(entry) == (repair, 'runs twice', 'Check the log.')

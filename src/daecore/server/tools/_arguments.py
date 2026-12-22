@@ -285,11 +285,10 @@ class CitationEdit(TypedDict):
 
 
 CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
-    "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect "
-    'or a `support` block shows it, with its new `target_id` or `target_path` and its quotes (`source_quote`, '
-    '`target_quote`), '
-    'read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it '
-    'reads now, name it in `renew`.'
+    "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a "
+    '`support` block shows it, with only what changes: a new `target_quote`, `source_quote`, `target_path` or '
+    '`target_id`, read as in `add`. What you leave out stays as it is; null drops a quote. A changed one is replaced '
+    'under a new edge id; to bind one again to its source as it reads now, name it in `renew`.'
 ))]
 
 __all__ = [

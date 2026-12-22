@@ -418,12 +418,15 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 | Status | Repair |
 |---|---|
 | `changed`, the quoted words still stand, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
-| `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit it in place by its edge id, quoting the words as they stand `now` |
-| `moved` | Edit it in place by its edge id, with the target and quotes it should have now |
-| `gone`, and its words stand somewhere else now | Edit it in place by its edge id, naming that file or heading |
+| `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit its `target_quote` to the words that stand `now` |
+| `moved` | Edit its `target_path` to `moved_to` |
+| `gone`, and its words stand somewhere else now | Edit its `target_path` or `target_id` to that file or heading |
 | `gone`, because the source no longer exists | Remove it |
 | The claim is wrong | Correct the memory instead |
 
+- An `edit` names a citation by its `edge_id` and only what changes. What it leaves
+  out stays as it is, and `null` drops a quote. A quote never follows to a cited
+  memory, which is cited whole unless the edit quotes it.
 - A `changed` citation shows what the quoted words `was` and what stands there
   `now`, each at most 200 characters around the difference. When the words
   themselves still stand, both show the text beside them, or the headings above

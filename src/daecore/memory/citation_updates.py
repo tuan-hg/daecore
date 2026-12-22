@@ -1,6 +1,8 @@
 """Change one current owned memory's citation set under its memory_revision."""
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +17,7 @@ from daecore.memory.citation_resolution import resolve_citation_entries
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
+    CITATION_QUOTES,
     CitationError,
     CitationInput,
     cites_document,
@@ -61,14 +64,45 @@ class _Named:
         return CitationError('citation_edge_unknown', f'{field}: {edge} is not an active citation of {self._record_id}')
 
 
-def renewal_sources(entry: dict[str, Any]) -> tuple[CitationInput, ...]:
-    """The targets a renewal of this citation may read: its own, and its file when that holds quoted words it must
-    find again where they were bound, or a passage or heading the citation quotes nothing from."""
+def renewals(edges: Iterable[str]) -> tuple[tuple[str, CitationInput], ...]:
+    """Each renewal as the edit that changes nothing."""
+    return tuple((edge, CitationInput(None, entry=f'renew[{index}]', keeps=frozenset(CITATION_QUOTES)))
+                 for index, edge in enumerate(edges))
+
+
+def asked_again(entry: dict[str, Any], change: CitationInput) -> tuple[CitationInput, ...]:
+    """A saved citation as an edit asks for it: the forms to try in turn while a target's own id no longer resolves.
+
+    What ``change`` leaves out stays as the citation has it, except that a quote of the old target never follows to a
+    cited memory, which needs none.
+    """
+    same_words = 'target_quote' in change.keeps and not (change.target_id or '').startswith('mem_')
+    whole = replace(
+        change, keeps=frozenset(),
+        source_quote=entry.get('source_quote') if 'source_quote' in change.keeps else change.source_quote,
+        target_quote=entry.get('target_quote') if same_words else change.target_quote,
+    )
+    if change.lookup is not None:
+        return (whole,)
     if (source := quoted_source(entry)) is not None:
-        return (CitationInput(None, source=source),)
-    own = CitationInput(entry['target_id'])
-    sought = _bound_place(entry) is not None or _quotes_nothing_in_part(entry)
-    return (own, CitationInput(_file_of(entry))) if sought else (own,)
+        return (replace(whole, source=source),)
+    own = replace(whole, target_id=entry['target_id'])
+    return _in_its_document(entry, own, same_words=same_words) if _in_document(entry) else (own,)
+
+
+def _in_its_document(entry: dict[str, Any], own: CitationInput, *, same_words: bool) -> tuple[CitationInput, ...]:
+    """Where a citation of an indexed document looks for its words. New ones may stand anywhere in the file. Kept ones
+    stay with the place they were bound to: a heading binds a quote found anywhere in its file, so a quoted heading is
+    never asked for as made, while a passage binds only its own words."""
+    in_file, passage = replace(own, target_id=_file_of(entry)), entry['target_id'].startswith('corp_')
+    if own.target_quote is None:
+        return (own, in_file) if _quotes_nothing_in_part(entry) else (own,)
+    if not same_words:
+        return (in_file,) if passage else (own, in_file)
+    if (place := _bound_place(entry)) is None:
+        return (own,)
+    again = replace(in_file, renewing=place)
+    return (own, again) if passage else (again,)
 
 
 def _in_document(entry: dict[str, Any]) -> bool:
@@ -91,8 +125,8 @@ def _file_of(entry: dict[str, Any]) -> str:
 
 
 def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
-    """Where a quoted passage or heading citation's words were bound, which a renewal keeps them to, since after an edit
-    its id can name other text; None for any other citation. A citation of the whole file whose words lay under a
+    """Where a quoted passage or heading citation's words were bound, which keeps them there, since after an edit of the
+    file its id can name other text; None for any other citation. A citation of the whole file whose words lay under a
     heading renews anywhere in the file; one whose words lay before the first heading is held to that text, since a
     passage renewed there names the file too."""
     from daecore.documents.locators import locator_from_binding
@@ -105,34 +139,16 @@ def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
     return place
 
 
-def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationInput | None, CitationInput | None]:
-    """One active citation asked for again: as it was made, and as it is sought when its id no longer resolves.
-
-    A quoted heading citation is never asked for as made, since a heading binds a quote found anywhere in its file; a
-    quoted passage is, since a passage binds only its own words.
-    """
-    entry = next(entry for entry in record.citations if entry['edge_id'] == edge)
-    quotes = dict(source_quote=entry.get('source_quote'), target_quote=entry.get('target_quote'), entry=field)
-    if (source := quoted_source(entry)) is not None:
-        return CitationInput(None, source=source, **quotes), None
-    as_made = CitationInput(entry['target_id'], **quotes)
-    place = _bound_place(entry)
-    if place is None:
-        return as_made, CitationInput(_file_of(entry), **quotes) if _quotes_nothing_in_part(entry) else None
-    again = CitationInput(_file_of(entry), **quotes, renewing=place)
-    return as_made if entry['target_id'].startswith('corp_') else None, again
-
-
-def _bound(resolved_entries, change: CitationInput | None, again: CitationInput | None) -> dict[str, Any]:
-    """The entry an edit or renewal resolves to: as asked, or ``again`` once a passage's own id no longer resolves."""
-    if change is None:
-        return resolved_entries((again,))[0]
-    try:
-        return resolved_entries((change,))[0]
-    except CitationError as exc:
-        if again is None or exc.code not in {'stale_id', 'not_found'}:
-            raise
-        return resolved_entries((again,))[0]
+def _bound(resolved_entries, forms: tuple[CitationInput, ...]) -> dict[str, Any]:
+    """The entry of the first form whose target still resolves."""
+    *earlier, last = forms
+    for form in earlier:
+        try:
+            return resolved_entries((form,))[0]
+        except CitationError as exc:
+            if exc.code not in {'stale_id', 'not_found'}:
+                raise
+    return resolved_entries((last,))[0]
 
 
 def _changeable(observation, record_id: str) -> MemoryRecord:
@@ -165,7 +181,7 @@ def update_citations(
 
     Everything is validated under the writer lock against the fresh record, and a stale token refuses before any target
     is resolved, since resolving reads the source index under that lock. An edit pairs an active citation's edge with
-    its new form. A renewal binds an active citation again to its source as it reads now.
+    what changes. A renewal binds an active citation again to its source as it reads now.
     """
     require_revision_token(memory_revision)
     with store._locked():
@@ -182,12 +198,12 @@ def update_citations(
         named = _Named(record)
         removals = [named.once(edge, f'remove[{index}]') for index, edge in enumerate(remove)]
         edits = [(named.once(edge, f'edit[{index}].edge_id'), change) for index, (edge, change) in enumerate(edit)]
-        renewals = [named.once(edge, f'renew[{index}]') for index, edge in enumerate(renew)]
+        again = [(named.once(edge, change.entry or ''), change) for edge, change in renewals(renew)]
+        held = {entry['edge_id']: entry for entry in record.citations}
         # Each edit and renewal resolves alone, so its new form stays paired
         # with the citation it replaces even when two produce the same one.
-        edited = [(old, _bound(resolved_entries, change, None)) for old, change in edits]
-        renewed = [(old, _bound(resolved_entries, *_renewal(record, old, field=f'renew[{index}]')))
-                   for index, old in enumerate(renewals)]
+        edited, renewed = ([(old, _bound(resolved_entries, asked_again(held[old], change))) for old, change in changes]
+                           for changes in (edits, again))
         # A renewal keeps its id unless the document respaced the quoted words; then it is paired like an edit.
         paired = [*edited, *((old, entry) for old, entry in renewed if old != entry['edge_id'])]
         changed = [*edited, *renewed]
@@ -215,4 +231,4 @@ def _updated(change: dict[str, Any], memory_revision: str, paired, active: int) 
     }
 
 
-__all__ = ['renewal_sources', 'update_citations']
+__all__ = ['asked_again', 'renewals', 'update_citations']

@@ -15,26 +15,25 @@ class CitationChanges:
     edit: tuple[tuple[str, CitationInput], ...]
     renew: tuple[str, ...]
 
-    @property
-    def targets(self) -> tuple[CitationInput, ...]:
-        """The targets the call names itself."""
-        return (*self.add, *(change for _edge, change in self.edit))
+    def lookups(self, held) -> list[CitationInput]:
+        """Every target the write may read: what it adds, and what each edit and renewal asks for of the citations
+        ``held``, the memory as read before the write, keeps."""
+        from daecore.memory.citation_updates import asked_again, renewals
 
-    def renewed_targets(self, held) -> tuple[CitationInput, ...]:
-        """The sources the renewals bind again, from the citations ``held``, the memory as read before the write, keeps.
-        One that names no citation here is left for the write, which refuses it after checking the revision."""
-        from daecore.evidence_identity import EvidenceIdentityError, resolve
-        from daecore.memory.citation_updates import renewal_sources
+        return [*self.add, *(form for edge, change in (*self.edit, *renewals(self.renew))
+                             if (entry := _named(held, edge)) is not None for form in asked_again(entry, change))]
 
-        entries = {entry['edge_id']: entry for entry in (held.citations if held is not None else ())}
-        named = []
-        for edge in self.renew:
-            try:
-                named.extend(renewal_sources(entries[edge if edge in entries else
-                                                     resolve(edge, list(entries), operation='update_citations')]))
-            except (EvidenceIdentityError, KeyError):
-                continue
-        return tuple(dict.fromkeys(named))
+
+def _named(held, edge: str) -> dict | None:
+    """The citation of ``held`` an edge id, whole or shortened, names. One that names none is left for the write, which
+    refuses it after checking the revision."""
+    from daecore.evidence_identity import EvidenceIdentityError, resolve
+
+    entries = {entry['edge_id']: entry for entry in (held.citations if held is not None else ())}
+    try:
+        return entries.get(edge) or entries[resolve(edge, list(entries), operation='update_citations')]
+    except (EvidenceIdentityError, KeyError):
+        return None
 
 
 def read_changes(add, remove, edit, renew) -> CitationChanges:
@@ -44,9 +43,9 @@ def read_changes(add, remove, edit, renew) -> CitationChanges:
     removals, renewals = _edges(remove, 'remove[{}]'), _edges(renew, 'renew[{}]')
     edits = [change if isinstance(change, dict) else {} for change in edit or []]
     replaced = _edges([change.get('edge_id') for change in edits], 'edit[{}].edge_id')
-    # The new form of each edited citation is read exactly as an addition.
     changes = normalize_citation_inputs(
-        [{key: value for key, value in change.items() if key != 'edge_id'} for change in edits], field='edit')
+        [{key: value for key, value in change.items() if key != 'edge_id'} for change in edits], field='edit',
+        editing=True)
     if len(additions) + len(removals) + len(changes) + len(renewals) > CITATION_DELTA_MAX:
         raise CitationError('citation_limit',
                             f'at most {CITATION_DELTA_MAX} additions, removals, edits and renewals per request.')

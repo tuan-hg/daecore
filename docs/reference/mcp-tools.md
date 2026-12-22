@@ -1814,8 +1814,8 @@ Add, edit, remove or renew citations on one current owned memory without changin
 Use when a memory's claim still holds but the evidence behind it changed, including after a `support` flag from recall, browse, inspect or health. Not for wrong text (`correct_memory`), or imported and document evidence, which changes at its source. It edits links only; the body, creator and notes stay as they were.
 
 Effective use: read the memory's claim, unless already reviewed, and the cited source first; indexed targets are snapshots, not a live check. If the claim no longer holds, correct it with `correct_memory` instead. To repair a flagged citation:
-- `changed`: `was` and `now` show its words, or the text beside them. Renew it while the quoted words still stand, or edit it to quote the words that stand `now`.
-- `moved`: edit it to `moved_to`, with its quote.
+- `changed`: `was` and `now` show its words, or the text beside them. Renew it while the quoted words still stand, or edit its `target_quote` to the words that stand `now`.
+- `moved`: edit its `target_path` to `moved_to`.
 - `gone`: edit it to where its words stand now, or remove it when the source no longer exists.
 - `unresolved`: the source is missing or hidden from you, perhaps behind a disconnected source or workspace: check access before removing it.
 
@@ -1855,7 +1855,7 @@ Refusals name the citation where the call wrote it, such as `renew[0]`. One whos
       "type": "array"
     },
     "edit": {
-      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` or `target_path` and its quotes (`source_quote`, `target_quote`), read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it reads now, name it in `renew`.",
+      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with only what changes: a new `target_quote`, `source_quote`, `target_path` or `target_id`, read as in `add`. What you leave out stays as it is; null drops a quote. A changed one is replaced under a new edge id; to bind one again to its source as it reads now, name it in `renew`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1985,7 +1985,7 @@ Every refusal and error carries a code, a message, the next step and who takes i
 | `pending_correction_collision` | Another correction holds this wording until it finishes: call again shortly, or use different wording. | agent |
 | `publication_unavailable` | Inspect the current memory state before deciding whether to retry. | agent |
 | `query_too_long` | Shorten the query. | agent |
-| `quote_required` | Add target_quote: the words the claim rests on, copied as the file writes them; if the error says the passage has none, cite its file or a heading instead. To renew a citation saved without one, edit it, naming its target again with a target_quote. | agent |
+| `quote_required` | Add target_quote: the words the claim rests on, copied as the file writes them; if the error says the passage has none, cite its file or a heading instead. To renew a citation saved without one, edit it with a target_quote. | agent |
 | `readoption_ineligible` | Inspect the memory and its history: save different wording, or correct its current replacement. | agent |
 | `replacement_cites_target` | Drop the citation of a memory this correction retires: from this call, or from the existing replacement with update_citations; then correct again. | agent |
 | `replacement_exists` | Inspect the memory that already has this exact wording and name it as replacement with its memory_revision, or change the wording. | agent |

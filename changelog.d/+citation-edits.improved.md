@@ -1,0 +1,1 @@
+Changed `edit` in `update_citations` to take only what changes. An agent can repair a changed quote with the new words alone, or a moved file with its new path alone, and everything else stays as it was. Leaving out `source_quote` used to drop it; pass `null` for that now.

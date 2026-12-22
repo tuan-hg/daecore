@@ -259,10 +259,28 @@ def test_a_changed_quote_is_edited_to_the_words_that_stand_now(served):
     # Words that are gone cannot be renewed; the edit quotes the ones shown.
     refused = _update(tools, memory, renew=[support['edge_id']])
     assert (refused['ok'], refused['code']) == (False, 'quote_not_found'), refused
-    edited = _update(tools, memory, edit=[{
-        'edge_id': support['edge_id'], 'target_path': support['target_path'], 'target_quote': support['now']}])
+    edited = _update(tools, memory, edit=[{'edge_id': support['edge_id'], 'target_quote': support['now']}])
     assert edited['ok'], edited
-    assert [entry['target_quote'] for entry in store.get(memory).citations] == ['MAX_RETRIES = 30']
+    (entry,) = store.get(memory).citations
+    assert (entry['target_quote'], entry['target_binding']['path']) == ('MAX_RETRIES = 30', 'src/client.py')
+    assert _support(tools, memory) is None
+    # Source code is cited by the words it holds, so an edit cannot drop them.
+    refused = _update(tools, memory, edit=[{'edge_id': entry['edge_id'], 'target_quote': None}])
+    assert (refused['code'], refused['field']) == ('quote_required', 'edit[0].target_quote')
+
+
+def test_a_moved_file_is_followed_by_its_new_path_alone(served):
+    tools, base, store = served
+    memory = _cited(served)
+    (_root() / 'src/client.py').unlink()
+    _write('lib/client.py', CLIENT)
+    _scan(base)
+    support = _support(tools, memory)
+    assert support['status'] == 'moved'
+    edited = _update(tools, memory, edit=[{'edge_id': support['edge_id'], 'target_path': support['moved_to']}])
+    assert edited['ok'], edited
+    (entry,) = store.get(memory).citations
+    assert (entry['target_quote'], entry['target_binding']['path']) == (QUOTE, 'lib/client.py')
     assert _support(tools, memory) is None
 
 
