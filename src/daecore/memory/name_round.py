@@ -1,4 +1,4 @@
-"""The published code name check one read sees, and what a paged read binds it by.
+"""The published code reference check one read sees, and what a paged read binds it by.
 
 Each hourly check publishes a complete result as a round; a read pins the
 published round inside the store snapshot it joins in, so counts, flags,

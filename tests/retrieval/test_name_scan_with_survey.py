@@ -68,7 +68,7 @@ def _rows(conn, scan) -> dict:
 
 def _same_scan(scan) -> tuple:
     """What a scan found, without the identity and times each run gives it."""
-    return (scan.complete, scan.error, scan.files_seen, scan.files_read, scan.coverage_hash, scan.coverage)
+    return (scan.complete, scan.error, scan.files_seen, scan.coverage_hash, scan.coverage)
 
 
 def _survey(root, **options) -> SurveyWalk:
@@ -136,14 +136,14 @@ def test_declared_folders_join_the_one_walk_and_each_keeps_what_it_gets_alone(ro
 
 def test_a_name_scan_that_fails_leaves_the_survey_its_result(root, tmp_path, monkeypatch):
     _, _, survey_alone = _alone(root, tmp_path)
-    read = name_scan.read_regular_observation
+    resolve = name_scan.resolved_logical_path
 
-    def refuse(path, **options):
+    def refuse(path):
         if path.name == 'main.py':
             raise PermissionError(13, 'denied', str(path))
-        return read(path, **options)
+        return resolve(path)
 
-    monkeypatch.setattr(name_scan, 'read_regular_observation', refuse)
+    monkeypatch.setattr(name_scan, 'resolved_logical_path', refuse)
     with _index(tmp_path / 'joint.db') as conn:
         scan, survey = name_scan.scan_with_survey(name_scan.NameScanWalk(conn, root=root, **_SCAN), _survey(root))
 

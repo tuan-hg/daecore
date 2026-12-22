@@ -78,7 +78,7 @@ class CurrentInspectionStore:
         return self.undone_effects((identity,))[identity]
 
     def name_published_round(self):
-        return None  # No code name check has published a result yet.
+        return None  # No code reference check has published a result yet.
 
     def name_round_assertions(self, _round_id, _record_ids):
         return frozenset()

@@ -63,7 +63,7 @@ def start_scheduler(
                                     incremental database reclamation using the
                                     same cleanup owners.
       ``resource_observation``    — dated hardware and disk evidence for status.
-      ``name_observation``        — completed workspace file/code-name scans.
+      ``name_observation``        — completed workspace file listings.
 
     ``DAECORE_ARTIFACT_PRUNE_DISABLED`` is the emergency stop for
     ``artifact_prune``. There is no memory decay sweep: nothing periodically

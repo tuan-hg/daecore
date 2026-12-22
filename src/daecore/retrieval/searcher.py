@@ -839,7 +839,7 @@ class SemanticSearcher:
         from daecore.memory.policy import record_is_consented
         from daecore.memory.read_facts import MemoryRead
 
-        # Support, the count of missing code names included, is read once for the whole reply after ranking.
+        # Support, the count of missing code references included, is read once for the whole reply after ranking.
         memory_read = MemoryRead(memory_reader,
                                  admit=lambda record, consent=consent: record_is_consented(record, consent))
         readable = []

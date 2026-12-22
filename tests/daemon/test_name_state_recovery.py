@@ -1,5 +1,4 @@
 """Automatic name-state recovery through real scans, canonical history and reads."""
-import os
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -73,19 +72,19 @@ def test_deleted_folder_should_report_its_missing_name(prepared_workspace, canon
     git_root(root)
     folder = root / 'package'
     folder.mkdir()
-    target = folder / 'source.py'
-    target.write_text('old_name = True\n')
+    target = folder / 'old_name.py'
+    target.touch()
     if own_ignore:
         (folder / '.gitignore').write_text('*.cache\n')
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1)
         target.unlink()
         if own_ignore:
             (folder / '.gitignore').unlink()
         folder.rmdir()
         assert not roundtrip(config, store, record, 100)
-        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
+        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name.py']
 
 
 @pytest.mark.parametrize('narrow', (False, True), ids=('broader-coverage', 'narrowed-coverage-control'))
@@ -96,37 +95,32 @@ def test_changed_coverage_must_distinguish_loss_from_gain(prepared_workspace, ca
     (root / 'other').mkdir()
     (root / 'other/unrelated.py').write_text('unrelated_name = True\n')
     (root / '.gitignore').write_text('other/\n')
-    target = root / 'code.py'
-    target.write_text('old_name = True\n')
+    target = root / 'old_name.py'
+    target.touch()
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1)
         if narrow:
-            (root / '.gitignore').write_text('other/\ncode.py\n')
+            (root / '.gitignore').write_text('other/\nold_name.py\n')
         else:
-            target.write_text('new_name = True\n')
+            target.unlink()
             (root / '.gitignore').write_text('!other/\n')
         assert not roundtrip(config, store, record, 100)
         actual = roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
-        assert actual == ([] if narrow else ['old_name'])
+        assert actual == ([] if narrow else ['old_name.py'])
 
 
-@pytest.mark.parametrize('preserve_timestamp', (False, True), ids=('changed-metadata-control', 'preserved-metadata'))
-def test_a_returning_name_clears_the_warning(prepared_workspace, canonical_store_authority, preserve_timestamp):
+def test_a_returning_name_clears_the_warning(prepared_workspace, canonical_store_authority):
     config, _, entry = prepared_workspace
-    target = Path(entry.root_path) / 'code.py'
-    target.write_text('old_name = True\n')
+    target = Path(entry.root_path) / 'old_name.py'
+    target.touch()
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1)
-        target.write_text('new_name = True\n')
+        target.unlink()
         assert not roundtrip(config, store, record, 100)
-        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
-        saved = target.stat()
-        target.write_text('old_name = True\n')
-        if preserve_timestamp:
-            os.utime(target, ns=(saved.st_atime_ns, saved.st_mtime_ns))
-        assert 'old_name' in target.read_text()
+        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name.py']
+        target.touch()
         assert not roundtrip(config, store, record, 200 + ABSENCE_SECONDS)
 
 
@@ -158,18 +152,18 @@ def second_workspace(config, home, entry, tmp_path):
 def test_other_workspace_cannot_permanently_poison_absence(prepared_workspace, canonical_store_authority, tmp_path, change_other):
     config, home, entry = prepared_workspace
     other = second_workspace(config, home, entry, tmp_path)
-    code = config.repo_root / 'code.py'
-    code.write_text('old_name = True\n')
+    code = config.repo_root / 'old_name.py'
+    code.touch()
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1)
-        code.write_text('new_name = True\n')
+        code.unlink()
         if change_other:
             (other / '.gitignore').write_text('!unused/\n')
         assert not roundtrip(config, store, record, 100)
         # A second day of complete scans cannot cure the mismatch either.
         roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
-        assert roundtrip(config, store, record, 100 + 2 * ABSENCE_SECONDS) == ['old_name']
+        assert roundtrip(config, store, record, 100 + 2 * ABSENCE_SECONDS) == ['old_name.py']
 
 
 
@@ -230,9 +224,9 @@ def test_a_finished_round_records_what_it_did_with_every_name_it_observed(prepar
 
     config, home, entry = prepared_workspace
     git_root(config.repo_root)
-    (config.repo_root / 'code.py').write_text('old_name = True\n')
+    (config.repo_root / 'old_name.py').touch()
     with closing(MemoryStore(config)) as store:
-        store.remember('Use `old_name` and `gone_name`.', now=NOW)
+        store.remember('Use `old_name.py` and `gone_name.py`.', now=NOW)
     task = name_observation.name_observation_task(config)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() is None
@@ -249,9 +243,9 @@ def test_a_refused_publication_is_recorded_and_waits_for_the_next_hourly_check(
 
     config, home, _entry = prepared_workspace
     git_root(config.repo_root)
-    (config.repo_root / 'code.py').write_text('old_name = True\n')
+    (config.repo_root / 'old_name.py').touch()
     with closing(MemoryStore(config)) as store:
-        store.remember('Use `old_name`.', now=NOW)
+        store.remember('Use `old_name.py`.', now=NOW)
     staged = CanonicalDatabase.name_staged_round
 
     def unexpected(reader, round_id):
@@ -276,12 +270,12 @@ def test_a_scan_that_began_before_the_latest_check_waits_for_the_clock(prepared_
     project unchecked, so its rows keep their dates in order, and checks it again once the clock passes."""
     config, _, entry = prepared_workspace
     git_root(config.repo_root)
-    code = config.repo_root / 'code.py'
-    code.write_text('old_name = True\n')
+    code = config.repo_root / 'old_name.py'
+    code.touch()
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1000)
-        code.write_text('new_name = True\n')
+        code.unlink()
         unchecked = []
         assert not roundtrip(config, store, record, 500, unchecked=unchecked)
         assert unchecked == [(entry.workspace_id, 'clock_set_back', None)]
@@ -366,14 +360,14 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
     config, home, entry = prepared_workspace
     other = second_workspace(config, home, entry, tmp_path)
     git_root(config.repo_root)
-    code = config.repo_root / 'code.py'
-    code.write_text('old_name = True\n')
+    code = config.repo_root / 'old_name.py'
+    code.touch()
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1)
-        code.write_text('new_name = True\n')
+        code.unlink()
         assert not roundtrip(config, store, record, 100)
-        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
+        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name.py']
         before = histories(store, (record.id,))
 
         scandir = filesystem_walk.os.scandir
@@ -388,7 +382,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
             hour.setattr(filesystem_walk.os, 'scandir', other_unreadable)
             # While one workspace is unchecked no new loss can be proved, and the published flag stands.
             assert roundtrip(config, store, record, 3700 + ABSENCE_SECONDS, incomplete={'ws-other'},
-                             unchecked=unchecked) == ['old_name']
+                             unchecked=unchecked) == ['old_name.py']
             assert unchecked == [('ws-other', 'scan_incomplete', 'TraversalIncompleteError')]
             # Its rows are exactly as the last check that concluded about them left them.
             during = histories(store, (record.id,))
@@ -396,7 +390,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
                 key: rows['ws-other'] for key, rows in before.items()}
 
         # The next good hour finds the name still missing: its interval resumes, and the flag is back at once.
-        assert roundtrip(config, store, record, 7300 + ABSENCE_SECONDS) == ['old_name']
+        assert roundtrip(config, store, record, 7300 + ABSENCE_SECONDS) == ['old_name.py']
         (rows,) = histories(store, (record.id,)).values()
         (earlier,) = before.values()
         assert {key: row.missing_since for key, row in rows.items()} == {
@@ -426,12 +420,11 @@ def test_an_out_of_view_name_is_shown_and_leaves_health_green(prepared_workspace
     (root / 'other').mkdir()
     (root / 'other/unrelated.py').write_text('unrelated_name = True\n')
     (root / '.gitignore').write_text('other/\n')
-    (root / 'code.py').write_text('old_name = True\n')
+    (root / 'old_name.py').touch()
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         roundtrip(config, store, record, 1)
-        (root / 'code.py').write_text('new_name = True\n')
-        (root / '.gitignore').write_text('other/\ncode.py\n')
+        (root / '.gitignore').write_text('other/\nold_name.py\n')
         roundtrip(config, store, record, 100)
         roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
         # The scans that could no longer see the file left the name out of view, last seen by the first one.
@@ -455,15 +448,15 @@ def test_an_out_of_view_name_is_shown_and_leaves_health_green(prepared_workspace
 
 
 def flagged_memory(config, store):
-    """One memory whose written name a real scan saw and then saw disappear."""
+    """One memory whose named file a real scan saw and then saw disappear."""
     root = config.repo_root
     git_root(root)
-    (root / 'code.py').write_text('old_name = True\n')
-    record = store.remember('Use `old_name`.', now=NOW).record
+    (root / 'old_name.py').touch()
+    record = store.remember('Use `old_name.py`.', now=NOW).record
     assert roundtrip(config, store, record, 100) == []
-    (root / 'code.py').write_text('new_name = True\n')
+    (root / 'old_name.py').unlink()
     assert roundtrip(config, store, record, 200) == []
-    assert roundtrip(config, store, record, 300 + ABSENCE_SECONDS) == ['old_name']
+    assert roundtrip(config, store, record, 300 + ABSENCE_SECONDS) == ['old_name.py']
     return record
 
 
@@ -483,7 +476,7 @@ def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_wor
     config, _, _ = prepared_workspace
     with closing(MemoryStore(config)) as store:
         flagged_memory(config, store)
-        store.remember('Use `later_name`.', now=NOW)
+        store.remember('Use `later_name.py`.', now=NOW)
         names = read_names_upkeep(store, config=config)
     assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 1, 'inconclusive': 0,
                      'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}

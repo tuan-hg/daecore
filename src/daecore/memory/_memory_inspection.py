@@ -132,11 +132,10 @@ WATCHED_FILES_SHOWN = 32
 
 
 def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
-    """The file paths and file names the published code name check tracks for the memory's current text: none
-    until a check has captured this text whole, and a name only once its result was gathered under the text's
-    current release. A dotted name that may as well be code is left out, as is a path no enabled project's root
-    held when that check ran, which no check looks for. The names are read, never extracted again here, so a
-    long text costs one indexed read."""
+    """The files the published check tracks for the memory's current text: none until a check has captured this
+    text whole, and a file only once its result was gathered under the text's current release. A path no enabled
+    project's root held when that check ran, which no check looks for, is left out. The names are read, never
+    extracted again here, so a long text costs one indexed read."""
     from daecore.memory.name_state import assertion_basis
 
     basis = assertion_basis(record, events, undone)
@@ -145,8 +144,7 @@ def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
     if assertion not in store.name_round_assertions(round_id, [record.id]):
         return []
     files = {target.reference.value for target, result in store.name_round_names(round_id, [record.id]).get(assertion, ())
-             if ('path' in target.reference.kinds or target.reference.kinds == {'filename'})
-             and result.release == basis.release and result.state != 'set_aside'}
+             if result.release == basis.release and result.state != 'set_aside'}
     return sorted(files)[:WATCHED_FILES_SHOWN]
 
 

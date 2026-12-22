@@ -7,14 +7,13 @@ from pathlib import Path
 import pytest
 
 from daecore.config import SourceConfig, packaged_default_ignore_patterns
-from daecore.name_presence import MAX_CODE_BYTES, NameMatcher
+from daecore.name_presence import NameMatcher
 from daecore.named_references import NamedReference, extract_names
 from daecore.retrieval import name_scan
 from daecore.storage.index.chunk_projection import init_schema
 from daecore.storage.index.connections import open_db
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.name_inventory import (
-    decode_tokens,
     inventory_files,
     name_inventory_faults,
     read_scan,
@@ -24,7 +23,6 @@ from daecore.storage.index.profiles import (
     check_version_drift,
     verify_schema,
 )
-from tests._helpers.text_decoding import TEXT_CASES
 
 
 @pytest.fixture
@@ -54,104 +52,75 @@ def files(workspace, scan):
         conn.rollback()
 
 
-def write(root, name, data=b'old_name --old-flag worker.run'):
+def write(root, name, data=b'content'):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
 
 
-def test_only_reusable_code_needs_a_cache_lookup_and_each_spelling_is_checked_once(workspace, monkeypatch):
-    root, _ = workspace
-    write(root, 'file.py')
-    write(root, 'guide.md')
-    write(root, 'large.py', b'x' * (MAX_CODE_BYTES + 1))
-    lookups, checks = [], []
-    cached, ignored = name_scan.InventoryWriter.cached, name_scan.WorkspaceIgnore.is_ignored
+def while_visited(monkeypatch, action):
+    """Run ``action`` with each path just before the scan looks at it. From a folder's fourth file on, Windows takes
+    paths from the folder's listing instead."""
+    resolve = name_scan.resolved_logical_path
 
-    def cache_read(writer, path):
-        lookups.append(path)
-        return cached(writer, path)
+    def visited(path):
+        action(Path(path))
+        return resolve(path)
+
+    monkeypatch.setattr(name_scan, 'resolved_logical_path', visited)
+
+
+def test_a_scan_lists_files_without_opening_them_and_checks_each_spelling_once(workspace, monkeypatch):
+    import builtins
+    import os
+
+    root, _ = workspace
+    for name in ('file.py', 'guide.md', 'config.toml'):
+        write(root, name, b'words inside the file')
+    opened, taken, checks = [], [], []
+
+    def watched(real):
+        def call(path, *args, **options):
+            opened.append(str(path))
+            return real(path, *args, **options)
+        return call
+
+    def reading(*args, real=os.read):
+        taken.append(real(*args))
+        return taken[-1]
+
+    for module, name in ((os, 'open'), (builtins, 'open')):
+        monkeypatch.setattr(module, name, watched(getattr(module, name)))
+    # Windows opens a checked file through a handle, which only its reads show.
+    monkeypatch.setattr(os, 'read', reading)
+    ignored = name_scan.WorkspaceIgnore.is_ignored
 
     def policy_read(policy, path, *, is_dir):
         checks.append(path)
         return ignored(policy, path, is_dir=is_dir)
 
-    monkeypatch.setattr(name_scan.InventoryWriter, 'cached', cache_read)
     monkeypatch.setattr(name_scan.WorkspaceIgnore, 'is_ignored', policy_read)
-    for _ in range(2):
-        lookups.clear()
-        checks.clear()
-        scan = observe(workspace)
-        assert scan.complete and scan.files_seen == 3 and scan.files_read == 1
-        assert lookups == ['file.py']
-        assert sorted(checks) == ['file.py', 'guide.md', 'large.py']
-
-
-def test_tokens_come_only_from_eligible_code_and_config(workspace, monkeypatch):
-    root, _ = workspace
-    for path in ('src/main.py', 'config.toml', 'data.json', 'query.sql', 'guide.md', '.env.json'):
-        write(root, path)
-    write(root, 'binary.py', b'\0binary_name')
-    write(root, 'large.py', b'x' * (MAX_CODE_BYTES + 1))
-    write(root, 'boundary.py', b'boundary_name' + b' ' * (MAX_CODE_BYTES - len(b'boundary_name')))
-    real_read, opened = name_scan.read_regular_observation, []
-
-    def read(path, **options):
-        opened.append(path.name)
-        return real_read(path, **options)
-
-    monkeypatch.setattr(name_scan, 'read_regular_observation', read)
     scan = observe(workspace)
-    assert scan.complete and scan.files_seen == 9
-    assert sorted(opened) == ['binary.py', 'boundary.py', 'config.toml', 'main.py']
-    observed = files(workspace, scan)
-    assert observed['binary.py'].code_state == 'binary'
-    assert observed['large.py'].code_state == 'oversized'
-    assert set(decode_tokens(observed['src/main.py'].tokens)) >= {'old_name', '--old-flag', 'worker.run'}
-    assert all(decode_tokens(observed[path].tokens) == () for path in ('data.json', 'query.sql', 'guide.md', '.env.json'))
-    matcher = NameMatcher(extract_names('`old_name` `main.py` `src/main.py` `worker.run` `worker` --old-flag `data.json`'))
-    matched = set().union(*(matcher.in_file((root / path).as_posix(), decode_tokens(item.tokens))
-                            for path, item in observed.items()))
-    assert matched == {'old_name', 'main.py', 'src/main.py', 'worker.run', 'worker', '--old-flag', 'data.json'}
-    assert not NameMatcher(extract_names('`name` `Worker` --old')).in_file('large.py', ('old_name', 'worker.run', '--old-flag'))
+    assert scan.complete and scan.files_seen == 3
+    assert not [path for path in opened if path.endswith(('.py', '.md', '.toml'))]
+    assert b'words inside the file' not in b''.join(taken)
+    assert sorted(checks) == ['config.toml', 'file.py', 'guide.md']
 
 
-def test_a_name_written_after_a_string_escape_is_found():
-    from daecore.name_presence import code_tokens
-
-    slash = chr(92)  # one backslash, as code writes it before n, t or r
-    tokens = set(code_tokens(f'log("usage:{slash}nMemoryStore reads{slash}tread_rows")'.encode()))
-    tokens |= set(code_tokens(f'HELP = "options:{slash}r{slash}n--json"'.encode()))
-    assert {'MemoryStore', 'read_rows', '--json'} <= tokens
-    # The joined spellings stay as well, so nothing that matched before is lost.
-    assert {'nMemoryStore', 'tread_rows'} <= tokens
-
-
-def test_warm_scan_verifies_bytes_and_reuses_only_unchanged_tokenization(workspace, monkeypatch):
+def test_every_kind_of_file_witnesses_its_own_name_and_no_other(workspace):
     root, _ = workspace
-    write(root, 'first.py')
-    write(root, 'second.py')
-    first = observe(workspace)
-    original = files(workspace, first)
-    read, opened = name_scan.read_regular_observation, []
-
-    def count(path, **options):
-        opened.append(path.name)
-        return read(path, **options)
-
-    monkeypatch.setattr(name_scan, 'read_regular_observation', count)
-    second = observe(workspace)
-    assert second.complete and second.files_read == 2 and sorted(opened) == ['first.py', 'second.py']
-    assert files(workspace, second) == original
-    opened.clear()
-    write(root, 'second.py', b'new_name')
-    third = observe(workspace)
-    assert third.complete and third.files_read == 2 and sorted(opened) == ['first.py', 'second.py']
-    assert decode_tokens(files(workspace, third)['second.py'].tokens) == ('new_name',)
+    for path in ('src/main.py', 'data.json', 'binary.py', 'guide.md'):
+        write(root, path, b'\0 other.py')
+    scan = observe(workspace)
+    assert scan.complete and scan.files_seen == 4
+    matcher = NameMatcher(extract_names('`main.py` `src/main.py` `data.json` `binary.py` `lib/main.py` `Main.py` `other.py`'))
+    matched = {reference.value for path in files(workspace, scan)
+               for reference in matcher.matching_references((root / path).as_posix())}
+    assert matched == {'main.py', 'src/main.py', 'data.json', 'binary.py'}
 
 
-def test_deletion_keeps_coverage_but_new_ineligibility_changes_it(workspace):
+def test_deletion_and_new_content_keep_coverage(workspace):
     root, _ = workspace
     gone = write(root, 'gone.py')
     write(root, 'kept.py')
@@ -162,7 +131,7 @@ def test_deletion_keeps_coverage_but_new_ineligibility_changes_it(workspace):
     assert 'gone.py' not in files(workspace, second)
     write(root, 'kept.py', b'\0new_binary')
     third = observe(workspace)
-    assert third.complete and third.coverage_hash != second.coverage_hash
+    assert third.complete and third.coverage_hash == second.coverage_hash and 'kept.py' in files(workspace, third)
 
 
 def test_the_shipped_ignore_lines_leave_test_fixture_and_template_folders_in_view(workspace):
@@ -176,20 +145,6 @@ def test_the_shipped_ignore_lines_leave_test_fixture_and_template_folders_in_vie
     assert set(files(workspace, scan)) == {
         'tests/test_worker.py', 'test/helper.py', 'fixtures/sample.py', 'templates/page.py',
     }
-
-
-def test_an_unreadable_file_a_retired_ignore_line_brings_into_view_hides_no_name(workspace):
-    """A test holding a raw escape character is unreadable to the name check. Retiring the ignore line that hid
-    it takes nothing out of view, so a name that vanished at the same time is still found missing."""
-    root, _ = workspace
-    write(root, 'src/main.py', b'old_name = 1\n')
-    write(root, 'tests/cli/test_output.py', b'assert "\x1b[" not in captured.out\n')
-    before = observe(workspace, ignore_patterns=('tests/',))
-    write(root, 'src/main.py', b'new_name = 1\n')
-    after = observe(workspace)
-    assert before.complete and after.complete
-    assert ('tests/cli/test_output.py', 'binary') in after.coverage.excluded
-    assert after.coverage.comparable(before.coverage, NamedReference('old_name', frozenset({'identifier'})))
 
 
 def test_ignore_rules_and_declared_overrides_share_membership(workspace):
@@ -246,26 +201,23 @@ def test_missing_workspace_and_replaced_root_are_unknown(workspace):
     assert not replaced.complete
 
 
-def test_a_file_changed_before_open_cannot_stamp_other_bytes_as_cached(workspace, monkeypatch):
+def test_a_file_that_turns_into_a_folder_while_listed_proves_nothing(workspace, monkeypatch):
     root, _ = workspace
     write(root, 'changing.py')
-    read, writes = name_scan.read_regular_observation, []
 
-    def replace_then_read(path, **options):
-        # A longer file each time: equal bytes written within one clock tick would look unchanged.
-        writes.append(None)
-        path.write_bytes(b'another_name' + b'_' * len(writes))
-        return read(path, **options)
+    def becomes_a_folder(path):
+        if path.name == 'changing.py' and path.is_file():
+            path.unlink()
+            path.mkdir()
 
-    monkeypatch.setattr(name_scan, 'read_regular_observation', replace_then_read)
+    while_visited(monkeypatch, becomes_a_folder)
     scan = observe(workspace)
-    # Still changing on the second read: the scan finishes, stores none of its bytes and says so.
     assert scan.complete and 'changing.py' not in files(workspace, scan)
     assert ('changing.py', 'unstable') in scan.coverage.excluded
 
 
 def test_ordinary_work_during_a_scan_does_not_fail_it(workspace, monkeypatch):
-    """Files edited, removed or cleaned up while a scan runs are read for what they are now."""
+    """Files edited, removed or cleaned up while a scan runs are listed as they are now."""
     import shutil
 
     root, _ = workspace
@@ -273,30 +225,26 @@ def test_ordinary_work_during_a_scan_does_not_fail_it(workspace, monkeypatch):
     (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
     write(root, '.gitignore', b'build/\n')
     write(root, 'build/output.py')
-    write(root, 'edited.py')
-    write(root, 'removed.py')
-    write(root, 'kept.py')
+    for name in ('edited', 'kept', 'removed'):
+        write(root, f'src/{name}.py')
     quiet = observe(workspace)
     assert quiet.complete and ('build', 'build', 'directory') in quiet.coverage.hidden
-    read, edits = name_scan.read_regular_observation, []
 
-    def work_happens(path, **options):
-        if path.name == 'edited.py' and not edits:
-            edits.append(path.write_bytes(b'saved_again'))  # one save lands while it is read
+    def work_happens(path):
+        if path.name == 'edited.py':
+            path.write_bytes(b'saved_again')
         elif path.name == 'removed.py':
-            path.unlink()
+            path.unlink(missing_ok=True)
         elif path.name == 'kept.py':
             shutil.rmtree(root / 'build', ignore_errors=True)  # an ignored folder is cleaned up
-        return read(path, **options)
 
-    monkeypatch.setattr(name_scan, 'read_regular_observation', work_happens)
+    while_visited(monkeypatch, work_happens)
     busy = observe(workspace)
 
     assert busy.complete and busy.error is None
     seen = files(workspace, busy)
-    assert decode_tokens(seen['edited.py'].tokens) == ('saved_again',)
-    assert 'removed.py' not in seen and 'kept.py' in seen
-    # Nothing was left unread and the removed folder hides nothing, so absence stays comparable.
+    assert set(seen) == {'.gitignore', 'src/edited.py', 'src/kept.py'}
+    # Nothing was left out and the removed folder hides nothing, so absence stays comparable.
     assert busy.coverage.excluded == quiet.coverage.excluded and busy.coverage.hidden == ()
 
 
@@ -366,14 +314,13 @@ def test_clock_regression_never_completes_a_scan(workspace):
     assert not scan.complete and scan.error == 'clock moved backwards'
 
 
-def test_tokens_are_stored_only_inside_the_encrypted_index(workspace):
+def test_file_names_are_stored_only_inside_the_encrypted_index(workspace):
     root, conn = workspace
-    write(root, 'file.py', b'private_unique_code_name')
-    scan = observe(workspace)
-    assert decode_tokens(files(workspace, scan)['file.py'].tokens) == ('private_unique_code_name',)
+    write(root, 'private_unique_name.py')
+    assert 'private_unique_name.py' in files(workspace, observe(workspace))
     path = Path(conn.execute('PRAGMA database_list').fetchone()[2])
     conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-    assert b'private_unique_code_name' not in path.read_bytes()
+    assert b'private_unique_name' not in path.read_bytes()
 
 
 def test_aliases_keep_each_lexical_path_but_cycles_do_not_expand(workspace):
@@ -388,7 +335,7 @@ def test_aliases_keep_each_lexical_path_but_cycles_do_not_expand(workspace):
     assert set(files(workspace, scan)) == {'alias/module.py', 'real/module.py'}
 
 
-def test_an_outside_alias_is_excluded_without_reading_its_content(workspace):
+def test_an_outside_alias_is_excluded(workspace):
     from tests.core.test_rooted_file_read import _alias
 
     root, _ = workspace
@@ -396,27 +343,23 @@ def test_an_outside_alias_is_excluded_without_reading_its_content(workspace):
     write(outside, 'secret.py', b'never_read_this_name')
     _alias(root / 'escape', outside)
     scan = observe(workspace)
-    assert scan.complete and scan.files_read == 0 and not files(workspace, scan)
+    assert scan.complete and not files(workspace, scan) and ('escape', 'outside') in {
+        (path, reason.replace('resolves outside workspace', 'outside')) for path, reason in scan.coverage.excluded}
 
 
-def test_a_cancelled_partial_scan_reuses_only_observed_files_next_time(workspace, monkeypatch):
+def test_a_scan_cancelled_partway_is_incomplete_and_the_next_one_lists_every_file(workspace, monkeypatch):
     root, _ = workspace
     for name in ('a.py', 'b.py', 'c.py'):
         write(root, name)
-    read, opened = name_scan.read_regular_observation, []
-
-    def count(path, **options):
-        opened.append(path.name)
-        return read(path, **options)
-
-    monkeypatch.setattr(name_scan, 'read_regular_observation', count)
-    # A cancelled scan ends its round, and records how far it got.
+    seen = []
+    while_visited(monkeypatch, lambda path: seen.append(path.name) if path.suffix else None)
+    # A cancelled scan ends its round, and records that it stopped.
     with pytest.raises(InterruptedError):
-        observe(workspace, cancelled=lambda: bool(opened))
+        observe(workspace, cancelled=lambda: bool(seen))
     partial = read_scan(workspace[1], 'ws-example')
-    assert not partial.complete and partial.files_read == 1 and opened == ['a.py']
+    assert not partial.complete and seen == ['a.py']
     complete = observe(workspace)
-    assert complete.complete and complete.files_read == 3 and opened == ['a.py', 'a.py', 'b.py', 'c.py']
+    assert complete.complete and complete.files_seen == 3
 
 
 def test_a_declared_folder_walk_cancelled_once_still_ends_its_round(workspace):
@@ -549,19 +492,6 @@ def test_declared_file_becoming_an_unselected_folder_changes_coverage(workspace)
     assert before.coverage_hash != after.coverage_hash
 
 
-def test_cached_tokens_need_current_read_access(workspace, monkeypatch):
-    root, _ = workspace
-    write(root, 'private.py')
-    assert observe(workspace).complete
-
-    def unreadable(*_args, **_options):
-        raise PermissionError('read access was removed')
-
-    monkeypatch.setattr(name_scan, 'read_regular_observation', unreadable)
-    after = observe(workspace)
-    assert not after.complete and after.error == 'PermissionError'
-
-
 def git_case(root, value):
     (root / '.git').mkdir(exist_ok=True)
     (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
@@ -584,7 +514,7 @@ def test_a_file_reached_through_an_alias_holds_back_both_spellings_while_it_chan
     def still_writing(*_args, **_kwargs):
         raise FileChangedError('the file changed while it was read')
 
-    monkeypatch.setattr(name_scan, 'read_regular_observation', still_writing)
+    monkeypatch.setattr(name_scan, 'regular_file_stamp', still_writing)
     during = observe(workspace, declared_sources=(source,), discovery_enabled=False)
     assert during.complete and {('alias/worker.py', 'unstable'), ('real/worker.py', 'unstable')} <= set(
         during.coverage.excluded)
@@ -633,9 +563,9 @@ def test_a_linked_worktree_inside_the_workspace_is_not_scanned(workspace):
     # Nothing in it was ever this workspace's, so skipping it hides nothing: the
     # check for names that have gone keeps working, this scan and the next.
     assert scan.coverage.hidden == ()
-    code_name = NamedReference('old_name', frozenset({'identifier'}))
-    assert scan.coverage.comparable(before.coverage, code_name)
-    assert observe(workspace).coverage.comparable(scan.coverage, code_name)
+    gone = NamedReference('gone.py', frozenset({'filename'}))
+    assert scan.coverage.comparable(before.coverage, gone)
+    assert observe(workspace).coverage.comparable(scan.coverage, gone)
 
 
 def test_nested_repository_case_narrowing_changes_coverage(workspace):
@@ -651,18 +581,18 @@ def test_nested_repository_case_narrowing_changes_coverage(workspace):
     assert first.coverage_hash != second.coverage_hash
 
 
-def test_git_comparison_settings_changed_during_read_make_scan_incomplete(workspace, monkeypatch):
+def test_git_comparison_settings_changed_during_a_scan_make_it_incomplete(workspace, monkeypatch):
     root, _ = workspace
     write(root, 'nested/code.py')
     git_case(root / 'nested', 'false')
-    read = name_scan.read_regular_observation
+    # The scan reads the settings before it looks at a file, then again when it finishes.
+    stamp = name_scan.regular_file_stamp
 
-    def change_policy(path, **options):
-        observed = read(path, **options)
+    def change_policy(info):
         git_case(root / 'nested', 'true')
-        return observed
+        return stamp(info)
 
-    monkeypatch.setattr(name_scan, 'read_regular_observation', change_policy)
+    monkeypatch.setattr(name_scan, 'regular_file_stamp', change_policy)
     scan = observe(workspace)
     assert not scan.complete and scan.error == 'FileChangedError'
 
@@ -678,14 +608,3 @@ def test_declared_alias_anchor_keeps_both_names_and_parser_resolution(workspace)
     scan = observe(workspace, declared_sources=(source,), discovery_enabled=False)
     assert scan.complete and set(files(workspace, scan)) == {'alias/module.py', 'real/module.py'}
     assert expand_paths('alias', ('*.py',), root) == [actual]
-
-
-@pytest.mark.parametrize('case', TEXT_CASES, ids=lambda case: case.name)
-def test_unicode_code_names_require_a_complete_text_observation(workspace, case):
-    root, _ = workspace
-    write(root, 'code.ps1', case.raw)
-    scan = observe(workspace)
-    assert scan.complete
-    observed = files(workspace, scan)['code.ps1']
-    assert observed.code_state == ('binary' if case.tokens is None else 'tokens')
-    assert decode_tokens(observed.tokens) == (case.tokens or ())

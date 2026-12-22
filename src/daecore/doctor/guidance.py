@@ -100,8 +100,8 @@ _REASON_ACTIONS = {
         "stuck in that step; a search that answers in time ends this warning."
     ),
     "code_reference_files_unstable": (
-        "If a file in that project changes all the time, such as a log, add it to the project's ignore rules; "
-        "then run `daecore doctor` again after the next hourly check."
+        "If a program keeps replacing files in that project, such as a build, add them to the project's ignore "
+        "rules; then run `daecore doctor` again after the next hourly check."
     ),
     "code_reference_records_unavailable": (
         "Run `daecore doctor` again. If this repeats, check that the file it names in Daecore's folder can be read."

@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import threading
-import zlib
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -22,7 +21,7 @@ from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 from daecore.storage.index.connections import open_db_readonly
-from daecore.storage.index.name_inventory import decode_tokens, inventory_files, read_scan
+from daecore.storage.index.name_inventory import inventory_files, read_scan
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._authority_fixtures import docs_source_stanza, write_authority
 from tests._helpers.git import run_git
@@ -67,56 +66,14 @@ def test_scan_reuses_published_policy_below_document_eligibility(installed_works
     monkeypatch.setattr(file_ingest, 'read_document',
                         lambda *_a, **_k: pytest.fail('name scan opened a corpus document for ingestion'))
     (scan,) = run(config)
-    assert scan.complete and scan.files_read == 1
+    assert scan.complete
     conn = open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)
     try:
         conn.execute('BEGIN')
         rows = {item.path: item for item in inventory_files(conn, read_scan(conn, entry.workspace_id))}
-        assert decode_tokens(rows['code.py'].tokens) == ('code_only_name',)
-        assert decode_tokens(rows['docs/guide.md'].tokens) == ()
+        assert {'code.py', 'docs/guide.md'} <= set(rows)
     finally:
         conn.close()
-
-
-@pytest.mark.parametrize('payload', ['regular', 'alternate empty', 'additional code', 'damaged'])
-def test_only_exact_empty_tokens_skip_decoding(installed_workspace, canonical_store_authority, monkeypatch, payload):
-    from daecore.retrieval import name_history
-    from daecore.storage.index.connections import open_db
-    from daecore.storage.index.name_inventory import encode_tokens
-    from daecore.workspace.registry import load_registry
-
-    config, _, entry = installed_workspace
-    decoded = []
-
-    def trace(data):
-        decoded.append(data)
-        return decode_tokens(data)
-
-    monkeypatch.setattr(name_history, 'decode_tokens', trace)
-    with closing(MemoryStore(config)) as store, operation_scope(
-        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER,
-    ):
-        record = store.remember('Check `extra_function` and `docs/guide.md`.').record
-        registry = load_registry()
-        scans = name_observation.observe_names(config, boot_id='tokens', registry=registry)
-        data = {'regular': encode_tokens(()), 'alternate empty': zlib.compress(b'[ ]'),
-                'additional code': encode_tokens(['extra_function']), 'damaged': encode_tokens(()) + b'x'}[payload]
-        if payload != 'regular':
-            with closing(open_db(config.index_path)) as db, db:
-                assert db.execute('UPDATE name_files SET tokens=? WHERE path=?', (data, 'docs/guide.md')).rowcount == 1
-        unchecked = []
-        result = name_history.reconcile_name_history(store, config, scans, registry=registry, boot_id='tokens',
-                                                     unchecked=unchecked)
-        assert result.published
-        assert (data in decoded) is (payload != 'regular')
-        if payload == 'damaged':
-            assert unchecked == [(entry.workspace_id, 'inventory_unreadable', None)]
-            return
-        assert not unchecked
-        rows = store.database.name_round_rows(store.database.name_published_round(), [record.id], files=True)
-        present = [row for group in rows.values() for row in group.values() if row.history.state == 'present']
-        assert len(present) == (2 if payload == 'additional code' else 1)
-        assert [row.history.witness_path for row in present if row.files] == ['docs/guide.md']
 
 
 def test_one_live_name_walk_also_marks_new_documents(installed_workspace, monkeypatch):
@@ -246,18 +203,16 @@ def test_an_installation_with_nothing_to_check_finishes_its_rounds(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows file sharing')
-def test_hourly_check_keeps_the_last_sighting_during_a_sharing_violation(
+def test_hourly_check_sees_a_file_another_program_holds_open(
     installed_workspace, canonical_store_authority,
 ):
     import win32con
     import win32file
 
-    from daecore.memory.name_state import UncheckedReason
-
     config, _, entry = installed_workspace
     path = Path(entry.root_path) / 'code.py'
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Check `code_only_name` here.').record
+        record = store.remember('Check `code.py` here.').record
 
     def check():
         with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
@@ -273,14 +228,12 @@ def test_hourly_check_keeps_the_last_sighting_during_a_sharing_violation(
     assert checked.unchecked is None and seen.state == 'present'
     handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
     try:
-        second, refused, retained = check()
-        assert second > first and refused.unchecked == UncheckedReason.SCAN_INCOMPLETE
-        assert retained == seen
+        # Nothing opens it: a check only lists the project's files.
+        second, held, current = check()
+        assert second > first and held.unchecked is None
+        assert current.state == 'present' and current.scan_id == held.scan_id != seen.scan_id
     finally:
         handle.Close()
-    third, recovered, current = check()
-    assert third > second and recovered.unchecked is None
-    assert current.state == 'present' and current.scan_id == recovered.scan_id != seen.scan_id
 
 
 def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_workspace):
@@ -439,7 +392,7 @@ def test_inventory_paths_preserve_logical_matches_and_physical_witnesses(
         assert row.files == (physical.as_posix(),) and row.history.witness_path == actual
 
 
-def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
+def test_scan_keeps_every_file_a_bare_name_matches(
     installed_workspace, canonical_store_authority,
 ):
     from daecore.retrieval.name_history import reconcile_name_history
@@ -447,14 +400,12 @@ def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
 
     config, _, entry = installed_workspace
     root = Path(entry.root_path)
-    for path in ('alpha/config.py', 'beta/config.py', 'Type.method'):
+    for path in ('alpha/config.py', 'beta/config.py'):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text('setting = True\n', encoding='utf-8')
-    (root / 'code.py').write_text('Type.method()\n', encoding='utf-8')
     with closing(MemoryStore(config)) as store:
         at = datetime(2026, 10, 20, tzinfo=UTC)
         ambiguous = store.remember('Read `config.py`.', now=at).record
-        mixed = store.remember('Review `Type.method`.', now=at).record
         with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
             registry = load_registry()
             scans = name_observation.observe_names(config, boot_id='possible-files', registry=registry)
@@ -468,10 +419,8 @@ def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
 
         assert files(ambiguous.id) == [
             tuple((root / path).resolve().as_posix() for path in ('alpha/config.py', 'beta/config.py'))]
-        assert files(mixed.id) == [((root / 'Type.method').resolve().as_posix(),)]
-        for record in (ambiguous, mixed):
-            history = next(iter(histories(store, (record.id,)).values()))[entry.workspace_id]
-            assert history.state == 'present' and history.witness_path is None
+        history = next(iter(histories(store, (ambiguous.id,)).values()))[entry.workspace_id]
+        assert history.state == 'present' and history.witness_path is None
 
 
 def _move_listing(config, root, entry, change):

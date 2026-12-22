@@ -25,12 +25,12 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 def _scan_files(conn, paths):
     """Publish one completed scan of ``paths`` for the fixture workspace."""
-    from daecore.storage.index.name_inventory import InventoryFile, InventoryWriter, encode_tokens
+    from daecore.storage.index.name_inventory import InventoryFile, InventoryWriter
 
     writer = InventoryWriter(conn, WS, started_at=0, boot_id='cost-fixture', policy_hash='policy', root_identity='root')
     for path in paths:
-        writer.put(InventoryFile(path, 'observed', 'not_code', None, encode_tokens(())))
-    assert writer.finish(finished_at=1, coverage_hash='coverage', error=None, files_read=0).complete
+        writer.put(InventoryFile(path, 'observed'))
+    assert writer.finish(finished_at=1, coverage_hash='coverage', error=None).complete
 
 
 @pytest.mark.parametrize('lane', ['memory', 'document'])

@@ -62,7 +62,7 @@ class Filters:
     links: tuple[Mapping[str, Any], ...] | None = None
     named_file: str | None = None
     named_file_match: str | None = None
-    # `flagged` selects the memories a code name gone from every workspace flags.
+    # `flagged` selects the memories a file gone from every workspace flags.
     code_references: str | None = None
     # Numbers, each as the inclusive range asked for; an open end is None.
     size: tuple[int | None, int | None] | None = None
@@ -114,7 +114,7 @@ class Filters:
 
     @property
     def reads_names(self) -> bool:
-        """Whether a condition reads the code names memories write: a named file, or flagged ones."""
+        """Whether a condition reads the files memories name: one by name, or the flagged ones."""
         return self.named_file is not None or self.code_references is not None
 
     @property

@@ -145,7 +145,7 @@ class QueuedMemory:
 
 @dataclass(frozen=True, slots=True)
 class NamesQueue:
-    """The memories a code name gone from every project flags.
+    """The memories a file gone from every project flags.
 
     ``complete`` is false until a check has published a result: then no name can be found missing, and the
     queue is empty.
@@ -161,7 +161,7 @@ class NamesQueue:
 
 
 class NameSupportRead:
-    """One read's code name results, from the published check in the read's store snapshot.
+    """One read's code reference results, from the published check in the read's store snapshot.
 
     A memory's names show the published result for its current text once live
     rules apply: only current, tracked memories have any; an acknowledgment
@@ -387,7 +387,7 @@ def flagged_queue(view: NameSupportRead | None) -> NamesQueue:
 
 
 def current_name_support(reader):
-    """The published code name results a read sees, within its store snapshot; None when the project registry
+    """The published code reference results a read sees, within its store snapshot; None when the project registry
     cannot be read. No workspace path is probed on this path."""
     from daecore.workspace.registry import load_registry_cached
 

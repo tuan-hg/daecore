@@ -144,7 +144,7 @@ an uncertain name without treating it as certain.
 These fields say how current the file checks are:
 
 - `files_checked_at` gives the oldest file check used.
-- `checks_published_at` says when the code-name check behind a file filter, or
+- `checks_published_at` says when the code reference check behind a file filter, or
   behind `code_references: flagged`, was published, even when nothing matched.
 - A `files_unchecked` notice counts memories that still need a completed check,
   including fresh saves. They are not proof that a file is absent.
@@ -472,43 +472,32 @@ writing its id, and evidence for a claim belongs in the memory's own citations.
 
 ### Code references
 
-A memory's code references are the file paths, file names, code names and
-command-line flags its text mentions. Daecore looks for them in your workspaces,
-so a memory that names code which later moved or was removed carries a notice.
-It tracks them for owned memories only; an imported memory is kept by its agent
-and has none.
+A memory's code references are the files its text names. Daecore looks for them
+in your workspaces, so a memory that names a file which later moved or was
+removed carries a notice. It tracks them for owned memories only; an imported
+memory is kept by its agent and has none.
 
 | Kind | What counts | Examples |
 |---|---|---|
 | Path | Text with `/` or `\` that ends in a file name, or starts with `./`, `../`, `/` or a drive | `src/app/config.py`, `../build.sh` |
 | File name | A name with a code, configuration or document suffix, a build file, or a hidden file | `pyproject.toml`, `Makefile`, `.gitignore` |
-| Code name | A name with an underscore, a dot or an inner capital; in backticks, any name on its own | `retry_limit`, `Config.load`, `retryLimit`, `parse` |
-| Flag | A long command-line option | `--dry-run` |
 
-Backticks decide whether a plain word counts: `parse` in backticks is a code
-name, and the same word in a sentence is not. In backticks, a call or index such
-as `load()` or `cache[key]` names `load` or `cache`, and any slash path counts,
-even one that does not end in a file name. A fenced code block follows the rules
-for text outside backticks. A dotted name without a known file suffix, such as
-`os.path`, can be a file name or a code name, and finding either one counts.
+In backticks, any slash path counts, even one that does not end in a file name.
+A fenced code block follows the rules for text outside backticks.
 
-- **What does not count.** Plain words in a sentence, short options such as
-  `-v`, web and email addresses, patterns such as `src/*.py`, and a slash list
-  in a sentence, such as read/write. Daecore's own record ids and plurals of
-  capitals in a sentence, such as RFCs, count only when the memory calls or
-  indexes them.
+- **What does not count.** Function, class and setting names such as
+  `retry_limit` or `os.path`, command-line options, web and email addresses,
+  patterns such as `src/*.py`, and a slash list in a sentence, such as
+  read/write. To have Daecore watch a line of code,
+  [quote it in a citation](#mentions-and-citations).
 - **What is trimmed.** Line numbers and anchors are dropped, so
   `src/app.py:42` and `docs/guide.md#setup` name their files. A test selector
   such as `tests/test_x.py::test_y` names only its file.
-- **Where Daecore looks.** An hourly check scans each workspace's files under
-  its source and ignore settings, so a file those settings leave out is never
-  searched. Paths and file names match a file at any depth whose path ends
-  with them. Code names and flags match whole words in code and configuration
-  files of at most 1 MiB; documents and data files, such as Markdown, PDF, JSON
-  or SQL, are not searched for them. Matching keeps case, `worker` does not
-  match `worker_count`, and a dotted name matches only its words joined in that
-  order. A path outside every enabled workspace is set aside until one holds
-  it, and scans never expand `~`.
+- **Where Daecore looks.** An hourly check lists each workspace's files under
+  its source and ignore settings, without opening them, so a file those
+  settings leave out is never found. A reference matches a file at any depth
+  whose path ends with it, in the same case. A path outside every enabled
+  workspace is set aside until one holds it, and checks never expand `~`.
 - **When a reference is flagged.** `support.code_references.missing` counts
   references a check found after the memory was saved and that complete
   workspace scans have then missed for at least 24 hours; `since` is the latest
@@ -524,10 +513,9 @@ for text outside backticks. A dotted name without a known file suffix, such as
   and, for each workspace, when a check first and last saw it (`first_seen`,
   `last_seen`) and when it went missing (`missing_since`). When Git shows the
   file was renamed with its content unchanged, `moved_to` gives the new path.
-  The reply does not say which file a code name or flag was last seen in:
-  search the code or its Git history for the spelling. A correction clears the
-  warning and starts new observations for its replacement. A note alone does
-  not clear it. The warning leaves search ranking unchanged. `browse` with
+  A correction clears the warning and starts new observations for its
+  replacement. A note alone does not clear it. The warning leaves search
+  ranking unchanged. `browse` with
   `where: {"code_references": "flagged"}` lists flagged memories, and
   `fetch_stats` counts them.
 
@@ -545,7 +533,7 @@ the first three in each order, and `-v` shows all. Each saved item carries
   - references awaiting a check (`awaiting_check`) since the memory's text was
     saved, undone or released from a hold;
   - references the last check found inconclusive (`inconclusive`), because a
-    file being saved could hold them.
+    file that was changing could be one of them.
 
   Each count after the flagged memories appears only when it is not zero.
   Memories sort by latest recall return, then most recently missing reference,

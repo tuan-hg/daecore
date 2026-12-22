@@ -57,13 +57,13 @@ _MESSAGES = {
         'Memories whose code references went missing could not be read; that queue is unknown here, not empty.'
     ),
     'missing_code_references': (
-        'Marked memories mention code names Daecore found in your projects after the memory was written; no '
+        'Marked memories name files Daecore found in your projects after the memory was written; no '
         'check has found them since the date shown. That does not make the memory wrong: a historical note can '
-        'still be right. Verify advice that depends on those names; inspect lists them.'
+        'still be right. Verify advice that depends on those files; inspect lists them.'
     ),
     'code_references_incomplete': (
-        'No code name check has published its results yet, so no code name can be found missing; memories '
-        'flagged for missing code names are unknown here, not absent.'
+        'No code reference check has published its results yet, so no file a memory names can be found missing; '
+        'memories flagged for missing code references are unknown here, not absent.'
     ),
     'files_unchecked': ('Some memories\' file names have no published check of their current text yet. They '
                         'remain unresolved until the next check.'),

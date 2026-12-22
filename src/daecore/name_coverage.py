@@ -9,20 +9,15 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from daecore.ignore_policy import coverage_excludes
-from daecore.name_presence import hidden_name_possible, recipe_expands
+from daecore.name_presence import hidden_name_possible
 
-# Excluded code files the scan still listed by path: only their words went unread.
-_WORDS_UNREAD = frozenset({'binary', 'oversized', 'not_code'})
-# Files left out because they kept changing while read; an unresolved one may lead anywhere.
+# Files left out because they kept changing while listed; an unresolved one may lead anywhere.
 _BEING_WRITTEN = frozenset({'unstable', 'unresolved'})
-# The kinds of name only a file's words can witness.
-_WORD_KINDS = frozenset({'identifier', 'flag'})
 # Why a later scope could hide a name an earlier one could see, in the order a comparison names the first that
-# applies: the root, discovery or a declared source changed; the word rules no longer find everything they did;
-# a newly unreadable or newly hidden entry could hold it; or, instead of the last, the scan left no record of
-# what its rules hid.
-HIDING_REASONS = ('root_changed', 'discovery_off', 'declarations_unproved', 'word_rules_changed', 'entry_excluded',
-                  'entry_hidden', 'scope_unknown')
+# applies: the root, discovery or a declared source changed; a newly excluded or newly hidden entry could hold
+# it; or, instead of the last, the scan left no record of what its rules hid.
+HIDING_REASONS = ('root_changed', 'discovery_off', 'declarations_unproved', 'entry_excluded', 'entry_hidden',
+                  'scope_unknown')
 
 
 def _compare(function, current, earlier):
@@ -54,8 +49,7 @@ def _wider_rules(previous, current):
     # must survive. An exclusion cannot move after a negation that used to
     # override it. These conditions prove non-narrowing even when rules move;
     # no glob-language containment or sampling is used as proof.
-    old = {rule: position for position, rule in enumerate(previous)}
-    new = {rule: position for position, rule in enumerate(current)}
+    old, new = _last_positions(previous), _last_positions(current)
     exclusions = {rule for rule in new if rule[-3]}
     negations = {rule for rule in old if not rule[-3]}
     if not exclusions.issubset(old) or not negations.issubset(new):
@@ -64,10 +58,24 @@ def _wider_rules(previous, current):
                for exclude in exclusions for include in negations)
 
 
+def _last_positions(rules):
+    return {rule: position for position, rule in enumerate(rules)}
+
+
 def _rules_at(scopes, path):
     candidates = ((base, rules) for base, rules in scopes
                   if not base or path == base or path.startswith(base + '/'))
     return max(candidates, key=lambda item: len(item[0]))[1]
+
+
+def _hidden_entries(value) -> bool:
+    return isinstance(value, tuple) and all(isinstance(item, tuple) and _hidden_entry(*item) for item in value)
+
+
+def _hidden_entry(*fields) -> bool:
+    if len(fields) != 3 or not all(isinstance(field, str) and field for field in fields):
+        return False
+    return fields[2] in {'file', 'directory'}
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,13 +83,14 @@ class NameCoverage:
     """A description of visibility, independent of publication or file contents.
 
     Scopes contain ordered parsed ignore rules in their original coordinate
-    systems. Declarations retain their file/folder distinction. Excluded code
-    paths retain the reason bytes could not be examined. A comparison is made
+    systems. Declarations retain their file/folder distinction. Excluded paths
+    retain the reason. A comparison is made
     for one name and proves only that nothing it could be in left view;
     ambiguous changes stay unknown.
     """
 
     root_identity: str
+    # Which words a check read in code, in scopes stored before 2026-12-22; empty since, and never compared.
     recipe: str
     discovery: bool
     declarations: tuple
@@ -92,11 +101,7 @@ class NameCoverage:
     _encoded: str = field(init=False, compare=False, repr=False)
 
     def __post_init__(self):
-        if self.hidden is not None and (not isinstance(self.hidden, tuple) or any(
-            not isinstance(item, tuple) or len(item) != 3
-            or not all(isinstance(value, str) and value for value in item)
-            or item[2] not in {'file', 'directory'} for item in self.hidden
-        )):
+        if self.hidden is not None and not _hidden_entries(self.hidden):
             raise ValueError('name coverage hidden entries are malformed')
         material = (self.root_identity, self.recipe, self.discovery, self.declarations,
                     self.scopes, self.excluded, self.hidden)
@@ -132,9 +137,8 @@ class NameCoverage:
         when this scope can tell it is missing wherever ``earlier`` could.
 
         Every difference must pass: the same root, discovery still on and every
-        declared source still selecting at least what it did; for a code name
-        or flag, word rules that only find more; and each newly excluded or
-        hidden entry unable to hold the reference. Passing one difference
+        declared source still selecting at least what it did; and each newly
+        excluded or hidden entry unable to hold the reference. Passing one difference
         excuses no other. A reattached root is a different folder that could
         lack what the old one held, so a first loss there waits, while a name
         already missing keeps its date (``decide_name``).
@@ -144,8 +148,6 @@ class NameCoverage:
         change = _compare_scopes.get()(_change, self, earlier)
         if change.lost is not None:
             return change.lost
-        if reference.kinds & _WORD_KINDS and not change.recipe:
-            return 'word_rules_changed'
         if any(_entry_may_hold(reference, path, reason) for path, reason in change.excluded):
             return 'entry_excluded'
         if change.hidden is None:
@@ -172,7 +174,6 @@ class _Change:
     # A change that could hide any name: root_changed, discovery_off or declarations_unproved; None when the
     # root is the same, discovery still on and every declared source kept.
     lost: str | None
-    recipe: bool  # the word rules find every name the earlier ones found
     excluded: tuple  # newly excluded entries, as (path, reason)
     hidden: tuple | None  # newly hidden entries; None when the scan did not record them
 
@@ -196,44 +197,22 @@ def _declarations_kept(current, earlier):
 
 def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
     # Computed once for each pair of scopes in a round, however many names it checks.
+    excluded = tuple(sorted(set(current.excluded) - set(earlier.excluded)))
+    return _Change(_lost(current, earlier), excluded, _hidden_since(current, earlier))
+
+
+def _lost(current: NameCoverage, earlier: NameCoverage) -> str | None:
     if current.root_identity != earlier.root_identity:
-        lost = 'root_changed'
-    elif earlier.discovery and not current.discovery:
-        lost = 'discovery_off'
-    elif not _declarations_kept(current, earlier):
-        lost = 'declarations_unproved'
-    else:
-        lost = None
-    # A file the earlier scan could never read hid nothing from it, whatever now keeps this scan from reading
-    # it: a retired ignore line, for one, brings an unreadable file into view without taking any out of it.
-    excluded = tuple(sorted(entry for entry in set(current.excluded) - set(earlier.excluded)
-                            if not _never_read(earlier, *entry)))
+        return 'root_changed'
+    if earlier.discovery and not current.discovery:
+        return 'discovery_off'
+    return None if _declarations_kept(current, earlier) else 'declarations_unproved'
+
+
+def _hidden_since(current: NameCoverage, earlier: NameCoverage) -> tuple | None:
     if not earlier.discovery or _wider_scopes(current, earlier):
-        hidden = ()
-    elif current.hidden is None:
-        hidden = None
-    else:
-        hidden = _newly_hidden(current, earlier)
-    return _Change(lost, recipe_expands(earlier.recipe, current.recipe), excluded, hidden)
-
-
-def _never_read(earlier, path, reason):
-    """Whether the earlier scan could not have read the unreadable file ``path``, short of a hard link.
-
-    Only what that scan recorded counts, never a replay of its rules: it walked without declared sources, which
-    can reach a file through a link or another spelling, and it pruned a folder holding this path, a folder it
-    reached at its own location. The walk checks both a file's spelling and where it leads, so no link could
-    reach a file inside it. A folder or a file whose target is unknown stays a possible hiding place.
-
-    A hard link is the one route paths cannot show: the scan may have read this very file under another name
-    that has since gone. Then a name still inside it can start going missing. That takes the link, its removal,
-    the retired ignore line and the file turning unreadable all between two checks, and costs at worst a flag to
-    review, where counting every such file held back names lost at that moment for good.
-    """
-    if reason not in _WORDS_UNREAD or earlier.declarations or not earlier.discovery or earlier.hidden is None:
-        return False
-    return any(kind == 'directory' and logical == physical and path.startswith(logical + '/')
-               for logical, physical, kind in earlier.hidden)
+        return ()
+    return None if current.hidden is None else _newly_hidden(current, earlier)
 
 
 def _wider_scopes(current, earlier):
@@ -244,11 +223,7 @@ def _wider_scopes(current, earlier):
 
 def _entry_may_hold(reference, path, reason):
     """Whether an entry this scan newly excluded could hold ``reference`` unseen."""
-    if reason in _WORDS_UNREAD:
-        # The scan still listed its path, so only a code name or flag could be in it unseen.
-        return bool(reference.kinds & _WORD_KINDS)
     if reason == 'unstable':
-        # A file being written is left out entirely, path and words.
         return hidden_name_possible(reference, path, path, is_dir=False)
     # An unresolved file, a folder outside the root, an alias cycle or an intrinsic skip could hold anything.
     return True

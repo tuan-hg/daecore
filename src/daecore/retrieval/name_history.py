@@ -32,8 +32,6 @@ from daecore.retrieval.name_moves import NameMoves
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.name_inventory import (
-    EMPTY_TOKENS,
-    decode_tokens,
     inventory_files,
     inventory_path_pages,
     inventory_signature,
@@ -139,22 +137,14 @@ class _Inventory:
             actual, physical, path = self._paths(item.path, _stored_path(item.signature))
             if self.destinations is not None:
                 self.destinations.observe(item.path, actual)
-            path_matches = self.matcher.matching_references(path)
-            for reference in path_matches:
-                self.files.setdefault(reference, set()).add(physical)
-            # Every other encoding still needs token validation, even for non-code files.
-            matches = (path_matches if item.tokens == EMPTY_TOKENS else
-                       self.matcher.matching_references(path, decode_tokens(item.tokens)))
-            self._witnesses(matches, path_matches, actual)
+            self._witness(path, physical, actual)
             yield item.path, physical
 
-    def _witnesses(self, matches, path_matches, actual):
-        for reference in matches:
-            witness = actual if reference in path_matches else None
-            if reference not in self.matched:
-                self.matched[reference] = witness
-            elif self.matched[reference] != witness:
-                self.matched[reference] = None
+    def _witness(self, path, physical, actual):
+        for reference in self.matcher.matching_references(path):
+            self.files.setdefault(reference, set()).add(physical)
+            # A name several files hold has no one witness.
+            self.matched[reference] = actual if self.matched.get(reference, actual) == actual else None
 
     def sighting(self, reference, moves, absent):
         path = self.matched[reference]
@@ -365,12 +355,7 @@ def _review_state(store, config, record_id, requested, withdraw):
     with upkeep_snapshot(store, None, config=config) as (reader, _index):
         view = current_name_support(reader)
         record = reader.get_record(record_id)
-        if view is None or not view.complete:
-            raise _coverage_unknown()
-        if record is None:
-            raise _coverage_unknown()
-        flagged = {name.name for name in view.missing(record)}
-        acknowledged = {name.name for name, _ in view.acknowledged.get(record.id, ())}
+        flagged, acknowledged = _reviewable(view, record)
         _require_reviewable(requested, flagged | acknowledged)
         basis = assertion_basis(record, view.events[record.id], view.undone[record.id])
         keys = {target.reference.value: target.key for target in current_targets(record, basis)}
@@ -379,6 +364,16 @@ def _review_state(store, config, record_id, requested, withdraw):
             removed = frozenset(keys[name] for name in requested if name in acknowledged)
             remaining = {name.name for name in view.assess(record, without_reviews=removed).gone}
         return basis, keys, acknowledged, remaining
+
+
+def _reviewable(view, record):
+    """The names flagged on a memory now, and those an acknowledgment already answers."""
+    if view is None or not view.complete:
+        raise _coverage_unknown()
+    if record is None:
+        raise _coverage_unknown()
+    return ({name.name for name in view.missing(record)},
+            {name.name for name, _ in view.acknowledged.get(record.id, ())})
 
 
 def _require_reviewable(requested, known):
@@ -402,27 +397,30 @@ def change_name_reviews(
 ) -> dict:
     """Change only reviews whose disappearance still matches the one the caller saw."""
     from daecore.memory.canonical.errors import NameReviewChanged
-    from daecore.memory.name_state import NameReview
 
     requested = dict(references)
     basis, keys, acknowledged, still_flagged = _review_state(store, config, record_id, requested, withdraw)
+    seen = {keys[name]: disappearance for name, disappearance in requested.items()}
     if withdraw:
         entries, withdrawn = {}, [keys[name] for name in requested if name in acknowledged]
     else:
-        reviewed_at = now.timestamp()
-        entries = {keys[name]: NameReview(disappearance, reason, reviewed_at, author.client, author.model)
-                   for name, disappearance in requested.items()}
-        withdrawn = []
+        entries, withdrawn = _reviews(seen, reason, now, author), []
     try:
         store.database.change_name_reviews(
             record_id, memory_revision=memory_revision, assertion_id=basis.identity,
-            seen={keys[name]: disappearance for name, disappearance in requested.items()},
-            entries=entries, withdraw=withdrawn)
+            seen=seen, entries=entries, withdraw=withdrawn)
     except NameReviewChanged as exc:
-        names = {keys[name]: name for name in requested}
+        changed = sorted(name for name in requested if keys[name] in exc.name_keys)
         raise NameReviewError('code_references_changed', 'these references returned or disappeared again since '
-                              'they were read, so nothing changed', names=sorted(names[key] for key in exc.name_keys)) from exc
+                              'they were read, so nothing changed', names=changed) from exc
     return {'names': list(requested), 'still_flagged': sorted(still_flagged)}
+
+
+def _reviews(seen, reason, now, author):
+    from daecore.memory.name_state import NameReview
+
+    return {key: NameReview(disappearance, reason, now.timestamp(), author.client, author.model)
+            for key, disappearance in seen.items()}
 
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',

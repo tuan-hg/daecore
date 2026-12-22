@@ -102,7 +102,7 @@ _STEPS: dict[str, NextStep] = {
     'annotation_unknown': NextStep('Copy the note\'s note_id from inspect\'s notes.', _AGENT),
     'code_references_not_flagged': NextStep('Inspect the memory with include ["code_references"] for the references '
                                             'flagged now.', _AGENT),
-    'code_references_unavailable': NextStep('Retry after the next code scan completes.', _AGENT),
+    'code_references_unavailable': NextStep('Retry after the next hourly check finishes.', _AGENT),
     'code_references_changed': NextStep('Inspect the memory with include ["code_references"] again: a reference '
                                         'returned or disappeared again since you read it.', _AGENT),
     # Citations.

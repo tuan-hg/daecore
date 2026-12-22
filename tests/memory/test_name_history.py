@@ -1,4 +1,4 @@
-"""Stored code name history follows the assertion through edits, undo and erasure."""
+"""Stored code reference history follows the assertion through edits, undo and erasure."""
 from contextlib import closing
 from datetime import timedelta
 
@@ -101,10 +101,7 @@ def test_checks_preserve_record_revisions_events_and_projection_work(store):
 
 @pytest.mark.parametrize(('text', 'value', 'kinds'), [
     ('Read ./config.toml and `config.toml`.', 'config.toml', {'filename', 'path'}),
-    ('Read ./worker.run and `worker.run`.', 'worker.run', {'filename', 'identifier', 'path'}),
-    ('Read ./worker and call `worker`.', 'worker', {'identifier', 'path'}),
-    ('Read ./--cache and pass --cache.', '--cache', {'flag', 'path'}),
-    ('Read `--config.toml` and pass --config.toml.', '--config.toml', {'filename', 'flag'}),
+    ('Read ./worker and call `worker`.', 'worker', {'path'}),
 ])
 def test_one_spelling_retains_every_extracted_interpretation(store, text, value, kinds):
     record = store.remember(text, now=NOW).record
@@ -391,7 +388,7 @@ def test_a_name_blocked_through_24_published_checks_is_counted_until_a_check_con
 
     from tests.memory.test_name_coverage import coverage
 
-    store.remember('Call `old_function` from `old.py`.', now=NOW)
+    store.remember('Move `tool.py` out of `old.py`.', now=NOW)
     plain = coverage()
     writing = replace(plain, excluded=(('src/tool.py', 'unstable'),))
     publish_round(store, START + 1, True, coverage=plain, coverage_hash=plain.digest)
@@ -400,7 +397,7 @@ def test_a_name_blocked_through_24_published_checks_is_counted_until_a_check_con
         return publish_round(store, START + offset, False, coverage=writing, coverage_hash=writing.digest, **options)
 
     reports = [blocked(10 * index) for index in range(1, name_state.UNSTABLE_LIMIT + 1)]
-    # Only the identifier could be in the file being written; the file name was concluded missing each time.
+    # Only one name could be the file being written; the other was concluded missing each time.
     assert [report.stuck for report in reports[-2:]] == [{}, {'workspace': 1}]
     assert publish_round(store, START + 500, False, unchecked={'workspace': 'scan_incomplete'}).stuck == {
         'workspace': 1}

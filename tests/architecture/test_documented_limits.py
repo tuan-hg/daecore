@@ -9,7 +9,6 @@ from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTE
 from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 from daecore.model_ids import EMBEDDING_DIMENSION
-from daecore.name_presence import MAX_CODE_BYTES
 from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
 from daecore.retrieval.dense import coarse_head
 from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
@@ -80,7 +79,6 @@ def _minutes(interval) -> str:
                   f'{MAX_ADJACENT_DROP * 100:g} percentage points'),
     ('search.md', f'first reply includes up to {AUTOMATIC_EXTRA} close matches'),
     ('search.md', f'can offer up to {OPTIONAL_EXTRA} more on request'),
-    ('../reference/mcp-results.md', f'configuration files of at most {MAX_CODE_BYTES // 2**20} MiB'),
 ])
 def test_guide_states_the_limit_in_force(guide, statement):
     assert statement in ' '.join((GUIDES / guide).read_text(encoding='utf-8').split())

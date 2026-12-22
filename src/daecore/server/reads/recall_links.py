@@ -33,7 +33,7 @@ class RecallHint:
         # canonical identity once, within the same read snapshot.
         self.observe = cache(snapshot.observe)
         self.view = IndexCitationView(conn, access.scopes, roots=access.roots)
-        # Code names are judged by the published check of every project, whatever documents the reply selected.
+        # Code references are judged by the published check of every project, whatever documents the reply selected.
         self.names = current_name_support(reader) if reader is not None else None
         self.flags: dict[str, dict] = {}
         self.connections: dict[str, dict[str, str]] = {}
@@ -89,7 +89,7 @@ class RecallHint:
             self.names.prefetch(records)
         for record in records:
             judgments = citation_judgments(record.citations, view, self._record, admit)
-            # Like every listing, recall counts a memory's missing code names; inspect lists them.
+            # Like every listing, recall counts a memory's missing code references; inspect lists them.
             repair = memory_support(self.observe(record.id), judgments,
                                     missing_names=self.names.missing(record) if self.names is not None else ())
             if repair is not None:

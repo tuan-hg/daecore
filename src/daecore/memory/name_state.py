@@ -149,7 +149,7 @@ def outside_every_root(reference: NamedReference, roots) -> bool:
 
 
 def tracks_code_references(record) -> bool:
-    """Whether Daecore checks the code names this memory mentions: owned memories only.
+    """Whether Daecore checks the files this memory names: owned memories only.
 
     An imported memory belongs to the agent that wrote it, which keeps it up to
     date, so it has no tracked names, counts, flags or file matches.
@@ -655,7 +655,7 @@ def decide_name(previous: NameHistory | None, observation: NameObservation, *, a
         observation.coverage_hash, description))
 
 
-# How one round decides each code name's rows and result. A round builds a complete result from the
+# How one round decides each name's rows and result. A round builds a complete result from the
 # published round before it (its predecessor). For each name it keeps one row per project: decided afresh in
 # each project it checked (``decide_name``), carried from the predecessor in an enabled project it could not
 # check, and retained for a project no longer enabled. From those rows it works out the name's one result,

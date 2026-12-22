@@ -233,7 +233,7 @@ _REASON_MESSAGES = {
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "search_timeouts_repeating": "Searches keep running out of time, so agents and `daecore search` get no results.",
     "code_reference_files_unstable": (
-        "In a project, a file that keeps changing left a code name unresolved in each of the last 24 code "
+        "In a project, a file that keeps changing left a code reference unresolved in each of the last 24 code "
         "reference checks."
     ),
     "code_reference_records_unavailable": "The records of the code reference checks could not be read.",

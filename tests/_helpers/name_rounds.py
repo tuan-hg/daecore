@@ -1,4 +1,4 @@
-"""Run code name check rounds through the store's real round entry point, and read what they published."""
+"""Run code reference check rounds through the store's real round entry point, and read what they published."""
 from __future__ import annotations
 
 from itertools import batched

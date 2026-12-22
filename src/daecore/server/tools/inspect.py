@@ -102,9 +102,9 @@ def inspect(
       (`target_path`) and `moved_to` when that file probably moved.
       `support` names citation problems and their repair route, or
       says the lookup was unavailable.
-    - `support.code_references.missing` counts written code names no check has
-      found since `since`; ["code_references"] lists them with exact-move
-      hints. Check current code and any Git history before correcting.
+    - `support.code_references.missing` counts files the memory names that no
+      check has found since `since`; ["code_references"] lists them with
+      exact-move hints. Check current code and Git history before correcting.
     - `more` lists omitted sections. A piece of a longer imported file names
       its `previous_id` and `next_id`.
     - A `doc_` pages the indexed file or heading: join `content` in

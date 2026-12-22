@@ -1,4 +1,4 @@
-"""Canonical, machine-local code name check results kept as published rounds; transfer never carries them.
+"""Canonical, machine-local code reference check results kept as published rounds; transfer never carries them.
 
 A check (a round) writes a complete result under its own id while readers keep
 the published one; one short transaction then moves the published pointer
@@ -9,7 +9,6 @@ rows deleted in short batches. Targets, file match sets and alias maps are
 immutable and shared between rounds; acknowledgments are live.
 """
 from itertools import combinations
-from typing import get_args
 
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.memory.name_state import (
@@ -19,16 +18,17 @@ from daecore.memory.name_state import (
     RETAINED,
     UncheckedReason,
 )
-from daecore.name_coverage import HIDING_REASONS
-from daecore.named_references import NameKind
 
 _RECORD_CHECK = sql_reference_check('record_id', EvidenceKind.MEMORY)
-_KINDS = sorted(get_args(NameKind))
-# A spelling can occur in several roles in one memory. Persist the same
-# nonempty set the extractor and matcher use, in its canonical sorted form.
+# Every kind store layout 41 has held. Since 2026-12-22 only file names and paths are written; a round checked
+# before that can still hold the others until the next one replaces it.
+_KINDS = ('filename', 'flag', 'identifier', 'path')
+FILE_KIND_SETS = "'filename','filename,path','path'"
 _KIND_SETS = ','.join(repr(','.join(group)) for size in range(1, len(_KINDS) + 1)
                       for group in combinations(_KINDS, size))
-_HIDING = ','.join(repr(reason) for reason in HIDING_REASONS)
+# As layout 41 spells them. 'word_rules_changed' was last written on 2026-12-22, when checks stopped reading code.
+_HIDING = ','.join(map(repr, ('root_changed', 'discovery_off', 'declarations_unproved', 'word_rules_changed',
+                              'entry_excluded', 'entry_hidden', 'scope_unknown')))
 _UNCHECKED = ','.join(repr(str(reason)) for reason in UncheckedReason)
 ROW_OUTCOMES = (*sorted(FRESH_OUTCOMES), CARRIED, RETAINED)
 ROUND_STATES = ('baseline', 'staging', 'sealed', 'published', 'retired')
@@ -193,4 +193,4 @@ NAME_HISTORY_INDEXES = (
     'WHERE alias_map IS NOT NULL',
 )
 
-__all__ = ['NAME_HISTORY_TABLES', 'NAME_HISTORY_INDEXES', 'ROUND_STATES']
+__all__ = ['FILE_KIND_SETS', 'NAME_HISTORY_TABLES', 'NAME_HISTORY_INDEXES', 'ROUND_STATES']

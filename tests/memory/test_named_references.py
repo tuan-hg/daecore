@@ -1,4 +1,4 @@
-"""Written names are exact candidates, never absence verdicts."""
+"""The files a text names are exact candidates, never verdicts that one is missing."""
 import pytest
 
 from daecore.named_references import extract_names
@@ -12,15 +12,10 @@ def names(text):
     ('Update src/worker.py:42 and src\\worker.py.', {'src/worker.py': {'path'}}),
     ('Use `docs/My Guide.md`.', {'docs/My Guide.md': {'path'}}),
     ('Check `C:\\projects\\work\\src\\Main.py`.', {'C:/projects/work/src/Main.py': {'path'}}),
-    ('Call `process()` with --dry-run=true.', {'process': {'identifier'}, '--dry-run': {'flag'}}),
-    ('Use `worker` and `Makefile`.', {'worker': {'identifier'}, 'Makefile': {'filename'}}),
-    ('Set retry_count on WorkerPool.', {'retry_count': {'identifier'}, 'WorkerPool': {'identifier'}}),
+    ('Use `worker` and `Makefile`.', {'Makefile': {'filename'}}),
     ('Read config.toml and .gitignore.', {'config.toml': {'filename'}, '.gitignore': {'filename'}}),
-    ('Use package.worker and HTTPServer.', {'package.worker': {'filename', 'identifier'}, 'HTTPServer': {'identifier'}}),
     ('Read ./scripts/run and ../src/main.py.', {'scripts/run': {'path'}, '../src/main.py': {'path'}}),
     ('See [guide](docs/guide.md#Usage).', {'docs/guide.md': {'path'}}),
-    ('The setting uses `--max-items`.', {'--max-items': {'flag'}}),
-    ('Set --log.level=debug with --8bit.', {'--log.level': {'flag'}, '--8bit': {'flag'}}),
     ('Edit src/app/[id]/page.tsx.', {'src/app/[id]/page.tsx': {'path'}}),
     ('Edit src/app/(group)/page.tsx.', {'src/app/(group)/page.tsx': {'path'}}),
     ('Read (src/worker.py).', {'src/worker.py': {'path'}}),
@@ -41,39 +36,29 @@ def names(text):
     ('```sh\ncat ./build/report:\n```', {'build/report:': {'path'}}),
     ('See [artifact](<./build/report:>).', {'build/report:': {'path'}}),
     ('Run ./tests/test_x.py::Case:: now.', {'tests/test_x.py::Case::': {'path'}}),
-    ('Read `(group)/worker.py` and `"(literal/file.py"`.',
-     {'(group)/worker.py': {'path'}, '(literal/file.py': {'path'}}),
+    ('Read `(group)/worker.py` and `"(literal/file.py"`.', {'(group)/worker.py': {'path'}, '(literal/file.py': {'path'}}),
     ('Remove src/worker.py.', {'src/worker.py': {'path'}}),
-    ('Read config.json, model.7z and `response.json()`.',
-     {'config.json': {'filename'}, 'model.7z': {'filename'}, 'response.json': {'identifier'}}),
-    ('Read café.py and src/記録.json; call `données`.',
-     {'café.py': {'filename'}, 'src/記録.json': {'path'}, 'données': {'identifier'}}),
-    ('Use `python src/old_worker.py --dry-run`.',
-     {'src/old_worker.py': {'path'}, '--dry-run': {'flag'}}),
+    ('Read config.json, model.7z and `response.json()`.', {'config.json': {'filename'}, 'model.7z': {'filename'}}),
+    ('Read café.py and src/記録.json; call `données`.', {'café.py': {'filename'}, 'src/記録.json': {'path'}}),
+    ('Use `python src/old_worker.py --dry-run`.', {'src/old_worker.py': {'path'}}),
     ('Use `python src/old_worker.py`.', {'src/old_worker.py': {'path'}}),
-    ('Use `Python.exe src/old_worker.py`.',
-     {'Python.exe': {'filename'}, 'src/old_worker.py': {'path'}}),
-    ('Use `"python.exe" src/old_worker.py`.',
-     {'python.exe': {'filename'}, 'src/old_worker.py': {'path'}}),
+    ('Use `Python.exe src/old_worker.py`.', {'Python.exe': {'filename'}, 'src/old_worker.py': {'path'}}),
+    ('Use `"python.exe" src/old_worker.py`.', {'python.exe': {'filename'}, 'src/old_worker.py': {'path'}}),
     ('Use `cat src/old_worker.py`.', {'src/old_worker.py': {'path'}}),
     ('Use `sed -i src/old_worker.py`.', {'src/old_worker.py': {'path'}}),
     ('Use `poetry run src/old_worker.py`.', {'src/old_worker.py': {'path'}}),
     ('Use `custom-tool src/old_worker.py`.', {'src/old_worker.py': {'path'}}),
     ('Use `*.py config.json`.', {'config.json': {'filename'}}),
+    ('Read my-data.parquet, store.enc and `py.typed`.',
+     {'my-data.parquet': {'filename'}, 'store.enc': {'filename'}, 'py.typed': {'filename'}}),
+    # One spelling can be a path in one place and a bare name in another.
+    ('Read ./config.toml and `config.toml`.', {'config.toml': {'filename', 'path'}}),
     ('Use `cp "src/My Worker.py" backup.py`.', {'src/My Worker.py': {'path'}, 'backup.py': {'filename'}}),
-    ('Call `process(config)`.', {'process': {'identifier'}}),
-    ('Read `cache.get(key).old_name` and `.env`.',
-     {'cache.get': {'identifier'}, 'old_name': {'identifier'}, '.env': {'filename'}}),
-    ('Read `records[0].old_name`.', {'records': {'identifier'}, 'old_name': {'identifier'}}),
-    ('Read `client.get(url).status_code`.', {'client.get': {'identifier'}, 'status_code': {'identifier'}}),
-    ('Read `configs[0].env`.', {'configs': {'identifier'}, 'env': {'identifier'}}),
+    ('Read `cache.get(key).old_name` and `.env`.', {'.env': {'filename'}}),
     ('Read `"configs[0].env"`.', {'configs[0].env': {'filename'}}),
     ('Read `src/configs[0].env`.', {'src/configs[0].env': {'path'}}),
-    ('Set `--config=dev.toml`.', {'--config': {'flag'}, 'dev.toml': {'filename'}}),
-    ('Use `python "src/My Worker.py" --dry-run`.',
-     {'src/My Worker.py': {'path'}, '--dry-run': {'flag'}}),
-    ('Use `typing.IO` and `example.com`.',
-     {'typing.IO': {'filename', 'identifier'}, 'example.com': {'filename', 'identifier'}}),
+    ('Set `--config=dev.toml`.', {'dev.toml': {'filename'}}),
+    ('Use `python "src/My Worker.py" --dry-run`.', {'src/My Worker.py': {'path'}}),
 ])
 def test_exact_written_candidates(text, expected):
     assert names(text) == expected
@@ -101,33 +86,33 @@ def test_names_keep_case_and_do_not_repeat_path_components():
     }
 
 
-def test_ambiguous_spelling_is_one_name_and_results_are_deterministic():
-    first = extract_names('worker.run `worker.run` worker.run --last --first')
-    second = extract_names('--first worker.run --last')
-    assert first == second
-    assert [item.value for item in first] == ['--first', '--last', 'worker.run']
+@pytest.mark.parametrize('text', [
+    'Call `process()` with --dry-run=true, set retry_count on WorkerPool and use HTTPServer.',
+    'Use `worker`, `données`, package.worker, `typing.IO` and `os.replace`.',
+    'Set --log.level=debug, `--max-items` and --8bit.',
+    # What follows a call or an index is an attribute, whatever ending it resembles.
+    'Read `response.json()`, `cache.get(key).old_name`, `records[0].old_name` and `configs[0].env`.',
+    '`result = worker.send(item, retry_count)`',
+    '```python\nHTTPs = 3\nvalue = os.path\n```',
+    # Record ids are evidence addresses.
+    'Read mem_72b147aaec3ecb83, `imp_7b0ee9ca363e937a` and corr_9bc0c758.',
+])
+def test_code_options_and_record_ids_name_no_file(text):
+    assert extract_names(text) == ()
 
 
-def test_extraction_does_not_shorten_a_name_to_a_different_identifier():
-    value = 'very_' + 'long' * 2000
-    assert names(f'Use `{value}`.') == {value: {'identifier'}}
+def test_a_name_is_found_once_and_results_are_deterministic():
+    first = extract_names('worker.py `worker.py` worker.py a.py')
+    assert first == extract_names('a.py worker.py')
+    assert [item.value for item in first] == ['a.py', 'worker.py']
+
+
+def test_a_long_name_is_never_shortened():
+    value = 'very_' + 'long' * 2000 + '.py'
+    assert names(f'Use `{value}`.') == {value: {'filename'}}
 
 
 @pytest.mark.parametrize(('text', 'expected'), [
-    # A Daecore record id is an evidence address; written as a call or index it is code.
-    ('Read mem_72b147aaec3ecb83, `imp_7b0ee9ca363e937a` and corr_9bc0c758.', {}),
-    ('Call `mem_72b147aaec3ecb83()` or `doc_19200983c041f7b9[0]`.',
-     {'mem_72b147aaec3ecb83': {'identifier'}, 'doc_19200983c041f7b9': {'identifier'}}),
-    ('A short id needs eight digits: mem_72b1 stays a code name.', {'mem_72b1': {'identifier'}}),
-    # A call or an index outside inline code is code too, and makes the spelling code throughout the text.
-    ('Call HTTPs(42), mem_deadbeef(x) and doc_12345678[0].',
-     {'HTTPs': {'identifier'}, 'mem_deadbeef': {'identifier'}, 'doc_12345678': {'identifier'}}),
-    ('`mem_72b147aaec3ecb83` is what mem_72b147aaec3ecb83(x) returns.', {'mem_72b147aaec3ecb83': {'identifier'}}),
-    # Capitals with a plural s are prose; inline code, calls and code blocks keep them.
-    ('Two WARNs, three FAILs and the RFCs.', {}),
-    ('Count `WARNs` and call `check(FAILs)`.', {'WARNs': {'identifier'}, 'FAILs': {'identifier'}, 'check': {'identifier'}}),
-    ('```python\nHTTPs = 3\nx = mem_72b147aaec3ecb83\n```\nThen two WARNs.', {'HTTPs': {'identifier'}}),
-    ('An unclosed block:\n~~~\nFAILs = 1', {'FAILs': {'identifier'}}),
     # A test selector names the file before it, however its parameters are spelled; text that cannot be
     # a selector stays part of its path.
     ('Run `tests/memory/test_x.py::TestCase::test_case[a-1]` and tests/y.py::test_y.',
@@ -136,11 +121,5 @@ def test_extraction_does_not_shorten_a_name_to_a_different_identifier():
      {'test_x.py': {'filename'}, 'test_y.py': {'filename'}, 'test_z.py': {'filename'}}),
     ('Read `src/x.py::draft/real.py`.', {'src/x.py::draft/real.py': {'path'}}),
 ])
-def test_record_ids_prose_plurals_and_test_selectors(text, expected):
+def test_a_test_selector_names_its_file(text, expected):
     assert names(text) == expected
-
-
-def test_inline_code_with_an_expression_keeps_only_its_shaped_names():
-    assert names('Use `result = worker.send(item, retry_count)`') == {
-        'worker.send': {'identifier'}, 'retry_count': {'identifier'},
-    }

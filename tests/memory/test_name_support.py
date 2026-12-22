@@ -23,10 +23,11 @@ from daecore.memory.name_support import (
     names_count,
     names_details,
 )
+from daecore.named_references import NamedReference
 from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.name_rounds import publish_round
+from tests._helpers.name_rounds import histories, publish_round
 from tests.memory.test_name_history import NOW
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -40,17 +41,18 @@ def observed(store, tmp_path):
         root.mkdir()
         entries.append(WorkspaceEntry(workspace_id=f'ws-{label.lower()}', display_name=label,
                        root_path=str(root), root_identity=root_identity(root)))
-    record = store.remember('Use `old.py` and `OldAPI`.', now=NOW).record
+    record = store.remember('Use `old.py` and `OldAPI.py`.', now=NOW).record
     return SimpleNamespace(store=store, registry=Registry(tuple(entries)), record=record)
 
 
-def round_(state, at, present, *, unchecked=None, **options):
+def round_(state, at, present, *, unchecked=None, extra=(), **options):
     """One round as the daemon runs it over the enabled projects: each check that ran found the names
     ``present`` says (a bool, a workspace map or a set of names), and a name no enabled root could hold is set
-    aside."""
+    aside. ``extra`` targets are checked beside the captured ones."""
     enabled = [entry for entry in state.registry.workspaces if not entry.disabled]
     roots = root_parts(entry.root_path for entry in enabled)
     capture = state.store.capture_name_targets()
+    capture = replace(capture, targets=(*capture.targets, *extra))
     aside = frozenset(target_key(target) for target in capture.targets if outside_every_root(target.reference, roots))
 
     def found(target, workspace):
@@ -72,10 +74,10 @@ def among(state, *workspaces):
     return SimpleNamespace(**{**vars(state), 'registry': Registry(entries)})
 
 
-def seed(state, *, present=True):
-    round_(state, NOW.timestamp() + 1, present)
-    round_(state, NOW.timestamp() + 100, False)
-    round_(state, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
+def seed(state, *, present=True, extra=()):
+    round_(state, NOW.timestamp() + 1, present, extra=extra)
+    round_(state, NOW.timestamp() + 100, False, extra=extra)
+    round_(state, NOW.timestamp() + 101 + ABSENCE_SECONDS, False, extra=extra)
 
 
 @contextmanager
@@ -122,10 +124,10 @@ def acknowledge(state, missing):
 def test_distinct_names_group_the_workspaces_that_actually_held_them(observed):
     seed(observed, present={'ws-left': True, 'ws-right': False})
     assert [(item.name, item.since) for item in names(observed)] == [
-        ('OldAPI', NOW.timestamp() + 101), ('old.py', NOW.timestamp() + 101)]
+        ('OldAPI.py', NOW.timestamp() + 101), ('old.py', NOW.timestamp() + 101)]
     # Only the project that held a name lists it; the other only confirmed the absence.
     shown = details(observed)
-    assert [item['reference'] for item in shown['items']] == ['OldAPI', 'old.py']
+    assert [item['reference'] for item in shown['items']] == ['OldAPI.py', 'old.py']
     assert [[workspace['workspace'] for workspace in item['workspaces']] for item in shown['items']] == [['Left']] * 2
 
 
@@ -144,6 +146,26 @@ def test_a_published_flag_stands_until_the_next_round_decides_again(observed, ch
     assert names(later) == flagged
     round_(among(observed), NOW.timestamp() + 300 + ABSENCE_SECONDS, False)
     assert names(among(observed)) == () and counts(among(observed)) == states(not_tracked=2)
+
+
+@pytest.mark.parametrize('kinds', [{'identifier'}, {'flag'}, {'filename', 'identifier'}], ids=lambda kinds: '+'.join(sorted(kinds)))
+def test_code_an_earlier_version_checked_flags_nothing_and_leaves_with_the_next_check(observed, kinds):
+    a_file = observed.store.capture_name_targets().targets[0]
+    old = replace(a_file, reference=NamedReference('old_api', frozenset(kinds)))
+
+    def held():
+        return {key[2] for key in histories(observed.store, [observed.record.id])}
+
+    seed(observed, extra=(old,))
+    assert old.key in held()
+    assert [name.name for name in names(observed)] == ['OldAPI.py', 'old.py']
+    assert [item['reference'] for item in details(observed)['items']] == ['OldAPI.py', 'old.py']
+    acknowledge(observed, names(observed))
+    with _reading(observed) as (_reader, view):
+        assert view.queue().ids == []
+    round_(observed, NOW.timestamp() + 200 + ABSENCE_SECONDS, False)
+    assert len(held()) == 2 and old.key not in held()
+    assert names(observed) == () and counts(observed) == states()
 
 
 def test_presence_anywhere_clears_flags_without_changing_query_revision(observed):
@@ -201,7 +223,7 @@ def test_each_flag_carries_the_date_of_its_latest_missing_name(observed):
     save_registry(observed.registry)
     earlier = observed.store.remember('Use `old_a.py`.', now=NOW).record
     later = observed.store.remember('Use `old_b.py`.', now=NOW).record
-    round_(observed, NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
+    round_(observed, NOW.timestamp() + 1, {'old.py', 'OldAPI.py', 'old_a.py', 'old_b.py'})
     round_(observed, NOW.timestamp() + 100, {'old_b.py'})
     round_(observed, NOW.timestamp() + 200, set())
     round_(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
@@ -216,23 +238,23 @@ def test_each_flag_carries_the_date_of_its_latest_missing_name(observed):
 
 
 def test_a_name_a_file_being_written_could_hold_is_inconclusive(observed):
-    """A check that misses an identifier while a file being written could hold it concludes nothing about it;
-    the file name, which no such file could hold, is concluded missing."""
+    """A check that misses a name while a file being written could hold it concludes nothing about it; another
+    name, which no such file could hold, is concluded missing."""
     from tests.memory.test_name_coverage import coverage
 
     plain = coverage()
     round_(observed, NOW.timestamp() + 1, True, coverage=plain, coverage_hash=plain.digest)
-    writing = replace(plain, excluded=(('src/tool.py', 'unstable'),))
+    writing = replace(plain, excluded=(('src/old.py', 'unstable'),))
     round_(observed, NOW.timestamp() + 100, False, coverage=writing, coverage_hash=writing.digest)
     assert counts(observed) == states(recently_missing=1, inconclusive=1)
 
 
 def test_a_name_whose_first_check_a_file_being_written_blocked_is_inconclusive(observed):
     """Once its round publishes, a name its first check could not conclude about is inconclusive, not awaiting
-    a check; the file name, never seen, is not tracked."""
+    a check; the other name, never seen, is not tracked."""
     from tests.memory.test_name_coverage import coverage
 
-    writing = replace(coverage(), excluded=(('src/tool.py', 'unstable'),))
+    writing = replace(coverage(), excluded=(('src/old.py', 'unstable'),))
     round_(observed, NOW.timestamp() + 1, False, coverage=writing, coverage_hash=writing.digest)
     assert counts(observed) == states(inconclusive=1, not_tracked=1)
 
@@ -323,7 +345,7 @@ def test_each_recently_missing_name_says_when_its_day_began(observed):
     recent = []
     assert counts(observed, recent=recent) == states(recently_missing=2)
     # The absence began when the check at +100 finished, after the last sighting.
-    assert sorted(recent) == sorted((observed.record.id, name, NOW.timestamp() + 101) for name in ('OldAPI', 'old.py'))
+    assert sorted(recent) == sorted((observed.record.id, name, NOW.timestamp() + 101) for name in ('OldAPI.py', 'old.py'))
 
 
 def test_each_name_is_counted_in_exactly_one_state(observed):

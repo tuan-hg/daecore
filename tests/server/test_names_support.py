@@ -76,7 +76,7 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
+    record = remember(served, 'The installer uses `OldInstaller.py` and `old.py`.')
     flag(served)
     counts = []
     for name, item in _views(tools, record.id):
@@ -111,7 +111,7 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
 
 def test_health_counts_a_name_missing_for_under_a_day_while_no_memory_is_flagged(served):
     tools, _, _ = served
-    remember(served, 'The installer uses `OldInstaller`.')
+    remember(served, 'The installer uses `OldInstaller.py`.')
     observe(served, present=True, age=ABSENCE_SECONDS)
     observe(served)
     assert rendered(tools['health'](include=['code_references']))['code_references'] == {
@@ -122,7 +122,7 @@ def test_a_memory_page_cursor_expires_when_another_check_publishes(served):
     """A listing's pages show each memory's code reference count, so they all come from one published check."""
     tools, _, _ = served
     for number in range(21):
-        remember(served, f'The installer uses `OldInstaller{number}`.')
+        remember(served, f'The installer uses `OldInstaller{number}.py`.')
     flag(served)
     arguments = {'query': {'where': {'id_prefix': ['mem_']}}, 'workspaces': 'all'}
     first = rendered(tools['browse'](**arguments))
@@ -138,7 +138,7 @@ def test_a_flagged_listing_or_count_says_when_its_check_was_published(served):
     from daecore.status.memory_health import build_memory_health
 
     tools, _, store = served
-    remember(served, 'The installer uses `OldInstaller`.')
+    remember(served, 'The installer uses `OldInstaller.py`.')
     observe(served, present=True, age=ABSENCE_SECONDS * 2.5)
     flagged = {'where': {'code_references': 'flagged'}}
     nothing = rendered(tools['browse'](query=flagged))
@@ -157,7 +157,7 @@ def test_inspect_pages_a_flagged_name_no_project_reports_a_missing_interval_for(
     while the first still held it, cannot be read: the name still takes a row, so it can be read and
     acknowledged."""
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     start = utc_now().timestamp() - 2 * ABSENCE_SECONDS - 1_000
     both = ('alpha', 'beta')
     publish_round(store, start, True, workspaces=both)
@@ -169,7 +169,7 @@ def test_inspect_pages_a_flagged_name_no_project_reports_a_missing_interval_for(
     page = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert page['outcome'] == 'served', page
     [name] = page['code_references']['items']
-    assert (name['reference'], name['workspaces']) == ('OldInstaller', [])
+    assert (name['reference'], name['workspaces']) == ('OldInstaller.py', [])
 
 
 def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
@@ -188,7 +188,7 @@ def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(serve
     from tests._helpers.recall_returns import deliver
 
     tools, _, store = served
-    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(7)]
+    records = [remember(served, f'The installer uses `OldInstaller{number}.py`.') for number in range(7)]
     flag(served)
     noted = {shown(record.id) for record in records[::2]}
     for record in records[::2]:
@@ -232,8 +232,8 @@ def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(serve
 
 def test_presence_clears_every_view_without_changing_revisions_or_recall_order(served):
     tools, _, store = served
-    first = remember(served, 'The installer uses `OldInstaller`.')
-    remember(served, 'The installer also uses `OtherInstaller`.')
+    first = remember(served, 'The installer uses `OldInstaller.py`.')
+    remember(served, 'The installer also uses `OtherInstaller.py`.')
     flag(served)
     before = rendered(tools['recall'](query='installer', workspaces='all'))
     revisions = (store.database.query_revision(), store.observe(first.id).memory_revision)
@@ -256,7 +256,7 @@ def test_a_round_cut_short_changes_nothing_until_the_next_round_publishes(served
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     tools, _, _ = served
-    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
+    records = [remember(served, f'The installer uses `OldInstaller{number}.py`.') for number in range(2)]
     flag(served)
     flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
 
@@ -282,7 +282,7 @@ def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(serve
     """A scan that ends unfinished leaves its project unchecked: the round carries the project's result, so the
     flag stands. Reads take nothing from the daemon's process or its scans, so a restart changes nothing either."""
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     observe(served, unchecked={entry.workspace_id: 'scan_incomplete' for entry in load_registry().workspaces})
     for name, item in _views(tools, record.id):
@@ -299,7 +299,7 @@ def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(s
     from daecore.memory import name_round
 
     tools, _, store = served
-    expected = [f'old_name_{number:03}' for number in range(70)]
+    expected = [f'old_name_{number:03}.py' for number in range(70)]
     record = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
     flag(served)
     page = rendered(tools['inspect'](id=record.id, include=['code_references']))
@@ -326,7 +326,7 @@ def test_a_names_cursor_goes_on_after_the_correction_history_finished_first(serv
     from tests._helpers.memory_revisions import reviewed_revisions
 
     tools, _, store = served
-    expected = [f'old_name_{number:03}' for number in range(33)]
+    expected = [f'old_name_{number:03}.py' for number in range(33)]
     winner = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
     targets = [remember(served, f'An earlier installer note {number}.').id for number in range(2)]
     # Merged before the scans that find the names missing, as a later merge would assert them afresh.
@@ -349,7 +349,7 @@ def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, t
     from tests._helpers.mcp_context import request_context
 
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     ctx, _ = request_context(meta={'cwd': str(tmp_path)})
     for tool, arguments in [('browse', {'query': {'where': {'id_prefix': ['mem_']}}}),
@@ -363,7 +363,7 @@ def test_the_operator_count_reads_the_published_check_and_matches_mcp(served):
     from daecore.status.memory_health import build_memory_health
 
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     # No daemon runs here: the published check is in the store, so the operator reads it directly.
     assert build_memory_health(store=store)['code_references'] == {
@@ -392,17 +392,17 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
     source.mkdir()
     grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
                                            path=source, files=(), segment_key='')])
-    imported = make_record('The imported installer uses `OldInstaller` from `installer/setup.py`.',
+    imported = make_record('The imported installer uses `OldInstaller.py` from `installer/setup.py`.',
         origin=Origin.IMPORTED, origin_subtype='codex', created_at=utc_now() - timedelta(days=3),
         metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
     set_exact_record_state(store, [imported])
     with closing(connections.open_db(base)) as index:
         index_projection.project_record(index, imported, [1., 0., 0.])
         index.commit()
-    owned = remember(served, 'The owned installer uses `OldInstaller` from `installer/setup.py`.')
+    owned = remember(served, 'The owned installer uses `OldInstaller.py` from `installer/setup.py`.')
     flag(served)
     # The agent that wrote the import keeps it, so the same vanished names flag the owned memory alone, and
-    # inspect leaves the import's code-name section and watched files out, not empty.
+    # inspect leaves the import's code reference section and watched files out, not empty.
     assert rendered(tools['inspect'](id=owned.id))['support']['code_references'] == missing(2)
     assert rendered(tools['inspect'](id=owned.id))['watched_files']
     assert 'support' not in rendered(tools['inspect'](id=imported.id))
@@ -441,7 +441,7 @@ def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
                                       root_path=str(root)))
     save_registry(Registry(tuple(entries)))
     write_authority(home(), workspace_ids=tuple(entry.workspace_id for entry in entries))
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     page = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert page['support']['code_references'] == missing(1)
@@ -449,7 +449,7 @@ def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
     while True:
         assert page['code_references']['total'] == 1
         [name] = page['code_references']['items']
-        assert name['reference'] == 'OldInstaller' and name['workspaces_total'] == 41
+        assert name['reference'] == 'OldInstaller.py' and name['workspaces_total'] == 41
         assert name['workspace_offset'] == len(found)
         found.extend(row['workspace'] for row in name['workspaces'])
         if not page.get('cursor'):
@@ -461,20 +461,20 @@ def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
 
 def test_one_oversized_name_stays_exact_and_does_not_hide_the_next(served):
     tools, _, _ = served
-    long_name = 'A' + 'name_' * 7000
-    record = remember(served, f'The installer uses `{long_name}` and `Z_name`.')
+    long_name = 'A' + 'name_' * 7000 + '.py'
+    record = remember(served, f'The installer uses `{long_name}` and `Z_name.py`.')
     flag(served)
     first = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert first['support']['code_references'] == missing(2)
     assert [row['reference'] for row in first['code_references']['items']] == [long_name]
     second = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=first['cursor']))
-    assert [row['reference'] for row in second['code_references']['items']] == ['Z_name']
+    assert [row['reference'] for row in second['code_references']['items']] == ['Z_name.py']
     assert 'cursor' not in second and second['code_references']['total'] == 2
 
 
 def test_an_unindexed_memory_keeps_its_missing_names_on_inspect_only(served):
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.', project=False)
+    record = remember(served, 'The installer uses `OldInstaller.py`.', project=False)
     flag(served)
     page = rendered(tools['recall'](query='installer', workspaces='all'))
     assert 'pending' not in page and shown(record.id) not in [item['id'] for item in page['items']]
@@ -485,7 +485,7 @@ def test_an_unindexed_memory_keeps_its_missing_names_on_inspect_only(served):
 
 def test_an_unreadable_project_list_leaves_the_review_queue_unknown(served, monkeypatch):
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
 
     def unavailable(*_args, **_kwargs):
@@ -504,7 +504,7 @@ def test_unreadable_canonical_history_is_still_an_inspection_failure(served, mon
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
 
     def unreadable(*_args, **_kwargs):
@@ -542,26 +542,26 @@ def _acknowledge(tools, record, store, names, *, operation='acknowledge', conten
 
 def test_acknowledging_before_any_check_publishes_is_a_typed_refusal(served):
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
 
-    reply = _acknowledge(tools, record, store, ['OldInstaller'])
+    reply = _acknowledge(tools, record, store, ['OldInstaller.py'])
 
     assert (reply['outcome'], reply['error']['code']) == ('refused', 'code_references_unavailable')
 
 
 def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
+    record = remember(served, 'The installer uses `OldInstaller.py` and `old.py`.')
     flag(served)
     revision = store.observe(record.id).memory_revision
-    reply = _acknowledge(tools, record, store, ['OldInstaller'])
+    reply = _acknowledge(tools, record, store, ['OldInstaller.py'])
     assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 1) and 'references' not in reply
     assert reply['memory_revision'] == revision == store.observe(record.id).memory_revision
     assert rendered(tools['health'](include=['code_references']))['code_references']['review'][0]['missing'] == 1
     inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))['code_references']
     assert inspected['total'] == 1 and [row['reference'] for row in inspected['items']] == ['old.py']
     [acknowledged] = inspected['acknowledged']
-    assert (acknowledged['reference'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
+    assert (acknowledged['reference'], acknowledged['reason']) == ('OldInstaller.py', 'Dated report; the code moved later.')
     assert _acknowledge(tools, record, store, ['old.py'])['still_flagged'] == 0
     assert rendered(tools['health'](include=['code_references']))['code_references'] == QUIET
     for name, item in _views(tools, record.id):
@@ -575,14 +575,14 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     from daecore.memory.name_state import NameReview, assertion_basis, current_targets
 
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     refused = _acknowledge(tools, record, store, ['NeverWritten'])
     assert refused['outcome'] == 'refused' and refused['error']['code'] in {'code_references_not_flagged', 'code_references_unavailable'}
     flag(served)
-    refused = _acknowledge(tools, record, store, ['OldInstaller', 'NeverWritten'], operation='withdraw')
+    refused = _acknowledge(tools, record, store, ['OldInstaller.py', 'NeverWritten'], operation='withdraw')
     assert refused['error']['code'] == 'code_references_not_flagged' and refused.get('references') == ['NeverWritten'], refused
     # A flagged name already holds the state a withdrawal sets.
-    reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
+    reply = _acknowledge(tools, record, store, ['OldInstaller.py'], operation='withdraw')
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1), reply
     # An acknowledgment of an earlier disappearance does not cover the current one.
     events = store.database.subject_events_for_record(record.id)
@@ -591,7 +591,7 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     [target] = current_targets(current, basis)
     store.database.change_name_reviews(
         record.id, memory_revision=store.observe(record.id).memory_revision,
-        assertion_id=basis.identity, seen={target.key: _disappearances(tools, record)['OldInstaller']},
+        assertion_id=basis.identity, seen={target.key: _disappearances(tools, record)['OldInstaller.py']},
         entries={target.key: NameReview('an-older-one', 'An older disappearance.', 2.0, None, None)})
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
     # A memory that is no longer current flags nothing, so it has nothing to acknowledge.
@@ -600,8 +600,8 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
         targets=[{'id': record.id, 'memory_revision': store.observe(record.id).memory_revision}]))
     assert retired['outcome'] == 'retired', retired
     for operation in ('acknowledge', 'withdraw'):
-        refused = _acknowledge(tools, record, store, ['OldInstaller'], operation=operation)
-        assert (refused['error']['code'], refused.get('references')) == ('code_references_not_flagged', ['OldInstaller']), refused
+        refused = _acknowledge(tools, record, store, ['OldInstaller.py'], operation=operation)
+        assert (refused['error']['code'], refused.get('references')) == ('code_references_not_flagged', ['OldInstaller.py']), refused
 
 
 def _elsewhere(served, monkeypatch, checks):
@@ -625,13 +625,13 @@ def test_an_acknowledgment_stands_across_checks_that_confirm_the_disappearance(s
     """A check that confirms the same disappearance, even one publishing while the acknowledgment is written,
     leaves the value the reader saw current."""
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     seen = _disappearances(tools, record)
     observe(served, age=-60)
     _elsewhere(served, monkeypatch, lambda daemon: observe(served, age=-120, store=daemon))
 
-    reply = _acknowledge(tools, record, store, ['OldInstaller'], seen=seen)
+    reply = _acknowledge(tools, record, store, ['OldInstaller.py'], seen=seen)
     assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 0), reply
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 0
 
@@ -641,14 +641,14 @@ def test_a_request_naming_a_disappearance_that_changed_changes_nothing(served, m
     """One of two names returned and went again since the reader saw them: the request is refused whole, the
     other name included, whether that published before the call or while it was being written."""
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller` and `old_tool.py`.')
+    record = remember(served, 'The installer uses `OldInstaller.py` and `old_tool.py`.')
     flag(served)
     seen = _disappearances(tools, record)
-    assert set(seen) == {'OldInstaller', 'old_tool.py'}
+    assert set(seen) == {'OldInstaller.py', 'old_tool.py'}
     day = ABSENCE_SECONDS
 
     def return_and_go_again(daemon=None):
-        observe(served, present=lambda target, _workspace: target.reference.value == 'OldInstaller', age=-day / 2,
+        observe(served, present=lambda target, _workspace: target.reference.value == 'OldInstaller.py', age=-day / 2,
                 store=daemon)
         observe(served, age=-day * 0.6, store=daemon)
         observe(served, age=-day * 1.7, store=daemon)
@@ -657,10 +657,10 @@ def test_a_request_naming_a_disappearance_that_changed_changes_nothing(served, m
         _elsewhere(served, monkeypatch, return_and_go_again)
     else:
         return_and_go_again()
-    reply = _acknowledge(tools, record, store, ['OldInstaller', 'old_tool.py'], seen=seen)
-    assert (reply['error']['code'], reply['references']) == ('code_references_changed', ['OldInstaller']), reply
+    reply = _acknowledge(tools, record, store, ['OldInstaller.py', 'old_tool.py'], seen=seen)
+    assert (reply['error']['code'], reply['references']) == ('code_references_changed', ['OldInstaller.py']), reply
     assert store.database.name_reviews((record.id,)) == {}
-    assert _disappearances(tools, record)['OldInstaller'] != seen['OldInstaller']
+    assert _disappearances(tools, record)['OldInstaller.py'] != seen['OldInstaller.py']
     review = rendered(tools['health'](include=['code_references']))['code_references']['review']
     assert [(item['id'], item['missing']) for item in review] == [(shown(record.id), 2)]
 
@@ -673,9 +673,9 @@ def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served
     from tests._helpers.workspace_registry import register_workspace
 
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
-    assert _acknowledge(tools, record, store, ['OldInstaller'])['still_flagged'] == 0
+    assert _acknowledge(tools, record, store, ['OldInstaller.py'])['still_flagged'] == 0
     second = Path.home() / 'second-workspace'
     second.mkdir()
     with (home() / 'daecore.toml').open('a', encoding='utf-8') as authority:
@@ -686,7 +686,7 @@ def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served
                                  for entry in load_registry().workspaces)))
     observe(served)
 
-    reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
+    reply = _acknowledge(tools, record, store, ['OldInstaller.py'], operation='withdraw')
 
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 0), reply
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 0
@@ -694,11 +694,11 @@ def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served
 
 def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change(served):
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
 
     def change(operation, content='Dated report; the code moved later.'):
-        reply = _acknowledge(tools, record, store, ['OldInstaller'], operation=operation, content=content)
+        reply = _acknowledge(tools, record, store, ['OldInstaller.py'], operation=operation, content=content)
         # Identical arguments cannot tell a lost reply's retry from a repeat
         # after the opposite change, so no acknowledgment reply is replayed.
         assert not reply.get('retry', {}).get('replayed'), reply
@@ -721,7 +721,7 @@ def test_acknowledged_names_page_after_missing_ones_within_the_budget(served):
 
     tools, _, store = served
     # Long names and full-length reasons make bytes, not rows, end each page.
-    expected = [f'old_name_{number:03}_' + 'x' * 300 for number in range(60)]
+    expected = [f'old_name_{number:03}_' + 'x' * 300 + '.py' for number in range(60)]
     record = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
     flag(served)
     reply = _acknowledge(tools, record, store, expected[:50], content='Dated report. ' + 'r' * 498)
@@ -745,7 +745,7 @@ def test_inspect_reads_each_name_once_and_details_only_what_it_shows(served, mon
     from daecore.memory import name_support
 
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
+    record = remember(served, 'The installer uses `OldInstaller.py` and `old.py`.')
     flag(served)
     calls = {'assess': 0, 'details': 0}
     assess, details = name_support.NameSupportRead.assess, name_support.names_details
@@ -771,11 +771,11 @@ def test_inspect_reads_each_name_once_and_details_only_what_it_shows(served, mon
 
 def test_the_flagged_condition_lists_and_counts_exactly_the_memories_health_flags(served):
     tools, _, _ = served
-    first = remember(served, 'The installer uses `OldInstaller`.')
+    first = remember(served, 'The installer uses `OldInstaller.py`.')
     second = remember(served, 'The builder uses `old_builder.py`.')
     flag(served)
     # Saved after the scans, its name awaits a check rather than being missing.
-    remember(served, 'The runner uses `FreshRunner`.')
+    remember(served, 'The runner uses `FreshRunner.py`.')
     where = {'id_prefix': ['mem_'], 'code_references': 'flagged'}
 
     page = rendered(tools['browse'](query={'where': where, 'include': ['totals']}, workspaces='all'))
@@ -790,7 +790,7 @@ def test_the_flagged_condition_lists_and_counts_exactly_the_memories_health_flag
 
 def test_a_reply_explains_missing_code_references_only_while_it_shows_a_flagged_memory(served):
     tools, _, _ = served
-    flagged = remember(served, 'The installer uses `OldInstaller`.')
+    flagged = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     plain = remember(served, 'A note that names no code at all.')
 
@@ -807,7 +807,7 @@ def test_a_reply_explains_missing_code_references_only_while_it_shows_a_flagged_
 
 def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(served):
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
 
     def explained(reply):
@@ -826,7 +826,7 @@ def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(s
 
 def test_the_flagged_condition_says_flags_are_unknown_until_a_check_publishes(served):
     tools, _, _ = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
 
     page = rendered(tools['browse'](**flagged))
@@ -842,7 +842,7 @@ def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(serve
     from daecore.memory import name_support
 
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     reads = []
     queue = name_support.NameSupportRead.queue
@@ -862,33 +862,33 @@ def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(serve
     assert [item['id'] for item in rendered(tools['browse'](**flagged))['items']] == [shown(record.id)]
     assert len(reads) == 2
     # An acknowledged disappearance no longer flags the memory.
-    assert _acknowledge(tools, record, store, ['OldInstaller'])['outcome'] == 'acknowledged'
+    assert _acknowledge(tools, record, store, ['OldInstaller.py'])['outcome'] == 'acknowledged'
     assert not rendered(tools['browse'](**flagged)).get('items')
     assert len(reads) == 3
 
 
 def test_saving_a_flagged_memory_again_waits_for_a_new_check_of_its_names(served):
     tools, _, store = served
-    record = remember(served, 'The installer uses `OldInstaller`.')
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
     assert [item['id'] for item in rendered(tools['browse'](**flagged))['items']] == [shown(record.id)]
 
     # The same text saved again is a new assertion, which the next scan must check.
-    assert store.remember('The installer uses `OldInstaller`.').disposition.value == 'reaffirmed'
+    assert store.remember('The installer uses `OldInstaller.py`.').disposition.value == 'reaffirmed'
 
     assert not rendered(tools['browse'](**flagged)).get('items')
 
 
 def test_a_cursor_through_the_flagged_queue_ends_when_the_queue_changes(served):
     tools, _, store = served
-    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(21)]
+    records = [remember(served, f'The installer uses `OldInstaller{number}.py`.') for number in range(21)]
     flag(served)
     flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
     first = rendered(tools['browse'](**flagged))
     assert len(first['items']) == 20 and first['cursor']
 
-    assert _acknowledge(tools, records[0], store, ['OldInstaller0'])['outcome'] == 'acknowledged'
+    assert _acknowledge(tools, records[0], store, ['OldInstaller0.py'])['outcome'] == 'acknowledged'
     stale = rendered(tools['browse'](**flagged, cursor=first['cursor']))
 
     assert stale['error']['code'] == 'cursor_stale', stale

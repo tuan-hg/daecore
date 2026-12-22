@@ -71,11 +71,12 @@ def test_only_ordinary_discovery_can_skip_resolution(workspace, monkeypatch):
     seen = _resolved_files(monkeypatch)
     scan = observe(workspace, ignore_patterns=('hidden.txt', 'declared.txt'),
                    declared_sources=(SourceConfig(name='explicit', path='declared.txt'),))
-    assert scan.complete and scan.files_read == 1
+    assert scan.complete
     assert scan.coverage.hidden == (('hidden.txt', 'hidden.txt', 'file'),)
-    assert {'source.py', 'declared.txt'} <= seen and 'z.txt' not in seen
+    # Only a declared file needs its folder resolved again once the folder was listed; code is as ordinary as text.
+    assert 'declared.txt' in seen and not {'source.py', 'z.txt'} & seen
     rows = files(workspace, scan)
-    assert len(rows) == 11 and rows['source.py'].code_state == 'tokens'
+    assert len(rows) == 11 and {'source.py', 'declared.txt'} <= set(rows)
     assert 'declared.txt' in rows and 'hidden.txt' not in rows
 
 

@@ -1,13 +1,11 @@
 """Observe admissible workspace files without document parsing or model work."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
 import time
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from daecore import exception_text
@@ -17,7 +15,6 @@ from daecore.eligibility.survey_walk import SurveyWalk
 from daecore.file_read import (
     FileChangedError,
     lexical_path,
-    read_regular_observation,
     regular_file_stamp,
 )
 from daecore.filesystem_walk import (
@@ -36,16 +33,18 @@ from daecore.ignore_policy import (
     workspace_ignore_case,
 )
 from daecore.name_coverage import NameCoverage
-from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
 from daecore.retrieval._name_directory import NameDirectory
 from daecore.retrieval.survey_storage import runtime_survey_storage
 from daecore.storage.index.name_inventory import (
-    EMPTY_TOKENS,
     InventoryFile,
     InventoryWriter,
     NameScan,
-    encode_tokens,
 )
+
+
+def _signature(resolved: Path, info: os.stat_result) -> str:
+    # Readers take the path from the second place. The first named the word rules while checks still read code.
+    return json.dumps(('', str(resolved), regular_file_stamp(info)), separators=(',', ':'))
 
 
 def _removed(path: Path) -> bool:
@@ -90,8 +89,6 @@ class NameScanWalk:
         self.latched = False
         if self.initial_error:
             return
-        self.files_read = 0
-        self.recipe = matching_policy_digest()
         self.excluded: set = set()
         self.hidden: set = set()
         # A failure while preparing is classified with the scan's other failures when it finishes.
@@ -215,8 +212,11 @@ class NameScanWalk:
         if not declared and self._ignored(relative, actual, is_dir=False):
             self._hidden_entry(relative, actual, is_dir=False)
             return
-        item = self._inventory_file(path, resolved, relative, actual)
-        self._record(item, actual)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise FileChangedError('visited file is no longer regular')
+        for name in {relative, actual}:
+            self.writer.put(InventoryFile(name, _signature(resolved, info)))
         if declared:
             self.hidden.discard((relative, actual, 'file'))
 
@@ -224,51 +224,7 @@ class NameScanWalk:
         if self._ignored(relative, relative, is_dir=False):
             self._hidden_entry(relative, relative, is_dir=False)
             return
-        signature = self._signature(path, regular_file_stamp(current))
-        self.writer.put(InventoryFile(relative, signature, 'not_code', None, EMPTY_TOKENS))
-
-    def _record(self, item: InventoryFile, actual: str) -> None:
-        relative = item.path
-        if item.code_state not in ('tokens', 'not_code'):
-            self.excluded.add((relative, item.code_state))
-        elif item.code_state == 'not_code' and actual != relative and code_file(relative):
-            self.excluded.add((relative, item.code_state))
-        self.writer.put(item)
-        if actual != relative:
-            self.writer.put(replace(item, path=actual))
-
-    def _signature(self, resolved: Path, stamp: tuple[int, ...]) -> str:
-        return json.dumps((self.recipe, str(resolved), stamp), separators=(',', ':'))
-
-    def _inventory_file(self, path: Path, resolved: Path, relative: str, actual: str) -> InventoryFile:
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode):
-            raise FileChangedError('visited file is no longer regular')
-        stamp = regular_file_stamp(info)
-        signature = self._signature(resolved, stamp)
-        if not code_file(actual):
-            return InventoryFile(relative, signature, 'not_code', None, EMPTY_TOKENS)
-        if info.st_size > MAX_CODE_BYTES:
-            return InventoryFile(relative, signature, 'oversized', None, EMPTY_TOKENS)
-
-        # A rewrite can restore size and timestamp. Only reuse tokens after hashing the checked bytes.
-        data, observed = read_regular_observation(path, max_bytes=MAX_CODE_BYTES, root=self.root)
-        if observed != stamp or regular_file_stamp(path.stat()) != stamp:
-            raise FileChangedError('file changed between inventory and read')
-        self.files_read += 1
-        return self._tokenize(relative, actual, signature, data)
-
-    def _tokenize(self, relative: str, actual: str, signature: str, data: bytes) -> InventoryFile:
-        digest = hashlib.sha256(data).hexdigest()
-        cached = self.writer.cached(relative)
-        if cached is None and actual != relative:
-            cached = self.writer.cached(actual)
-        if cached is not None and (cached.signature, cached.content_digest) == (signature, digest):
-            return InventoryFile(relative, signature, cached.code_state, digest, cached.tokens)
-        words = code_tokens(data)
-        if words is None:
-            return InventoryFile(relative, signature, 'binary', digest, EMPTY_TOKENS)
-        return InventoryFile(relative, signature, 'tokens', digest, encode_tokens(words))
+        self.writer.put(InventoryFile(relative, _signature(path, current)))
 
     def _only_removed(self, report: TraversalReport) -> bool:
         unlisted = [issue for issue in report.issues if issue.affects_completeness]
@@ -326,22 +282,20 @@ class NameScanWalk:
                                      PatternList('\n'.join(source.files),
                                                  ignore_case=bool(self.declared_case)).matching_rules)
                                     for source in self.declared_sources))
-        return NameCoverage(self.identity, self.recipe, self.discovery_enabled, declarations,
+        return NameCoverage(self.identity, '', self.discovery_enabled, declarations,
                             self.ignore.coverage_rules(), tuple(sorted(self.excluded)), tuple(sorted(self.hidden)))
 
     def finish(self, outcomes: Sequence[WalkOutcome]) -> NameScan:
         """Record incomplete attempts before propagating cancellation to the round."""
         if self.initial_error:
-            return self.writer.finish(finished_at=self.clock(), coverage_hash=None, error=self.initial_error,
-                                      files_read=0)
+            return self.writer.finish(finished_at=self.clock(), coverage_hash=None, error=self.initial_error)
         coverage, error = None, None
         try:
             coverage = self._coverage(outcomes)
         except (OSError, ValueError) as exc:
             stopped = isinstance(exc, TraversalIncompleteError) and exc.report.error == 'TraversalCancelled'
             if stopped or isinstance(exc, InterruptedError):
-                self.writer.finish(finished_at=self.clock(), coverage_hash=None, error='InterruptedError',
-                                   files_read=self.files_read)
+                self.writer.finish(finished_at=self.clock(), coverage_hash=None, error='InterruptedError')
                 raise InterruptedError('name scan cancelled') from exc
             error = exception_text.type_name(exc)
         finally:
@@ -350,7 +304,7 @@ class NameScanWalk:
             self.directory = None
         return self.writer.finish(finished_at=self.clock(),
                                   coverage_hash=None if coverage is None else coverage.digest,
-                                  coverage=coverage, error=error, files_read=self.files_read)
+                                  coverage=coverage, error=error)
 
 
 @runtime_survey_storage()
@@ -375,7 +329,7 @@ def unavailable_workspace(conn, *, workspace_id: str, policy_hash: str, root_ide
     """Persist unknown coverage even when workspace policy cannot be resolved."""
     writer = InventoryWriter(conn, workspace_id, started_at=clock(), boot_id=boot_id,
                              policy_hash=policy_hash, root_identity=root_identity)
-    return writer.finish(finished_at=clock(), coverage_hash=None, error=error, files_read=0)
+    return writer.finish(finished_at=clock(), coverage_hash=None, error=error)
 
 
 __all__ = ['NameScanWalk', 'scan_with_survey', 'scan_workspace', 'unavailable_workspace']

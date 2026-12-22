@@ -99,11 +99,11 @@ class MemoryQueryChanged(RuntimeError):
 
 
 class NameReviewChanged(ValueError):
-    """A code name's disappearance changed since the reader saw it: the published check no longer shows the
+    """A code reference's disappearance changed since the reader saw it: the published check no longer shows the
     disappearance the request echoed for each of ``name_keys``."""
 
     def __init__(self, name_keys):
-        super().__init__('a code name returned or disappeared again since it was read')
+        super().__init__('a code reference returned or disappeared again since it was read')
         self.name_keys = tuple(name_keys)
 
 

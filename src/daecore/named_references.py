@@ -1,8 +1,7 @@
-"""Exact names written in memory, independent of whether they still exist.
+"""The files a memory's text names, whether or not they still exist.
 
-Extraction supplies candidates only. A missing name is meaningful only after
-workspace observations establish its presence and later comparable absence.
-Paths and code names deliberately differ from navigable document links.
+A missing one means something only after a check has seen it. These names
+deliberately differ from navigable document links.
 """
 from __future__ import annotations
 
@@ -13,12 +12,10 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
-from daecore.evidence_identity import classify
 
-NameKind = Literal['path', 'filename', 'identifier', 'flag']
+NameKind = Literal['path', 'filename']
 
-# A recognized file suffix must not become "present" merely because code
-# still mentions the removed file. Unknown dotted names stay ambiguous.
+# A bare dotted name is a file only with one of these endings: without one it is nearly always code, such as os.replace.
 _FILE_SUFFIXES = frozenset(PARSER_DOCUMENT_SUFFIXES) | frozenset({
     '.py', '.pyi', '.pyx', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
     '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hxx', '.cs', '.fs', '.fsx', '.vb',
@@ -31,20 +28,21 @@ _FILE_SUFFIXES = frozenset(PARSER_DOCUMENT_SUFFIXES) | frozenset({
     '.proto', '.hcl', '.tf', '.tfvars', '.nix', '.cmake', '.gradle', '.sbt',
     '.csproj', '.fsproj', '.vbproj', '.vcxproj', '.sln', '.onnx', '.bin', '.dll',
     '.exe', '.so', '.dylib', '.lib', '.zip', '.7z', '.tar', '.gz', '.png', '.jpg', '.svg',
+    '.enc', '.patch', '.sha256', '.tmpl', '.typed',
 })
 _FILE_NAMES = frozenset({'Makefile', 'makefile', 'Dockerfile', 'Containerfile', 'Justfile', 'Rakefile',
                         'Gemfile', 'Procfile', 'Vagrantfile', 'Jenkinsfile', 'LICENSE', 'README'})
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=4)
 def _shared_kinds(kinds: frozenset[NameKind]) -> frozenset[NameKind]:
-    """Four kinds allow only sixteen sets, shared by extracted and stored references."""
+    """Shared by extracted and stored references."""
     return kinds
 
 
 @dataclass(frozen=True, slots=True)
 class NamedReference:
-    """One distinct spelling and the interpretations under which it may exist."""
+    """One distinct spelling and how it names a file: ./config.toml and config.toml are one name of both kinds."""
 
     value: str
     kinds: frozenset[NameKind]
@@ -59,10 +57,10 @@ _IDENTIFIER = re.compile(rf'{_QUALIFIED}\Z')
 _CALL = re.compile(rf'(?<![\w/\\])({_QUALIFIED})\(')
 _INDEX = re.compile(rf'(?<![\w/\\])({_QUALIFIED})\[')
 _ATTRIBUTE = re.compile(rf'(?<=[)\]}}])\.({_QUALIFIED})')
-_CODE_REFERENCES = (_CALL, _INDEX, _ATTRIBUTE)
+# Code that can look like a file: configs[0].env is an attribute, not a file named .env.
+_CODE = (_CALL, _INDEX, _ATTRIBUTE)
 _FILE = re.compile(r'(?:[^/\\\s]+\.[A-Za-z][A-Za-z0-9_]{0,15}|\.[A-Za-z][A-Za-z0-9_-]*)\Z')
-LONG_FLAG_PATTERN = r'(?<![\w-])--[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?(?![\w-]|\.[A-Za-z0-9_])'
-_FLAG = re.compile(LONG_FLAG_PATTERN)
+_FLAG = re.compile(r'(?<![\w-])--[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?(?![\w-]|\.[A-Za-z0-9_])')
 _WORD = re.compile(r'(?<![\w/\\@.-])\w[\w-]*(?:\.\w[\w-]*)*(?![\w/\\@-])')
 _HIDDEN_FILE = re.compile(r'(?<![\w./\\])\.[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*(?![\w/\\])')
 # Consume a whole path-bearing token before classifying it. A glob or a
@@ -78,10 +76,9 @@ _BARE_ADDRESS = re.compile(
     r'(?<![\w/\\@.])(?:[A-Za-z0-9-]+\.)+(?:com|org|net|io|dev|app|ai|co|edu|gov|test|invalid)'
     r'(?![\w.])(?:/[^\s<>\[\]"\'`]*)?', re.IGNORECASE,
 )
+_LINK = re.compile(r'[^/\\]*\]\((.*)\)')
 _LINE = re.compile(r'(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L?\d+(?:C\d+)?(?:-L?\d+)?)\Z')
 _PATH_REJECT = re.compile(r'[\x00-\x1f*?<>|"\'`=,;]|://')
-# Capitals with a plural s, such as WARNs or RFCs: prose, unless written as code.
-_ACRONYM_PLURAL = re.compile(r'[A-Z]{2,}s\Z')
 # A test selector such as tests/test_x.py::TestCase::test_case[param] points into the file before it.
 _SELECTOR = re.compile(rf'(?P<file>[^\s`<>"\',;=:()\[\]]+)(?P<selector>(?:::{_IDENTIFIER_PART})+(?:\[[^\]\s]*\])?)'
                        r'(?![\w/\\:\[-]|\.\S)')
@@ -89,17 +86,6 @@ _SELECTOR = re.compile(rf'(?P<file>[^\s`<>"\',;=:()\[\]]+)(?P<selector>(?:::{_ID
 # fence's opening line holds no other backtick, so a one-line ```code``` span is not one.
 _FENCE = re.compile(r'^[ \t]*(?:>[ \t]?)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?'
                     r'(?:^[ \t]*(?:>[ \t]?)*(?P=fence)[`~]*[ \t]*$|\Z)', re.MULTILINE | re.DOTALL)
-
-
-def _code_name(value: str) -> bool:
-    """A standalone spelling Daecore's record-id grammar accepts is an evidence address, not code."""
-    return classify(value) is None
-
-
-def _code_shaped(value: str) -> bool:
-    return (any(character.isalpha() for character in value) and ('_' in value or '.' in value or
-            any(left.islower() and right.isupper() for left, right in zip(value, value[1:], strict=False)) or
-            re.search(r'[A-Z]{2,}[A-Z][a-z]', value) is not None))
 
 
 def _known_file(value: str) -> bool:
@@ -113,58 +99,74 @@ def _selectors(value: str) -> list[tuple[int, int]]:
             if _known_file(match.group('file').replace('\\', '/').rsplit('/', 1)[-1])]
 
 
-def _literal_span(value: str, *, explicit: bool) -> bool:
-    """Choose a literal only from original text, never from a masked expression.
+def _is_code(value: str) -> bool:
+    # Code syntax wins over a suffix such as .env, but a path can hold brackets.
+    return '/' not in value and '\\' not in value and any(pattern.search(value) for pattern in _CODE)
 
-    A single code token or quoted argument is literal. A path beginning
-    before its first space may contain spaces in its unfinished filename;
-    otherwise whitespace separates expression/command tokens. A complete
-    first filename or an option/operator prevents swallowing later arguments.
-    """
+
+def _starts_spaced_path(value: str) -> bool:
+    """Whether a path begins before the first space, in a file name the space leaves unfinished. A complete
+    first file name or an option means that separate arguments follow."""
+    first = value.split()[0].replace('\\', '/')
+    if '/' not in first or _FLAG.search(value):
+        return False
+    return not _known_file(first) and not _FILE.fullmatch(first.rsplit('/', 1)[-1])
+
+
+def _literal_span(value: str, *, explicit: bool) -> bool:
+    """Whether original text, never text a mask changed, is one literal: a single token, a quoted argument or
+    a path with spaces. Other spaces separate the tokens of an expression or a command."""
     if not value or value != value.strip() or _PATH_REJECT.search(value):
         return False
-    # Code syntax wins over a suffix such as .env. Explicit string literals
-    # and slash-qualified paths can still name files containing brackets.
-    if not explicit and '/' not in value and '\\' not in value and any(pattern.search(value) for pattern in _CODE_REFERENCES):
-        return False
-    words = value.split()
-    if explicit or len(words) == 1:
+    if explicit:
         return True
-    first = words[0].replace('\\', '/')
-    return ('/' in first and not _FLAG.search(value) and not _known_file(first)
-            and not _FILE.fullmatch(first.rsplit('/', 1)[-1]))
+    return not _is_code(value) and (len(value.split()) == 1 or _starts_spaced_path(value))
+
+
+def _balanced(value: str) -> str:
+    """Drop brackets around the whole value, then any at either end that lack a partner."""
+    while value.startswith('(') and value.endswith(')'):
+        value = value[1:-1]
+    while value.startswith('(') and value.count('(') > value.count(')'):
+        value = value[1:]
+    while value.endswith(')') and value.count(')') > value.count('('):
+        value = value[:-1]
+    return value
+
+
+def _unwrapped(value: str, *, prose: bool) -> str:
+    """Drop the punctuation, link syntax and brackets around an unquoted path."""
+    value = value.rstrip('.!')
+    # In prose, one colon after a path introduces what follows: "see src/x.py: it...". Code and a link
+    # target written in angle brackets keep it, since a file name can hold one, and a run of colons belongs
+    # to a test selector. A colon before a line number goes with the number.
+    if prose and value.endswith(':') and not value.endswith('::'):
+        value = value[:-1]
+    link = _LINK.fullmatch(value)
+    return _balanced(value if link is None else link.group(1))
+
+
+def _whole_file(value: str) -> str:
+    """Drop a line number, an anchor or a test selector, which point into the file."""
+    value = _LINE.sub('', value).partition('#')[0].replace('\\', '/')
+    selectors = _selectors(value)
+    return value[:selectors[-1][0]] if selectors and selectors[-1][1] == len(value) else value
+
+
+def _reads_as_path(value: str) -> bool:
+    """Whether unquoted text with a slash is a path. A slash list is prose, unless its final component names a
+    file or a drive or relative marker identifies a path."""
+    if value.startswith(('./', '../', '/')) or re.match(r'[A-Za-z]:/', value):
+        return True
+    basename = value.rsplit('/', 1)[-1]
+    return _known_file(basename) or _FILE.fullmatch(basename) is not None
 
 
 def _path(value: str, *, quoted: bool, prose: bool = False) -> str | None:
-    if not quoted:
-        value = value.rstrip('.!')
-        # In prose, one colon after a path introduces what follows: "see src/x.py: it...". Code and a link
-        # target written in angle brackets keep it, since a file name can hold one, and a run of colons belongs
-        # to a test selector. A colon before a line number goes with the number.
-        if prose and value.endswith(':') and not value.endswith('::'):
-            value = value[:-1]
-        link = re.fullmatch(r'[^/\\]*\]\((.*)\)', value)
-        if link is not None:
-            value = link.group(1)
-        while value.startswith('(') and value.endswith(')'):
-            value = value[1:-1]
-        while value.startswith('(') and value.count('(') > value.count(')'):
-            value = value[1:]
-        while value.endswith(')') and value.count(')') > value.count('('):
-            value = value[:-1]
-    value = _LINE.sub('', value).partition('#')[0].replace('\\', '/')
-    selectors = _selectors(value)
-    if selectors and selectors[-1][1] == len(value):
-        value = value[:selectors[-1][0]]
+    value = _whole_file(value if quoted else _unwrapped(value, prose=prose))
     if '/' not in value or value.endswith('/') or _PATH_REJECT.search(value):
         return None
-    # An unquoted slash list is prose, unless its final component names a
-    # file or a drive/relative marker explicitly identifies a path.
-    anchored = value.startswith(('./', '../', '/')) or re.match(r'[A-Za-z]:/', value) is not None
-    basename = value.rsplit('/', 1)[-1]
-    if not quoted and not anchored and not (_known_file(basename) or _FILE.fullmatch(basename)):
-        return None
-    return PurePosixPath(value).as_posix()
+    return PurePosixPath(value).as_posix() if quoted or _reads_as_path(value) else None
 
 
 def _mask(text: str, spans) -> str:
@@ -176,102 +178,92 @@ def _mask(text: str, spans) -> str:
     return ''.join(parts)
 
 
-def extract_names(text: str) -> tuple[NamedReference, ...]:
-    """Extract case-sensitive candidates, deduplicated by normalized spelling.
+def _blank(value: str, pattern, group: int = 0) -> str:
+    return _mask(value, [match.span(group) for match in pattern.finditer(value)])
 
-    Plain identifiers require inline code. Unquoted code names need an
-    underscore, dotted qualification or internal capital. Known filenames
-    name files; other dotted spellings can name a file or code, with either
-    interpretation counting as present.
-    No workspace access, inference or truncation occurs here.
-    """
-    if not isinstance(text, str):
-        raise TypeError('name extraction requires memory text')
-    found: dict[str, set[NameKind]] = {}
 
-    def add(value, *kinds):
-        found.setdefault(value, set()).update(kinds)
+def _blank_globs_and_selectors(value: str) -> str:
+    """Leave out patterns such as *.py, which name no one file, and what a test selector adds to its file."""
+    globs = [match.span() for match in _PATH_TOKEN.finditer(value)
+             if any(char in match.group() for char in '*?') and any(char in match.group() for char in './\\')]
+    value = _mask(value, globs)
+    return _mask(value, _selectors(value))
 
-    def code(name: str, *, prose: bool) -> bool:
-        """Whether a code-shaped spelling names code: not a standalone record id, nor in plain prose a
-        plural of capitals such as WARNs, unless the text calls or indexes it somewhere."""
-        return name in code_uses or (_code_name(name) and not (prose and _ACRONYM_PLURAL.fullmatch(name)))
 
-    def fragment(value: str, *, quoted=False, literal=False, fenced=False):
-        if quoted and _literal_span(value, explicit=literal):
-            path = _path(value, quoted=True)
-            if path is not None:
-                add(path, 'path')
-                return
-            identifier = value[:-2] if value.endswith('()') else value
-            if _known_file(value) and not _PATH_REJECT.search(value):
-                add(value, 'filename')
-                return
-            if _IDENTIFIER.fullmatch(identifier):
-                if identifier != value or code(identifier, prose=False):
-                    add(identifier, 'identifier')
-                    if '.' in identifier and identifier == value:
-                        add(identifier, 'filename')
-                return
-        # Everything below is expression parsing: only original token spans
-        # can become names, so spaces inserted by masks are never stored.
-        if quoted and not literal:
-            strings = list(_STRING.finditer(value))
-            for match in strings:
-                fragment(match.group(2), quoted=True, literal=True)
-            value = _mask(value, [match.span() for match in strings])
-        tokens = list(_PATH_TOKEN.finditer(value))
-        globs = [match.span() for match in tokens
-                 if any(char in match.group() for char in '*?') and any(char in match.group() for char in './\\')]
-        value = _mask(value, globs)
-        value = _mask(value, _selectors(value))
-        if quoted:
-            for pattern in _CODE_REFERENCES:
-                identifiers = list(pattern.finditer(value))
-                for match in identifiers:
-                    add(match.group(1), 'identifier')
-                value = _mask(value, [match.span(1) for match in identifiers])
+class _Files:
+    """Collect the files one text names. Only spans of the original text become names, never spaces a mask put in."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, set[NameKind]] = {}
+
+    def _add(self, value: str, kind: NameKind) -> None:
+        self.found.setdefault(value, set()).add(kind)
+
+    def inline(self, value: str, *, explicit: bool = False) -> None:
+        """Read inline code: one literal as a whole, otherwise an expression. ``explicit`` marks a quoted argument."""
+        if _literal_span(value, explicit=explicit) and self._literal(value):
+            return
+        if not explicit:
+            for match in _STRING.finditer(value):
+                self.inline(match.group(2), explicit=True)
+            value = _blank(value, _STRING)
+        value = _blank_globs_and_selectors(value)
+        for pattern in _CODE:
+            value = _blank(value, pattern, 1)
+        self._tokens(value, prose=False)
+
+    def text(self, value: str, *, prose: bool) -> None:
+        """Read text outside inline code: prose, or a fenced block."""
+        self._tokens(_blank_globs_and_selectors(value), prose=prose)
+
+    def _literal(self, value: str) -> bool:
+        """Whether a literal is read whole: as a file, or as code, which names none."""
+        path = _path(value, quoted=True)
+        if path is not None:
+            self._add(path, 'path')
+            return True
+        if _known_file(value):
+            self._add(value, 'filename')
+            return True
+        return _IDENTIFIER.fullmatch(value.removesuffix('()')) is not None
+
+    def _tokens(self, value: str, *, prose: bool) -> None:
+        value = _blank(self._paths(value, prose=prose), _FLAG)
+        for match in _HIDDEN_FILE.finditer(value):
+            self._add(match.group(), 'filename')
+        for match in _WORD.finditer(_blank(value, _HIDDEN_FILE)):
+            name = match.group()
+            if _known_file(name) or _FILE.fullmatch(name) and not _IDENTIFIER.fullmatch(name):
+                self._add(name, 'filename')
+
+    def _paths(self, value: str, *, prose: bool) -> str:
+        """Read the paths and blank every token holding a slash, so a rejected slash list yields no shorter name."""
         spans = []
         for match in _PATH_TOKEN.finditer(value):
             if '/' not in match.group() and '\\' not in match.group():
                 continue
             angled = value[match.start() - 1:match.start()] == '<' and value[match.end():match.end() + 1] == '>'
-            path = _path(match.group(), quoted=False, prose=not (quoted or fenced or angled))
+            path = _path(match.group(), quoted=False, prose=prose and not angled)
             if path is not None:
-                add(path, 'path')
-            # Do not turn a rejected slash list into a component name.
+                self._add(path, 'path')
             spans.append(match.span())
-        remaining = _mask(value, spans)
-        flags = list(_FLAG.finditer(remaining))
-        for match in flags:
-            add(match.group(), 'flag')
-        remaining = _mask(remaining, [match.span() for match in flags])
-        hidden = list(_HIDDEN_FILE.finditer(remaining))
-        for match in hidden:
-            add(match.group(), 'filename')
-        remaining = _mask(remaining, [match.span() for match in hidden])
-        for match in _WORD.finditer(remaining):
-            name = match.group()
-            if _known_file(name):
-                add(name, 'filename')
-                continue
-            if _FILE.fullmatch(name):
-                add(name, 'filename')
-            if _IDENTIFIER.fullmatch(name) and _code_shaped(name) and code(name, prose=not (quoted or fenced)):
-                add(name, 'identifier')
+        return _mask(value, spans)
 
-    clean = _mask(text, [match.span() for match in _EXPLICIT_ADDRESS.finditer(text)])
-    code_uses = {match.group(1) for pattern in (_CALL, _INDEX) for match in pattern.finditer(clean)}
-    inline = list(_INLINE.finditer(clean))
-    for match in inline:
-        fragment(match.group(2), quoted=True)
-    prose = _mask(clean, [match.span() for match in inline])
-    prose = _mask(prose, [match.span() for match in _BARE_ADDRESS.finditer(prose)])
+
+def extract_names(text: str) -> tuple[NamedReference, ...]:
+    """The files a text names, each once by its normalized spelling and in its case. No project is looked at."""
+    if not isinstance(text, str):
+        raise TypeError('name extraction requires memory text')
+    files = _Files()
+    clean = _blank(text, _EXPLICIT_ADDRESS)
+    for match in _INLINE.finditer(clean):
+        files.inline(match.group(2))
+    prose = _blank(_blank(clean, _INLINE), _BARE_ADDRESS)
     fences = [match.span() for match in _FENCE.finditer(clean)]
     for left, right in fences:
-        fragment(prose[left:right], fenced=True)
-    fragment(_mask(prose, fences))
-    return tuple(NamedReference(value, frozenset(kinds)) for value, kinds in sorted(found.items()))
+        files.text(prose[left:right], prose=False)
+    files.text(_mask(prose, fences), prose=True)
+    return tuple(NamedReference(value, frozenset(kinds)) for value, kinds in sorted(files.found.items()))
 
 
-__all__ = ['NameKind', 'NamedReference', 'LONG_FLAG_PATTERN', 'extract_names']
+__all__ = ['NameKind', 'NamedReference', 'extract_names']

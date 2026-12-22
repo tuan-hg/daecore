@@ -4,6 +4,7 @@ from __future__ import annotations
 import posixpath
 import re
 from contextlib import ExitStack, closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from daecore.documents.resolution import fold_path
@@ -34,35 +35,134 @@ def _absolute(value):
     return value.startswith('/') or re.match(r'^[A-Za-z]:/', value) is not None
 
 
+class _Spelling:
+    """A file as a reader wrote it: a whole path, or the end of one."""
+
+    def __init__(self, value):
+        self.value, self.folded = value, fold_path(value)
+        self.partial = not _absolute(value)
+
+    def is_exactly(self, path):
+        return path == self.value or self.partial and path.endswith('/' + self.value)
+
+    def differs_only_by_case(self, path):
+        folded = fold_path(path)
+        return folded == self.folded or self.partial and folded.endswith('/' + self.folded)
+
+
 def _matching_paths(value, candidates):
     """Keep only matches. An exact spelling anywhere supersedes all case fallbacks."""
     value = _path(value)
     if value == '..' or value.startswith('../'):
         return set()
-    absolute = _absolute(value)
-    folded = fold_path(value)
-    suffix, folded_suffix = '/' + value, '/' + folded
-    exact, matches = False, {}
+    wanted, exact, fallback = _Spelling(value), {}, {}
     for workspace, spelling, physical in candidates:
         check_read_budget()
         path = _path(spelling)
-        if path == value or not absolute and path.endswith(suffix):
-            if not exact:
-                exact = True
-                matches.clear()
-        elif exact:
-            continue
+        if wanted.is_exactly(path):
+            matches = exact
+        elif not exact and wanted.differs_only_by_case(path):
+            matches = fallback
         else:
-            fallback = fold_path(path)
-            if fallback != folded and (absolute or not fallback.endswith(folded_suffix)):
-                continue
+            continue
         # A repeated normalized alias replaces its earlier destination, even if the
         # last file has no memories. Physical candidates keep their original identity.
         if physical is None:
             matches[workspace, spelling] = (workspace, spelling)
         else:
             matches[workspace, path] = (workspace, _path(physical))
-    return set(matches.values())
+    return set((exact or fallback).values())
+
+
+def _keep_clearest(files, file, match):
+    """Several names can lead to one file; a clear match stays clear."""
+    if files.get(file) != 'clear':
+        files[file] = match
+
+
+@dataclass(frozen=True, slots=True)
+class _Memory:
+    """One memory while its names are read: which release its evidence needs, and the files found so far."""
+    id: str
+    workspace_id: str
+    release: object
+    files: dict
+
+
+class _Gathering:
+    """Read every memory's files from one published round. A view takes the result only once it is whole."""
+
+    def __init__(self, view, as_of):
+        self.view, self.reader, self.round_id = view, view.reader, view.round.round_id
+        self.records, self.unchecked, self.as_of = {}, set(), as_of
+
+    def run(self):
+        view = self.view
+        for batch in self.reader.iter_record_batches(batch_size=128, consent=view.consent,
+                                                     current_only=view.state == 'current'):
+            check_read_budget()
+            batch = [record for record in batch if self._counts(record)]
+            if batch:
+                self._read(batch)
+
+    def _counts(self, record):
+        if record.pending_winner_for or not tracks_code_references(record):
+            return False
+        return self.view.state != 'retired' or not record.is_current
+
+    def _read(self, batch):
+        reader, ids = self.reader, [record.id for record in batch]
+        events = reader.subject_events_for_records(ids, event_types=ASSERTION_BASIS_EVENT_TYPES)
+        undone = reader.undone_effects(ids)
+        captured = reader.name_round_assertions(self.round_id, ids)
+        names = reader.name_round_names(self.round_id, ids)
+        rows = reader.name_round_rows(self.round_id, ids, files=True)
+        for record in batch:
+            check_read_budget()
+            basis = assertion_basis(record, events[record.id], undone[record.id])
+            assertion = (record.id, basis.identity)
+            if assertion not in captured:
+                self._note_uncaptured(record, basis)
+                continue
+            memory = _Memory(record.id, record.workspace_id, basis.release, {})
+            for target, result in names.get(assertion, ()):
+                self._add_name(memory, target, result, rows.get((*assertion, target.key), {}))
+            self.records[record.id] = memory.files
+
+    def _note_uncaptured(self, record, basis):
+        # No published check has captured this text whole: its file names await one, except a path no
+        # project's root holds, which no check looks for.
+        if any(not outside_every_root(target.reference, self.view.enabled_roots)
+               for target in current_targets(record, basis)):
+            self.unchecked.add(record.id)
+
+    def _add_name(self, memory, target, result, rows):
+        if result.state == 'set_aside':
+            return
+        if result.release != memory.release:
+            self.unchecked.add(memory.id)  # gathered under an earlier release: it awaits a check
+            return
+        by_path = 'path' in target.reference.kinds
+        # A bare file name is looked for only where the memory was written.
+        for workspace in self.view.workspaces:
+            if by_path or workspace == memory.workspace_id:
+                self._add_files(memory, by_path, workspace, rows.get(workspace))
+
+    def _add_files(self, memory, by_path, workspace, row):
+        if row is None or row.release != memory.release or row.history.state == 'unknown':
+            self.unchecked.add(memory.id)
+            return
+        checked = row.history.checked_finish
+        self.as_of = checked if self.as_of is None else min(self.as_of, checked)
+        if row.history.state != 'present':
+            return
+        if not row.files:
+            self.unchecked.add(memory.id)
+        # A bare file name stays possible even when its own workspace holds one such
+        # file: the memory may mean a same-named file somewhere else.
+        clear = by_path and len(row.files) == 1 and row.history.witness_path is not None
+        for path in row.files:
+            _keep_clearest(memory.files, (workspace, path), 'clear' if clear else 'possible')
 
 
 class NameFileRead:
@@ -92,11 +192,6 @@ class NameFileRead:
         self._selected = None
         self._match = None
 
-    def _scopes(self, record, target):
-        if 'path' in target.reference.kinds:
-            return self.workspaces
-        return (record.workspace_id,) if record.workspace_id in self.workspaces else ()
-
     @property
     def ready(self):
         return self._records is not None
@@ -104,64 +199,10 @@ class NameFileRead:
     def prepare(self):
         if self._records is not None:
             return
-        records, unchecked, as_of = {}, set(), self._as_of
-        if not self.workspaces:
-            self._records = records
-            return
-        round_id = self.round.round_id
-        for batch in self.reader.iter_record_batches(batch_size=128, consent=self.consent, current_only=self.state == 'current'):
-            check_read_budget()
-            batch = [record for record in batch if not record.pending_winner_for and tracks_code_references(record)
-                     and (self.state != 'retired' or not record.is_current)]
-            if not batch:
-                continue
-            ids = [record.id for record in batch]
-            events = self.reader.subject_events_for_records(ids, event_types=ASSERTION_BASIS_EVENT_TYPES)
-            undone = self.reader.undone_effects(ids)
-            captured = self.reader.name_round_assertions(round_id, ids)
-            names = self.reader.name_round_names(round_id, ids)
-            rows = self.reader.name_round_rows(round_id, ids, files=True)
-            for record in batch:
-                check_read_budget()
-                basis = assertion_basis(record, events[record.id], undone[record.id])
-                assertion = (record.id, basis.identity)
-                if assertion not in captured:
-                    # No published check has captured this text whole: its file names await one, except a path no
-                    # project's root holds, which no check looks for.
-                    if any(target.reference.kinds & {'path', 'filename'}
-                           and not outside_every_root(target.reference, self.enabled_roots)
-                           for target in current_targets(record, basis)):
-                        unchecked.add(record.id)
-                    continue
-                matched = {}
-                for target, result in names.get(assertion, ()):
-                    if not target.reference.kinds & {'path', 'filename'} or result.state == 'set_aside':
-                        continue
-                    if result.release != basis.release:
-                        unchecked.add(record.id)  # gathered under an earlier release: it awaits a check
-                        continue
-                    found = rows.get((*assertion, target.key), {})
-                    for workspace in self._scopes(record, target):
-                        row = found.get(workspace)
-                        if row is None or row.release != basis.release or row.history.state == 'unknown':
-                            unchecked.add(record.id)
-                            continue
-                        as_of = row.history.checked_finish if as_of is None else min(as_of, row.history.checked_finish)
-                        if row.history.state != 'present':
-                            continue
-                        paths = row.files
-                        if not paths and not target.reference.kinds & {'identifier', 'flag'}:
-                            unchecked.add(record.id)
-                        # A bare file name stays possible even when its own workspace holds one such
-                        # file: the memory may mean a same-named file somewhere else.
-                        clear = 'path' in target.reference.kinds and len(paths) == 1 and row.history.witness_path is not None
-                        match = 'clear' if clear else 'possible'
-                        for path in paths:
-                            file = (workspace, path)
-                            if matched.get(file) != 'clear':
-                                matched[file] = match
-                records[record.id] = matched
-        self._records, self._unchecked, self._as_of = records, unchecked, as_of
+        gathering = _Gathering(self, self._as_of)
+        if self.workspaces:
+            gathering.run()
+        self._records, self._unchecked, self._as_of = gathering.records, gathering.unchecked, gathering.as_of
 
     def _aliases(self, value, *, required):
         # Check availability before reading any rows. Close even an interrupted cursor
@@ -209,10 +250,12 @@ class NameFileRead:
         self.prepare()
         result = {}
         for file, match in self._records.get(record_id, {}).items():
-            if (self._selected is None or file in self._selected) and (self._match is None or match == self._match):
-                if result.get(file[1]) != 'clear':
-                    result[file[1]] = match
+            if self._selects(file, match):
+                _keep_clearest(result, file[1], match)
         return result
+
+    def _selects(self, file, match):
+        return (self._selected is None or file in self._selected) and self._match in (None, match)
 
     def matching_ids(self):
         self.prepare()

@@ -1,4 +1,4 @@
-"""Text decoding shared by document readers and code-name observation."""
+"""Text decoding shared by document readers, memory imports and source quotes."""
 from __future__ import annotations
 
 import codecs

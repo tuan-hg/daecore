@@ -195,14 +195,13 @@ its processing speed to [fit its work into the request](search.md#rerank-when-th
 file's and its passages' dates come from the bytes that were read. Readers carry
 these dates with the text they captured instead of looking them up again.
 
-**Code names.** In the background, Daecore notes which file and code names each
-workspace holds, so it can flag a saved memory whose named code has disappeared.
+**Code references.** In the background, Daecore notes which files each workspace
+holds, so it can flag a saved memory that names a file which has disappeared.
 The scan (`retrieval.name_scan`) reuses discovery's walk and ignore rules and
-keeps an encrypted cache (`storage.index.name_inventory`). `name_presence`
-decides which code files count and matches names exactly, and
-`named_references` finds candidate names in memory text. An incomplete scan
-proves no name absent, and these observations never change search ranking or
-recall returns.
+keeps an encrypted cache (`storage.index.name_inventory`). It lists files and
+never opens them. `named_references` finds the files a memory's text names, and
+`name_presence` matches them exactly. An incomplete scan proves no file absent,
+and these observations never change search ranking or recall returns.
 
 **Disk space.** An incomplete estimate cannot prove that work fits, and a reading
 does not reserve space against other writers. A known shortfall allows one

@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from daecore._walk_scratch import WINDOW, scratch_database
 from daecore.file_read import FileChangedError
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS, physical_path
-from daecore.name_presence import code_file
 
 
 def _plain(info) -> bool:
@@ -132,7 +131,7 @@ class NameDirectory:
             elif self.entries and name not in self.entries and os.path.normcase(name) > self.last:
                 self.entries = self._next_page()
             listed = self.entries.get(name)
-            if listed is None or code_file(name):
+            if listed is None:
                 return None
             return self._current(name, listed)
         except InterruptedError:

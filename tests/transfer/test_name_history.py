@@ -1,4 +1,4 @@
-"""An export file leaves local code name checks on the exporting device."""
+"""An export file leaves local code reference checks on the exporting device."""
 from contextlib import closing
 
 from daecore.config import load_config

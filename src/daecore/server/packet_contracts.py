@@ -717,7 +717,7 @@ class InspectionPayload(TypedDict, total=False):
     read_facts: dict[str, Any]
     recall_returns: RecallReturnFacts
     read_state: list[Any]
-    # The published code name check a page of ``code_references`` binds. Replies leave it out; the raw payload
+    # The published code reference check a page of ``code_references`` binds. Replies leave it out; the raw payload
     # ``search --inspect --json`` prints carries it, as it carries ``read_state``.
     names_binding: dict[str, Any] | None
     kind: str
@@ -740,7 +740,7 @@ class InspectionPayload(TypedDict, total=False):
     correction: dict[str, Any]
     # By citation id: a citation's condition unless current, the file it names and where that file moved.
     citation_facts: dict[str, CitationFacts]
-    # The file paths and names the code-name watch stored for the memory's current text.
+    # The files the code reference check tracks for the memory's current text.
     watched_files: list[str]
     expanded_bodies: dict[str, str]
     body_dates: dict[str, ContentDate]

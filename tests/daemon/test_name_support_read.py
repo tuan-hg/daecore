@@ -30,7 +30,7 @@ def test_a_read_shows_the_published_result_until_a_round_decides_again(installed
     boot = current_observation_epoch()
     assert boot is not None
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `code_only_name`.', now=NOW).record
+        record = store.remember('Use `code.py`.', now=NOW).record
 
         def observe(at):
             registry = load_registry()
@@ -61,7 +61,7 @@ def test_a_read_shows_the_published_result_until_a_round_decides_again(installed
                 protected.setattr(subprocess, 'run', source_probe)
                 return [item.name for item in read()]
 
-        assert protected_read() == ['code_only_name']
+        assert protected_read() == ['code.py']
         # A policy change is not read: the published result stands until a round decides again.
         write_authority(home, workspace_ids=(entry.workspace_id,), global_ignore=('code.py',))
-        assert protected_read() == ['code_only_name']
+        assert protected_read() == ['code.py']

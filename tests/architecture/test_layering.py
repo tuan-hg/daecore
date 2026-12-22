@@ -65,13 +65,11 @@ LEAF_FOUNDATIONS = {
     'eligibility': {'filesystem_walk', 'ignore_policy', 'source_capture', '_walk_scratch', '_windows_directory'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
-    # Name observations decode the same marked Unicode as imported text.
-    'name_presence': {'text_decoding'},
     # The fields of exact reads name link kinds, directions and citation conditions.
     'read_vocabulary': {'link_contract'},
     'input_budget': {'disk_capacity'},
-    # Extraction leaves Daecore's own record ids out of the code names it finds.
-    'named_references': {'document_formats', 'evidence_identity'},
+    # Extraction knows documents by the suffixes Daecore can read.
+    'named_references': {'document_formats'},
     'private_files': {'file_probe'},
     'relay_payload': {'file_probe'},
     'relay_support': {'file_probe', 'runtime_use'},

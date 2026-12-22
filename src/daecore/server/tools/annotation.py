@@ -202,8 +202,8 @@ def annotate_memory(
     edit overwrites its text and a withdrawal deletes it, and neither keeps
     the earlier text.
 
-    Acknowledge: when code references (file, function or flag names) that a
-    memory names have disappeared but its claim still holds, check the code,
+    Acknowledge: when a memory's code references (files its text names) have
+    disappeared but its claim still holds, check the code,
     then `acknowledge` those `references`, each with the `disappearance`
     inspect shows, with the reason in `content`; the flag leaves every view
     until the text changes or a name returns and goes again. Correct a memory

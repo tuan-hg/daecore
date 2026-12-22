@@ -23,10 +23,10 @@ from daecore.name_coverage import NameCoverage
 from daecore.name_presence import NameMatcher
 from daecore.named_references import NamedReference
 
-REFERENCE = NamedReference('old_name', frozenset({'identifier'}))
+REFERENCE = NamedReference('old_name.py', frozenset({'filename'}))
 KEY = ('mem_a', 'b' * 64, 'c' * 64)
 PLAIN = NameCoverage('root', 'recipe', True, (), (), (), ())
-WRITING = replace(PLAIN, excluded=(('src/code.py', 'unstable'),))
+WRITING = replace(PLAIN, excluded=(('src/old_name.py', 'unstable'),))
 MOVED = replace(PLAIN, root_identity='other-root')
 HOUR = 3600.0
 DAY = ABSENCE_SECONDS
@@ -140,12 +140,13 @@ def test_with_no_project_enabled_only_relative_paths_and_file_names_stay(tmp_pat
 
 
 def test_same_spelling_in_other_memories_cannot_lend_the_wrong_kind_of_proof():
-    file = NamedReference('response.json', frozenset({'filename'}))
-    code = NamedReference('response.json', frozenset({'identifier'}))
-    ambiguous = NamedReference('response.json', frozenset({'filename', 'identifier'}))
-    matcher = NameMatcher((file, code, ambiguous))
-    assert matcher.matching_references('src/handler.py', ('response.json',)) == {code, ambiguous}
-    assert matcher.matching_references('data/response.json') == {file, ambiguous}
+    named = NamedReference('response.json', frozenset({'filename'}))
+    path = NamedReference('data/response.json', frozenset({'path'}))
+    both = NamedReference('response.json', frozenset({'filename', 'path'}))
+    matcher = NameMatcher((named, path, both))
+    assert matcher.matching_references('src/response.json') == {named, both}
+    assert matcher.matching_references('data/response.json') == {named, path, both}
+    assert matcher.matching_references('data/other.json') == set()
 
 
 # A round decides each name's rows from its own checks and its predecessor's, and one result from those rows.

@@ -1,4 +1,4 @@
-"""Capture, stage and verify one code name round without holding the store writer across reads."""
+"""Capture, stage and verify one code reference round without holding the store writer across reads."""
 from __future__ import annotations
 
 from contextlib import closing

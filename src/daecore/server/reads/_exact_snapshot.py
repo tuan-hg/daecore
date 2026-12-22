@@ -40,7 +40,7 @@ class Needs:
     withdrawals_only: bool = False
     project_origins: bool = False
     names: bool = False
-    # Selecting the memories a missing code name flags: a cursor binds the queue's own state.
+    # Selecting the memories a missing file flags: a cursor binds the queue's own state.
     flagged: bool = False
     returns: bool = False
 
@@ -260,7 +260,7 @@ class Snapshot:
         return self._name_read
 
     def flagged_names(self):
-        """The memories a missing code name flags, read once per snapshot and reused while unchanged."""
+        """The memories a missing file flags, read once per snapshot and reused while unchanged."""
         from daecore.memory.name_support import current_name_support, flagged_queue
 
         if self._flagged is None:
@@ -271,7 +271,7 @@ class Snapshot:
         return self._flagged
 
     def name_metadata(self):
-        """The code name check facts this reply states: the file filter's oldest evidence date and the memories it
+        """The code reference check facts this reply states: the file filter's oldest evidence date and the memories it
         could not count, and, once for a file filter or the flagged condition alike, when the check behind them was
         published."""
         metadata = dict(self._name_read.metadata()) if self._name_read is not None and self._name_read.ready else {}

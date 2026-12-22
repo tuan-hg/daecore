@@ -355,14 +355,3 @@ def test_a_round_stopped_partway_cannot_hide_an_unchecked_file_later_in_the_body
         view = _view(reader)
         assert view.files(record.id) == {}
         assert view.metadata()['files_unchecked'] == 1
-
-
-def test_a_mixed_name_found_as_code_needs_no_file(store):
-    """A name that could be a file or code, found with no file matched, was found as code: it is checked."""
-    record = store.remember('Call `Type.method`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
-    target, = store.capture_name_targets().targets
-    assert target.reference.kinds >= {'filename', 'identifier'}
-    _scan(store, files=())
-    with store.database.query_snapshot() as reader:
-        view = _view(reader)
-        assert view.files(record.id) == {} and view.metadata()['files_unchecked'] == 0

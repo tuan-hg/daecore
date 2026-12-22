@@ -1,4 +1,4 @@
-"""Checkpoint restoration brings back the published code name check, which reads show without a fresh one."""
+"""Checkpoint restoration brings back the published code reference check, which reads show without a fresh one."""
 
 from contextlib import closing
 

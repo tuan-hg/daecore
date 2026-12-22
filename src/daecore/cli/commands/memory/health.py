@@ -199,7 +199,7 @@ _REFERENCE_NOTES = (
      'a code reference flags its memory once it has been missing from every workspace for 24 hours'),
     ('awaiting_check', 'awaiting a check',
      'no published check has reached them yet, as after the memory was saved or its text changed'),
-    ('inconclusive', 'the last check was inconclusive for', 'a file being saved could hold them'),
+    ('inconclusive', 'the last check was inconclusive for', 'a file that was changing could be one of them'),
     ('out_of_view', 'out of view',
      'what the checks can see changed in a way that could hide them since they were last found'),
 )

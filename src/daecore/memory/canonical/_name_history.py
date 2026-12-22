@@ -1,4 +1,4 @@
-"""Stage, publish and retire code name checks in the canonical database."""
+"""Stage, publish and retire code reference checks in the canonical database."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ from contextlib import closing
 from typing import NamedTuple
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+from daecore.memory.canonical.name_schema import FILE_KIND_SETS
 from daecore.memory.name_state import (
     NameHistory,
     NameResult,
@@ -446,7 +447,7 @@ def round_assertions(conn, round_id: int | None, record_ids) -> frozenset[tuple[
 
 
 def round_names(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], list[tuple[NameTarget, NameResult]]]:
-    """Each captured assertion's names with their results in the round, by record and assertion."""
+    """Each captured assertion's files with their results in the round, by record and assertion."""
     result = defaultdict(list)
     if round_id is None:
         return {}
@@ -458,7 +459,7 @@ def round_names(conn, round_id: int | None, record_ids) -> dict[tuple[str, str],
         for row in conn.execute(
                 f"SELECT {','.join('t.' + column for column in _TARGET_COLUMNS.split(','))},"
                 f'n.state,n.since,n.disappearance,n.evidence_release FROM {tables} '
-                'ON t.target_id=n.target_id WHERE n.round_id=? AND t.record_id IN '
+                f'ON t.target_id=n.target_id WHERE n.round_id=? AND t.kinds IN ({FILE_KIND_SETS}) AND t.record_id IN '
                 f"({','.join('?' for _ in batch)}) ORDER BY t.record_id,t.assertion_id,t.name_key",
                 (round_id, *batch)):
             target = _target(row[:8])

@@ -76,7 +76,7 @@ def test_the_same_saved_memories_have_the_same_returns_on_every_read(served, mon
     monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
     source = store.remember('The installation guide requires two runs.', now=now - timedelta(days=7)).record
     citation = CitationInput(source.id)
-    first, second = (store.remember(f'Run `{name}` when installing.', citations=(citation,),
+    first, second = (store.remember(f'Run `{name}.py` when installing.', citations=(citation,),
                                     now=now - timedelta(days=6)).record
                      for name in ('OldInstaller', 'FallbackInstaller'))
     supersede_record(store, source.id, CorrectionRequest(reason='The guide was withdrawn.',

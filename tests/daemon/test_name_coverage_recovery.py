@@ -16,17 +16,17 @@ def test_an_ignore_edit_keeps_an_established_warning_whatever_it_hides_later(
     config, _, entry = prepared_workspace
     root = Path(entry.root_path)
     git_root(root)
-    source = root / 'code.py'
-    source.write_text('old_name = True\n')
+    source = root / 'old_name.py'
+    source.touch()
     ignored = root / 'preview.html'
     with closing(MemoryStore(config)) as store:
-        record = store.remember('Use `old_name`.', now=NOW).record
+        record = store.remember('Use `old_name.py`.', now=NOW).record
         assert not roundtrip(config, store, record, 1)
         source.unlink()
         (root / '.gitignore').write_text('*.html\n')
-        ignored.write_text('old_name is only document text')
+        ignored.write_text('old_name.py is only document text')
         assert not roundtrip(config, store, record, 100)
-        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
+        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name.py']
 
     with closing(MemoryStore(config)) as store:
         history, = next(iter(histories(store, (record.id,)).values())).values()
@@ -35,8 +35,8 @@ def test_an_ignore_edit_keeps_an_established_warning_whatever_it_hides_later(
         missing_since = history.missing_since
         ignored.unlink()
         ignored.mkdir()
-        (ignored / 'hidden.py').write_text('old_name = True\n')
-        # The name now sits in a folder the ignore rules hide, outside what checks look at: the warning stays.
-        assert roundtrip(config, store, record, 200 + ABSENCE_SECONDS) == ['old_name']
+        (ignored / 'old_name.py').touch()
+        # The file now sits in a folder the ignore rules hide, outside what checks look at: the warning stays.
+        assert roundtrip(config, store, record, 200 + ABSENCE_SECONDS) == ['old_name.py']
         history, = next(iter(histories(store, (record.id,)).values())).values()
         assert history.missing_since == missing_since

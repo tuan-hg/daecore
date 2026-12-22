@@ -12,26 +12,17 @@ from tests.retrieval.test_name_scan import files, observe, write
 pytest_plugins = ('tests.retrieval.test_name_scan',)
 
 
-def test_scan_records_files_and_pruned_directories_and_respects_declared_files(workspace, monkeypatch):
+def test_scan_records_files_and_pruned_directories_and_respects_declared_files(workspace):
     root, _ = workspace
     write(root, 'file.html')
     write(root, 'directory.json/hidden.py')
     write(root, 'declared.json')
-    opened = []
-    real_read = name_scan.read_regular_observation
-
-    def read(path, **options):
-        opened.append(path.relative_to(root).as_posix())
-        return real_read(path, **options)
-
-    monkeypatch.setattr(name_scan, 'read_regular_observation', read)
     scan = observe(workspace, ignore_patterns=('*.html', '*.json'),
                    declared_sources=(SourceConfig(name='explicit', path='declared.json'),))
     assert scan.complete
     assert scan.coverage.hidden == (('directory.json', 'directory.json', 'directory'),
                                     ('file.html', 'file.html', 'file'))
     assert set(files(workspace, scan)) == {'declared.json'}
-    assert opened == []
 
 
 @pytest.mark.parametrize('change', ('type', 'alias'))
@@ -47,17 +38,17 @@ def test_hidden_entry_type_and_target_are_rechecked(workspace, monkeypatch, chan
         except OSError as exc:
             pytest.skip(f'symbolic links unavailable: {exc}')
     write(root, 'z.py')
-    real_read = name_scan.read_regular_observation
+    stamp = name_scan.regular_file_stamp
 
-    def read(path, **options):
+    def replaced(info):
         hidden.unlink()
         if change == 'type':
             hidden.mkdir()
         else:
             hidden.symlink_to(root / 'z.py')
-        return real_read(path, **options)
+        return stamp(info)
 
-    monkeypatch.setattr(name_scan, 'read_regular_observation', read)
+    monkeypatch.setattr(name_scan, 'regular_file_stamp', replaced)
     scan = observe(workspace, ignore_patterns=('*.html',))
     assert not scan.complete and scan.coverage is None
     assert scan.error == 'FileChangedError'
@@ -107,4 +98,4 @@ def test_an_alias_into_a_linked_worktree_keeps_the_name_check_running(workspace)
     scan = observe(workspace)
     assert scan.complete and set(files(workspace, scan)) == {'src/main.py'}
     assert scan.coverage.hidden == () and scan.coverage.comparable(
-        before.coverage, NamedReference('old_name', frozenset({'identifier'})))
+        before.coverage, NamedReference('gone.py', frozenset({'filename'})))

@@ -349,7 +349,7 @@ cursor.
 ## Review flagged memories
 
 A memory can carry two kinds of flag: a citation whose source changed, moved, is
-gone or cannot be resolved, and a code name it mentions that has disappeared
+gone or cannot be resolved, and a file its text names that has disappeared
 from the workspace. Before relying on a flagged memory, check the source or the
 code. If the evidence contradicts the memory, correct it. If the evidence
 confirms the memory, repair the citation or acknowledge the missing code
