@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from daecore import envconf
+from daecore.daemon.drain import SHUTDOWN_REFUSAL_ERROR
 from daecore.relay_support import protocol
 from daecore.relay_support.identity import credential_header, health_identifies_daecore, urlopen
 from daecore.relay_support.protocol import (
@@ -250,7 +251,8 @@ def _attach(host: str, port: int, token: str, *, timeout: float) -> dict:
         byte_limit=_CONTROL_RESPONSE_BYTES,
     )
     attachment_id = attached.get('attachment_id')
-    if status == 503 and attached.get('error') == protocol.DRAIN_REFUSAL_ERROR:
+    # An idle daemon stops granting leases a moment before it starts to drain.
+    if status == 503 and attached.get('error') in (protocol.DRAIN_REFUSAL_ERROR, SHUTDOWN_REFUSAL_ERROR):
         raise _DaemonStopping('Daecore is stopping')
     if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
         raise DaemonRetrievalError(

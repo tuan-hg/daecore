@@ -36,6 +36,9 @@ DEFAULT_FORCE_CLOSE_TIMEOUT_SEC: float = 30.0
 to complete before flipping to FORCED.  30 s mirrors uvicorn's default
 graceful shutdown timeout."""
 
+SHUTDOWN_REFUSAL_ERROR = 'daemon shutting down'
+"""What a lease request is told once an idle daemon has decided to stop; the search client matches it."""
+
 
 class DrainState(Enum):
     """Lifecycle states for the daemon's drain protocol."""

@@ -141,6 +141,7 @@ async def handle_attach_request(request, json_response, *, action: str):
 
     def _sync():
         from daecore.daemon.attachments import ATTACHMENT_KINDS
+        from daecore.daemon.drain import SHUTDOWN_REFUSAL_ERROR
 
         # The readiness waits run OUTSIDE central admission: the maintenance
         # coordinator waits on live admission holders before arming its
@@ -183,7 +184,7 @@ async def handle_attach_request(request, json_response, *, action: str):
                 except ValueError:
                     return {'error': 'invalid conversation lease key'}, 400
                 if lease is None:
-                    return {'error': 'daemon shutting down', 'retryable': True}, 503
+                    return {'error': SHUTDOWN_REFUSAL_ERROR, 'retryable': True}, 503
                 # A host session is demand even while models warm or the
                 # content plane is locked. Readiness remains a separate
                 # observation/tool-admission concern; coupling it to the

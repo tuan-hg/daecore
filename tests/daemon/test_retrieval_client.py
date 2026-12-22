@@ -158,7 +158,7 @@ def test_one_shot_search_acquires_and_releases_one_operation_lease(tmp_path, wir
     assert calls == [{'kind': 'operation'}, request.to_payload(), {'attachment_id': 'lease'}]
 
 
-@pytest.mark.parametrize('seen_in', ['refusal', 'record'])
+@pytest.mark.parametrize('seen_in', ['daemon draining', 'daemon shutting down', 'record'])
 def test_a_search_that_meets_a_stopping_daemon_is_answered_by_the_next_one(tmp_path, wire_response, monkeypatch, seen_in):
     from daecore.daemon import pidfile, trust
 
@@ -168,7 +168,7 @@ def test_a_search_that_meets_a_stopping_daemon_is_answered_by_the_next_one(tmp_p
     running = pidfile.read_pidfile(trust.pidfile_path())
     reads = iter([replace(running, state='draining')] if seen_in == 'record' else [])
     monkeypatch.setattr(pidfile, 'read_pidfile', lambda *_a: next(reads, running))
-    refusals = iter(['daemon draining'] if seen_in == 'refusal' else [])
+    refusals = iter([seen_in] if seen_in != 'record' else [])
     prepared, events = [], []
 
     def open_response(http_request, **options):
