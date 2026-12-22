@@ -1,1 +1,0 @@
-Fixed `daecore status` ending with a check mark when an update, restore or similar work had stopped part way and needed recovery. It now ends with a warning and lists the problem under `degradation` in its JSON.

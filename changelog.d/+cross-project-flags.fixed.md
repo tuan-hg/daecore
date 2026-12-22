@@ -1,1 +1,0 @@
-Fixed recall, browse and other views marking a saved memory's evidence as `unresolved` because it lay in a project the request did not search. Every view now checks evidence in any enabled project, as `inspect` and `health` already did.

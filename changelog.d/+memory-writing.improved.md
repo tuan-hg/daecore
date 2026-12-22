@@ -1,1 +1,0 @@
-Improved how agents write memories. New guidance asks them to open with the fact or decision, then say why it holds and when it applies, so a memory makes sense without the conversation it came from. Agents are also told to read low-confidence search results before they call something missing.

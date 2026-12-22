@@ -1,1 +1,0 @@
-Changed `remember`, `correct_memory` and `update_citations` to refuse a `target_path` that names an unindexed file, such as source code, without a `target_quote`. They used to only watch its name. Quote the words the memory rests on. Their replies no longer carry `watched_files`.

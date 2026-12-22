@@ -1,1 +1,0 @@
-Reduced how long updates take when agent memory is connected: Daecore now checks all your agent memory files together instead of saving each one again. The update now counts only what it changed in search, not every file it checked.

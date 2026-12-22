@@ -1,1 +1,0 @@
-Added quotes of source code to memory citations. An agent can save the exact words a memory rests on, such as `MAX_RETRIES = 3` in `src/client.py`. Daecore compares them with the file whenever it shows the memory, and flags the memory with the old and new wording once they change.

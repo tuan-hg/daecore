@@ -6,6 +6,41 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.12 · December 22, 2026
+
+### New
+
+- Added quotes of source code to memory citations. An agent can save the exact words a memory rests on, such as `MAX_RETRIES = 3` in `src/client.py`. Daecore compares them with the file whenever it shows the memory, and flags the memory with the old and new wording once they change.
+
+### Improved
+
+- (breaking) Changed `remember`, `correct_memory` and `update_citations` to refuse a `target_path` that names an unindexed file, such as source code, without a `target_quote`. They used to only watch its name. Quote the words the memory rests on. Their replies no longer carry `watched_files`.
+- (breaking) Removed function, setting and command option names from the code references Daecore checks. The check now flags a memory only when a file it names, but does not cite, disappears. To have Daecore watch a line of code, quote that line in a citation.
+- Changed `edit` in `update_citations` to take only what changes. An agent can repair a changed quote with the new words alone, or a moved file with its new path alone, and everything else stays as it was. Leaving out `source_quote` used to drop it; pass `null` for that now.
+- Changed citations that quote nothing, which older versions could save, to be flagged only when their file or heading disappears. Any edit to the file used to flag them.
+- Improved how agents write memories. New guidance asks them to open with the fact or decision, then say why it holds and when it applies, so a memory makes sense without the conversation it came from. Agents are also told to read low-confidence search results before they call something missing.
+- Improved how much of an agent's context Daecore's tools take: about a fifth less for an agent that loads them all. A tool's description no longer lists every refusal and reply field. A refusal says what to do next, and the reference pages keep the full lists.
+- Improved two command screens: `daecore memory health` shows `<1%` instead of `0%` or `1%` for a share under one percent, and long list items in search results no longer run past the edge of the terminal.
+- Improved update speed: after the test search, an update no longer reads all of your memories and the search index again if the files are byte-for-byte unchanged.
+- Reduced how long updates take when agent memory is connected: Daecore now checks all your agent memory files together instead of saving each one again. The update now counts only what it changed in search, not every file it checked.
+- Reduced the instructions Daecore adds to your agents' own instruction files by about 40%. They now say more clearly what to save, including lasting facts you mention in passing, such as a preference or a deadline, even in a small request. They also tell agents never to save passwords, API keys or other secret values.
+
+### Fixed
+
+- Fixed `daecore memory import` failing with "unexpected error" for every later export from a device that still held a change you had undone here. The undone version now stays out. If memories there still rely on it, import refuses before you approve and says what to do.
+- Fixed `daecore relocate` on Windows sometimes saying a finished move had failed, and leaving out the old folder or a settings file that still names it, when the service was cleaning up at that moment.
+- Fixed `daecore search` failing with "daemon draining" when it ran just as an idle Daecore was stopping. It now waits for Daecore to start again and then answers.
+- Fixed `daecore status` ending with a check mark when an update, restore or similar work had stopped part way and needed recovery. It now ends with a warning and lists the problem under `degradation` in its JSON.
+- Fixed `health` and `daecore doctor` reporting agent memory as current when background sync could not read a connected memory folder. Doctor, `daecore sync` and setup now name the folder.
+- Fixed `remember` saying the search for related memories ran out of time when it could not start, such as just after Daecore starts.
+- Fixed an import that could report a missing completion record while background cleanup was reading it. Daecore now waits briefly and tells you when to retry if the record stays busy.
+- Fixed an import that sometimes left its working files behind and skipped the offer to delete the export file, because Daecore's background cleanup was using them. The import now waits briefly.
+- Fixed cited sentences being reported as gone after an edit. Recall, inspect and the review list now report them as `changed` and show the old and new wording.
+- Fixed recall, browse and other views marking a saved memory's evidence as `unresolved` because it lay in a project the request did not search. Every view now checks evidence in any enabled project, as `inspect` and `health` already did.
+- Fixed saves that failed with an internal error when a citation quoted up to 512 characters that its file spaces wider. Daecore now refuses such a quote and asks for fewer words.
+- Fixed the exact search `recall` suggests when it finds too little: it now looks for a name in the question, such as Park Slope, instead of the longest words.
+- Fixed the next step in three refusals. Citing a retired memory now says to change the citation, passing the wrong kind of id says to pass the kind the tool takes, and saving wording that was already replaced says to correct its replacement.
+
 ## 0.3.11 · December 21, 2026
 
 ### Improved
