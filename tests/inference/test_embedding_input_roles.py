@@ -180,6 +180,8 @@ def test_retry_uses_each_text_once_and_preserves_the_smaller_batches(embedding, 
 
     monkeypatch.setattr(encoder.model, 'run', observe)
     warm_background_holds(embedding._geometry)
+    # A slow machine would otherwise split the second half once more.
+    monkeypatch.setattr(embedding._geometry, 'observe_hold', lambda *_measured: None)
     result = list(embedding.embed(texts, batch_size=4, input_role=role))
     assert len(attempted) == len(expected)
     for feeds, rows in zip(attempted, expected, strict=True):
