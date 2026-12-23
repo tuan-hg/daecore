@@ -97,5 +97,5 @@ def test_an_alias_into_a_linked_worktree_keeps_the_name_check_running(workspace)
 
     scan = observe(workspace)
     assert scan.complete and set(files(workspace, scan)) == {'src/main.py'}
-    assert scan.coverage.hidden == () and scan.coverage.comparable(
-        before.coverage, NamedReference('gone.py', frozenset({'filename'})))
+    assert scan.coverage.hidden == ()
+    assert scan.coverage.hidden_by(before.coverage, NamedReference('gone.py', frozenset({'filename'}))) is None

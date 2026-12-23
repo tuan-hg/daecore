@@ -54,26 +54,26 @@ def test_comparisons_release_scopes_on_round_exit_and_interruption():
     ('\\!literal\n', '', True),  # An escaped exclamation is an exclusion.
 ])
 def test_only_proved_expansions_are_comparable(before, after, wider):
-    assert coverage(after).comparable(coverage(before), FILE) is wider
+    assert (coverage(after).hidden_by(coverage(before), FILE) is None) is wider
 
 
 def test_nested_scope_removal_and_addition_keep_rule_precedence():
     old = coverage('*.tmp', nested=(('package', (*scope('*.tmp'), *scope('*.cache', base='package'))),))
     current = coverage('*.tmp')
-    assert current.comparable(old, FILE)
-    assert not old.comparable(current, FILE)
+    assert current.hidden_by(old, FILE) is None
+    assert old.hidden_by(current, FILE) is not None
     negated = coverage('*.tmp', nested=(('package', (*scope('*.tmp'), *scope('!keep.tmp', base='package'))),))
-    assert negated.comparable(current, FILE)
-    assert not current.comparable(negated, FILE)
+    assert negated.hidden_by(current, FILE) is None
+    assert current.hidden_by(negated, FILE) is not None
 
 
 def test_scope_case_coordinates_and_discovery_cannot_be_erased():
     old = coverage('*.PY')
-    assert not replace(old, scopes=(('', scope('*.PY', case=True)),)).comparable(old, FILE)
-    assert not replace(old, discovery=False).comparable(old, FILE)
+    assert replace(old, scopes=(('', scope('*.PY', case=True)),)).hidden_by(old, FILE) is not None
+    assert replace(old, discovery=False).hidden_by(old, FILE) is not None
     changed_coordinates = replace(old, scopes=(('', tuple(('nested/', '', *rule[2:])
                                                           for rule in scope('*.PY'))),))
-    assert not changed_coordinates.comparable(old, FILE)
+    assert changed_coordinates.hidden_by(old, FILE) is not None
 
 
 @pytest.mark.parametrize(('change', 'reference', 'reason'), [
@@ -91,30 +91,30 @@ def test_scope_case_coordinates_and_discovery_cannot_be_erased():
 def test_a_scope_names_the_first_change_that_could_hide_a_name(change, reference, reason):
     old = replace(coverage(), declarations=(('guide.md', False, False, ()),), hidden=())
     assert change(old).hidden_by(old, reference) == reason
-    assert change(old).comparable(old, reference) is (reason is None)
 
 
 def test_declared_sources_expand_only_with_retained_selection():
     first = replace(coverage(), discovery=False, declarations=(('guide.md', False, False, ()),))
     more = replace(first, declarations=(*first.declarations, ('code', True, False, scope('*.py'))))
-    assert more.comparable(first, FILE) and not first.comparable(more, FILE)
+    assert more.hidden_by(first, FILE) is None
+    assert first.hidden_by(more, FILE) is not None
     folder = replace(first, declarations=(('guide.md', True, False, ()),))
-    assert not folder.comparable(first, FILE)
+    assert folder.hidden_by(first, FILE) is not None
 
 
 def test_a_declared_folder_that_selects_more_files_stays_comparable():
     def declared(patterns):
         return replace(coverage(), discovery=False, declarations=(('src', True, False, scope(patterns)),))
 
-    assert declared('*.py\n*.md\n').comparable(declared('*.py\n'), FILE)
-    assert not declared('*.md\n').comparable(declared('*.py\n'), FILE)
-    assert not declared('*.py\n!old.py\n').comparable(declared('*.py\n'), FILE)
+    assert declared('*.py\n*.md\n').hidden_by(declared('*.py\n'), FILE) is None
+    assert declared('*.md\n').hidden_by(declared('*.py\n'), FILE) is not None
+    assert declared('*.py\n!old.py\n').hidden_by(declared('*.py\n'), FILE) is not None
 
 
 def test_a_reattached_root_is_a_lasting_change_for_names_seen_before_it():
     """A person can reattach a project to another folder, which may lack what the old one held."""
     old = coverage('*.tmp')
-    assert not replace(old, root_identity='other-root').comparable(old, FILE)
+    assert replace(old, root_identity='other-root').hidden_by(old, FILE) is not None
 
 
 def test_a_file_being_written_counts_once_and_only_where_it_could_hold_the_name():
@@ -126,7 +126,7 @@ def test_a_file_being_written_counts_once_and_only_where_it_could_hold_the_name(
     assert not writing.unstable_could_hold(writing, FILE)
     assert writing.unstable_could_hold(None, FILE)
     # Its path is missing from the inventory too, so a comparison must account for it.
-    assert not writing.comparable(old, FILE)
+    assert writing.hidden_by(old, FILE) is not None
     # One whose target could not be resolved could hold any name.
     lost = replace(old, excluded=(('link.md', 'unstable'), ('link.md', 'unresolved')))
     assert lost.unstable_could_hold(old, NamedReference('new.py', frozenset({'filename'})))
@@ -151,17 +151,17 @@ def test_coverage_roundtrip_is_bound_to_its_digest():
 def test_observed_hidden_entries_must_not_hide_the_reference(hidden, name, kind, comparable):
     old = replace(coverage(), hidden=())
     current = replace(coverage('*'), hidden=hidden)
-    assert current.comparable(old, NamedReference(name, frozenset({kind}))) is comparable
+    assert (current.hidden_by(old, NamedReference(name, frozenset({kind}))) is None) is comparable
 
 
 def test_missing_frontier_is_not_proof_that_nothing_was_hidden():
-    assert not coverage('private/').comparable(coverage(), FILE)
+    assert coverage('private/').hidden_by(coverage(), FILE) is not None
 
 
 def test_previously_ignored_directory_does_not_shrink_the_old_coverage():
     old = replace(coverage('private/'), hidden=())
     current = replace(coverage('private/\n*.html'), hidden=(('private', 'private', 'directory'),))
-    assert current.comparable(old, FILE)
+    assert current.hidden_by(old, FILE) is None
 
 
 def test_a_scope_saved_while_checks_still_read_code_compares_by_its_files():
@@ -169,8 +169,8 @@ def test_a_scope_saved_while_checks_still_read_code_compares_by_its_files():
     saved = replace(coverage(), recipe='d' * 64, excluded=(('large.py', 'oversized'), ('raw.py', 'binary')), hidden=())
     assert NameCoverage.decode(saved.encode(), saved.digest) == saved
     current = replace(coverage(), hidden=())
-    assert current.comparable(saved, FILE)
-    assert not replace(current, scopes=coverage('*').scopes, hidden=(('old.py', 'old.py', 'file'),)).comparable(saved, FILE)
+    assert current.hidden_by(saved, FILE) is None
+    assert replace(current, scopes=coverage('*').scopes, hidden=(('old.py', 'old.py', 'file'),)).hidden_by(saved, FILE) is not None
 
 
 def test_coverage_without_the_new_frontier_field_is_refused():
@@ -189,4 +189,4 @@ def test_parsed_syntax_cannot_be_normalized_twice_to_claim_old_exclusion(pattern
     assert not IgnoreRules((PatternList(pattern),)).is_ignored('code.py')
     old = replace(coverage(pattern), hidden=())
     current = replace(coverage('code.py'), hidden=(('code.py', 'code.py', 'file'),))
-    assert not current.comparable(old, NamedReference('code.py', frozenset({'filename'})))
+    assert current.hidden_by(old, NamedReference('code.py', frozenset({'filename'}))) is not None

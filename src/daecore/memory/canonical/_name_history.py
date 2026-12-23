@@ -19,7 +19,7 @@ _PUBLISHED_KEY = 'name_published_round'
 _COUNTER_KEY = 'name_round_counter'
 # Rises with every acknowledgment change, which changes the review queue within one published round.
 _REVIEW_KEY = 'name_review_revision'
-# Rises with each authored assertion, which restarts its memory's name checks.
+# Rises with each authored assertion, which restarts its memory's code reference checks.
 _ASSERTION_KEY = 'name_assertion_revision'
 # Rises with every erasure, and with a body rewrite that takes a memory's names out of the rounds: a round
 # staged across either must not publish.
@@ -93,12 +93,12 @@ def removal_revision(conn) -> int:
 
 
 def assertion_changed(conn) -> None:
-    """Record that an authored assertion restarted its memory's name checks."""
+    """Record that an authored assertion restarted its memory's code reference checks."""
     _set_number(conn, _ASSERTION_KEY, _number(conn, _ASSERTION_KEY) + 1)
 
 
 def assertion_revision(conn) -> int:
-    """How many authored assertions have restarted name checks; 0 before the first."""
+    """How many authored assertions have restarted code reference checks; 0 before the first."""
     return _number(conn, _ASSERTION_KEY)
 
 

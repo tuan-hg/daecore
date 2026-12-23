@@ -128,10 +128,6 @@ class NameCoverage:
             raise ValueError('name coverage identity does not match its description')
         return value
 
-    def comparable(self, earlier: NameCoverage, reference) -> bool:
-        """Whether this scope can tell ``reference`` is missing wherever ``earlier`` could."""
-        return self.hidden_by(earlier, reference) is None
-
     def hidden_by(self, earlier: NameCoverage, reference) -> str | None:
         """The first difference from ``earlier`` that could hide ``reference``, one of ``HIDING_REASONS``, or None
         when this scope can tell it is missing wherever ``earlier`` could.

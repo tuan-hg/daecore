@@ -178,13 +178,13 @@ class NameFileRead:
         ones, the only roots a check looks in, and ``round`` is the read's ``NameRound``."""
         self.enabled_roots = root_parts(enabled_roots)
         if reader is None:
-            raise NameFileError('file_checks_unavailable', 'File-name observations need the memory store; retry when it is ready.')
+            raise NameFileError('file_checks_unavailable', 'File names are read from the memory store; retry when it is ready.')
         self.reader, self.workspaces, self.roots = reader, tuple(workspaces), roots
         self.consent, self.state = consent, state
         self.round = NameRound(reader) if round is None else round
         if not self.round.complete or any(workspace not in self.round.projects for workspace in self.workspaces):
-            raise NameFileError('file_checks_unavailable', 'A selected workspace is not in the published name '
-                                'check yet; retry after the next check, which runs hourly and a few minutes after '
+            raise NameFileError('file_checks_unavailable', 'No code reference check has listed a selected '
+                                'workspace yet; retry after the next check, which runs hourly and a few minutes after '
                                 'Daecore starts.')
         self._records = None
         self._unchecked = set()

@@ -564,8 +564,8 @@ def test_a_linked_worktree_inside_the_workspace_is_not_scanned(workspace):
     # check for names that have gone keeps working, this scan and the next.
     assert scan.coverage.hidden == ()
     gone = NamedReference('gone.py', frozenset({'filename'}))
-    assert scan.coverage.comparable(before.coverage, gone)
-    assert observe(workspace).coverage.comparable(scan.coverage, gone)
+    assert scan.coverage.hidden_by(before.coverage, gone) is None
+    assert observe(workspace).coverage.hidden_by(scan.coverage, gone) is None
 
 
 def test_nested_repository_case_narrowing_changes_coverage(workspace):
