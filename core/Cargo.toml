@@ -30,4 +30,4 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [profile.release]
-debug = false
+strip = true

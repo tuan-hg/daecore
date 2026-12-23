@@ -263,6 +263,8 @@ def _driver_module(sources, crypto):
         define_macros=macros, libraries=libraries,
         include_dirs=['src', 'vendor', str(crypto / 'include')],
         library_dirs=[str(crypto / 'lib')],
+        # Python's own Linux build settings ask for debug data, which was 12 of the driver's 21 MB.
+        extra_link_args=['-Wl,--strip-all'] if sys.platform == 'linux' else [],
     )
 
 

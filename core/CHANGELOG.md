@@ -28,6 +28,8 @@ requires one exact version of it, so most readers want
   first.
 - The Windows code uses Microsoft's own `windows-sys` package. It used `winapi`,
   which is no longer maintained.
+- The Linux package is about 4 MB smaller to download and 16 MB smaller on disk,
+  because its two programs no longer carry debug data and symbol names.
 - Every build now takes its build tools by exact version and hash from
   `build-tools.lock`, which the source archive includes.
 - Updated Rust packages: `libsqlite3-sys` 0.41.0, the interface to SQLite that
