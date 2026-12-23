@@ -274,10 +274,8 @@ def test_acceleration_campaign_provider_executes_the_selected_route() -> None:
 
 
 def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
-    from daecore.retrieval.assurance_provider import (
-        RetrievalInspection,
-        RetrievalProvider,
-    )
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+    from daecore.retrieval.assurance_provider.inspection import RetrievalInspection
 
     provider = RetrievalProvider(
         object(),
@@ -294,10 +292,8 @@ def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
 
 def test_retrieval_provider_names_an_index_the_installed_models_cannot_serve() -> None:
     from daecore.doctor.findings import action_for_reason
-    from daecore.retrieval.assurance_provider import (
-        RetrievalInspection,
-        RetrievalProvider,
-    )
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+    from daecore.retrieval.assurance_provider.inspection import RetrievalInspection
 
     provider = RetrievalProvider(
         object(),
@@ -315,10 +311,8 @@ def test_retrieval_provider_names_an_index_the_installed_models_cannot_serve() -
 
 
 def test_retrieval_provider_names_generation_consistency_faults() -> None:
-    from daecore.retrieval.assurance_provider import (
-        RetrievalInspection,
-        RetrievalProvider,
-    )
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+    from daecore.retrieval.assurance_provider.inspection import RetrievalInspection
 
     provider = RetrievalProvider(
         object(),
@@ -354,7 +348,7 @@ def test_retrieval_campaign_identity_ignores_empty_sqlite_wal_creation(
 ) -> None:
     from types import SimpleNamespace
 
-    from daecore.retrieval.assurance_provider import RetrievalProvider
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
 
     generation = tmp_path / "index.db.gen-0001"
     generation.write_bytes(b"encrypted-index")
@@ -384,7 +378,7 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
 ) -> None:
     from types import SimpleNamespace
 
-    from daecore.retrieval.assurance_provider import inspect_retrieval_generation
+    from daecore.retrieval.assurance_provider.inspection import inspect_retrieval_generation
     from daecore.security import key_material as keys
     from daecore.storage.index import connections
     from daecore.storage.index import generations as index_generations
@@ -739,25 +733,25 @@ def test_retrieval_source_coverage_requires_a_file_row_for_the_same_passages_and
 def test_retrieval_functional_probe_executes_keyword_and_uncached_dense_lanes(native_text_searcher) -> None:
     import struct
 
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from tests.retrieval.test_unique_text_ranking import _put
 
     _put(native_text_searcher, 'probe.md', 'assurance probe token')
     connection = native_text_searcher.conn
-    assert _functional_retrieval_probe(connection) == (2, 0)
+    assert probe_search(connection) == (2, 0)
     assert native_text_searcher._dense_retrieve([1., 0., 0.], 1)
     # Assurance must inspect stored bytes even when a healthy vector was cached.
     connection.execute('UPDATE vec_chunks SET embedding_ref=?',
                        (connection.payloads.stage(struct.pack('<f', float('nan')) + bytes(3)),))
     connection.commit()
-    assert _functional_retrieval_probe(connection) == (2, 1)
+    assert probe_search(connection) == (2, 1)
     pages = connection.execute("SELECT name,page,length FROM lexical_pages WHERE name LIKE '%.term'").fetchall()
     assert pages
     for name, page, length in pages:
         connection.execute('UPDATE lexical_pages SET reference=? WHERE name=? AND page=?',
                            (connection.payloads.stage(bytes(length)), name, page))
     connection.commit()
-    assert _functional_retrieval_probe(connection) == (2, 2)
+    assert probe_search(connection) == (2, 2)
 
 
 def test_retrieval_functional_probe_searches_saved_memory_when_no_workspace_is_indexed(native_text_searcher) -> None:
@@ -767,24 +761,24 @@ def test_retrieval_functional_probe_searches_saved_memory_when_no_workspace_is_i
     from daecore.memory.index_projection import record_to_chunk
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.schema import MemoryRecord
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from daecore.storage.index import chunk_projection
 
     connection = native_text_searcher.conn
-    assert _functional_retrieval_probe(connection) == (0, 0)
+    assert probe_search(connection) == (0, 0)
     record = MemoryRecord(id=memory_id('a saved memory the probe searches'), content='a saved memory the probe searches')
     chunk_projection.upsert_memory_chunk(connection, chunk=record_to_chunk(record), embedding=[1., 0., 0.], now_epoch=1)
     connection.commit()
-    assert _functional_retrieval_probe(connection) == (2, 0)
+    assert probe_search(connection) == (2, 0)
     connection.execute('UPDATE vec_chunks SET embedding_ref=?',
                        (connection.payloads.stage(struct.pack('<f', float('nan')) + bytes(3)),))
     connection.commit()
-    assert _functional_retrieval_probe(connection) == (2, 1)
+    assert probe_search(connection) == (2, 1)
 
 
 @pytest.mark.parametrize('workspace', [None, 'a'])
 def test_probe_uses_the_stored_quantized_vector_and_nullable_workspace(native_text_searcher, workspace):
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from tests.retrieval.test_unique_text_ranking import _put
 
     _put(native_text_searcher, 'probe.md', 'quantized probe evidence', workspace='a',
@@ -792,7 +786,7 @@ def test_probe_uses_the_stored_quantized_vector_and_nullable_workspace(native_te
     if workspace is None:
         native_text_searcher.conn.execute('UPDATE chunks SET workspace_id=NULL')
         native_text_searcher.conn.commit()
-    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)
+    assert probe_search(native_text_searcher.conn) == (2, 0)
 
 
 def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_path):
@@ -800,7 +794,7 @@ def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_
 
     import numpy as np
 
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from daecore.storage.index import chunk_projection, connections
     from tests.retrieval.test_unique_text_ranking import _put
 
@@ -813,24 +807,24 @@ def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_
             vector /= np.linalg.norm(vector)
             _put(SimpleNamespace(conn=connection), f'{number}.md', f'quantized probe {number}', vector=vector, commit=False)
         connection.commit()
-        assert _functional_retrieval_probe(connection) == (2, 0)
+        assert probe_search(connection) == (2, 0)
     finally:
         connection.close()
 
 
 def test_probe_reads_a_passage_whose_run_holds_more_words_than_one_lookup_takes(native_text_searcher):
     """A run of Chinese text is one word to the reader and many to the keyword index."""
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from daecore.retrieval.lexical import MAX_TERMS
     from tests.retrieval.test_unique_text_ranking import _put
 
     _put(native_text_searcher, 'probe.md', ''.join(chr(0x4e00 + index) for index in range(MAX_TERMS * 2)))
-    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)
+    assert probe_search(native_text_searcher.conn) == (2, 0)
 
 
 def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monkeypatch):
     from daecore.retrieval import dense
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from daecore.storage.index.errors import SchemaMismatchError
     from tests.retrieval.test_unique_text_ranking import _put
 
@@ -838,15 +832,15 @@ def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monke
     def broken(*args, **kwargs):
         raise SchemaMismatchError('orphan sign code')
     monkeypatch.setattr(dense, 'retrieve', broken)
-    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 1)
+    assert probe_search(native_text_searcher.conn) == (2, 1)
 
 
 def test_retrieval_assurance_probe_uses_the_same_population_for_selection_and_scoring(native_text_searcher):
-    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.retrieval.assurance_provider.search_probe import probe_search
     from tests.retrieval.test_unique_text_ranking import _put
 
     first = _put(native_text_searcher, 'older.md', 'older assurance probe')
     _put(native_text_searcher, 'live.md', 'live assurance probe')
     native_text_searcher.conn.execute('UPDATE chunks SET invalid_at=? WHERE rowid=?', ('2026-09-09', first))
     native_text_searcher.conn.commit()
-    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)
+    assert probe_search(native_text_searcher.conn) == (2, 0)

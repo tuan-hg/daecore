@@ -199,7 +199,8 @@ def test_runtime_context_keeps_unknown_workspace_count_when_registry_is_unreadab
 ])
 def test_missing_retrieval_distinguishes_unknown_and_empty_workspace_scope(count, verdict, reason):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+    from daecore.retrieval.assurance_provider.inspection import RetrievalInspection
 
     provider = RetrievalProvider(SimpleNamespace(), b'k' * 32, workspace_count=count,
                                  full_inspector=lambda: RetrievalInspection(present=False))

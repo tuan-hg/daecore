@@ -117,7 +117,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
 
 def _retrieval_inspection(cfg):
     """Inspect the served generation through Doctor's production owner."""
-    from daecore.retrieval.assurance_provider import (
+    from daecore.retrieval.assurance_provider.full_inspection import (
         inspect_retrieval_generation_full,
     )
     from daecore.security.key_material import resolve_master
@@ -168,7 +168,7 @@ def test_full_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_pat
 @pytest.mark.parametrize('fault', ['embedding-identity', 'embedder-model', 'payload-binding'])
 def test_doctor_reports_a_generation_the_installed_models_cannot_serve(tmp_path, depth, fault):
     """A generation serving refuses as an index fault is the same fault to Doctor."""
-    from daecore.retrieval.assurance_provider import inspect_retrieval_generation
+    from daecore.retrieval.assurance_provider.inspection import inspect_retrieval_generation
     from daecore.security.key_material import resolve_master
 
     _root, cfg = _one_workspace(tmp_path)

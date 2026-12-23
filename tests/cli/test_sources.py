@@ -522,7 +522,10 @@ def test_decoder_pause_has_one_finding_and_keeps_individual_file_failures_visibl
 
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.document_extraction.level import RuntimeLevel, protections
-    from daecore.retrieval.assurance_provider import FILE_CHECK, WorkspaceLedgerProvider
+    from daecore.retrieval.assurance_provider.workspace_checks import (
+        FILE_CHECK,
+        WorkspaceLedgerProvider,
+    )
     from daecore.runtime_enrollment import enroll_runtime
     from daecore.security.key_material import home_identity, resolve_master
     from tests._helpers.runtime_targets import make_runtime_target
@@ -896,7 +899,7 @@ def test_doctor_and_sources_apply_the_same_file_and_folder_warnings(source_home,
     from daecore.cli.commands.doctor import cmd_doctor
     from daecore.cli.commands.sources import cmd_sources
     from daecore.doctor.contracts import doctor_verdict
-    from daecore.retrieval.assurance_provider import (
+    from daecore.retrieval.assurance_provider.workspace_checks import (
         FILE_CHECK,
         FOLDER_CHECK,
         WorkspaceLedgerProvider,
@@ -1438,7 +1441,7 @@ def test_searchable_counts_and_read_scope_follow_availability_while_passages_sta
 
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.cli.commands.sources import cmd_sources
-    from daecore.retrieval.assurance_provider import (
+    from daecore.retrieval.assurance_provider.workspace_checks import (
         FILE_CHECK,
         FOLDER_CHECK,
         WorkspaceLedgerProvider,

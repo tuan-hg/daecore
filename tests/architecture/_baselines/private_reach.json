@@ -107,9 +107,6 @@
   "_native_maintenance_intent_refusal",
   "_windows_process_in_job"
  ],
- "daecore.retrieval.assurance_provider": [
-  "_functional_retrieval_probe"
- ],
  "daecore.retrieval.build.pipeline": [
   "_erasure_admitted_batches",
   "_open_serving_cache",

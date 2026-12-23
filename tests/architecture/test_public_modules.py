@@ -355,6 +355,9 @@ TEST_INTERNALS = {
     }),
     'daecore.retrieval': frozenset({
         'daecore.retrieval.assurance_provider',
+        'daecore.retrieval.assurance_provider.full_inspection',
+        'daecore.retrieval.assurance_provider.inspection',
+        'daecore.retrieval.assurance_provider.workspace_checks',
         'daecore.retrieval.build',
         'daecore.retrieval.build.cancellation',
         'daecore.retrieval.build.candidate',

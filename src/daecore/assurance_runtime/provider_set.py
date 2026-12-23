@@ -186,10 +186,10 @@ def build_assurance_provider_set(
         EventSchemaCampaignProvider,
         EventSchemaProvider,
     )
-    from daecore.retrieval.assurance_provider import (
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+    from daecore.retrieval.assurance_provider.workspace_checks import (
         FILE_CHECK,
         FOLDER_CHECK,
-        RetrievalProvider,
         WorkspaceLedgerProvider,
     )
     from daecore.setup.assurance_provider import HostIntegrationsProvider, ModelReportingProvider

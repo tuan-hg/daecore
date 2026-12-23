@@ -12,8 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore.retrieval.assurance_provider import inspect_retrieval_generation_full
-
 assert 'markdown_it' not in sys.modules
 package_locked = threading.Event()
 reader_waiting = threading.Event()
@@ -34,8 +32,15 @@ def interleave_imports(lock):
 
 module_lock.acquire = interleave_imports
 config = SimpleNamespace(index_path=Path(sys.argv[2]) / 'index.db')
+
+
+def inspect_as_doctor():
+    from daecore.retrieval.assurance_provider.full_inspection import inspect_retrieval_generation_full
+    return inspect_retrieval_generation_full(config, b'm' * 32)
+
+
 with ThreadPoolExecutor(max_workers=2, thread_name_prefix='cold-read') as pool:
-    inspected = pool.submit(inspect_retrieval_generation_full, config, b'm' * 32)
+    inspected = pool.submit(inspect_as_doctor)
     assert package_locked.wait(10), 'Doctor never reached the parser import'
     reader = pool.submit(importlib.import_module, sys.argv[1])
     assert not inspected.result(timeout=10).present

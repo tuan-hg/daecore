@@ -10,7 +10,8 @@ import pytest
 from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance.providers import ProviderRegistry
 from daecore.assurance_runtime.builtin import build_builtin_catalog
-from daecore.retrieval.assurance_provider import RetrievalInspection, RetrievalProvider
+from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+from daecore.retrieval.assurance_provider.inspection import RetrievalInspection
 from daecore.storage.index.pointer import generation_path, pointer_path, read_pointer
 from daecore.storage.meta_store import open_meta_store
 

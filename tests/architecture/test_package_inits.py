@@ -41,6 +41,7 @@ PURPOSE_ONLY = (
     'memory/records',
     'observability',
     'relay_support',
+    'retrieval/assurance_provider',
     'sentinel',
     'server',
     'server/health_report',
