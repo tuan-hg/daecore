@@ -286,8 +286,9 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
     )
     from daecore.server.attribution import request_cwd
     from daecore.server.lifecycle import get_context
+    from daecore.server.reads.link_inspection import inspect_links
     from daecore.server.reads.link_walks import WalkRootError
-    from daecore.server.reads.links import LinkReadError, inspect_links, reader_access
+    from daecore.server.reads.links import LinkReadError, reader_access
     from daecore.storage.database import ReadPoolRetired
 
     failure = None

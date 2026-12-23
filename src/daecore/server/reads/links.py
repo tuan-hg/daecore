@@ -1,15 +1,9 @@
-"""Link reads for agents: walks, the inspection link view, recall's support flags and the save notice.
+"""Link reads for agents: what a reader may see, walks, recall's support flags and the save notice.
 
-Each read runs inside one index read snapshot and one canonical store read
-snapshot and holds neither afterwards. What a reader may see is decided on
-every read: its selected workspaces, the import sources its consent allows,
-and the memories consent and holds leave visible. A change that retires either
-snapshot while a read ran retires that read.
+Each read runs inside one index snapshot and one store snapshot. A change that retires either retires the read.
 """
-
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -17,28 +11,10 @@ from typing import Any
 
 from daecore.memory.citation_lookup import CitationSnapshot
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
-from daecore.server.notices import tool_notice
 from daecore.server.reads.continuations import ContinuationCache
-from daecore.server.reads.link_graph import IndexGraph, restore_position
-from daecore.server.reads.link_walks import (
-    SnapshotRetired,
-    Step,
-    WalkPage,
-    WalkRequest,
-    read_instant,
-    walk_page,
-)
-from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
-
-INSPECTION_LINKS = 32
-INSPECTION_CHARS = 8_000
-INSPECTION_EXAMINED = 512
-INSPECTION_CURSOR = 'inspect_links'
-# What the inspection view lists around an item: its own links both ways. The
-# co-citation shortcut, structure and correction history are walks' business.
-_LISTED = ('cites_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
-_ROW_DETAIL = ('owner', 'note_id', 'status', 'moved_to', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason',
-               'outside', 'names_pending')
+from daecore.server.reads.link_graph import IndexGraph
+from daecore.server.reads.link_walks import SnapshotRetired, WalkPage, WalkRequest, walk_page
+from daecore.server.reads.pagination import digest
 
 
 class LinkReadError(RuntimeError):
@@ -53,15 +29,8 @@ class LinkReadError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class LinkAccess:
-    """What one reader may see.
-
-    ``workspaces`` are the selected workspaces, empty when the request's
-    workspace did not resolve; ``scopes`` add the import sources consent
-    allows, whose mirrored note files are documents too; ``roots`` holds every
-    registered workspace's root, for resolving written links; ``consent`` is
-    the snapshot imported memory's visibility follows. ``epoch`` binds the
-    resulting access and resolver roots, not sync or availability bookkeeping.
-    """
+    """What one reader may see. ``workspaces`` is empty when the request's own did not resolve, ``scopes`` add the import
+    sources consent allows, and ``epoch`` binds this access and the roots, not sync or availability bookkeeping."""
 
     workspaces: tuple[str, ...]
     scopes: tuple[str, ...]
@@ -76,8 +45,7 @@ class LinkAccess:
         return replace(self, roots=projects.roots(), epoch=digest([self.epoch, projects.version]))
 
     def admit(self, record) -> bool:
-        """Whether the reader may see a memory the store returned. Held and
-        erased memories never come back from the store at all."""
+        """Whether the reader may see a memory the store returned, which never returns held or erased ones."""
         from daecore.memory.policy import record_is_consented
 
         return record_is_consented(record, dict(self.consent))
@@ -138,10 +106,8 @@ def optional_support_index():
 
 
 def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
-    """The access of the reader a request describes, and its notices: a
-    request whose workspace does not resolve sees no workspace's documents, and
-    is told so, while memory stays walkable. Raises ValueError for a workspace
-    name that does not exist."""
+    """The access of the reader a request describes, and its notices. A request whose workspace does not resolve sees
+    no documents, and is told so, while memory stays walkable."""
     from daecore.memory.consent import consent_state
     from daecore.server.notices import workspace_notices
     from daecore.server.scoping import (
@@ -165,8 +131,7 @@ def index_generation(searcher) -> str:
 
 
 class _NoMemory:
-    """An installation that has provisioned no memory store yet: nothing cites
-    and nothing is cited, while its documents still link."""
+    """An installation with no memory store yet: nothing cites or is cited, while its documents still link."""
 
     def __init__(self) -> None:
         self.database = self
@@ -186,10 +151,8 @@ class _NoMemory:
 
 @contextmanager
 def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, CitationSnapshot | _NoMemory]]:
-    """One index snapshot and one store snapshot, yielded as the index
-    connection and the store; ``store`` is None where no memory store was
-    provisioned yet. A change that retires either snapshot while the read ran
-    raises :class:`SnapshotRetired` once both are closed."""
+    """The index connection and the store, each in one snapshot; ``store`` is None before any memory was written. A
+    change that retires either raises :class:`SnapshotRetired` once both are closed."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import sql_read_budget
@@ -208,7 +171,8 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, Ci
         raise SnapshotRetired(str(exc)) from exc
 
 
-def _graph(conn, snapshot: CitationSnapshot, request: WalkRequest, access: LinkAccess) -> IndexGraph:
+def reader_graph(conn, snapshot: CitationSnapshot, request: WalkRequest, access: LinkAccess) -> IndexGraph:
+    """The links ``access`` lets a reader see, inside one pair of snapshots."""
     from daecore.memory.policy import indexed_memory_selection
 
     return IndexGraph(
@@ -236,150 +200,12 @@ def explore_page(
         nonlocal observed
         with link_snapshot(searcher, store, access) as (conn, snapshot):
             observed = access.at_snapshot(snapshot)
-            yield _graph(conn, snapshot, request, observed)
+            yield reader_graph(conn, snapshot, request, observed)
 
     return walk_page(
         request, cursor=cursor, open_graph=open_graph, epoch=lambda: observed.epoch,
         generation=index_generation(searcher), cache=cache, validate_page=validate_page, measure_page=measure_page,
     )
-
-
-# -- inspect: the links around one item ---------------------------------------
-
-
-@read_budget()
-def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess) -> dict[str, Any]:
-    """One page of every link around one item, followed by a walk or not.
-
-    Outgoing links come in text order and incoming ones in source order, each
-    with its type, direction, the item at its other end, and what it says: a
-    citation's owner, status and where its file probably moved; a written
-    link's form, written text and match; and, for a link that does not
-    resolve, the reason. Pages hold at most 32 links and 8,000 JSON characters.
-    An oversized written-text preview is shortened and carries
-    ``written_truncated`` and its original ``written_length``.
-    A cursor binds the item, the reader's access and the index generation. An
-    id is resolved as inspection resolves it; one that names nothing raises the
-    evidence identity error inspection raises.
-    """
-    try:
-        page = decode_cursor(cursor, kind=INSPECTION_CURSOR, frozen_time=True)
-    except PageError as exc:
-        raise LinkReadError(exc.code, str(exc), field=exc.field) from exc
-    start = (int(page['after'][0]), json.loads(page['after'][1])) if page is not None else (0, None)
-    for attempt in range(2):
-        try:
-            with link_snapshot(searcher, store, access) as (conn, snapshot):
-                request = WalkRequest(reference, workspaces=access.workspaces)
-                observed = access.at_snapshot(snapshot)
-                state = digest([observed.epoch, index_generation(searcher)])
-                if page is not None and page['state'] != state:
-                    raise LinkReadError('cursor_stale', 'workspace access, consent or the index changed; restart without a cursor')
-                graph = _graph(conn, snapshot, request, observed)
-                # Retired memory is a visible root as well.
-                exact = graph.resolve_reference(reference, memory_available=store is not None, current=False)
-                request_key = digest(['inspect_links', exact, list(access.workspaces)])
-                if page is not None and page['request'] != request_key:
-                    raise LinkReadError(
-                        'invalid_cursor', 'the cursor belongs to another item or workspaces; restart without it',
-                    )
-                item, kind = graph.root(exact)
-                rows, after = _link_rows(graph, item, kind, *start)
-                shown = graph.describe(item, kind)
-            break
-        except SnapshotRetired:
-            if attempt:
-                raise LinkReadError(
-                    'retrieval_changed', 'the index kept changing while the links were read; retry', retryable=True,
-                ) from None
-        except ReadBudgetExceeded:
-            raise LinkReadError('read_incomplete', 'the read deadline was reached; retry this page', retryable=True) from None
-    continuation = None
-    if after is not None:
-        continuation = encode_cursor(
-            request_key, state, [str(after[0]), json.dumps(after[1])], kind=INSPECTION_CURSOR,
-            now=page['now'] if page is not None else read_instant(),
-        )
-    return {'of': shown, 'items': rows, 'continuation': continuation,
-            **({'notices': [tool_notice('files_unchecked')]} if any(row.get('names_pending') for row in rows) else {})}
-
-
-def _link_rows(graph: IndexGraph, item: str, kind: str, index: int, resume: Any):
-    """The next rows from ``index`` and ``resume``, and where the page after
-    them starts (None when every link was listed)."""
-    phases = [phase for phase in graph.phases(item, kind) if phase in _LISTED]
-    rows: list[dict[str, Any]] = []
-    chars, examined = 2, 0  # The items array's brackets count too.
-    resume = restore_position(resume) if index < len(phases) else None
-    while index < len(phases):
-        room = min(INSPECTION_EXAMINED - examined, INSPECTION_LINKS - len(rows))
-        if room <= 0:
-            return rows, (index, resume)
-        expanded = graph.expand(item, kind, phases[index], resume, examine=room)
-        if not expanded.steps and not expanded.examined and expanded.resume == resume and resume is not None:
-            raise RuntimeError(f'the link view made no progress listing {item}')
-        examined += expanded.examined
-        for step in expanded.steps:
-            if step.link is not None:
-                link = step.link
-                row = _row(item, step)
-                repair = graph.repair_for(link)
-                if repair is not None:
-                    row['repair'] = repair
-                row = _bounded_row(row)
-                size = len(json.dumps(row, ensure_ascii=False)) + (2 if rows else 0)
-                if rows and (len(rows) >= INSPECTION_LINKS or chars + size > INSPECTION_CHARS):
-                    return rows, (index, resume)
-                rows.append(row)
-                chars += size
-            resume = step.position
-        resume = expanded.resume
-        if resume is None:
-            index += 1
-    return rows, None
-
-
-def _bounded_row(row: dict[str, Any]) -> dict[str, Any]:
-    """Keep a link's identity and verdict; only its written preview may shrink."""
-    budget = INSPECTION_CHARS - 2
-    if len(json.dumps(row, ensure_ascii=False)) <= budget:
-        return row
-    written = row.get('written')
-    if written is not None:
-        row.update(written='', written_truncated=True, written_length=len(written))
-    remaining = budget - len(json.dumps(row, ensure_ascii=False))
-    if written is None or remaining < 0:
-        raise LinkReadError('link_too_large', 'link metadata exceeds the inspection page budget')
-    # JSON escaping can cost more than one character per source character.
-    low, high = 0, min(len(written), remaining)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if len(json.dumps(written[:middle], ensure_ascii=False)) - 2 <= remaining:
-            low = middle
-        else:
-            high = middle - 1
-    row['written'] = written[:low]
-    return row
-
-
-def _row(item: str, step: Step) -> dict[str, Any]:
-    link = step.link
-    outgoing = step.side_from(item) == 'out'
-    row: dict[str, Any] = {'kind': link.kind, 'direction': step.side_from(item), 'item': step.followed_item(item) or None}
-    for key in _ROW_DETAIL:
-        value = link.detail.get(key)
-        if value is not None:
-            row[key] = value
-    if link.kind == 'cites' and outgoing and link.detail.get('edge'):
-        # The citation's own id, so one read prepares its repair.
-        row['edge_id'] = link.detail['edge']
-    if link.kind == 'cites' and 'status' not in row:
-        # A citation of what the reader may not see reads as nothing more.
-        row['status'] = 'unresolved'
-        row['reason'] = 'not available here'
-    if step.skipped == 'pending':
-        row['pending'] = True
-    return row
 
 
 # -- recall: support flags and the links hint ---------------------------------
@@ -390,28 +216,8 @@ def recall_support(
     references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
     expected_revisions: Mapping[str, str] | None = None, names=None,
 ) -> tuple[dict[str, dict], dict[str, dict[str, str]]]:
-    """Support flags for returned memories, and the connections each returned item has.
-
-    A memory is flagged by the worst of its citations the reader may see:
-    ``gone`` when cited text, its file or the cited memory is gone, ``changed``
-    when other text in the cited scope changed, and ``moved`` when the cited
-    file probably moved and no agent has confirmed it. Document citations are
-    read from the status cache alone, never judged afresh, so a memory whose
-    projection is still pending carries no document-citation flag. Names
-    use current installation-wide scan evidence, independent of the selected
-    document scopes and of projection status.
-
-    Connections name citations and written links an agent can investigate, by type and
-    direction (``out``, ``in`` or ``both``): a memory ``cites`` when one of its
-    citations names evidence the reader still holds, even if retired, is cited by a current
-    memory the reader may see through a citation a walk would follow (judged on the first
-    page of citations into it), and ``points_to`` or ``mentions`` when its current text writes a
-    link to a path, heading or name. A passage's connections are its file's:
-    that file writes a resolvable link. Citation targets the reader may not
-    see or that no longer resolve are left out. Written links use the same
-    resolver as navigation.
-    A few batched reads serve every item; nothing changes what recall ranks.
-    """
+    """Support flags for returned memories and the connections each item has; neither changes the ranking. Document
+    citations come from the status cache alone, so a memory whose projection is pending carries no flag for them."""
     from daecore.server.reads.recall_links import RecallHint
 
     # The store is opened only for a reply that holds a memory.
@@ -425,15 +231,10 @@ def recall_support(
     return hint.flags, {reference: hint.connections[reference] for reference in references if reference in hint.connections}
 
 
-# -- remember: the uncited-files notice ----------------------------------------
-
-
 def read_support(references: Sequence[str], revisions: Mapping[str, str], *, workspaces, cwd, names=None,
                  ) -> tuple[dict[str, dict], dict[str, dict[str, str]]] | None:
-    """Support flags and connections for returned items, as ``recall_support`` reads them, under the
-    request's workspace access: checked again once read, and read again when the snapshot retired because
-    memory or the index changed. ``revisions`` are the memory revisions the reply shows. None when they
-    could not be read, which the reply names with `link_support_unavailable`."""
+    """``recall_support`` under the request's own access, which is checked again once read. ``revisions`` are those the
+    reply shows. None when nothing could be read, which the reply names with `link_support_unavailable`."""
     import logging
 
     from daecore import read_posture
@@ -467,12 +268,12 @@ def read_support(references: Sequence[str], revisions: Mapping[str, str], *, wor
         return None
 
 
+# -- remember: the uncited-files notice ----------------------------------------
+
+
 def uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> tuple[str, ...]:
-    """The files of its workspace that a memory citing nothing names: each
-    link or path in its body that resolves to an indexed file or heading
-    there, by the file's path, in the order first written. The index is read,
-    through ``searcher`` (None while no index can be read), only for a body
-    that writes links."""
+    """The indexed files of its workspace that a memory citing nothing names, in the order first written. The index is
+    read, through ``searcher``, only for a body that writes links."""
     from daecore.documents.resolution import LinkSource
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import load_registry_or_none
@@ -495,18 +296,16 @@ def uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> 
 
 
 __all__ = [
-    'INSPECTION_CHARS',
-    'INSPECTION_LINKS',
     'LinkAccess',
     'LinkReadError',
     'explore_page',
     'index_generation',
-    'inspect_links',
     'link_access',
     'link_snapshot',
     'optional_support_index',
     'read_support',
     'reader_access',
+    'reader_graph',
     'recall_support',
     'uncited_files',
 ]

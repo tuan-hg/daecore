@@ -125,11 +125,11 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
         'body-for-the-link-view'])
 def test_an_argument_its_view_does_not_take_is_refused_before_any_read(monkeypatch, arguments, field) -> None:
     from daecore.server.reads import execution as read_execution
-    from daecore.server.reads import links as link_reads
+    from daecore.server.reads import link_inspection
     from daecore.server.tools import inspect as inspect_tools
 
     monkeypatch.setattr(read_execution, 'execute_inspection', lambda *_args, **_kwargs: pytest.fail('read'))
-    monkeypatch.setattr(link_reads, 'inspect_links', lambda *_args, **_kwargs: pytest.fail('read'))
+    monkeypatch.setattr(link_inspection, 'inspect_links', lambda *_args, **_kwargs: pytest.fail('read'))
     monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_args, **_kwargs: True)
     payload = shown_packet(inspect_tools.inspect.__wrapped__(**arguments, ctx=None).serialize(time.perf_counter()))
     assert (payload['outcome'], payload['code'], payload['field']) == ('refused', 'invalid_request', field)
