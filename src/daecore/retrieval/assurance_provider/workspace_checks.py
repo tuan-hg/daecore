@@ -10,6 +10,7 @@ from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ObservationVerdict, ProviderResult, digest_evidence
 from daecore.file_status import warning_parameters
 from daecore.retrieval.assurance import FILE_CHECK, FOLDER_CHECK
+from daecore.retrieval.assurance_provider.inspection import capture_served
 from daecore.retrieval.workspace_resolution import serving_workspace_ids
 from daecore.time_utils import utc_now
 
@@ -19,7 +20,7 @@ _Judgment = tuple[ObservationVerdict, str, dict[str, int]]
 class WorkspaceLedgerProvider:
     """Observe one content-free file or folder finding on the served generation."""
 
-    provider_version = '1'
+    provider_version = '2'
 
     def __init__(self, stem, config, master_key, *, clock=utc_now):
         if stem not in (FILE_CHECK, FOLDER_CHECK):
@@ -32,11 +33,9 @@ class WorkspaceLedgerProvider:
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         """The ledger belongs to the served index; these checks never inspect its payload catalog."""
-        from daecore.storage.index.generations import capture_generation_snapshot
-
-        snapshot = capture_generation_snapshot(self._config.index_path)
-        identity = dict(health=health.health_id, generation=snapshot.generation, token=list(snapshot.token),
-                        index=sqlite_subject_identity(snapshot.path), workspaces=serving_workspace_ids())
+        snapshot, selected = capture_served(self._config.index_path)
+        index = None if snapshot is None else sqlite_subject_identity(snapshot.path)
+        identity = dict(health=health.health_id, **selected, index=index, workspaces=serving_workspace_ids())
         return CampaignEstimate(identity_digest=digest_identity(identity), work_units=1, work_unit='checks')
 
     def observe(self, health: HealthContract) -> ProviderResult:
@@ -48,15 +47,32 @@ class WorkspaceLedgerProvider:
                               counts=counts, reason_code=reason, observed_at=at)
 
     def _judge(self, at) -> _Judgment:
-        from daecore.security.key_material import derive_index_key
-        from daecore.storage.index import connections
-        from daecore.storage.index.generations import capture_generation_snapshot
+        """An index that cannot be read is the Index integrity check's to explain, so this one only says so."""
+        from daecore.retrieval.damaged_index import blames_the_file
+        from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
+        from daecore.storage.index.errors import SchemaMismatchError
 
-        snapshot = capture_generation_snapshot(self._config.index_path)
+        not_checked = ObservationVerdict.WARN, 'index_not_checked', {}
+        snapshot, _selected = capture_served(self._config.index_path)
+        if snapshot is None:
+            return not_checked
         if not file_probe.path_is_file(snapshot.path):
             return ObservationVerdict.NOT_APPLICABLE, 'retrieval_not_initialized', {}
+        try:
+            return self._judge_ledger(snapshot.path, at)
+        except SchemaMismatchError:
+            return not_checked
+        except (EncryptedDbUnavailable, *DB_ERRORS) as exc:
+            if not blames_the_file(self._config, exc):
+                raise
+            return not_checked
+
+    def _judge_ledger(self, index, at) -> _Judgment:
+        from daecore.security.key_material import derive_index_key
+        from daecore.storage.index import connections
+
         with closing(connections.open_db_readonly(
-                snapshot.path, encryption_key=derive_index_key(self._master_key), allow_wal=True, metadata_only=True,
+                index, encryption_key=derive_index_key(self._master_key), allow_wal=True, metadata_only=True,
                 require_current_schema=True)) as conn:
             return (_judge_files if self._files else _judge_folders)(conn, at)
 

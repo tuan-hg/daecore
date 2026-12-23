@@ -56,17 +56,10 @@ def is_damaged(config: Any, *, every_page: bool) -> bool:
 
 
 def _file_is_damaged(config: Any, index: Path, *, every_page: bool) -> bool:
-    """Whether reading fails for a reason that lies in the file: not in another reader, the machine or the key."""
     from daecore.sqlite_identity import DatabaseIntegrityError, require_database_integrity
-    from daecore.storage.database import (
-        DB_ERRORS,
-        EncryptedDbUnavailable,
-        is_database_interruption,
-        require_storage_driver,
-    )
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, require_storage_driver
     from daecore.storage.index import connections, metadata
     from daecore.storage.index.key import PlaintextIndexAfterEncryptionError
-    from daecore.storage.integrity import is_machine_fault
 
     require_storage_driver()
     try:
@@ -77,8 +70,16 @@ def _file_is_damaged(config: Any, index: Path, *, every_page: bool) -> bool:
     except PlaintextIndexAfterEncryptionError:
         return True
     except (DatabaseIntegrityError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
-        return not (is_database_interruption(exc) or is_machine_fault(exc)) and _key_opens_memory(config)
+        return blames_the_file(config, exc)
     return False
+
+
+def blames_the_file(config: Any, exc: BaseException) -> bool:
+    """Whether an index read failed because of the file, not another reader, the machine or a key that is wrong."""
+    from daecore.storage.database import is_database_interruption
+    from daecore.storage.integrity import is_machine_fault
+
+    return not (is_database_interruption(exc) or is_machine_fault(exc)) and _key_opens_memory(config)
 
 
 def _key_opens_memory(config: Any) -> bool:
@@ -101,4 +102,4 @@ def _key_opens_memory(config: Any) -> bool:
     return True
 
 
-__all__ = ['build_past_damage', 'is_damaged', 'unselect_if_damaged']
+__all__ = ['blames_the_file', 'build_past_damage', 'is_damaged', 'unselect_if_damaged']

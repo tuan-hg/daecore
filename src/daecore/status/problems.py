@@ -91,7 +91,6 @@ PROBLEMS: dict[str, Problem] = {
         "this workspace's on/off state cannot be read",
         lambda s: s.workspace.workspace_sentinel_state == 'indeterminate',
         fix="give your account access to `disabled-workspaces` in Daecore's folder"),
-    # Doctor cannot plan its index check without the pointer this read needs, so it would have no fix to give.
     'index_generation_unreadable': Problem(
         'the index cannot be read',
         fix='rebuild it with `daecore refresh --all`; if that fails, it names the file this version cannot use'),

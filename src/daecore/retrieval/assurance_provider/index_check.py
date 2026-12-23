@@ -12,6 +12,7 @@ from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ObservationVerdict, ProviderResult, digest_evidence
 from daecore.retrieval.assurance_provider.inspection import (
     RetrievalInspection,
+    capture_served,
     inspect_retrieval_generation,
 )
 from daecore.time_utils import utc_now
@@ -19,7 +20,7 @@ from daecore.time_utils import utc_now
 
 class RetrievalProvider:
     provider_id = "index.retrieval.provider"
-    provider_version = "4"
+    provider_version = "5"
 
     def __init__(self, config: Any, master_key: bytes, *, workspace_count: int | None,
                  inspector: Callable[[], RetrievalInspection] | None = None,
@@ -73,7 +74,8 @@ class RetrievalProvider:
             counts['workspaces'] = self._workspace_count
         return ProviderResult(
             verdict, digest_evidence(self.provider_id, verdict, reason, counts), reason_code=reason, counts=counts,
-            observed_at=self._clock(), measures=inspection.measures())
+            observed_at=self._clock(), measures=inspection.measures(),
+            details=(inspection.unknown_format,) if inspection.unknown_format else ())
 
     def _judge(self, inspection: RetrievalInspection) -> tuple[ObservationVerdict, str]:
         if not inspection.present:
@@ -82,6 +84,8 @@ class RetrievalProvider:
             if self._workspace_count:
                 return ObservationVerdict.FAIL, "retrieval_generation_missing"
             return ObservationVerdict.NOT_APPLICABLE, "retrieval_not_initialized"
+        if inspection.unknown_format:
+            return ObservationVerdict.FAIL, "retrieval_index_format_unknown"
         if inspection.index_faults:
             return ObservationVerdict.FAIL, "retrieval_index_unusable"
         if inspection.consistency_faults:
@@ -90,18 +94,15 @@ class RetrievalProvider:
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_own(health)
-        from daecore.storage.index.generations import capture_generation_snapshot
-
-        snapshot = capture_generation_snapshot(self._config.index_path)
-        subject = sqlite_subject_identity(snapshot.path)
-        if file_probe.path_is_file(snapshot.path):
+        snapshot, selected = capture_served(self._config.index_path)
+        subject = {} if snapshot is None else sqlite_subject_identity(snapshot.path)
+        if snapshot is not None and file_probe.path_is_file(snapshot.path):
             subject |= self._payload_identity(snapshot.path)
         work = sum(int(item.get("size", 0)) for item in subject.values() if item.get("state") == "file")
         return CampaignEstimate(
             identity_digest=digest_identity({
                 "schema": "daecore.retrieval-assurance-subject.v2",
-                "generation": snapshot.generation,
-                "token": list(snapshot.token),
+                **selected,
                 **subject,
             }),
             work_units=max(1, work), work_unit="bytes")

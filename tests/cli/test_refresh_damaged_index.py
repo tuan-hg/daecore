@@ -21,6 +21,7 @@ from daecore.storage.index.pointer import pointer_path
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'controlled_embedder', 'index_and_store_write_authority')
 
 PAGE = 4096
+VERIFIED = 'retrieval_generation_verified'
 
 
 def _refresh(folder=None, **options):
@@ -52,14 +53,13 @@ def index(tmp_path, isolated_daecore_home):
     return SimpleNamespace(config=config, folder=folder, memory=memory.id, pointer=pointer, served=served)
 
 
-def _verdict(index) -> str | None:
-    from daecore.retrieval.assurance_provider.full_inspection import (
-        inspect_retrieval_generation_full,
-    )
-    from daecore.security.key_material import resolve_master
+def _doctor() -> str:
+    """What a whole Doctor run says about the index."""
+    from daecore.doctor.session import run_doctor
+    from daecore.paths import home
 
-    found = inspect_retrieval_generation_full(index.config, resolve_master(config=index.config).key)
-    return None if found.present and not found.index_faults and not found.consistency_faults else 'faulty'
+    [record] = [row for row in run_doctor(home_dir=home()).scan.providers if row.provider_id == 'index.retrieval.provider']
+    return record.reason_code
 
 
 def _rows(index) -> list[tuple[str | None, int]]:
@@ -88,17 +88,19 @@ def _lose_one_page(path) -> None:
 def test_one_refresh_builds_a_new_index_from_the_files_and_memories(index, capsys, damage):
     before = _rows(index)
     damage(index.served)
+    # Doctor's fix for this is the refresh below.
+    assert _doctor() == 'retrieval_index_unusable'
     assert _refresh() == 0
     assert 'The search index is damaged' in capsys.readouterr().err
     assert _rows(index) == before == [(None, 1), (index.memory, 1)]
-    assert _verdict(index) is None
+    assert _doctor() == VERIFIED
 
 
 @pytest.mark.parametrize('how', ['cold', 'one folder'])
 def test_every_kind_of_refresh_repairs_a_page_the_index_lost(index, how):
     _lose_one_page(index.served)
     assert (_refresh(cold=True) if how == 'cold' else _refresh(index.folder)) == 0
-    assert _rows(index) == [(None, 1), (index.memory, 1)] and _verdict(index) is None
+    assert _rows(index) == [(None, 1), (index.memory, 1)] and _doctor() == VERIFIED
 
 
 def test_a_reader_that_still_holds_the_damaged_file_does_not_stop_the_repair(index):
@@ -106,7 +108,7 @@ def test_a_reader_that_still_holds_the_damaged_file_does_not_stop_the_repair(ind
     _lose_one_page(index.served)
     with closing(connections.open_db_readonly(index.served, allow_wal=True, metadata_only=True)):
         assert _refresh() == 0
-    assert _verdict(index) is None
+    assert _doctor() == VERIFIED
 
 
 def test_a_healthy_index_is_never_called_damaged(index, capsys):
@@ -127,7 +129,9 @@ def test_a_busy_file_or_a_failing_machine_is_no_damage(index, monkeypatch, code)
         raise fault
 
     monkeypatch.setattr('daecore.sqlite_identity.require_database_integrity', fails)
+    monkeypatch.setattr('daecore.retrieval.assurance_provider.full_inspection.require_database_integrity', fails)
     assert not damaged_index.is_damaged(index.config, every_page=True)
+    assert _doctor() == 'provider_crashed'
 
 
 def test_a_wrong_key_leaves_the_index_alone(index, monkeypatch):
@@ -141,7 +145,7 @@ def test_a_wrong_key_leaves_the_index_alone(index, monkeypatch):
         clear_index_key_cache()
         assert not damaged_index.unselect_if_damaged(index.config, every_page=True)
     clear_index_key_cache()
-    assert index.pointer.read_bytes() == selected and _verdict(index) is None
+    assert index.pointer.read_bytes() == selected and _doctor() == VERIFIED
 
 
 def test_another_failure_of_the_build_keeps_the_index_and_its_own_error(index, monkeypatch):

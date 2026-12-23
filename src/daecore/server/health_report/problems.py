@@ -34,7 +34,8 @@ HEALTH_PROBLEMS: dict[str, HealthProblem] = {
         'The index needs rebuilding for the current runtime.', 'Run daecore refresh --all.'),
     'index_missing': HealthProblem('No corpus index is available.', 'Run daecore refresh.'),
     'corpus_index_unavailable': HealthProblem(
-        doctor=('retrieval_index_unusable', 'retrieval_generation_missing', 'provider_crashed')),
+        doctor=('retrieval_index_unusable', 'retrieval_index_format_unknown', 'retrieval_generation_missing',
+                'provider_crashed')),
     'capacity_blocked': HealthProblem(action='Reduce the served population or increase the search cache budget.'),
     'search_timeouts_repeating': HealthProblem(doctor=('search_timeouts_repeating',)),
     # Doctor sees the reranker as it is now, so a pass there does not contradict the failures counted here.

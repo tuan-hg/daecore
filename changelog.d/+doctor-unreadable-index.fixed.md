@@ -1,0 +1,1 @@
+Fixed `daecore doctor` saying only that it could not plan or finish its check when the search index cannot be read. It now says the index is damaged and names `daecore refresh --all`, or names the file to delete first.

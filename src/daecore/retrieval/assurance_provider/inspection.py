@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
@@ -35,6 +36,8 @@ class RetrievalInspection:
     # The generation cannot serve both search lanes under the installed models,
     # so the daemon refuses every content call until it is rebuilt.
     index_faults: int = 0
+    # Why this version cannot tell which generation is served, naming the file that would say.
+    unknown_format: str | None = None
 
     def _consistency(self) -> dict[str, int]:
         return {name: value for name in _CONSISTENCY if (value := getattr(self, name)) is not None}
@@ -68,14 +71,33 @@ def inspect_retrieval_generation(config: Any, master_key: bytes) -> RetrievalIns
 
 
 def inspect_served(config: Any, master_key: bytes, look: Callable[..., RetrievalInspection]) -> RetrievalInspection:
-    """Open the served index read-only and let ``look`` inspect it, or say that there is none or that it cannot open."""
-    from daecore.security.key_material import derive_index_key
-    from daecore.storage.index import connections, errors
+    """Open the served index read-only and let ``look`` inspect it, or say that there is none or why it cannot be read."""
+    from daecore.retrieval.damaged_index import blames_the_file
+    from daecore.sqlite_identity import DatabaseIntegrityError
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
     from daecore.storage.index.generations import capture_generation_snapshot
+    from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
 
-    snapshot = capture_generation_snapshot(config.index_path)
+    try:
+        snapshot = capture_generation_snapshot(config.index_path)
+    except GenerationActivationError:
+        return RetrievalInspection(present=True, index_faults=1)
+    except GenerationSchemaError as exc:
+        return RetrievalInspection(present=True, unknown_format=str(exc))
     if not file_probe.path_is_file(snapshot.path):
         return RetrievalInspection(present=False)
+    try:
+        return _look_inside(config, master_key, snapshot, look)
+    except (DatabaseIntegrityError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
+        if not blames_the_file(config, exc):
+            raise
+        return RetrievalInspection(present=True, generation=snapshot.generation, index_faults=1)
+
+
+def _look_inside(config: Any, master_key: bytes, snapshot: Any, look: Callable[..., RetrievalInspection]):
+    from daecore.security.key_material import derive_index_key
+    from daecore.storage.index import connections, errors
+
     try:
         connection = connections.open_db_readonly(
             snapshot.path, encryption_key=derive_index_key(bytes(master_key)), allow_wal=True)
@@ -86,6 +108,25 @@ def inspect_served(config: Any, master_key: bytes, look: Callable[..., Retrieval
         return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1, index_faults=1)
     with closing(connection):
         return look(config, snapshot.generation, connection)
+
+
+def capture_served(index_path: Path) -> tuple[Any | None, dict[str, object]]:
+    """The served generation, or None, and the identity of what selects it, so that Doctor can plan either way."""
+    from daecore.assurance.campaign import path_identity
+    from daecore.storage.index.generations import capture_generation_snapshot
+    from daecore.storage.index.pointer import (
+        GenerationActivationError,
+        GenerationSchemaError,
+        generation_activation_marker,
+        pointer_path,
+    )
+
+    try:
+        snapshot = capture_generation_snapshot(index_path)
+    except (GenerationActivationError, GenerationSchemaError):
+        return None, {'pointer': path_identity(pointer_path(index_path)),
+                      'activation': path_identity(generation_activation_marker(index_path))}
+    return snapshot, {'generation': snapshot.generation, 'token': list(snapshot.token)}
 
 
 def _look_quickly(config: Any, generation: int | None, connection: Any) -> RetrievalInspection:
@@ -112,4 +153,6 @@ def _read_meta(connection: Any, key: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-__all__ = ['RetrievalInspection', 'inspect_retrieval_generation', 'inspect_served', 'settings_faults']
+__all__ = [
+    'RetrievalInspection', 'capture_served', 'inspect_retrieval_generation', 'inspect_served', 'settings_faults',
+]

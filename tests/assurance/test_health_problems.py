@@ -11,6 +11,11 @@ import pytest
 from daecore.doctor.findings import FINDINGS
 from daecore.server.health_report.problems import HEALTH_PROBLEMS
 from daecore.server.lifecycle import get_context
+from daecore.storage.index.pointer import (
+    generation_activation_marker,
+    pointer_path,
+    resolve_index_path,
+)
 from tests.server.test_health_tool import configured, indexed, measured, surfaces  # noqa: F401
 
 
@@ -121,6 +126,44 @@ def test_a_reranker_that_works_again_is_not_called_a_fault_doctor_will_show(inde
     notice = next(row for row in packet['notices'] if row['code'] == 'rerank_degradation_objective_breached')
     assert packet['models']['reranker']['state'] == 'recent_degradation'
     assert notice['action'].startswith('If it keeps failing')
+
+
+def _index_without_a_pointer(base):
+    """Once an index was published, only its pointer may select one."""
+    generation_activation_marker(base).write_text('{"schema": 1}', encoding='utf-8')
+
+
+def _index_of_an_unknown_format(base):
+    pointer_path(base).write_text('{"schema": 999}', encoding='utf-8')
+
+
+def _index_overwritten(base):
+    served = resolve_index_path(base)
+    for suffix in ('-wal', '-shm'):
+        served.with_name(served.name + suffix).unlink(missing_ok=True)
+    served.write_bytes(b'not a database ' * 4096)
+
+
+@pytest.mark.parametrize(('damage', 'reason'), [
+    (_index_without_a_pointer, 'retrieval_index_unusable'),
+    (_index_overwritten, 'retrieval_index_unusable'),
+    (_index_of_an_unknown_format, 'retrieval_index_format_unknown'),
+])
+def test_doctor_explains_an_index_health_could_not_read(indexed, damage, reason):  # noqa: F811
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.retrieval.assurance_provider.index_check import RetrievalProvider
+    from daecore.security.key_material import bootstrap_master
+
+    damage(indexed.index_path)
+    packet, _ = surfaces()
+    notice = next(notice for notice in packet['notices'] if notice['code'] == 'corpus_index_unavailable')
+    assert notice['action'] == 'Run daecore doctor.'
+    check = RetrievalProvider(indexed, bootstrap_master(config=indexed).key, workspace_count=1)
+    health = build_builtin_catalog().health_contracts['index.retrieval.health']
+    # Doctor plans the check before it runs it, and stopped there before.
+    assert check.campaign_estimate(health).work_units
+    assert check.observe_campaign(health, None).reason_code == reason
+    assert reason in HEALTH_PROBLEMS['corpus_index_unavailable'].doctor
 
 
 @pytest.mark.parametrize('code', HEALTH_PROBLEMS)

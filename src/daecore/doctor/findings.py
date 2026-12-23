@@ -410,6 +410,18 @@ FINDINGS: dict[str, Finding] = {
         "There is no search index to serve.",
         fix="Run `daecore refresh --all`.",
     ),
+    "index_not_checked": Finding(
+        "Not checked, because Daecore could not read the search index; the Index integrity check says why.",
+        fix="Run `daecore doctor` again once the Index integrity check passes.",
+    ),
+    # An update cannot help: it has to read the index it holds before it may pause Daecore.
+    "retrieval_index_format_unknown": Finding(
+        "This version of Daecore cannot read the file that says which search index to use.",
+        fix=(
+            "Delete the file named here, then run `daecore refresh --all`. Daecore builds the index again from your "
+            "files and memories."
+        ),
+    ),
     "retrieval_index_unusable": Finding(
         "The search index is damaged or was built for other models; Daecore refuses requests until it is rebuilt.",
         fix="Run `daecore refresh --all`.",
