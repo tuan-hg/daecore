@@ -30,7 +30,7 @@ and fails when one is behind its release line
 | Rust crates in `relay/` and `filesystem/` | A locked build, a dependency review, the [file checker tests](../../filesystem/README.md#continuous-integration) and the [relay checks](../../relay/README.md#build-and-compare) |
 | SQLCipher, its driver or OpenSSL in `core/` | New pins, a rebuilt core and its checks ([below](#the-bundled-storage-engine)) |
 | pip, build and twine in the release workflows | A regenerated tools lock ([below](#tools-dependabot-does-not-update)) |
-| cibuildwheel in the core build | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
+| cibuildwheel and the core's build tools | A regenerated lock and a rebuilt core ([below](#tools-dependabot-does-not-update)) |
 | gitleaks and actionlint in CI | A new version and checksum ([below](#tools-dependabot-does-not-update)) |
 | cargo-deny or the Relay build image | A verified archive checksum or image digest and a full Relay run |
 | A new Python minor | A rebuilt environment and the full suite ([below](#a-new-python-minor)) |
@@ -136,6 +136,10 @@ The change reaches an installation only with a core release.
 - **cibuildwheel in the core build.** Regenerate `.github/cibuildwheel.lock`
   with the command in its header. The lock is part of the core's wheel cache
   key, so the next push rebuilds the core on every platform.
+- **The tools that build the core.** Regenerate `core/build-tools.lock` with the
+  command in its header. cibuildwheel and `daecore update --source` build only
+  with these versions and hashes. The list is a build input, so the next push
+  and the next source update rebuild the core.
 - **gitleaks and actionlint in CI.** In the preflight job's install step, set the new
   version and the Linux archive's SHA-256 from the release's checksums file.
   Then run the [before-push checks](tests.md#before-you-push) with the same

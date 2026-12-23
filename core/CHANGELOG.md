@@ -28,6 +28,8 @@ requires one exact version of it, so most readers want
   first.
 - The Windows code uses Microsoft's own `windows-sys` package. It used `winapi`,
   which is no longer maintained.
+- Every build now takes its build tools by exact version and hash from
+  `build-tools.lock`, which the source archive includes.
 - Updated Rust packages: `libsqlite3-sys` 0.41.0, the interface to SQLite that
   keyword search uses, `serde` 1.0.230 and, for Linux and macOS, `libc` 0.2.192.
 - Fixed: building the package from source on Windows stopped with "'jimsh0.exe'

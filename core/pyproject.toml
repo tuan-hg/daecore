@@ -26,7 +26,7 @@ Changelog = "https://github.com/tuan-hg/daecore/blob/main/core/CHANGELOG.md"
 # compiled core while they are unchanged. An entry ending in "/" names every
 # file beneath that folder.
 build-inputs = [
-    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "build_backend.py",
+    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "build_backend.py", "build-tools.lock",
     "LICENSE", "NOTICE", "PYPI.md", "python/daecore_core/__init__.py", "src/",
 ]
 
@@ -37,6 +37,7 @@ features = ["pyo3/extension-module"]
 locked = true
 include = [
     { path = "build_backend.py", format = "sdist" },
+    { path = "build-tools.lock", format = "sdist" },
     { path = "archive_safety.py", format = "sdist" },
     { path = "rust-toolchain.toml", format = "sdist" },
     { path = "smoke.py", format = "sdist" },
@@ -53,6 +54,8 @@ exclude = [
 [tool.cibuildwheel]
 build = ["cp314-*"]
 skip = ["*-musllinux_*", "*-win32", "*-manylinux_i686", "*-macosx_x86_64"]
+# The path starts at the repository root, where the builder is called.
+build-frontend = { name = "uv", args = ["--build-constraints", "core/build-tools.lock", "--require-hashes"] }
 # `{package}` is the directory cibuildwheel was pointed at; `{project}`
 # is the working directory it was called from, which is the repository
 # root and holds no smoke script.

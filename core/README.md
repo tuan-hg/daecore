@@ -39,7 +39,8 @@ format counter in the core.
   without changing the global PATH. `MATURIN_NO_INSTALL_RUST` turns this off and
   requires an existing Rust toolchain.
 
-pip supplies the Python build requirements. Conan builds or fetches the pinned
+uv installs the Python build tools listed in `core/build-tools.lock` and refuses
+any other version or file. Conan builds or fetches the pinned
 static OpenSSL; a first uncached build can take several minutes.
 
 ### Build and check
@@ -47,7 +48,7 @@ static OpenSSL; a first uncached build can take several minutes.
 From the repository root, with the development interpreter:
 
 ```text
-python -m pip wheel ./core --no-deps --wheel-dir core-wheels
+uv build --wheel ./core --python <interpreter> --build-constraints core/build-tools.lock --require-hashes --out-dir core-wheels
 python -m pip install --force-reinstall --no-deps --no-index --find-links core-wheels daecore-core
 python core/smoke.py
 ```

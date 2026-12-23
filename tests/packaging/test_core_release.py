@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import tarfile
+import tomllib
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -13,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[2] / 'core'
 
 
 def test_every_supported_python_is_declared_in_every_place_that_names_one():
-    import tomllib
-
     main = tomllib.loads((ROOT.parent / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     native = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
     launcher = ('3.12', '3.13', '3.14', '3.15')
@@ -49,7 +48,8 @@ def release(tmp_path):
                 archive.writestr(f'daecore_core/sqlcipher/_sqlite3.{suffix}', b'component')
                 archive.writestr('daecore_core/sqlcipher/dbapi2.py', b'wrapper')
                 archive.writestr('daecore_core/licenses/attribution.json', '[]')
-    paths = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'PYPI.md')]
+    paths = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml',
+                                      'build-tools.lock', 'LICENSE', 'NOTICE', 'PYPI.md')]
     paths.extend(ROOT.glob('*.py'))
     paths.extend((ROOT / 'src').rglob('*.rs'))
     paths.extend((ROOT / 'python').rglob('*.py'))
@@ -105,6 +105,16 @@ def test_release_refuses_an_unsupported_macos_architecture(release):
     path.unlink()
     with pytest.raises(ValueError, match='unexpected or repeated'):
         module.check(directory, '0.1.0')
+
+
+def test_the_checked_archive_holds_every_file_the_package_settings_add(release):
+    module, directory = release
+    settings = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    added = {entry['path'] for entry in settings['tool']['maturin']['include'] if entry['format'] == 'sdist'}
+    with tarfile.open(next(directory.glob('*.tar.gz'))) as archive:
+        held = {name.removeprefix('daecore_core-0.1.0/') for name in archive.getnames()}
+    assert added and added <= held
+    module.check(directory, '0.1.0')
 
 
 @pytest.mark.parametrize('damage', ['missing', 'symlink', 'changed'])

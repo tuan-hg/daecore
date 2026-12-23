@@ -41,6 +41,9 @@ def test_build_supplies_local_packages(tmp_path, monkeypatch, with_native):
         assert directory != wheel_dir
         project = Path(command[-1])
         name = 'daecore_core' if project.name == 'core' else 'daecore'
+        # Core's isolated build installs its tools only from the list beside it, and only by hash.
+        locked = ['--build-constraints', str(project / 'build-tools.lock'), '--require-hashes']
+        assert [part for part in command if part in locked] == (locked if project.name == 'core' else [])
         (directory / f'{name}-0.1.0-py3-none-any.whl').touch()
         built.add(name)
         return SimpleNamespace(returncode=0)

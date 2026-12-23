@@ -215,6 +215,21 @@ def _rust_environment(crate: Path, env: dict[str, str], *, required: bool) -> No
                            'Install the pinned toolchain with rustc and cargo, or use a prebuilt Daecore wheel.')
 
 
+def _build_options(name: str, project: Path, staging: Path, env: dict[str, str], reuse: RelayReuse | None) -> list[str]:
+    """What uv needs beside the project. Also puts the project's own Rust compiler into ``env``."""
+    if reuse:
+        folder = staging / 'verified'
+        reuse.stage(folder)
+        return ['--config-setting', f'daecore-relay-reuse={folder}']
+    if name == 'daecore':
+        _rust_environment(project / 'relay', env, required=True)
+        return []
+    # Core retains its own standard build-cache setup when no pair exists. A
+    # later Relay build can discover the newly cached pair.
+    _rust_environment(project, env, required=False)
+    return ['--build-constraints', str(project / 'build-tools.lock'), '--require-hashes']
+
+
 def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, events: list[dict], *,
                    reuse: RelayReuse | None = None) -> None:
     """Build in private staging with the runtime's interpreter and keep only successful wheels."""
@@ -225,17 +240,7 @@ def _build_project(uv: str, python: str, project_spec, wheel_dir: Path, say, eve
     with (TemporaryDirectory(prefix='daecore-build-', ignore_cleanup_errors=True) as staging,
           private_uv_project() as settings, TemporaryFile() as transcript):
         env = {**os.environ, 'DAECORE_BUILD_TIMINGS': str(Path(staging) / 'components.json')}
-
-        options = []
-        if reuse:
-            folder = Path(staging) / 'verified'
-            reuse.stage(folder)
-            options.extend(('--config-setting', f'daecore-relay-reuse={folder}'))
-        else:
-            # Core retains its own standard build-cache setup when no pair
-            # exists. A later Relay build can discover the newly cached pair.
-            app = name == 'daecore'
-            _rust_environment(project / 'relay' if app else project, env, required=app)
+        options = _build_options(name, project, Path(staging), env, reuse)
         done = subprocess.run(
             [uv, 'build', '--wheel', '--python', python, *options, '--out-dir', staging, str(project)],
             cwd=settings, env=env, stdout=transcript, stderr=subprocess.STDOUT, check=False, **no_window_kwargs(),
