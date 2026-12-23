@@ -74,7 +74,7 @@ runtime = [
     # resolution on that API line; MCP 1 cannot import this server.
     # The response-write observer uses the SDK's stdio descriptor handling.
     # Qualify SDK changes through the HTTP and real-pipe transport tests.
-    "mcp==2.3.0",
+    "mcp==2.4.0",
     # Daecore uses AnyIO directly in launcher/setup probes and Starlette
     # directly in the HTTP transport wrappers.  They are MCP dependencies
     # today, but remain explicit here because those imports are Daecore's
@@ -96,7 +96,7 @@ runtime = [
     "huggingface-hub>=0.34,<2",
     # Evaluation uses 0.22.2 with transformers 4.57.6. The managed runtime
     # selects the newer wheel in runtime.lock.
-    "tokenizers>=0.22.2,<1",
+    "tokenizers>=0.22.2,<2",
     # numpy's upper bound is deliberately unpinned: the ecosystem has settled
     # past the 1.x→2.x ABI break. Qualification uses this dependency line;
     # sign-code scanning itself is owned by the native kernel.
@@ -106,7 +106,7 @@ runtime = [
     # stdout plain JSON/text and import Rich only on human CLI paths.
     "rich>=13.7",
     # Document outlines and links use this parser's token and source-span rules.
-    "markdown-it-py==4.3.0",
+    "markdown-it-py==4.4.0",
     # Native document extraction is part of the default installation. Versions
     # participate in the parser contract and are qualified together.
     "pypdfium2==5.15.2",
@@ -184,7 +184,7 @@ dev = [
     "hypothesis>=6.110",
     # Inference tests build tiny real graphs, and ONNX Runtime's quantization
     # helpers import it. The range holds the opsets the pinned runtime runs.
-    "onnx>=1.21,<1.24",
+    "onnx>=1.21,<1.25",
     # Calendar tests pin named zones; Windows has no system zone database.
     "tzdata>=2024.1; sys_platform == 'win32'",
     # A release assembles CHANGELOG.md from the notes in changelog.d/.
