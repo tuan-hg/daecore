@@ -141,10 +141,6 @@ def _project_memories(
                     ),
                 ),
                 embedder=embedder,
-                embedder_factory=lambda: embedders.make_embedder(
-                    providers=embedders.embedder_providers(),
-                    model_id=contract.embedder_model,
-                ),
                 embed_batch_size=embedders.EMBED_BATCH_SIZE,
                 now_epoch=now_epoch,
                 files=store.database,
@@ -155,16 +151,10 @@ def _project_memories(
     except StoreNotProvisionedError:
         clear_projected_memory_rows(conn)
         return MemoryProjectionMetrics(projected=0, reused=0, embedded=0)
-    except MemoryProjectionCleanupError:
-        # Publishing an older projection is less safe than omitting memory
-        # rows. If cleanup itself failed, the candidate must not advance.
-        raise
-    except ErasureAuthorityError:
-        # The erasure-admission gate refusing is the tamper signal it exists
-        # to raise (rolled-back ledger, unreadable erasure state). Degrading
-        # to a memory-less publish would hide exactly that signal and report
-        # a successful refresh over a store that cannot prove its erasures —
-        # the build must fail instead.
+    except (MemoryProjectionCleanupError, ErasureAuthorityError):
+        # A failed cleanup could publish an older projection. A refusal by the
+        # erasure ledger is the tamper signal it exists to raise. Neither may
+        # end as a successful refresh without memories: the build must fail.
         raise
     except Exception as exc:  # noqa: BLE001 - fail-soft only after stale rows clear
         clear_projected_memory_rows(conn)
@@ -234,13 +224,9 @@ def _reconcile_writes(run, window, memory, embedder):
     from dataclasses import replace
     from itertools import batched, chain
 
-    from daecore.memory.index_projection import project_selected, remove_record
-    from daecore.memory.projection_readback import (
-        verify_projection_absent,
-        verify_selected_projection,
-    )
+    from daecore.memory.citation_upkeep import workspace_roots
+    from daecore.memory.consent import consent_state
     from daecore.memory.store import MemoryStore
-    from daecore.retrieval.build.memory import _projectable
 
     target = run.conn
     fork = state.read_ledger_handoff(target).fork
@@ -252,42 +238,12 @@ def _reconcile_writes(run, window, memory, embedder):
     if memory.degraded:
         raise MemoryProjectionCleanupError('a degraded rebuild cannot replace live memory updates')
 
-    from daecore.memory.citation_upkeep import workspace_roots
-    from daecore.memory.consent import consent_state
-
     embedded = 0
-
-    def count_embedding(done, _total):
-        nonlocal embedded
-        embedded += done
-        run.metrics.memory_vectors_embedded += done
-
-    def check(records):
-        if records:
-            verify_selected_projection(target, records, dimensions=run.contract.embedder_dim, citation_roots=roots)
-
     with closing(MemoryStore(run.root_config, create=False)) as store:
-        roots = workspace_roots(store=store)
-        consent = consent_state()
+        roots, consent = workspace_roots(store=store), consent_state()
         try:
             for part in batched(chain([first], changes), 64):
-                ids = list(dict.fromkeys(part))
-                records = [r for key in ids if (r := store.get(key)) is not None]
-                admitted, = _erasure_admitted_batches(run.root_config, store, [records])
-                live = _projectable(admitted, consent=consent)
-                missing = set(ids) - {r.id for r in live}
-                target.execute('BEGIN')
-                for key in missing:
-                    remove_record(target, key)
-                if missing:
-                    verify_projection_absent(target, missing)
-                # The live drainer embeds one save at a time. Preserve that shape for
-                # late arrivals. Earlier saves can reuse the candidate's own vectors.
-                for record in live:
-                    project_selected(target, [record], embedder=embedder, citation_roots=roots,
-                                     on_embed=count_embedding)
-                # The index commit prepares lexical entries before checking coverage.
-                target.commit(before_publish=lambda records=live: check(records))
+                embedded += _replay(run, store, dict.fromkeys(part), embedder=embedder, roots=roots, consent=consent)
             state.record_projection_revision(target, fork, final_revision)
             projected = target.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0]
             target.commit()
@@ -295,6 +251,44 @@ def _reconcile_writes(run, window, memory, embedder):
             target.rollback()
             raise
     return replace(memory, projected=projected, embedded=memory.embedded + embedded)
+
+
+def _replay(run, store, ids, *, embedder, roots, consent) -> int:
+    """Bring these memories to what the store holds now, in one transaction. Returns how many texts it embedded."""
+    from daecore.memory.index_projection import project_selected, remove_record
+    from daecore.memory.projection_readback import (
+        verify_projection_absent,
+        verify_selected_projection,
+    )
+    from daecore.retrieval.build.memory import _projectable
+
+    target = run.conn
+    before = run.metrics.memory_vectors_embedded
+
+    def count_embedding(done, _total):
+        run.metrics.memory_vectors_embedded += done
+
+    records = [record for key in ids if (record := store.get(key)) is not None]
+    admitted, = _erasure_admitted_batches(run.root_config, store, [records])
+    live = _projectable(admitted, consent=consent)
+    missing = set(ids) - {record.id for record in live}
+    target.execute('BEGIN')
+    for key in missing:
+        remove_record(target, key)
+    if missing:
+        verify_projection_absent(target, missing)
+    # The live drainer embeds one save at a time. Preserve that shape for
+    # late arrivals. Earlier saves can reuse the candidate's own vectors.
+    for record in live:
+        project_selected(target, [record], embedder=embedder, citation_roots=roots, on_embed=count_embedding)
+
+    def check():
+        if live:
+            verify_selected_projection(target, live, dimensions=run.contract.embedder_dim, citation_roots=roots)
+
+    # The index commit prepares lexical entries before checking coverage.
+    target.commit(before_publish=check)
+    return run.metrics.memory_vectors_embedded - before
 
 
 def open_serving(
@@ -327,10 +321,9 @@ def serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes |
         return False
     required = {'vec_chunks', 'lexical_pages', 'search_atoms'}
     tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if (
-        not required <= tables or 'build_manifest' in tables
-        or retention_schema_faults(serving) or document_schema_faults(serving)
-    ):
+    if not required <= tables or 'build_manifest' in tables:
+        return False
+    if retention_schema_faults(serving) or document_schema_faults(serving):
         return False
     try:
         require_coverage(serving)

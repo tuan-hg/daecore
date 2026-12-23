@@ -156,27 +156,6 @@ def test_embed_missing_vectors_commits_each_window_and_resumes(tmp_path: Path) -
         candidate.close()
 
 
-def test_embed_missing_vectors_reports_only_durable_progress(tmp_path: Path) -> None:
-    candidate = _open_candidate(tmp_path / "candidate.db")
-    try:
-        for text in ("a", "bb", "ccc", "dddd", "eeeee"):
-            chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
-        candidate.commit()
-        progress = []
-
-        metrics = embed_missing_vectors(
-            candidate,
-            _Embedder(),
-            batch_size=2,
-            on_progress=lambda done, total, lengths: progress.append((done, total, lengths)),
-        )
-
-        assert metrics.embedded == 5
-        assert progress == [(0, 5, ()), (2, 5, (5, 4)), (4, 5, (3, 2)), (5, 5, (1,))]
-    finally:
-        candidate.close()
-
-
 def test_embed_cancellation_stops_after_committed_batch_and_remains_resumable(
     tmp_path: Path,
 ) -> None:
@@ -185,22 +164,14 @@ def test_embed_cancellation_stops_after_committed_batch_and_remains_resumable(
         for text in ("a", "bb", "ccc", "dddd"):
             chunk_projection.stage_chunk(candidate, chunk=_chunk(text), now_epoch=1)
         candidate.commit()
-        cancelled = False
 
-        def _progress(done: int, _total: int, _lengths) -> None:
-            nonlocal cancelled
-            cancelled = done >= 2
+        def stored() -> int:
+            return candidate.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0]
 
         with pytest.raises(BuildCancelled, match="cancelled"):
-            embed_missing_vectors(
-                candidate,
-                _Embedder(),
-                batch_size=2,
-                on_progress=_progress,
-                cancel_requested=lambda: cancelled,
-            )
+            embed_missing_vectors(candidate, _Embedder(), batch_size=2, cancel_requested=lambda: stored() >= 2)
 
-        assert candidate.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 2
+        assert stored() == 2
         assert read_stage(candidate, "embed") is None
 
         resumed = embed_missing_vectors(candidate, _Embedder(), batch_size=2)

@@ -131,8 +131,7 @@ def _index(path, store, corpus, *, rebuild=False):
     records = store.list_records()
     if rebuild:
         project_memory_records(
-            conn, serving=None, record_batches=[records], embedder=None, embed_batch_size=8, now_epoch=1,
-            embedder_factory=lambda: _Embedder(),
+            conn, serving=None, record_batches=[records], embedder=_Embedder(), embed_batch_size=8, now_epoch=1,
         )
     else:
         for record in records:
