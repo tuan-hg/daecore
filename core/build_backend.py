@@ -69,6 +69,16 @@ def _executable(name):
     raise RuntimeError(f'required native build tool is unavailable: {name}')
 
 
+def _download(url, handle, label):
+    remaining = 128 * 1024 * 1024
+    with urllib.request.urlopen(url, timeout=120) as response:
+        while block := response.read(min(64 * 1024, remaining + 1)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise RuntimeError(f'{label} source archive exceeds its download budget')
+            handle.write(block)
+
+
 def _source(root, label, declaration):
     url, digest = declaration
     archive = root / f'{label}-{digest[:16]}.tar.gz'
@@ -77,13 +87,7 @@ def _source(root, label, declaration):
     # extract through the same private descriptor; old extracted trees and
     # generated C files carry no source authority.
     with archive.open('x+b') as handle:
-        with urllib.request.urlopen(url, timeout=120) as response:
-            remaining = 128 * 1024 * 1024
-            while block := response.read(min(64 * 1024, remaining + 1)):
-                remaining -= len(block)
-                if remaining < 0:
-                    raise RuntimeError(f'{label} source archive exceeds its download budget')
-                handle.write(block)
+        _download(url, handle, label)
         handle.seek(0)
         if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
             raise RuntimeError(f'{label} download checksum differs from its declared source')
@@ -97,30 +101,37 @@ def _source(root, label, declaration):
     return children[0]
 
 
+def _visual_studio():
+    """The script that sets up the newest installed C++ compiler."""
+    installer = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if not installer.is_file():
+        raise RuntimeError('Building daecore-core requires the Visual Studio C++ Build Tools.')
+    installation = _run([
+        str(installer), '-latest', '-products', '*',
+        '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+        '-property', 'installationPath',
+    ], capture=True).strip()
+    setup = Path(installation) / 'VC/Auxiliary/Build/vcvarsall.bat'
+    if not installation or not setup.is_file():
+        raise RuntimeError('Building daecore-core requires the Visual Studio C++ workload.')
+    return setup
+
+
 def _compiler_environment():
-    if sys.platform == 'win32':
-        installer = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
-        if not installer.is_file():
-            raise RuntimeError('Building daecore-core requires the Visual Studio C++ Build Tools.')
-        installation = _run([
-            str(installer), '-latest', '-products', '*',
-            '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-            '-property', 'installationPath',
-        ], capture=True).strip()
-        setup = Path(installation) / 'VC/Auxiliary/Build/vcvarsall.bat'
-        if not installation or not setup.is_file():
-            raise RuntimeError('Building daecore-core requires the Visual Studio C++ workload.')
-        target = 'x86_arm64' if platform.machine().lower() == 'arm64' else 'x86_amd64'
-        # cmd's quoting rules differ from the C argument quoting used by
-        # subprocess for a list. Pass its command text through the shell once.
-        environment = subprocess.run(
-            f'call "{setup}" {target} >nul && set', shell=True, cwd=ROOT,
-            check=True, text=True, stdout=subprocess.PIPE,
-        ).stdout
-        for line in environment.splitlines():
-            name, separator, value = line.partition('=')
-            if separator and name:
-                os.environ[name.upper()] = value
+    if sys.platform != 'win32':
+        return
+    setup = _visual_studio()
+    target = 'x86_arm64' if platform.machine().lower() == 'arm64' else 'x86_amd64'
+    # cmd's quoting rules differ from the C argument quoting used by
+    # subprocess for a list. Pass its command text through the shell once.
+    environment = subprocess.run(
+        f'call "{setup}" {target} >nul && set', shell=True, cwd=ROOT,
+        check=True, text=True, stdout=subprocess.PIPE,
+    ).stdout
+    for line in environment.splitlines():
+        name, separator, value = line.partition('=')
+        if separator and name:
+            os.environ[name.upper()] = value
 
 
 def _rust_environment():
@@ -203,17 +214,16 @@ def _amalgamation(root, source):
     return output
 
 
-def _driver(root, wrapper, amalgamation, crypto, package):
-    from setuptools import Distribution, Extension
-    from setuptools.command.build_ext import build_ext
-
-    destination = package / 'sqlcipher'
+def _relocate_wrapper(wrapper, destination):
     destination.mkdir(exist_ok=True)
     for name in ('__init__.py', 'dbapi2.py'):
         text = (wrapper / 'sqlcipher3' / name).read_bytes()
         text = text.replace(b'from sqlcipher3.', b'from daecore_core.sqlcipher.')
         text += b'\n# Imports relocated by Daecore; upstream behavior is unchanged.\n'
         (destination / name).write_bytes(text)
+
+
+def _driver_sources(root, wrapper, amalgamation):
     sources = root / 'driver'
     (sources / 'src').mkdir(parents=True)
     (sources / 'vendor').mkdir(exist_ok=True)
@@ -222,6 +232,12 @@ def _driver(root, wrapper, amalgamation, crypto, package):
             shutil.copy2(path, sources / 'src' / path.name)
     for name in ('sqlite3.c', 'sqlite3.h'):
         shutil.copy2(amalgamation / name, sources / 'vendor' / name)
+    return sources
+
+
+def _driver_module(sources, crypto):
+    from setuptools import Extension
+
     macros = [(name, '1') for name in (
         'SQLITE_ENABLE_FTS3', 'SQLITE_ENABLE_FTS3_PARENTHESIS', 'SQLITE_ENABLE_FTS4', 'SQLITE_ENABLE_FTS5',
         'SQLITE_ENABLE_DBSTAT_VTAB', 'SQLITE_ENABLE_JSON1', 'SQLITE_ENABLE_LOAD_EXTENSION',
@@ -236,7 +252,7 @@ def _driver(root, wrapper, amalgamation, crypto, package):
     ])
     libraries = (['libcrypto', 'WS2_32', 'GDI32', 'ADVAPI32', 'CRYPT32', 'USER32']
                  if sys.platform == 'win32' else ['crypto', 'm'])
-    module = Extension(
+    return Extension(
         'daecore_core.sqlcipher._sqlite3',
         # Relative source paths keep MSVC's object paths bounded; setuptools
         # otherwise repeats the entire absolute source path beneath build_temp.
@@ -246,6 +262,16 @@ def _driver(root, wrapper, amalgamation, crypto, package):
         include_dirs=['src', 'vendor', str(crypto / 'include')],
         library_dirs=[str(crypto / 'lib')],
     )
+
+
+def _driver(root, wrapper, amalgamation, crypto, package):
+    from setuptools import Distribution
+    from setuptools.command.build_ext import build_ext
+
+    destination = package / 'sqlcipher'
+    _relocate_wrapper(wrapper, destination)
+    sources = _driver_sources(root, wrapper, amalgamation)
+    module = _driver_module(sources, crypto)
     distribution = Distribution({'ext_modules': [module]})
     command = build_ext(distribution)
     command.build_lib = str(package.parent)
@@ -260,40 +286,57 @@ def _driver(root, wrapper, amalgamation, crypto, package):
     return native
 
 
+_LICENSE_NAMES = ('LICENSE', 'LICENCE', 'COPYING')
+_NOTICE_NAMES = (*_LICENSE_NAMES, 'COPYRIGHT', 'NOTICE', 'AUTHORS')
+
+
+def _notices(directory):
+    return [path for path in directory.iterdir() if path.is_file() and path.name.upper().startswith(_NOTICE_NAMES)]
+
+
+def _hold_a_license(files):
+    return any(path.name.upper().startswith(_LICENSE_NAMES) for path in files)
+
+
+def _repository_notices(crates):
+    """The notices of each repository and license, from its first crate that supplies them."""
+    shared = {}
+    for item in crates:
+        files = _notices(Path(item['manifest_path']).parent)
+        if item.get('repository') and _hold_a_license(files):
+            shared.setdefault((item['repository'], item.get('license')), files)
+    return shared
+
+
+def _notices_of(name, directory, item, shared):
+    files = _notices(directory)
+    if _hold_a_license(files):
+        return files
+    # Workspace subcrates often omit their repository-level license.
+    # Use the same pinned repository's supplied notices when present.
+    inherited = shared.get((item.get('repository'), item.get('license')))
+    if inherited:
+        return [*files, *(path for path in inherited if path not in files)]
+    if 'Apache-2.0' in (item.get('license') or ''):
+        # The crate explicitly grants this license. Include its full
+        # standard text and retain the crate's attribution.
+        return [*files, ROOT / 'LICENSE']
+    raise RuntimeError(f'license text is missing for linked dependency {name}')
+
+
 def _licenses(wrapper, cipher, crypto, package):
     destination = package / 'licenses'
     destination.mkdir(exist_ok=True)
-    sources = [('sqlcipher3', wrapper), ('sqlcipher', cipher), ('openssl', crypto / 'licenses')]
     metadata = json.loads(_run(['cargo', 'metadata', '--locked', '--format-version', '1'],
                                cwd=package.parents[1], capture=True))
-    packages = {f"{item['name']}-{item['version']}": item for item in metadata['packages'] if item.get('source')}
-    sources.extend((f"{package['name']}-{package['version']}", Path(package['manifest_path']).parent)
-                   for package in metadata['packages'] if package.get('source'))
-    def notices(directory):
-        return [path for path in directory.iterdir() if path.is_file()
-                and path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE', 'AUTHORS'))]
-
-    repository_notices = {}
-    for item in packages.values():
-        files = notices(Path(item['manifest_path']).parent)
-        if item.get('repository') and any(path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING')) for path in files):
-            repository_notices.setdefault((item['repository'], item.get('license')), files)
+    crates = {f"{item['name']}-{item['version']}": item for item in metadata['packages'] if item.get('source')}
+    sources = [('sqlcipher3', wrapper), ('sqlcipher', cipher), ('openssl', crypto / 'licenses'),
+               *((name, Path(item['manifest_path']).parent) for name, item in crates.items())]
+    shared = _repository_notices(crates.values())
     attribution = []
     for name, directory in sources:
-        files = notices(directory)
-        item = packages.get(name, {})
-        if not any(path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING')) for path in files):
-            # Workspace subcrates often omit their repository-level license.
-            # Use the same pinned repository's supplied notices when present.
-            inherited = repository_notices.get((item.get('repository'), item.get('license')))
-            if inherited:
-                files.extend(path for path in inherited if path not in files)
-            elif 'Apache-2.0' in (item.get('license') or ''):
-                # The crate explicitly grants this license. Include its full
-                # standard text and retain the crate's attribution below.
-                files.append(ROOT / 'LICENSE')
-            else:
-                raise RuntimeError(f'license text is missing for linked dependency {name}')
+        item = crates.get(name, {})
+        files = _notices_of(name, directory, item, shared)
         for path in files:
             (destination / f'{name}-{path.name}').write_bytes(path.read_bytes())
         attribution.append({'package': name, 'license': item.get('license'), 'repository': item.get('repository'),
@@ -352,29 +395,40 @@ def _prune_builds(cache):
     except OSError as exc:
         print(f'Could not inspect native build retention: {exc}', file=sys.stderr)
         return
-    # Each interpreter and machine keeps its own newest builds.
+    for builds in _completed_builds(entries).values():
+        for stamp, _name, root in sorted(builds, reverse=True)[_RETAIN_BUILDS:]:
+            _retire(cache, root, stamp)
+
+
+def _completed_builds(entries):
+    """The finished builds of each interpreter and machine, which each keep their own newest."""
     completed = {}
     for root in entries:
         if root.name.startswith(_TOMBSTONE) and _real_directory(root):
             _remove(root)  # proven idle when it was renamed; an earlier removal stopped partway
-        elif (match := re.fullmatch(r'(.+?)-[0-9a-f]{16}(?:-[0-9a-f]{16})?', root.name)) and (stamp := _completed_at(root)) is not None:
+            continue
+        match = re.fullmatch(r'(.+?)-[0-9a-f]{16}(?:-[0-9a-f]{16})?', root.name)
+        stamp = _completed_at(root) if match else None
+        if stamp is not None:
             completed.setdefault(match.group(1), []).append((stamp, root.name, root))
-    for builds in completed.values():
-        for stamp, _name, root in sorted(builds, reverse=True)[_RETAIN_BUILDS:]:
-            try:
-                with _build_lock(root) as acquired:
-                    # A build may have started or completed since the census. The
-                    # held lease prevents a new start until it has moved away.
-                    if (not acquired or _completed_at(root) != stamp
-                            or root.resolve().parent != cache.resolve()):
-                        continue
-                    # A removal that fails partway must leave a tombstone, never a
-                    # half-deleted tree that a later build of this identity reuses.
-                    tombstone = root.rename(root.with_name(f'{_TOMBSTONE}{root.name}-{os.urandom(4).hex()}'))
-            except OSError as exc:
-                print(f'Could not prune native build {root.name}: {exc}', file=sys.stderr)
-                continue
-            _remove(tombstone)
+    return completed
+
+
+def _retire(cache, root, stamp):
+    try:
+        with _build_lock(root) as acquired:
+            # A build may have started or completed since the census. The
+            # held lease prevents a new start until it has moved away.
+            unchanged = acquired and _completed_at(root) == stamp
+            if not unchanged or root.resolve().parent != cache.resolve():
+                return
+            # A removal that fails partway must leave a tombstone, never a
+            # half-deleted tree that a later build of this identity reuses.
+            tombstone = root.rename(root.with_name(f'{_TOMBSTONE}{root.name}-{os.urandom(4).hex()}'))
+    except OSError as exc:
+        print(f'Could not prune native build {root.name}: {exc}', file=sys.stderr)
+        return
+    _remove(tombstone)
 
 
 def _real_directory(root):
@@ -391,58 +445,94 @@ def _remove(tombstone):
         print(f'Could not remove pruned native build {tombstone.name}: {exc}', file=sys.stderr)
 
 
+def _create_on_posix(root):
+    for parent in (root.parent, *root.parent.parents):
+        if not _is_trusted(parent.lstat()):
+            raise RuntimeError(f'native build parent is not trusted: {parent}')
+    root.mkdir(mode=0o700)
+
+
+def _is_trusted(info):
+    others_may_replace = info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+    return stat.S_ISDIR(info.st_mode) and info.st_uid in {0, os.getuid()} and not others_may_replace
+
+
+def _private_access():
+    """This user, and the access list that admits only them, the system and administrators."""
+    import win32api
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    try:
+        user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    finally:
+        token.Close()
+    acl = win32security.ACL()
+    for sid in (user, win32security.ConvertStringSidToSid('S-1-5-18'),
+                win32security.ConvertStringSidToSid('S-1-5-32-544')):
+        acl.AddAccessAllowedAceEx(win32security.ACL_REVISION, 3, 0x1F01FF, sid)
+    return user, acl
+
+
+def _create_directory(root, user, acl):
+    import win32file
+    import win32security
+
+    descriptor = win32security.SECURITY_DESCRIPTOR()
+    descriptor.SetSecurityDescriptorOwner(user, False)
+    descriptor.SetSecurityDescriptorDacl(True, acl, False)
+    descriptor.SetSecurityDescriptorControl(0x1000, 0x1000)
+    attributes = win32security.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = descriptor
+    win32file.CreateDirectory(str(root), attributes)
+
+
+def _hold(directory, held, access=1):
+    """Keep a directory open until ``held`` closes, so that nobody can put another in its place."""
+    import win32file
+
+    handle = win32file.CreateFile(str(directory), access, 3, None, 3, 0x02200000, None)
+    held.callback(handle.Close)
+    if win32file.GetFileInformationByHandle(handle)[0] & 0x400:
+        raise RuntimeError(f'native build directory is an alias: {directory}')
+    return handle
+
+
+def _entries(acl):
+    return None if acl is None else [acl.GetAce(number) for number in range(acl.GetAceCount())]
+
+
+def _is_private(handle, user, acl):
+    import win32security
+
+    actual = win32security.GetSecurityInfo(
+        handle, win32security.SE_FILE_OBJECT,
+        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION,
+    )
+    protected = actual.GetSecurityDescriptorControl()[0] & 0x1000
+    return (actual.GetSecurityDescriptorOwner() == user and bool(protected)
+            and _entries(actual.GetSecurityDescriptorDacl()) == _entries(acl))
+
+
+def _create_on_windows(root, held):
+    import win32con
+
+    user, acl = _private_access()
+    for parent in reversed(root.parents):
+        _hold(parent, held)
+    _create_directory(root, user, acl)
+    if not _is_private(_hold(root, held, 1 | win32con.READ_CONTROL), user, acl):
+        raise RuntimeError(f'native build directory is not private: {root}')
+
+
 @contextmanager
 def _private_build_directory(root):
     """Create a fresh private build and retain its physical Windows namespace."""
     with ExitStack() as held:
-        if sys.platform != 'win32':
-            for parent in (root.parent, *root.parent.parents):
-                info = parent.lstat()
-                if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in {0, os.getuid()}
-                        or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
-                    raise RuntimeError(f'native build parent is not trusted: {parent}')
-            root.mkdir(mode=0o700)
+        if sys.platform == 'win32':
+            _create_on_windows(root, held)
         else:
-            import win32api
-            import win32con
-            import win32file
-            import win32security
-
-            token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
-            try:
-                user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
-            finally:
-                token.Close()
-            acl = win32security.ACL()
-            for sid in (user, win32security.ConvertStringSidToSid('S-1-5-18'),
-                        win32security.ConvertStringSidToSid('S-1-5-32-544')):
-                acl.AddAccessAllowedAceEx(win32security.ACL_REVISION, 3, 0x1F01FF, sid)
-            descriptor = win32security.SECURITY_DESCRIPTOR()
-            descriptor.SetSecurityDescriptorOwner(user, False)
-            descriptor.SetSecurityDescriptorDacl(True, acl, False)
-            descriptor.SetSecurityDescriptorControl(0x1000, 0x1000)
-            attributes = win32security.SECURITY_ATTRIBUTES()
-            attributes.SECURITY_DESCRIPTOR = descriptor
-            for directory in (*reversed(root.parents), root):
-                if directory == root:
-                    win32file.CreateDirectory(str(root), attributes)
-                access = 1 | (win32con.READ_CONTROL if directory == root else 0)
-                handle = win32file.CreateFile(str(directory), access, 3, None, 3, 0x02200000, None)
-                held.callback(handle.Close)
-                if win32file.GetFileInformationByHandle(handle)[0] & 0x400:
-                    raise RuntimeError(f'native build directory is an alias: {directory}')
-                if directory == root:
-                    actual = win32security.GetSecurityInfo(
-                        handle, win32security.SE_FILE_OBJECT,
-                        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION,
-                    )
-                    actual_acl = actual.GetSecurityDescriptorDacl()
-                    if (actual.GetSecurityDescriptorOwner() != user
-                            or not actual.GetSecurityDescriptorControl()[0] & 0x1000
-                            or actual_acl is None
-                            or [actual_acl.GetAce(i) for i in range(actual_acl.GetAceCount())]
-                            != [acl.GetAce(i) for i in range(acl.GetAceCount())]):
-                        raise RuntimeError(f'native build directory is not private: {directory}')
+            _create_on_posix(root)
         yield
 
 
