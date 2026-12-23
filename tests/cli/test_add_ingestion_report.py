@@ -7,7 +7,7 @@ import pytest
 
 from daecore.storage.index import connections, file_ledger
 from daecore.workspace.registry import load_registry
-from tests.cli.test_add_command import _add
+from tests.cli._adding import add_folder
 
 pytestmark = pytest.mark.usefixtures("absorb_authority")
 
@@ -27,7 +27,7 @@ def test_toml_less_add_persists_discovery_and_parser_evidence(
         encoding="utf-8",
     )
 
-    assert _add(root) == 0
+    assert add_folder(root) == 0
 
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1

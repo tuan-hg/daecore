@@ -8,7 +8,7 @@
   "tests/backup/checkpoint/test_engine.py": 32,
   "tests/backup/checkpoint/test_restore.py": 53,
   "tests/backup/checkpoint/test_restore_cancellation.py": 46,
-  "tests/cli/test_add_command.py": 107,
+  "tests/cli/test_add_command.py": 57,
   "tests/cli/test_add_progressive.py": 54,
   "tests/cli/test_sources.py": 37,
   "tests/core/test_operation_files.py": 44,
