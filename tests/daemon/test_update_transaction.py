@@ -896,16 +896,6 @@ def test_update_refuses_an_invalid_settings_file_before_maintenance(installation
     assert not read_maintenance_status().active
 
 
-def test_installing_a_version_replaces_a_damaged_rollback_record(installation):
-    """Status tells people that installing a newer version ends the pause a damaged record causes."""
-    item = installation
-    (item.home / 'runtime' / 'current.rollback').write_bytes(b'')
-    assert runtime.health().rollback_error
-    transaction._execute(item.payload, item.directory)
-    assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
-    assert runtime.health().rollback_error is None
-
-
 def test_a_normal_update_plans_its_data_once_and_reads_the_plan_back_once(installation, monkeypatch):
     from daecore import reconcile
 

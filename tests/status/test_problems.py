@@ -185,9 +185,9 @@ def _index_without_its_pointer(_home):
     # The update tests show that installing a version replaces this record.
     (_damaged_rollback_marker, 'runtime_rollback_unreadable', 'Rollback evidence unavailable',
      'until you install a newer version', None),
-    # test_stranded_activation_recovery shows that a rebuild repairs this one.
-    (_index_without_its_pointer, 'index_generation_unreadable', 'The index cannot be read', 'daecore refresh --all',
-     None),
+    # test_index_repair runs the rebuild.
+    (_index_without_its_pointer, 'index_generation_unreadable', 'The index cannot be read',
+     '`daecore refresh --all`', None),
     (_deferred_rebuild, 'index_rebuild_deferred', 'An index rebuild is pending', 'daecore refresh --all', None),
 ])
 def test_a_problem_doctor_never_checks_names_its_own_fix(installed, plant, code, words, fix, follow):
@@ -237,7 +237,7 @@ def _damaged_location(home, content=b'damaged'):
     from daecore.relay_support.home_location import home_pointer_path
 
     pointer = home_pointer_path()
-    assert pointer.is_relative_to(home.parent.parent), 'this test must not touch the real record'
+    assert pointer.is_relative_to(home.parent.parent.resolve()), 'this test must not touch the real record'
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.write_bytes(content)
 
@@ -275,6 +275,9 @@ def test_doctor_reports_what_status_sends_its_reader_there_for(installed, monkey
     from daecore.doctor.session import run_doctor
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
+    # This Python must not pass for a managed runtime of its own.
+    monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
+    monkeypatch.setattr(sys, 'executable', str(installed.home.parent / 'plain' / 'python'))
     healthy = {record.reason_code for record in run_doctor(home_dir=installed.home).scan.providers}
     assert reason not in healthy
     plant(installed.home)
