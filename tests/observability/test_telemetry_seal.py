@@ -1,6 +1,7 @@
 """Sealed telemetry: envelope integrity and lossless archive rotation."""
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,51 @@ def test_sealed_line_roundtrip_and_tamper_rejection() -> None:
     assert open_line(sealed[:-4] + 'AAAA', TEST_KEY) is None
     assert open_line(plaintext, TEST_KEY) is None
     assert open_line(sealed, None) is None
+
+
+def _sealed_by_0_3_12(plaintext: str) -> str:
+    """A log line as versions up to 0.3.12 wrote it: sealed without compression."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = b'n' * 12
+    return 'dtl1:' + base64.b64encode(
+        nonce + AESGCM(TEST_KEY).encrypt(nonce, plaintext.encode(), b'daecore-telemetry-line-v1')).decode()
+
+
+def test_older_uncompressed_lines_stay_readable_beside_new_ones_that_take_far_less_space(tmp_path) -> None:
+    from daecore.observability.semconv import verify_event_logs
+    from daecore.observability.telemetry_seal import (
+        archive_sealed_segment,
+        open_line,
+        read_archive_segment_lines,
+        seal_line,
+    )
+
+    _pin_key()
+    chunk = {'source': 'docs', 'section_path': '## Deployment', 'score': 0.5, 'shown': 'computed_only'}
+    entry = _entry('q-wide') | {'chunk_count': 40, 'chunks': [
+        chunk | {'chunk_id': f'corp_{n:016x}', 'source_path': f'docs/guides/deployment-{n}.md'} for n in range(40)]}
+    text = json.dumps(entry)
+    old, new = _sealed_by_0_3_12(text), seal_line(text, TEST_KEY)
+    assert open_line(old + '\n', TEST_KEY) == open_line(new + '\n', TEST_KEY) == text
+    assert len(new) * 3 < len(old)
+
+    path = tmp_path / 'queries.jsonl'
+    path.write_text(f'{old}\n{new}\n', encoding='utf-8')
+    segment = archive_sealed_segment(path, base_path=path)
+    assert read_archive_segment_lines(segment) == [old, new]
+    path.write_text(f'{new}\n{old}\n', encoding='utf-8')
+    report = verify_event_logs(tmp_path, include_query_archive=True)
+    assert (report.records_checked, {issue.code for issue in report.issues} & {'unreadable_sealed_line'}) == (4, set())
+
+
+def test_a_line_opens_only_as_the_kind_it_was_sealed_as() -> None:
+    """The prefix decides whether a record is unpacked, so the seal covers it."""
+    from daecore.observability.telemetry_seal import open_line, seal_line
+
+    new, old = seal_line('{}', TEST_KEY), _sealed_by_0_3_12('{}')
+    assert open_line('dtl1:' + new[5:], TEST_KEY) is None
+    assert open_line('dtl2:' + old[5:], TEST_KEY) is None
 
 
 def _pin_none_key() -> None:
@@ -219,18 +265,23 @@ def test_archive_publication_is_content_addressed_and_idempotent(tmp_path) -> No
     assert archive_segment_paths(path) == (first,)
 
 
-def test_archive_publication_refuses_unsealed_content(tmp_path) -> None:
+@pytest.mark.parametrize('line,problem', [
+    ('{"query":"plaintext"}', 'unsealed'), ('dtl2:not base64', 'malformed'), ('dtl2:QUJD', 'malformed'),
+    ('dtl2:\u00e9', 'not a sealed'),
+])
+def test_archive_publication_refuses_unsealed_content(tmp_path, line, problem) -> None:
     from daecore.observability.telemetry_seal import (
         TelemetrySealError,
         archive_sealed_segment,
         archive_segment_paths,
+        seal_line,
     )
 
     path = tmp_path / 'queries.jsonl'
     roll = tmp_path / 'roll.jsonl'
-    roll.write_text('{"query":"plaintext"}\n', encoding='utf-8')
+    roll.write_text(f'{seal_line("{}", TEST_KEY)}\n\n{line}\n', encoding='utf-8')
 
-    with pytest.raises(TelemetrySealError, match='unsealed'):
+    with pytest.raises(TelemetrySealError, match=f'line 3 .*{problem}'):
         archive_sealed_segment(roll, base_path=path)
 
     assert roll.exists()

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from tests._helpers.query_log import read_query_entries
+from tests._helpers.query_log import channel_status, read_query_entries
 
 TEST_KEY = b'k' * 32
 
@@ -102,6 +102,24 @@ def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
 
     assert total == 2
     assert [entry['id'] for entry in entries] == ['q-new', 'q-old']
+
+
+def test_a_live_log_turns_over_before_the_recurring_check_has_too_much_to_open(tmp_path, monkeypatch) -> None:
+    """That check opens every live record each 15 minutes. A compressed log as large as the others may grow
+    would hold about four times as many."""
+    from daecore.observability import query_log
+    from daecore.observability.rotate import DEFAULT_MAX_BYTES
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+    line = _sealed({'id': 'q-old'})
+    path.write_text(line * (DEFAULT_MAX_BYTES // 2 // len(line)), encoding='utf-8', newline='\n')
+
+    assert query_log.append_recall(tool='recall', query='next', results=[], duration_ms=1, channel_status=channel_status())
+
+    assert len(path.read_text(encoding='utf-8').splitlines()) == 1
+    assert path.with_suffix('.jsonl.1').exists()
 
 
 def test_archive_holds_graduated_history_without_a_reset_path(

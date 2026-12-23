@@ -3,7 +3,7 @@
 Content-bearing telemetry (raw query text and its derived candidate rows)
 never rests in plaintext. Live log lines are sealed one record per line:
 
-    dtl1:<base64(nonce || AES-256-GCM(plaintext line))>
+    dtl2:<base64(nonce || AES-256-GCM(zlib(plaintext line)))>
 
 Rolls graduating out of the rotation ring are already encrypted. They move
 unchanged into ``<log>.archive/`` under a content-hash filename. This keeps
@@ -30,12 +30,18 @@ import base64
 import hashlib
 import os
 import threading
+import zlib
 from pathlib import Path
 
 from daecore import file_probe
 
-TELEMETRY_LINE_PREFIX = 'dtl1:'
-_LINE_AAD = b'daecore-telemetry-line-v1'
+TELEMETRY_LINE_PREFIX = 'dtl2:'
+# Each prefix with its authenticated label and how to unpack an opened record. The log is kept forever, so
+# lines from 0.3.12 and earlier, sealed without compression, stay readable.
+_LINE_KINDS = {
+    TELEMETRY_LINE_PREFIX: (b'daecore-telemetry-line-v2', zlib.decompress),
+    'dtl1:': (b'daecore-telemetry-line-v1', bytes),
+}
 _NONCE_BYTES = 12
 ARCHIVE_DIR_SUFFIX = '.archive'
 ARCHIVE_SEGMENT_SUFFIX = '.jsonl.enc'
@@ -123,13 +129,9 @@ def seal_line(plaintext_line: str, key: bytes) -> str:
     """Seal one telemetry record (no trailing newline) into an envelope line."""
     try:
         nonce = os.urandom(_NONCE_BYTES)
-        ciphertext = _aesgcm(key).encrypt(
-            nonce,
-            plaintext_line.encode('utf-8'),
-            _LINE_AAD,
-        )
-        body = base64.b64encode(nonce + ciphertext).decode('ascii')
-        return TELEMETRY_LINE_PREFIX + body
+        label, _unpack = _LINE_KINDS[TELEMETRY_LINE_PREFIX]
+        ciphertext = _aesgcm(key).encrypt(nonce, zlib.compress(plaintext_line.encode('utf-8')), label)
+        return TELEMETRY_LINE_PREFIX + base64.b64encode(nonce + ciphertext).decode('ascii')
     except TelemetrySealError:
         raise
     except Exception as exc:  # noqa: BLE001 - normalize crypto backend failures
@@ -137,26 +139,31 @@ def seal_line(plaintext_line: str, key: bytes) -> str:
 
 
 def is_sealed_line(line: str) -> bool:
-    return line.startswith(TELEMETRY_LINE_PREFIX)
+    return line.startswith(tuple(_LINE_KINDS))
+
+
+def _envelope(line: str) -> tuple[str, bytes]:
+    """A sealed line's prefix and its nonce with ciphertext; ValueError says what is wrong with any other line."""
+    if not is_sealed_line(line):
+        raise ValueError('contains unsealed telemetry')
+    prefix, body = line[:len(TELEMETRY_LINE_PREFIX)], line[len(TELEMETRY_LINE_PREFIX):]
+    try:
+        sealed = base64.b64decode(body.encode('ascii'), validate=True)
+    except ValueError:
+        sealed = b''
+    if len(sealed) <= _NONCE_BYTES:
+        raise ValueError('contains a malformed sealed envelope')
+    return prefix, sealed
 
 
 def open_line(line: str, key: bytes | None) -> str | None:
     """Open one sealed line; None on any mismatch, tamper, or missing key."""
-    if not is_sealed_line(line) or key is None:
+    if key is None:
         return None
     try:
-        raw = base64.b64decode(
-            line[len(TELEMETRY_LINE_PREFIX):].strip().encode('ascii'),
-            validate=True,
-        )
-        if len(raw) <= _NONCE_BYTES:
-            return None
-        plaintext = _aesgcm(key).decrypt(
-            raw[:_NONCE_BYTES],
-            raw[_NONCE_BYTES:],
-            _LINE_AAD,
-        )
-        return plaintext.decode('utf-8')
+        prefix, sealed = _envelope(line.rstrip())
+        label, unpack = _LINE_KINDS[prefix]
+        return unpack(_aesgcm(key).decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], label)).decode('utf-8')
     except Exception:  # noqa: BLE001 - unreadable telemetry is skipped, not fatal
         return None
 
@@ -181,6 +188,19 @@ def archive_segment_paths(base_path: Path) -> tuple[Path, ...]:
         raise TelemetrySealError(f'archive directory is not trusted: {root}') from exc
 
 
+def _segment_line(raw: bytes) -> str | None:
+    """One line of a segment, None when it is blank; ValueError says why it is not a sealed record."""
+    body = raw.rstrip(b'\r\n')
+    if not body.strip():
+        return None
+    try:
+        line = body.decode('ascii')
+    except UnicodeDecodeError:
+        raise ValueError('is not a sealed telemetry line') from None
+    _envelope(line)
+    return line
+
+
 def _read_sealed_segment(
     path: Path,
     *,
@@ -200,37 +220,11 @@ def _read_sealed_segment(
                 if remaining < 0:
                     raise TelemetrySealError('archive source grew during reading')
                 digest.update(raw)
-                body = raw.rstrip(b'\r\n')
-                if not body.strip():
-                    continue
                 try:
-                    line = body.decode('ascii')
-                except UnicodeDecodeError as exc:
-                    raise TelemetrySealError(
-                        f'archive source {Path(path).name} line {line_number} '
-                        'is not a sealed telemetry line'
-                    ) from exc
-                if not is_sealed_line(line):
-                    raise TelemetrySealError(
-                        f'archive source {Path(path).name} line {line_number} '
-                        'contains unsealed telemetry'
-                    )
-                try:
-                    envelope = base64.b64decode(
-                        line[len(TELEMETRY_LINE_PREFIX):].encode('ascii'),
-                        validate=True,
-                    )
+                    line = _segment_line(raw)
                 except ValueError as exc:
-                    raise TelemetrySealError(
-                        f'archive source {Path(path).name} line {line_number} '
-                        'contains a malformed sealed envelope'
-                    ) from exc
-                if len(envelope) <= _NONCE_BYTES:
-                    raise TelemetrySealError(
-                        f'archive source {Path(path).name} line {line_number} '
-                        'contains a malformed sealed envelope'
-                    )
-                if collect_lines:
+                    raise TelemetrySealError(f'archive source {Path(path).name} line {line_number} {exc}') from exc
+                if collect_lines and line is not None:
                     lines.append(line)
             after = os.fstat(fd)
             if remaining or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):

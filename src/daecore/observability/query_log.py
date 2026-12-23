@@ -9,8 +9,8 @@ Disable recall writes: set ``[query_log] enabled = false`` in the settings
 file, then restart the daemon. Retained history is unchanged.
 
 Query telemetry carries raw query text, so it never rests in plaintext:
-every line in the active file and its rotation rolls is sealed under the
-installation telemetry key (``dtl1:`` envelope — see
+every line in the active file and its rotation rolls is compressed and sealed
+under the installation telemetry key (see
 ``daecore.observability.telemetry_seal``). When the rotation ring is
 full, the oldest already-sealed roll moves unchanged into the
 content-addressed ``queries.jsonl.archive/`` instead of being deleted.
@@ -80,6 +80,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf, exception_text, read_posture
+from daecore.observability.rotate import DEFAULT_MAX_BYTES
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.observability.semconv import QUERY_RESULT_SCHEMA_VERSION, validate_event_record
 from daecore.observability.telemetry_seal import (
@@ -91,6 +92,9 @@ from daecore.relay_support.diagnostics import stderr_note
 from daecore.time_utils import utc_now
 
 DEFAULT_LOG_FILENAME: str = 'queries.jsonl'
+# The event log check opens every record of the live files each 15 minutes. Compressed records take about a
+# quarter of the space, so a file of this size holds about as many searches as an uncompressed one did.
+_MAX_LOG_BYTES = DEFAULT_MAX_BYTES // 4
 
 
 def reindex_log_path() -> Path:
@@ -164,6 +168,7 @@ def append_recall(
             _rotate_append(
                 path,
                 seal_line(plaintext, key) + '\n',
+                max_bytes=_MAX_LOG_BYTES,
                 on_evict=lambda oldest: archive_sealed_segment(oldest, base_path=path),
             )
     except Exception as e:  # noqa: BLE001 - telemetry cannot break recall
