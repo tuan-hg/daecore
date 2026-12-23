@@ -56,6 +56,9 @@ other updates of these two also need the model staging and download tests.
   on an older `huggingface-hub`.
 - Dependabot skips `huggingface-hub` majors while `tokenizers` requires an older
   one.
+- Dependabot skips `tokenizers` 1.0 and later, which removed calls that Daecore
+  uses. The move needs a change in the code and proof that both release models
+  still get the same pieces.
 
 ### Ruff
 

@@ -21,6 +21,10 @@ updates:
       # admits the next major.
       - dependency-name: huggingface-hub
         versions: ['>=2']
+      # tokenizers 1.0 removed calls that Daecore uses, such as no_padding. Remove
+      # this once the code works with 1.0.
+      - dependency-name: tokenizers
+        versions: ['>=1']
   - package-ecosystem: cargo
     directory: /core
     schedule:
