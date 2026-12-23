@@ -59,7 +59,7 @@ class _Embedder:
     def __init__(self):
         self.texts: list[str] = []
 
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         texts = list(texts)
         self.texts.extend(texts)
         return [_vector(text) for text in texts]

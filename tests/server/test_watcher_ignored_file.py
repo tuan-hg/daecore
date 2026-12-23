@@ -19,7 +19,7 @@ _NOTE = '# {title}\n\nThis note records a decision and the reason for it, writte
 
 
 class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [np.ones(768, dtype=np.float32) for _ in texts]
 
     def close(self):

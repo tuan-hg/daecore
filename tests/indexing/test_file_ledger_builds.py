@@ -19,7 +19,7 @@ pytestmark = pytest.mark.usefixtures('held_decoder', 'index_and_store_write_auth
 
 _NOTE = '# {title}\n\nThis note records a decision and the reason for it, written for a person to read.\n'
 class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [np.ones(768, dtype=np.float32) for _ in texts]
 
     def close(self):

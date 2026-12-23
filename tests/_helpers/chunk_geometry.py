@@ -34,7 +34,7 @@ class CharacterCounter:
 
 
 class FakeEmbedder:
-    def embed(self, texts, batch_size=32, parallel=1):  # noqa: ARG002
+    def embed(self, texts, batch_size=32):  # noqa: ARG002
         for _ in texts:
             yield [0.0] * 768
 

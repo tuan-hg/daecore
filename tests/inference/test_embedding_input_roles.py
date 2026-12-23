@@ -238,7 +238,7 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     assert original_session.execution_identity is None
     wait_until_released(before)
 
-@pytest.mark.parametrize('kwargs', [{'input_role': 'unknown'}, {'batch_size': 0}, {'batch_size': True}, {'parallel': 2}])
+@pytest.mark.parametrize('kwargs', [{'input_role': 'unknown'}, {'batch_size': 0}, {'batch_size': True}])
 def test_invalid_input_geometry_is_refused(embedding, kwargs):
     with pytest.raises(ValueError):
         list(embedding.embed(['x'], **kwargs))

@@ -417,7 +417,7 @@ def _missing_vectors(conn, texts, embedder, on_embed) -> dict[str, bytes]:
     if missing and on_embed:
         on_embed(0, len(missing))
     for batch in batched(missing, 64):
-        embedded = embedder.session().embed(list(batch), batch_size=len(batch), parallel=None)
+        embedded = embedder.session().embed(list(batch), batch_size=len(batch))
         for text, vector in zip(batch, embedded, strict=True):
             vectors[text] = vector_encoding.pack_embedding(vector)
             if on_embed:

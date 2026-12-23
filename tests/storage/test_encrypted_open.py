@@ -30,7 +30,7 @@ def test_projection_writer_prepares_its_repeated_inserts_once(tmp_path):
             prepared[table] += 1
         return sqlite3.SQLITE_OK
 
-    def embed(texts, *, batch_size, parallel):
+    def embed(texts, *, batch_size):
         return ([float(text.split()[-1]), 1.] for text in texts)
 
     embedder = SimpleNamespace(session=lambda: SimpleNamespace(embed=embed))

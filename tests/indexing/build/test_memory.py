@@ -31,8 +31,8 @@ class _Embedder:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
 
-    def embed(self, texts, *, batch_size, parallel):
-        del batch_size, parallel
+    def embed(self, texts, *, batch_size):
+        del batch_size
         self.calls.append(list(texts))
         return iter(np.asarray(_vector(0.8), dtype=np.float32) for _ in texts)
 
@@ -175,8 +175,8 @@ def test_memory_projection_rolls_back_partial_rows_on_failure(tmp_path):
     second = _record("second")
 
     class _FailingEmbedder:
-        def embed(self, texts, *, batch_size, parallel):
-            del batch_size, parallel
+        def embed(self, texts, *, batch_size):
+            del batch_size
             if texts == ["second"]:
                 raise RuntimeError("injected")
             return iter([np.asarray(_vector(0.3), dtype=np.float32)])

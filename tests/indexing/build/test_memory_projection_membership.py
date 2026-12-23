@@ -52,8 +52,8 @@ def _record(content: str, *, current: bool = True) -> MemoryRecord:
 
 
 class _Embedder:
-    def embed(self, texts, *, batch_size, parallel):
-        del batch_size, parallel
+    def embed(self, texts, *, batch_size):
+        del batch_size
         return iter(np.asarray([0.5] * DIM, dtype=np.float32) for _ in texts)
 
 

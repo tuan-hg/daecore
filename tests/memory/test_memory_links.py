@@ -142,7 +142,7 @@ def test_a_link_page_bounds_hydration_across_owners_and_marks_pending(index):
 
 
 class _Embedder:
-    def embed(self, texts, *, batch_size, parallel):
+    def embed(self, texts, *, batch_size):
         return [np.full(DIMENSIONS, 0.25, dtype=np.float32) for _ in texts]
 
 

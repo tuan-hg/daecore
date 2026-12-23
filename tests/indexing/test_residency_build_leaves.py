@@ -19,7 +19,7 @@ class _FakeSession:
         self.providers = providers
         self.closed = 0
 
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [("vec", t) for t in texts]
 
     def close(self):

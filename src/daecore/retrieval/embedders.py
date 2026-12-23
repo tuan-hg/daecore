@@ -173,8 +173,8 @@ class BuildEmbedderLease:
             self.constructions += 1
         return self._session
 
-    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
-        return self.session().embed(texts, batch_size=batch_size, parallel=parallel)
+    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE):
+        return self.session().embed(texts, batch_size=batch_size)
 
     def release(self) -> None:
         if self._session is not None:
@@ -193,7 +193,7 @@ def embed_passages(chunks, embedder):
 
     vectors = {}
     for batch in batched(chunks, EMBED_BATCH_SIZE):
-        outputs = embedder.embed([c['content'] for c in batch], batch_size=len(batch), parallel=None)
+        outputs = embedder.embed([c['content'] for c in batch], batch_size=len(batch))
         for chunk, vector in zip(batch, outputs, strict=True):
             chunk_id = chunk_projection.resolve_chunk_id(chunk, workspace_id=chunk['workspace_id'])
             vectors[chunk_id] = pack_embedding(vector)

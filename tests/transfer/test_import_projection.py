@@ -107,7 +107,7 @@ def test_catalog_commits_follow_storage_windows_independently_of_embedding_batch
         return result
 
     class Embedder:
-        def embed(self, texts, *, batch_size, parallel):
+        def embed(self, texts, *, batch_size):
             batches.append(len(texts))
             for text in texts:
                 number = int(text.split(':')[0].split()[-1])

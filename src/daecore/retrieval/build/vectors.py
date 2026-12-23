@@ -86,7 +86,7 @@ def _next_window(candidate, *, after: int, limit: int) -> tuple[int, list[int], 
 
 
 def _packed_vectors(embedder, texts: list[str]) -> list[bytes]:
-    outputs = list(embedder.embed(texts, batch_size=len(texts), parallel=None))
+    outputs = list(embedder.embed(texts, batch_size=len(texts)))
     if len(outputs) != len(texts):
         raise BuildStateIntegrityError("embedder returned a different number of vectors than inputs")
     try:

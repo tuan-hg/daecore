@@ -95,8 +95,7 @@ class _RecordingEmbedder:
     def __init__(self):
         self.batches: list[int] = []
 
-    def embed(self, texts, *, batch_size, parallel):
-        assert parallel is None
+    def embed(self, texts, *, batch_size):
         self.batches.append(len(list(texts)))
         return [[0.0, 1.0] for _ in texts]
 
@@ -160,11 +159,11 @@ class TestResidentDeltaEmbedder:
         )
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             handle = serving.delta_embedder
-            assert handle.embed(['a'], batch_size=1, parallel=None) == [[0.0, 1.0]]
-            assert handle.embed(['b'], batch_size=1, parallel=None) == [[0.0, 1.0]]
+            assert handle.embed(['a'], batch_size=1) == [[0.0, 1.0]]
+            assert handle.embed(['b'], batch_size=1) == [[0.0, 1.0]]
             assert len(constructed) == 1
             active[0] = profile.profile_for_mode('cuda')
-            assert handle.embed(['c'], batch_size=1, parallel=None) == [[0.0, 1.0]]
+            assert handle.embed(['c'], batch_size=1) == [[0.0, 1.0]]
             assert len(constructed) == 2
             assert constructed[0]['providers'] != constructed[1]['providers']
 
@@ -185,15 +184,15 @@ class TestResidentDeltaEmbedder:
 
         monkeypatch.setattr(model_residency, 'make_embedder', construct)
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
-            serving.delta_embedder.embed(['a'], batch_size=1, parallel=None)
+            serving.delta_embedder.embed(['a'], batch_size=1)
             assert sessions[0]() is not None
             for index in range(execution_profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
                 execution_profile.note_failure(ModelRole.CORPUS_EMBEDDING, f'boom {index}')
             with pytest.raises(RuntimeError, match='deferring live updates'):
-                serving.delta_embedder.embed(['b'], batch_size=1, parallel=None)
+                serving.delta_embedder.embed(['b'], batch_size=1)
             assert sessions[0]() is None
             execution_profile.note_success(ModelRole.CORPUS_EMBEDDING)
-            serving.delta_embedder.embed(['c'], batch_size=1, parallel=None)
+            serving.delta_embedder.embed(['c'], batch_size=1)
             assert len(sessions) == 2
 
     def test_construction_failure_counts_against_the_breaker(
@@ -236,6 +235,6 @@ class TestResidentDeltaEmbedder:
         with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
             handle = serving.delta_embedder
             assert resolutions == []
-            out = handle.embed(['a', 'b'], batch_size=2, parallel=None)
+            out = handle.embed(['a', 'b'], batch_size=2)
             assert len(out) == 2
             assert len(resolutions) == 1

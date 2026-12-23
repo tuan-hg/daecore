@@ -64,7 +64,7 @@ class MemoryProjection:
             if getattr(model, 'execution_identity', None) != identity:
                 vec = None
         if vec is None:
-            embedding = model.embed([record.content], batch_size=1, parallel=None)
+            embedding = model.embed([record.content], batch_size=1)
             vec = next(iter(embedding))
         vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
         roots = self._citation_roots(record)

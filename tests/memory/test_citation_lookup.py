@@ -141,7 +141,7 @@ def _index(path, store, corpus, *, rebuild=False):
 
 
 class _Embedder:
-    def embed(self, texts, *, batch_size, parallel):
+    def embed(self, texts, *, batch_size):
         return [np.full(DIMENSIONS, 0.25, dtype=np.float32) for _ in texts]
 
 

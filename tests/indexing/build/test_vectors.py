@@ -54,7 +54,7 @@ class _Embedder:
         self.calls: list[tuple[str, ...]] = []
         self.fail_call = fail_call
 
-    def embed(self, texts, *, batch_size, parallel):
+    def embed(self, texts, *, batch_size):
         batch = tuple(texts)
         self.calls.append(batch)
         if self.fail_call == len(self.calls):

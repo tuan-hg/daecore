@@ -40,7 +40,7 @@ _DOCS = '[[workspace."{id}".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*
 
 
 class _Embedder:
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [_VECTOR for _ in texts]
 
     def close(self):
@@ -993,9 +993,9 @@ def _plant(monkeypatch, fault: str):
         monkeypatch.setattr(document_writers, 'write_document', failing_write)
 
     class Embedder(_Embedder):
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             model(texts)
-            return super().embed(texts, batch_size, parallel)
+            return super().embed(texts, batch_size)
 
     def embed(chunks):
         model([chunk['content'] for chunk in chunks])

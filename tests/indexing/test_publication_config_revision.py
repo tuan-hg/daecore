@@ -40,7 +40,7 @@ _DIM = 768
 
 
 class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
     def close(self):

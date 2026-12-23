@@ -135,7 +135,7 @@ class _Projection:
         self.report()
 
     def _embed(self, texts: list[str], vectors: dict[str, bytes]) -> None:
-        outputs = self.embedder.embed(texts, batch_size=self.embed_batch_size, parallel=None)
+        outputs = self.embedder.embed(texts, batch_size=self.embed_batch_size)
         for text, vector in zip(texts, outputs, strict=True):
             vectors[text] = vector_encoding.pack_embedding(vector)
             self.embedded += 1

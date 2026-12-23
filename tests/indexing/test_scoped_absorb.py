@@ -50,7 +50,7 @@ class _FakeEmbedder:
         self._dim = dim
         self._seed = seed
 
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         from hashlib import sha256
 
         for text in texts:

@@ -43,7 +43,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     seen: list[str] = []
 
     class _RecordingEmbedder(_FakeEmbedder):
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 

@@ -45,7 +45,7 @@ _DIM = 768
 
 
 class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
     def close(self):
@@ -453,10 +453,10 @@ def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_
     embedded = []
 
     class CountingEmbedder(_FakeEmbedder):
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             texts = list(texts)
             embedded.extend(texts)
-            return super().embed(texts, batch_size=batch_size, parallel=parallel)
+            return super().embed(texts, batch_size=batch_size)
 
     monkeypatch.setattr(embedders, 'make_embedder', lambda *_a, **_kw: CountingEmbedder())
     first = rebuild.build_global_index(cfg, load_registry())
@@ -635,7 +635,7 @@ def test_warm_global_rebuild_reuses_memory_vectors(tmp_path):
     seen: list[str] = []
 
     class _RecordingEmbedder(_FakeEmbedder):
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
@@ -696,7 +696,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
     seen: list[str] = []
 
     class _RecordingEmbedder(_FakeEmbedder):
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             seen.extend(texts)
             return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
@@ -780,7 +780,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     live_bytes = ptr_before.path.read_bytes()
 
     class _RaisingEmbedder(_FakeEmbedder):
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             raise RuntimeError("simulated mid-build embed failure")
 
     # Edit the doc so the warm cache misses → the embedder is invoked → raises.

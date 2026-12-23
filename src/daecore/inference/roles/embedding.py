@@ -358,11 +358,9 @@ class ManagedTextEmbedding:
                                    operation=f'{input_role} embedding', detail=str(exc)) from exc
         return False
 
-    def embed(self, texts, batch_size=64, parallel=None, *, input_role="passage"):
+    def embed(self, texts, batch_size=64, *, input_role="passage"):
         if self._closed:
             raise ValueError('embedding view is closed')
-        if parallel is not None:
-            raise ValueError("managed embedding does not use nested model workers")
         if input_role not in ("passage", "query"):
             raise ValueError("embedding input_role must be passage or query")
         if not _is_count(batch_size):

@@ -119,7 +119,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         # a genuine embedder would dominate their runtime without changing a
         # single publication step.
 
-        def embed(self, texts, batch_size=None, parallel=None):
+        def embed(self, texts, batch_size=None):
             return [np.ones(768, dtype=np.float32) for _ in texts]
 
         def close(self):

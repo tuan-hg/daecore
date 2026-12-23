@@ -25,7 +25,7 @@ SCAN = 'notes/scan.pdf'
 
 
 class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         return [np.ones(768, dtype=np.float32) for _ in texts]
 
     def close(self):

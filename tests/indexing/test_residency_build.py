@@ -78,7 +78,7 @@ class _StubEmbedder:
         self.model = SimpleNamespace(tokenizer=_StubTokenizer())
         self.closed = False
 
-    def embed(self, texts, batch_size=None, parallel=None):
+    def embed(self, texts, batch_size=None):
         assert not self.closed
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
@@ -227,9 +227,9 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
         events.append("embed_construct")
 
         class _E(_StubEmbedder):
-            def embed(self, texts, batch_size=None, parallel=None):
+            def embed(self, texts, batch_size=None):
                 events.append("embed")
-                return super().embed(texts, batch_size=batch_size, parallel=parallel)
+                return super().embed(texts, batch_size=batch_size)
 
             def close(self):
                 super().close()
