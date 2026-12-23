@@ -329,23 +329,13 @@ class ScopeValidationTests(_SentinelTestBase):
 class StatusReportTests(_SentinelTestBase):
     """status() reflects on-disk sentinel presence per scope."""
 
-    def test_status_reports_user_disabled_with_note(self) -> None:
+    def test_status_reports_user_disabled(self) -> None:
         lifecycle.disable(scope='user')
-        report = lifecycle.status()
-        self.assertTrue(report.user_disabled)
-        self.assertTrue(any('user' in n.lower() for n in report.notes))
-        joined = ' '.join(report.notes)
-        # The note states the shape of the fence and the one way out of it.
-        # Enumerating the exempt verbs here duplicated a list the operations
-        # registry owns, and drifted from it.
-        self.assertIn('inspection', joined.lower())
-        self.assertIn('remain available', joined.lower())
-        self.assertIn('daecore enable', joined)
+        self.assertTrue(lifecycle.status().user_disabled)
 
     def test_status_without_project_root_leaves_project_fields_none(self) -> None:
         report = lifecycle.status()
         self.assertIsNone(report.project_disabled)
-        self.assertIsNone(report.project_sentinel)
         self.assertIsNone(report.project_sentinel_state)
 
     def test_status_names_an_unreadable_sentinel_instead_of_enabled(self) -> None:
@@ -365,11 +355,6 @@ class StatusReportTests(_SentinelTestBase):
             report = lifecycle.status()
         self.assertEqual(report.user_sentinel_state, 'indeterminate')
         self.assertFalse(report.user_disabled)
-        self.assertTrue(
-            any('could not be read' in note for note in report.notes),
-            report.notes,
-        )
-        self.assertTrue(any('FAILING CLOSED' in note for note in report.notes))
 
     def test_status_reports_project_scope_when_root_given(self) -> None:
         lifecycle.disable(scope='project', project_root=self._project_root)

@@ -49,7 +49,7 @@ wipe. That's `daecore uninstall --purge` territory.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -142,12 +142,9 @@ class StatusReport:
     """Output of `daecore status`."""
 
     user_disabled: bool
-    user_sentinel: Path
     project_disabled: bool | None  # None when no project scope was queried
-    project_sentinel: Path | None
     daecore_home: Path
     memory_store_present: bool
-    notes: list[str] = field(default_factory=list)
     # Tri-state per scope ('enabled' / 'disabled' / 'indeterminate'). The
     # booleans above stay the compatibility view; these exist so status can
     # NAME a sentinel read fault instead of reporting "enabled" while every
@@ -233,163 +230,58 @@ def _change_sentinel(target: Path, *, disabled: bool, workspace: Path | None = N
         return 'noop'
 
 
-def disable(
-    *,
-    scope: ScopeOrAll,
-    project_root: Path | None = None,
-) -> list[SentinelResult]:
-    """Create the disable sentinel for the requested scope(s).
+def _change_scopes(scope: ScopeOrAll, project_root: Path | None, *, disabled: bool) -> list[SentinelResult]:
+    """Write or remove each requested scope's sentinel; a scope that fails says why and the rest still run."""
+    scopes = _resolve_scopes(scope)
+    _require_project_root(scopes, project_root)
+    unchanged = 'sentinel already present' if disabled else 'no sentinel present'
+    done = {'created': 'sentinel written', 'removed': 'sentinel removed'}
+    results = []
+    for sc in scopes:
+        target = sentinel_path(sc, project_root)
+        try:
+            workspace = project_root if disabled and sc == 'project' else None
+            changed = _change_sentinel(target, disabled=disabled, workspace=workspace)
+        except OSError as exc:
+            results.append(SentinelResult(sc, target, 'error', exception_text.reason(exc)))
+            continue
+        results.append(SentinelResult(sc, target, changed, done.get(changed, unchanged)))
+    return results
 
-    Idempotent: a second disable on the same scope is a `noop`.
+
+def disable(*, scope: ScopeOrAll, project_root: Path | None = None) -> list[SentinelResult]:
+    """Create the disable sentinel for the requested scope(s); a scope already disabled is a `noop`.
 
     Raises ``ValueError`` when ``scope`` includes ``project`` or ``all``
     but ``project_root`` is None — the project leg cannot be located, so
     the call fails loud rather than silently disabling only user scope.
     """
-    results: list[SentinelResult] = []
-    scopes = _resolve_scopes(scope)
-    _require_project_root(scopes, project_root)
-
-    for sc in scopes:
-        target = sentinel_path(sc, project_root)
-        try:
-            changed = _change_sentinel(target, disabled=True,
-                                       workspace=project_root if sc == 'project' else None)
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status=changed,
-                    detail='sentinel written' if changed == 'created' else 'sentinel already present',
-                )
-            )
-        except OSError as exc:
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status='error',
-                    detail=exception_text.reason(exc),
-                )
-            )
-    return results
+    return _change_scopes(scope, project_root, disabled=True)
 
 
-def enable(
-    *,
-    scope: ScopeOrAll,
-    project_root: Path | None = None,
-) -> list[SentinelResult]:
-    """Remove the disable sentinel for the requested scope(s).
+def enable(*, scope: ScopeOrAll, project_root: Path | None = None) -> list[SentinelResult]:
+    """Remove the disable sentinel for the requested scope(s); a scope already enabled is a `noop`.
 
-    Idempotent: enabling an already-enabled scope is a `noop`.
-
-    Raises ``ValueError`` when ``scope`` includes ``project`` or ``all``
-    but ``project_root`` is None, symmetric with :func:`disable`.
+    Raises ``ValueError`` as :func:`disable` does.
     """
-    results: list[SentinelResult] = []
-    scopes = _resolve_scopes(scope)
-    _require_project_root(scopes, project_root)
-
-    for sc in scopes:
-        target = sentinel_path(sc, project_root)
-        try:
-            changed = _change_sentinel(target, disabled=False)
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status=changed,
-                    detail='sentinel removed' if changed == 'removed' else 'no sentinel present',
-                )
-            )
-        except OSError as exc:
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status='error',
-                    detail=exception_text.reason(exc),
-                )
-            )
-    return results
+    return _change_scopes(scope, project_root, disabled=False)
 
 
-def status(
-    *,
-    project_root: Path | None = None,
-) -> StatusReport:
-    """Build a status snapshot for `daecore status`.
-
-    When `project_root` is None, the project-scope fields are None and
-    only user-scope state is reported.
-    """
+def status(*, project_root: Path | None = None) -> StatusReport:
+    """Build a status snapshot for `daecore status`; without ``project_root`` the project fields are None."""
     from daecore.paths import home as daecore_home
+    from daecore.paths import memory_store_present
 
     home = daecore_home()
-    user_sentinel = sentinel_path('user')
-    # The same tri-state probe every gate reads: `.exists()` here let status
-    # report "enabled" while the dispatch gate, launcher, and daemon were all
-    # failing closed on an unreadable sentinel — the one diagnostic the
-    # refusals point at was the one surface contradicting them.
+    # The same tri-state probe every gate reads, so status names an unreadable
+    # sentinel while the dispatch gate, launcher and daemon fail closed on it.
     user_state = sentinel_state(scope='user')
-    user_off = user_state == 'disabled'
-
-    project_off: bool | None = None
-    project_sentinel: Path | None = None
-    project_state: SentinelState | None = None
-    notes: list[str] = []
-    if project_root is not None:
-        project_sentinel = sentinel_path('project', project_root)
-        project_state = sentinel_state(scope='project', project_root=project_root)
-        project_off = project_state == 'disabled'
-    for scope_name, scope_state, scope_path in (
-        ('user', user_state, user_sentinel),
-        ('project', project_state, project_sentinel),
-    ):
-        if scope_state == 'indeterminate':
-            notes.append(
-                f'The {scope_name}-scope disable sentinel could not be read '
-                f'({scope_path}): permission or I/O fault. Gated commands, '
-                f'the launcher, and Daecore are FAILING CLOSED until the '
-                f'filesystem answers — fix access to that path.'
-            )
-
-    from daecore.paths import memory_store_present
-    memory_present = memory_store_present(home)
-
-    if user_off and project_off:
-        notes.append(
-            'Daecore is disabled installation-wide AND this workspace is '
-            'individually disabled.'
-        )
-    elif user_off:
-        notes.append(
-            'Daecore is disabled installation-wide. Hooks + MCP server stay '
-            'quiet in every workspace. Inspection, uninstall, and explicit '
-            'update or repair remain available; other actions refuse. Run '
-            '`daecore enable` to restore normal operation.'
-        )
-    elif project_off:
-        notes.append(
-            'This workspace is disabled. Hooks + MCP server stay quiet here '
-            'and CLI verbs that would act refuse here; other workspaces are '
-            'unaffected. Run `daecore enable <workspace>` to restore.'
-        )
-    if not memory_present:
-        notes.append(
-            f'No memory store under {home / "projects"}. '
-            'First `daecore remember` will create it.'
-        )
-
+    project_state = None if project_root is None else sentinel_state(scope='project', project_root=project_root)
     return StatusReport(
-        user_disabled=user_off,
-        user_sentinel=user_sentinel,
-        project_disabled=project_off,
-        project_sentinel=project_sentinel,
+        user_disabled=user_state == 'disabled',
+        project_disabled=None if project_state is None else project_state == 'disabled',
         daecore_home=home,
-        memory_store_present=memory_present,
-        notes=notes,
+        memory_store_present=memory_store_present(home),
         user_sentinel_state=user_state,
         project_sentinel_state=project_state,
     )

@@ -111,15 +111,13 @@ def test_status_reports_both_scopes(fake_daecore_home, tmp_path):
     report = status(project_root=project)
     assert report.user_disabled is True
     assert report.project_disabled is False
-    assert any('disabled installation-wide' in note for note in report.notes)
 
 
-def test_status_notes_no_memory_store_present(fake_daecore_home, tmp_path):
+def test_status_finds_no_memory_store_before_one_exists(fake_daecore_home, tmp_path):
     project = tmp_path / 'project'
     project.mkdir()
     report = status(project_root=project)
     assert report.memory_store_present is False
-    assert any('No memory store' in note for note in report.notes)
 
 
 def test_status_detects_present_memory_store(fake_daecore_home, tmp_path):
@@ -130,8 +128,6 @@ def test_status_detects_present_memory_store(fake_daecore_home, tmp_path):
     store.write_bytes(b'encrypted')
     report = status(project_root=project)
     assert report.memory_store_present is True
-    # No "No memory store" note when one is present.
-    assert not any('No memory store' in note for note in report.notes)
 
 
 def test_status_does_not_treat_unrelated_project_store_as_generated_memory(
@@ -145,7 +141,6 @@ def test_status_does_not_treat_unrelated_project_store_as_generated_memory(
     (store_dir / 'store.enc').write_bytes(b'\x00encrypted-store-bytes')
     report = status(project_root=project)
     assert report.memory_store_present is False
-    assert any('No memory store' in note for note in report.notes)
 
 
 def test_disable_preserves_memory_store(fake_daecore_home, tmp_path):
