@@ -1,4 +1,4 @@
-"""Register and stage the release-pinned ONNX embedder for FastEmbed.
+"""Stage the release-pinned ONNX embedder.
 
 The registry owns the graph, tokenizer, input prefixes, and qualified
 providers. Unknown model ids never fall through to an ambient download.
@@ -31,8 +31,7 @@ EMBEDDING_CONTRACT_VERSION = 1
 
 @dataclass(frozen=True)
 class EmbedModelSpec:
-    """What fastembed needs to register + serve a custom ONNX encoder, plus the
-    query prefix the searcher must apply (empty for prefix-free models)."""
+    """What serving one ONNX encoder needs, with the prefixes its texts carry."""
 
     model_id: str
     dim: int
@@ -49,7 +48,6 @@ class EmbedModelSpec:
     query_prefix: str = ""
     document_prefix: str = ""
     query_max_seq_len: int | None = None
-    license: str = ""
     # Execution providers this exact ONNX realization must never be served
     # on. The registered graph is the serving contract, and a provider that
     # cannot execute its operators natively partitions the graph instead of
@@ -141,7 +139,6 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         query_max_seq_len=128,
         query_prefix="task: search result | query: ",
         document_prefix="title: none | text: ",
-        license="gemma",
         batch_geometry=(
             # A shared batch is padded to its longest passage, which costs a CPU more than sharing saves.
             ("CPUExecutionProvider", RealizationGeometry(
@@ -295,32 +292,8 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
         raise ModelStagingInProgress(f"{spec.model_id}: {exc}") from exc
 
 
-def _register_custom(spec: EmbedModelSpec) -> None:
-    """Idempotent ``add_custom_model`` — fastembed raises if a model id is
-    registered twice, so register only when not already known."""
-    from fastembed import TextEmbedding
-    from fastembed.common.model_description import ModelSource, PoolingType
-
-    if any(spec.model_id == m["model"] for m in TextEmbedding.list_supported_models()):
-        return
-    pooling = {
-        "CLS": PoolingType.CLS,
-        "MEAN": PoolingType.MEAN,
-        "DISABLED": PoolingType.DISABLED,
-    }[spec.pooling]
-    TextEmbedding.add_custom_model(
-        model=spec.model_id,
-        pooling=pooling,
-        normalization=spec.normalize,
-        sources=ModelSource(hf=spec.hf_repo),
-        dim=spec.dim,
-        model_file=spec.onnx_file,
-        license=spec.license,
-    )
-
-
 def register_embed_model(model_id: str, *, wait: bool = True) -> str:
-    """Register and stage the release-fixed embedder for fastembed.
+    """Stage the release-fixed embedder and claim its files. Returns their folder.
 
     ``wait=False`` raises :class:`ModelStagingInProgress` rather than queueing
     behind a stage another thread is already running — for callers under a
@@ -330,7 +303,6 @@ def register_embed_model(model_id: str, *, wait: bool = True) -> str:
     spec = get_embed_spec(model_id)
     if spec is None:
         raise ValueError(f"embedder model {model_id!r} is not registered by this Daecore release")
-    _register_custom(spec)
     staged = _stage_model(spec, wait=wait)
     bundle = embed_bundle(model_id)
     if bundle is None:  # pragma: no cover - the spec lookup above proved it

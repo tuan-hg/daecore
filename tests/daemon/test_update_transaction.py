@@ -1916,7 +1916,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     edit('term/', 'daemon/', 'daemon_process/', 'operations/', 'assurance/', 'doctor/', 'inference/assurance')
     assert update()['model_fingerprint'] == changed_gpu['model_fingerprint']
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
-    install('fastembed-probe', '1.0', 'dependency-probe>=1', 'optional-probe; extra == "x"')
+    install('tokenizers-probe', '1.0', 'dependency-probe>=1', 'optional-probe; extra == "x"')
     with_root = update()['model_fingerprint']
     assert with_root != changed_gpu['model_fingerprint']
     install('optional-probe', '2.0')
@@ -2083,7 +2083,7 @@ def test_the_model_fingerprint_covers_every_package_the_inference_code_imports()
                 imported.add(node.module.partition('.')[0])
     third_party = {name for name in imported
                    if name not in sys.stdlib_module_names and name not in {'daecore', '__future__'}}
-    assert {'onnxruntime', 'fastembed', 'tokenizers'} <= third_party
+    assert {'onnxruntime', 'tokenizers'} <= third_party
     # The import scan includes Windows branches on every host, including
     # those where the pywin32 distribution cannot be installed.
     distributions = dict.fromkeys(('pywintypes', 'win32con', 'win32file'), 'pywin32')

@@ -27,8 +27,7 @@ def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
         from daecore.term import emit_line
         emit_line(line, stream=sys.stderr)
 
-# Tunable for memory pressure. fastembed default is 256 — far too large for
-# bge-large on 8-16GB Windows boxes. 32 fits comfortably in <2GB peak.
+# Tunable for memory pressure. 32 fits comfortably in <2GB peak.
 EMBED_BATCH_SIZE = int(envconf.get('DAECORE_EMBED_BATCH_SIZE'))
 
 
@@ -101,12 +100,8 @@ def make_embedder(
     call meet at one validator; any value other than this release's pinned
     model is refused before network or model construction.
 
-    Per-stage `_emit_embed_init` instrumentation captures where cold-start
-    cost lives: provider resolution / model id check / module import /
-    constructor call (the opaque part inside fastembed).
-    The `factory_call` stage is the one to watch on cold disk
-    — observed 1234s on Win11 reconnect 2026-05-09, even with CPU-only
-    `query_path_providers()` (no GPU compilation involved).
+    Each `_emit_embed_init` stage shows where a cold start spends its time.
+    `factory_call` is the one to watch on a cold disk.
     """
     t_total = time.perf_counter()
     _emit_embed_init('entry')
@@ -129,9 +124,7 @@ def make_embedder(
     )
     t = time.perf_counter()
     from daecore.inference.roles.embedding import create_embedder
-    _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
-    # Register and stage the release ONNX encoder;
-    # returns the exact local directory the release manifest stages.
+    _emit_embed_init('encoder_import', (time.perf_counter() - t) * 1000)
     from daecore.inference.model.registry import register_embed_model
     specific_path = register_embed_model(effective)
     t = time.perf_counter()
@@ -140,18 +133,15 @@ def make_embedder(
     from daecore.inference.providers import resident_intra_op_threads
     threads = resident_intra_op_threads()
 
-    def _load_fastembed():
-        return create_embedder(
-            effective,
-            providers=providers,
-            threads=threads,
-            specific_model_path=specific_path,
-            batch_limit=cpu_batch_cap if providers[0] == "CPUExecutionProvider" else None,
-            role=role,
-            **({'share_with': share_with} if share_with is not None else {}),
-        )
-
-    result = _load_fastembed()
+    result = create_embedder(
+        effective,
+        providers=providers,
+        threads=threads,
+        specific_model_path=specific_path,
+        batch_limit=cpu_batch_cap if providers[0] == "CPUExecutionProvider" else None,
+        role=role,
+        **({'share_with': share_with} if share_with is not None else {}),
+    )
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     return result

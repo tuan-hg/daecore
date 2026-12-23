@@ -81,7 +81,6 @@
   "_locking"
  ],
  "daecore.inference.model.registry": [
-  "_register_custom",
   "_stage_model"
  ],
  "daecore.inference.providers": [

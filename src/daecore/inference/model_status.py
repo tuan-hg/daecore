@@ -11,7 +11,7 @@ downloads, or starts the daemon.
 
 Everything here is offline and mutation-free. Every role is release-managed
 and verifies against its exact registered artifact manifest; there is no
-custom-directory or ambient fastembed-cache posture.
+custom-directory or ambient-cache posture.
 """
 from __future__ import annotations
 

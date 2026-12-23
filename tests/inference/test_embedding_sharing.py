@@ -18,8 +18,7 @@ def factory(monkeypatch, tmp_path):
         def __init__(self, spec, **kwargs):
             self.model = self
             self.providers = list(kwargs['providers'])
-            self.calls = []
-            self.closed = self.rebuilds = 0
+            self.closed = 0
             self.native_generation = 0
             self.failure = None
             self.spec = spec
@@ -33,23 +32,19 @@ def factory(monkeypatch, tmp_path):
             return id(self), self.native_generation
 
         def tokenize(self, texts, **kwargs):
-            return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]
+            return [SimpleNamespace(attention_mask=[1] * len(text), text=text) for text in texts]
 
         def device_memory(self):
             return capacity(16 << 30)
 
-        def embed(self, texts, **kwargs):
-            self.calls.append((tuple(texts), kwargs))
+        def embed(self, rows, _longest):
             if self.failure is not None:
                 failure, self.failure = self.failure, None
                 raise failure
-            return iter(texts)
+            return iter([row.text for row in rows])
 
         def close(self):
             self.closed += 1
-
-        def load_onnx_model(self):
-            self.rebuilds += 1
 
     monkeypatch.setattr(embedding, '_RoleEncoder', Encoder)
     spec = next(iter(EMBED_MODEL_SPECS.values()))
@@ -110,23 +105,25 @@ def test_native_replacement_during_a_probe_preserves_both_borrowers(factory, mon
         finally:
             retired.set()
         assert pending.result(timeout=5) == ['query']
-    assert encoders[0].closed == encoders[0].rebuilds == 0
+    assert encoders[0].closed == 0
     assert query.execution_identity == watcher.execution_identity
     query.close()
     watcher.close()
 
 
-def test_failed_tokenizer_preparation_cannot_allocate_a_replacement(monkeypatch):
+@pytest.mark.parametrize('spec,problem', [
+    ({}, 'names no padding'), ({'normalize': True}, 'normalize its own output'), ({'pooling': 'MEAN'}, 'pool and normalize'),
+])
+def test_a_bundle_the_encoder_cannot_serve_allocates_no_session(monkeypatch, tmp_path, spec, problem):
+    from tokenizers import Tokenizer, models
+
     from daecore.inference.sessions import model_worker
 
-    encoder = object.__new__(embedding._RoleEncoder)
-    encoder.input_spec = next(iter(EMBED_MODEL_SPECS.values()))
-    encoder._geometry = None
-    monkeypatch.setattr(embedding, 'load_tokenizer', lambda **_kw: (_ for _ in ()).throw(ValueError('bad tokenizer')))
-    monkeypatch.setattr(model_worker, 'create_resident_session',
-                        lambda *_a, **_kw: pytest.fail('allocated before tokenizer validation'))
-    with pytest.raises(ValueError, match='bad tokenizer'):
-        encoder._load_onnx_model('unused', 'model.onnx', 1, providers=['CPUExecutionProvider'])
+    Tokenizer(models.WordLevel({'x': 0}, unk_token='x')).save(str(tmp_path / 'tokenizer.json'))
+    monkeypatch.setattr(model_worker, 'create_resident_session', lambda *_a, **_kw: pytest.fail('allocated a session'))
+    with pytest.raises(ValueError, match=problem):
+        embedding._RoleEncoder(replace(next(iter(EMBED_MODEL_SPECS.values())), **spec), threads=1,
+                               providers=['CPUExecutionProvider'], specific_model_path=str(tmp_path))
 
 
 @pytest.mark.parametrize('difference', ['threads', 'provider', 'artifact', 'prefix', 'geometry', 'path'])
@@ -158,7 +155,7 @@ def test_worker_replacement_is_observed_by_both_views(factory):
     watcher.model.native_generation += 1  # the native owner completed recovery
     assert list(watcher.embed(['changed'])) == ['changed']
     assert query.execution_identity == watcher.execution_identity != previous
-    assert encoders[0].rebuilds == encoders[0].closed == 0
+    assert encoders[0].closed == 0
     assert list(query.embed(['query'], input_role='query')) == ['query']
     assert query._geometry.snapshot()['learned_ceilings'] == {32: 4}
     assert watcher._geometry.snapshot()['learned_ceilings'] == {}
@@ -175,10 +172,10 @@ def test_frozen_embedding_propagates_native_failure_without_reconstructing(facto
     query.model.failure = ModelWorkerCrashed(exit_code=97, operation='run_session')
     with read_posture.bind(object()), pytest.raises(ModelWorkerCrashed):
         list(query.embed(['query'], input_role='query'))
-    assert encoders[0].closed == 0 and encoders[0].rebuilds == 0
+    assert encoders[0].closed == 0
     # A later completed native attempt can serve through this same view.
     assert list(query.embed(['query'], input_role='query')) == ['query']
-    assert encoders[0].rebuilds == 0
+    assert encoders[0].closed == 0
     query.close()
 
 
@@ -229,7 +226,7 @@ def test_failed_last_borrower_close_retains_ownership_for_retry(factory, monkeyp
     assert first.execution_identity is None and second.execution_identity is not None
     second.close()
     assert attempts == ['close', 'close']
-    assert encoders[0].rebuilds == 0 and encoders[0].closed == 1
+    assert encoders[0].closed == 1
     first.close()
     second.close()
 
@@ -244,7 +241,7 @@ def test_caller_expiry_does_not_retire_the_shared_native_session(factory, code):
     with pytest.raises(embedding.AcceleratorError):
         list(watcher.embed(['late']))
     assert query.execution_identity == watcher.execution_identity == before
-    assert encoders[0].closed == encoders[0].rebuilds == 0
+    assert encoders[0].closed == 0
     assert list(query.embed(['still warm'])) == ['still warm']
     query.close()
     watcher.close()

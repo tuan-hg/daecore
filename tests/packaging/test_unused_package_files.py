@@ -247,7 +247,7 @@ def test_a_model_runs_without_the_packages_left_out_of_every_platform(tmp_path):
     script = (
         'import sys\n'
         'sys.modules.update({name: None for name in ("sympy", "mpmath")})\n'
-        'import numpy, onnxruntime, fastembed, tokenizers\n'
+        'import numpy, onnxruntime, tokenizers\n'
         'from onnxruntime.datasets import get_example\n'
         'from daecore.inference import providers\n'
         'from daecore.inference.roles import embedding, lora_reranker\n'

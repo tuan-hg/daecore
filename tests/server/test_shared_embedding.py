@@ -32,14 +32,14 @@ def serving(tmp_path, monkeypatch):
         def get_providers(self):
             return self.providers
 
-        def tokenize(self, texts, **kwargs):
-            return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]
+        def tokenize(self, texts, *, input_role):
+            return [SimpleNamespace(attention_mask=[1] * len(text), text=text, role=input_role) for text in texts]
 
         def device_memory(self):
             return capacity(16 << 30)
 
-        def embed(self, texts, **kwargs):
-            return iter(texts)
+        def embed(self, rows, _longest):
+            return iter([row.text for row in rows])
 
         def close(self):
             self.closed += 1
@@ -204,12 +204,12 @@ def test_service_rebuild_releases_its_view_on_publication_or_interruption(tmp_pa
             builds.append((view, view.execution_identity))
             return view
 
-        def encode(texts, **kwargs):
-            if kwargs['input_role'] == 'query':
-                return iter(texts)
+        def encode(rows, _longest):
+            if rows[0].role == 'query':
+                return iter([row.text for row in rows])
             if cancel:
                 raise BuildCancelled('interrupted during embedding')
-            return iter([[1.0] * 768 for _ in texts])
+            return iter([[1.0] * 768 for _ in rows])
 
         monkeypatch.setattr(context.index_rebuilds, 'build_embedder', observe)
         monkeypatch.setattr(encoders[0], 'embed', encode)

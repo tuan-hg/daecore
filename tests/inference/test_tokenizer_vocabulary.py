@@ -1,12 +1,10 @@
 """A shared vocabulary must not share truncation, padding or changed preprocessing."""
 import gc
 import hashlib
-import json
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastembed.common.preprocessor_utils import load_tokenizer
 from tokenizers import (
     AddedToken,
     Tokenizer,
@@ -34,7 +32,6 @@ def _bundle(folder):
     tokenizer.enable_truncation(max_length=3)
     tokenizer.enable_padding(length=3, pad_id=3, pad_token='[UNK]')
     tokenizer.save(str(path))
-    (folder / 'tokenizer_config.json').write_text(json.dumps({'model_max_length': 3, 'pad_token': '[UNK]'}))
     expected = Tokenizer.from_file(str(path))
     expected.no_padding()
     expected.no_truncation()
@@ -47,7 +44,7 @@ def test_independent_role_settings_share_the_model_in_either_order(tmp_path, cou
     path, proof, expected = _bundle(tmp_path)
     if counter_first:
         counter, _ = load_untruncated_tokenizer(path)
-    passage, _ = load_tokenizer(tmp_path)
+    passage = Tokenizer.from_file(str(path))
     before = passage.to_str()
     query = query_tokenizer_for_bundle(tmp_path, passage, verified_view=proof)
     if not counter_first:
@@ -71,12 +68,10 @@ def test_independent_role_settings_share_the_model_in_either_order(tmp_path, cou
     assert reference() is None
 
 
-@pytest.mark.parametrize('change', ['bytes', 'proof', 'normalizer', 'model', 'special switch', 'extra token'])
+@pytest.mark.parametrize('change', ['bytes', 'proof', 'normalizer', 'model', 'special switch'])
 def test_unverified_pipeline_cannot_replace_the_counter(tmp_path, change):
     path, proof, expected = _bundle(tmp_path)
-    if change == 'extra token':
-        (tmp_path / 'special_tokens_map.json').write_text(json.dumps({'mask_token': '[SIDE]'}))
-    passage, _ = load_tokenizer(tmp_path)
+    passage = Tokenizer.from_file(str(path))
     if change == 'bytes':
         path.write_bytes(path.read_bytes() + b'\n')
     elif change == 'proof':
@@ -92,12 +87,7 @@ def test_unverified_pipeline_cannot_replace_the_counter(tmp_path, change):
     counter, _ = load_untruncated_tokenizer(path)
     assert counter.to_str() == expected.to_str() and counter.model.dropout is None
     assert passage.to_str() == before
-    if change == 'extra token':
-        assert query is not counter
-        assert query.encode('[SIDE]').ids == [passage.token_to_id('[SIDE]'), 4]
-        assert query.padding is None and query.truncation is None
-    else:
-        assert query is counter
+    assert query is counter
     passage.model.dropout = 0.75
     assert counter.model.dropout is None
 

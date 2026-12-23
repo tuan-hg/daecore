@@ -269,8 +269,7 @@ class StagingConcurrencyTests:
                     # which must reach the operator, not only __cause__.
                     assert "already being staged" in str(caught.value)
                     with pytest.raises(mr.ModelStagingInProgress):
-                        with mock.patch.object(mr, "_register_custom"):
-                            mr.register_embed_model(spec.model_id, wait=False)
+                        mr.register_embed_model(spec.model_id, wait=False)
                 finally:
                     release.set()
                     thread.join(timeout=10)
@@ -451,35 +450,11 @@ class RegisterRoutingTests:
                 mr.register_embed_model(model_id)
 
     def test_spec_model_registers_and_returns_staged_path(self):
-        with mock.patch.object(mr, "_register_custom") as reg, \
-             mock.patch.object(mr, "_stage_model", return_value=Path("X")) as stg, \
-            mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
+        with mock.patch.object(mr, "_stage_model", return_value=Path("X")) as stg, \
+             mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
             out = mr.register_embed_model(MODEL)
-            assert (out, reg.call_count, stg.call_count) == (str(Path("X")), 1, 1)
+            assert (out, stg.call_count) == (str(Path("X")), 1)
             own.assert_called_once_with(mr.embed_bundle(MODEL), wait=True)
-
-
-class RegisterCustomTests:
-    def test_add_custom_model_called_when_not_yet_known(self):
-        import fastembed
-        spec = mr.EMBED_MODEL_SPECS[MODEL]
-        with mock.patch.object(fastembed.TextEmbedding, "list_supported_models", return_value=[]), \
-             mock.patch.object(fastembed.TextEmbedding, "add_custom_model") as add:
-            mr._register_custom(spec)
-            add.assert_called_once()
-            kwargs = add.call_args.kwargs
-            assert kwargs["model"] == MODEL
-            assert kwargs["dim"] == 768
-            assert kwargs["model_file"] == "model.onnx"
-
-    def test_add_custom_model_skipped_when_already_registered(self):
-        import fastembed
-        spec = mr.EMBED_MODEL_SPECS[MODEL]
-        with mock.patch.object(fastembed.TextEmbedding, "list_supported_models",
-                               return_value=[{"model": MODEL}]), \
-             mock.patch.object(fastembed.TextEmbedding, "add_custom_model") as add:
-            mr._register_custom(spec)
-            add.assert_not_called()
 
 
 class PrepareEmbedderWiringTests:

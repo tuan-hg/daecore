@@ -225,16 +225,16 @@ def test_queued_projection_cannot_hide_an_uncached_query_from_interactive_admiss
         def get_providers(self):
             return self.providers
 
-        def tokenize(self, texts, **_kwargs):
-            return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]
+        def tokenize(self, texts, *, input_role):
+            return [SimpleNamespace(attention_mask=[1] * len(text), role=input_role) for text in texts]
 
         def device_memory(self):
             return None
 
-        def embed(self, texts, *, input_role, **_kwargs):
+        def embed(self, rows, _longest):
             with MODEL_SCHEDULER.hold(provider='CPUExecutionProvider'):
-                order.append(input_role)
-                return [np.asarray([1.0] + [0.0] * 767, dtype=np.float32) for _ in texts]
+                order.append(rows[0].role)
+                return [np.asarray([1.0] + [0.0] * 767, dtype=np.float32) for _ in rows]
 
         def close(self):
             self.closed += 1

@@ -2,9 +2,9 @@
 
 ONNX Runtime CPU and CUDA wheels expose the same
 ``onnxruntime`` import package. That makes GPU acceleration a runtime
-environment concern, not a normal Python dependency toggle: installing
-``fastembed`` pulls the CPU wheel, while accelerated wheels must be
-installed deliberately and last. This module centralises the detection and
+environment concern, not a normal Python dependency toggle: the base install
+brings the CPU wheel, while accelerated wheels must be installed deliberately
+and last. This module centralises the detection and
 human-facing remediation text so doctor, install, and refresh do not drift.
 """
 from __future__ import annotations

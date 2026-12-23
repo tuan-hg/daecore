@@ -59,7 +59,7 @@ class ResidentSessionOptionsTests:
 class SessionSitesUseResidentOptionsTests:
     """Resident embedder construction keeps bounded execution options."""
 
-    def test_fastembed_gets_thread_cap(self) -> None:
+    def test_embedder_gets_thread_cap(self) -> None:
         from daecore.retrieval import embedders
         from daecore.storage.index import model_policy
 

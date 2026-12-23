@@ -230,9 +230,8 @@ def test_query_embedding_recovers_within_its_request_through_the_worker(monkeypa
         def tokenize(self, texts, **_kwargs):
             return [SimpleNamespace(attention_mask=[1] * 8) for _ in texts]
 
-        def embed(self, texts, *, batch_size, parallel, input_role, prepared):
-            assert len(prepared[0]) == len(texts)
-            ids = np.asarray([[index + 1] * 8 for index in range(len(texts))], dtype=np.int64)
+        def embed(self, rows, _longest):
+            ids = np.asarray([[index + 1] * 8 for index in range(len(rows))], dtype=np.int64)
             return iter(self.model.run(None, {'input_ids': ids})[0])
 
     monkeypatch.setattr(embedding, '_RoleEncoder', Encoder)

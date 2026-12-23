@@ -23,7 +23,7 @@ and fails when one is behind its release line
 | A routine Dependabot Python pin or range | The lightweight checks ([below](#routine-python-updates)) |
 | Other Python updates, native packages or workflow changes | Full per-push verification, plus the changed dependency's tests |
 | `mcp` | One exact pin, and the server suite's real transport and request-boundary tests |
-| `huggingface-hub`, `tokenizers`, `fastembed` | The model staging and download tests ([below](#model-download-libraries)) |
+| `huggingface-hub`, `tokenizers` | The model staging and download tests ([below](#model-download-libraries)) |
 | Ruff's range | A clean `ruff check src tests tools scripts core` under the new release |
 | `onnxruntime` | A qualification project, not a routine update ([below](#onnx-runtime)) |
 | Rust crates in `core/` | A rebuilt core and its checks ([below](#rust-crates)) |
@@ -48,14 +48,14 @@ three platforms. Only packages listed in the
 ### Model download libraries
 
 Routine Dependabot updates of `huggingface-hub` alone use the lightweight checks;
-other updates of these three also need the model staging and download tests.
+other updates of these two also need the model staging and download tests.
 
 - The `huggingface-hub` range stops below its next major version until that
   version is tested.
 - The evaluation tools' `transformers` pin can hold the development environment
   on an older `huggingface-hub`.
-- Dependabot skips `huggingface-hub` majors while `fastembed` and `tokenizers`
-  require an older one.
+- Dependabot skips `huggingface-hub` majors while `tokenizers` requires an older
+  one.
 
 ### Ruff
 

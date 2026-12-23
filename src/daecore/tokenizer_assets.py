@@ -68,9 +68,7 @@ def _query_view(configured, expected_digest):
 
 
 def query_tokenizer_for_bundle(bundle: Path, configured, *, verified_view: tuple[str, str] | None = None):
-    """Share the verified vocabulary without ever changing a published reader's settings."""
-    from tokenizers import Tokenizer
-
+    """The vocabulary for queries, shared with every counter of the same file, and never the caller's own reader."""
     raw = (bundle / "tokenizer.json").read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if verified_view is not None and digest == verified_view[0]:
@@ -85,12 +83,5 @@ def query_tokenizer_for_bundle(bundle: Path, configured, *, verified_view: tuple
                 configured.model = existing.model
                 return existing
 
-    # Unknown bundles and sidecar changes retain the original FastEmbed behavior.
     with _tokenizer_lock:
-        tokenizer = _from_artifact(raw, digest)
-    if tokenizer.get_added_tokens_decoder() == configured.get_added_tokens_decoder():
-        return tokenizer
-    tokenizer = Tokenizer.from_str(configured.to_str())
-    tokenizer.no_padding()
-    tokenizer.no_truncation()
-    return tokenizer
+        return _from_artifact(raw, digest)

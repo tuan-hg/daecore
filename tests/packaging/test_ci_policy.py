@@ -152,7 +152,7 @@ def test_depth_two_merge_and_cli_select_light_coverage(pr_checkout, tmp_path) ->
 
 
 @pytest.mark.parametrize('dependency', [
-    'onnxruntime', 'numpy', 'tokenizers', 'fastembed', 'cryptography', 'keyring',
+    'onnxruntime', 'numpy', 'tokenizers', 'cryptography', 'keyring',
     'pywin32', 'tzdata', 'mcp', 'pypdfium2', 'lxml', 'markdown-it-py', 'ruff', 'unknown-package',
 ])
 def test_native_qualified_and_unknown_updates_keep_full_ci(pr_checkout, dependency) -> None:

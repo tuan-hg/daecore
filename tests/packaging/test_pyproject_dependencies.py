@@ -35,7 +35,7 @@ def test_direct_runtime_imports_are_declared_directly() -> None:
     """Runtime modules must not rely on another package's dependency graph.
 
     These libraries are imported by Daecore itself.  Keeping them explicit
-    prevents an otherwise-compatible MCP, fastembed, or questionary release
+    prevents an otherwise-compatible MCP or questionary release
     from removing a transitive dependency that the runtime still needs.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))

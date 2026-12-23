@@ -4,8 +4,7 @@ The historical module name is retained until the planned repository-wide
 module reorganization. The production interface serves only the pinned
 Daecore reranker manifest through ``make_reranker``.
 
-Output: raw classification logits (not sigmoid) — same convention as
-fastembed's reranker. Higher = more relevant.
+Output: raw classification logits (not sigmoid). Higher = more relevant.
 
 Tokenization uses the lightweight Rust `tokenizers` library directly. An
 registered profile bounds query and passage content independently before
@@ -151,7 +150,7 @@ class RerankStopped(AcceleratorError):
 
 
 class LoraOnnxReranker:
-    """fastembed-shaped wrapper around a local ONNX cross-encoder."""
+    """One local ONNX cross-encoder."""
 
     # Never widen this default. Only a registered bundle may opt into an
     # independent long-context profile; an id or directory name is not proof
@@ -446,7 +445,7 @@ class LoraOnnxReranker:
         return query, [passage for _ in range(batch_size)]
 
     def rerank(self, query: str, passages, batch_size: int | None = None):
-        """Yield one logit per passage (matches fastembed.TextCrossEncoder)."""
+        """Yield one logit per passage."""
         passages = list(passages)
         if not passages:
             return
@@ -971,7 +970,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
             return existing
         try:
             from huggingface_hub import hf_hub_download
-        except ImportError as exc:  # pragma: no cover - fastembed dependency
+        except ImportError as exc:  # pragma: no cover - a base dependency
             raise RuntimeError(
                 "huggingface_hub is required to stage the reranker tokenizer"
             ) from exc

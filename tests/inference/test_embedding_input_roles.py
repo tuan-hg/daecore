@@ -1,6 +1,5 @@
 """Native inference keeps role prefixes and limits isolated on one session."""
 import hashlib
-import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -10,15 +9,14 @@ import pytest
 from daecore.inference.model.registry import (
     EMBED_MODEL_SPECS,
     EmbedModelSpec,
-    _register_custom,
     embed_model_fingerprint,
 )
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from tests._helpers.model_memory import held_sessions, wait_until_released
 
 
-def test_queries_and_memory_validation_share_only_equivalent_vocabularies(tmp_path, monkeypatch):
-    from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
+def test_queries_and_memory_validation_share_one_vocabulary_without_the_passage_limits(tmp_path, monkeypatch):
+    from tokenizers import Tokenizer, models, pre_tokenizers
 
     from daecore.inference import passage_geometry
     from daecore.tokenizer_assets import query_tokenizer_for_bundle
@@ -31,11 +29,6 @@ def test_queries_and_memory_validation_share_only_equivalent_vocabularies(tmp_pa
     monkeypatch.setattr(passage_geometry, 'resolve_staged_embedder_bundle', lambda _model: tmp_path)
     counting = passage_geometry.prepared_retrieval_tokenizer('fixture')
     assert query_tokenizer_for_bundle(tmp_path, passage) is counting
-    assert counting.encode('two words').ids == [1, 2]
-    # FastEmbed may add sidecar tokens when constructing the serving encoder.
-    passage.add_special_tokens([AddedToken('two words', single_word=True)])
-    query = query_tokenizer_for_bundle(tmp_path, passage)
-    assert query.encode('two words').ids == [3]
     assert counting.encode('two words').ids == [1, 2]
     assert passage.padding['length'] == 8 and passage.truncation['max_length'] == 4
 
@@ -55,11 +48,8 @@ def embedding(tmp_path, request):
     tokenizer.post_processor = processors.TemplateProcessing(
         single='[CLS] $A [SEP]', special_tokens=[('[CLS]', 1), ('[SEP]', 2)],
     )
+    tokenizer.enable_padding(pad_id=0, pad_token='[UNK]')
     tokenizer.save(str(tmp_path / 'tokenizer.json'))
-    for name, body in [('config.json', {'pad_token_id': 0}),
-                       ('tokenizer_config.json', {'model_max_length': 9, 'pad_token': '[UNK]'}),
-                       ('special_tokens_map.json', {'unk_token': '[UNK]', 'cls_token': '[CLS]', 'sep_token': '[SEP]'})]:
-        (tmp_path / name).write_text(json.dumps(body), encoding='utf-8')
     graph = helper.make_graph([
         helper.make_node('Cast', ['input_ids'], ['floats'], to=TensorProto.FLOAT),
         helper.make_node('ReduceSum', ['floats', 'axis'], ['embeddings'], keepdims=1),
@@ -79,7 +69,6 @@ def embedding(tmp_path, request):
                           batch_geometry=(('CPUExecutionProvider', RealizationGeometry(
                               max_tokens=passage_limit, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=1,
                           )),))
-    _register_custom(spec)
     return ManagedTextEmbedding(spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path))
 
 
@@ -126,7 +115,6 @@ def test_managed_encoder_shares_the_verified_counter_but_keeps_its_own_limits(em
     baseline = list(embedding.embed([text]))
     embedding.close()
 
-    # Register the miniature model with the same special tokens in the file and sidecar.
     path = tmp_path / 'tokenizer.json'
     tokenizer = Tokenizer.from_file(str(path))
     tokenizer.add_special_tokens(['[UNK]', '[CLS]', '[SEP]'])
@@ -226,7 +214,7 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     assert len(before) == 1
     watcher = ManagedTextEmbedding(
         embedding.input_spec, providers=['CPUExecutionProvider'], threads=1,
-        specific_model_path=str(embedding.model._model_dir), share_with=embedding,
+        specific_model_path=str(embedding.model.model_path.parent), share_with=embedding,
     )
     assert watcher.model.model is original_session
     assert watcher.model.model.execution_identity == original_session.execution_identity

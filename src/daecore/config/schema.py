@@ -191,10 +191,10 @@ def effective_embedder_max_seq(embedder_model: str) -> int:
     forward-compatible regardless of which embedder is configured.
 
     Falls back to ``RETRIEVAL_PASSAGE_TOTAL_TOKENS`` when the model has no registered
-    spec (a fastembed-native id, or a bare test string), so the value is always
-    defined. Imported lazily so ``config`` carries no model-layer import at
-    module load, and so a ``max_seq_len`` change in the registry flows straight
-    into this fingerprint with no config-side edit.
+    spec (a bare test string), so the value is always defined. Imported lazily
+    so ``config`` carries no model-layer import at module load, and so a
+    ``max_seq_len`` change in the registry flows straight into this fingerprint
+    with no config-side edit.
     """
     from daecore.inference.model.registry import get_embed_spec
     from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS

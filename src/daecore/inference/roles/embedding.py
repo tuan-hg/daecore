@@ -1,4 +1,4 @@
-"""Role-specific input geometry over one managed FastEmbed session."""
+"""Role-specific input geometry over one managed embedding session."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from itertools import islice
 from pathlib import Path
 from typing import NamedTuple
 
-from fastembed.common.preprocessor_utils import load_tokenizer
-from fastembed.text.custom_text_embedding import CustomTextEmbedding
+import numpy as np
+from tokenizers import Tokenizer
 
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.batch_geometry import (
@@ -39,58 +39,35 @@ class _InputRow(NamedTuple):
     attention_mask: list[int]
 
 
-class _RoleEncoder(CustomTextEmbedding):
-    def __init__(self, spec: EmbedModelSpec, *, geometry=None, **kwargs):
-        self.input_spec = spec
-        self._geometry = geometry
-        super().__init__(spec.model_id, **kwargs)
+class _RoleEncoder:
+    """The search model: its tokenizers for passages and queries, and one session in the model worker.
 
-    def _load_onnx_model(self, model_dir, model_file, threads, providers=None, **_kwargs):
+    The graph pools and normalizes its own output, so a run returns one finished vector per text.
+    """
+
+    def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path, geometry=None):
         from daecore.inference.sessions.model_worker import create_resident_session
 
-        if not providers:
-            raise ValueError("managed embedding requires an explicit provider chain")
-        tokenizer, special_token_to_id = load_tokenizer(model_dir=model_dir)
-        spec = self.input_spec
-        # The passage view alone is mutable. Query and chunk encodings share
-        # the disk vocabulary when FastEmbed's special-token map preserves it.
-        tokenizer.enable_truncation(max_length=spec.max_seq_len)
-        if providers[0] == "WebGpuExecutionProvider":
-            tokenizer.enable_padding(
-                **{**tokenizer.padding, "pad_to_multiple_of": PAD_MULTIPLE}
-            )
-        query = query_tokenizer_for_bundle(Path(model_dir), tokenizer, verified_view=EMBEDDING_QUERY_VIEW), tokenizer.padding
-        # Prepare all fallible tokenizer state before allocating a replacement.
-        # A failed reload must not leave an unowned native session behind.
-        self.model_path = Path(model_dir) / model_file
-        session = LockedSession(create_resident_session(
-            self.model_path,
-            providers=list(providers),
-            intra_op_threads=threads,
-            geometry=self._geometry.geometry if self._geometry is not None else None,
+        if spec.pooling != 'DISABLED' or spec.normalize:
+            raise ValueError('the embedding graph must pool and normalize its own output')
+        self.input_spec = spec
+        bundle = Path(specific_model_path)
+        # Prepare everything that can fail in the tokenizers before a native session takes its memory.
+        self.tokenizer = _passage_tokenizer(bundle, spec, providers[0])
+        self._query = (query_tokenizer_for_bundle(bundle, self.tokenizer, verified_view=EMBEDDING_QUERY_VIEW),
+                       self.tokenizer.padding)
+        self.model_path = bundle / spec.onnx_file
+        self.model = LockedSession(create_resident_session(
+            self.model_path, providers=list(providers), intra_op_threads=threads,
+            geometry=geometry.geometry if geometry is not None else None,
         ))
-        self.model = session
-        self.tokenizer, self._query = tokenizer, query
-        self.special_token_to_id = special_token_to_id
 
-    def tokenize(self, documents, *, input_role="passage", prepared=None, **kwargs):
-        if prepared is not None:
-            return self._fit(*prepared)
-        if input_role == "passage":
+    def tokenize(self, documents, *, input_role='passage'):
+        if input_role == 'passage':
             return self.tokenizer.encode_batch([self.input_spec.document_prefix + text for text in documents])
-        if input_role == "query":
+        if input_role == 'query':
             return self._tokenize_queries(documents)
-        raise ValueError("embedding input_role must be passage or query")
-
-    def _fit(self, rows, longest):
-        """The rows with only the padding this group needs. The planner encoded a whole window, and a group may shrink
-        again after a refusal."""
-        padding = self._query[1]
-        width, held = _padded_width(longest, padding) if padding else 0, len(rows[0])
-        if not padding or width == held:
-            return rows
-        keep = slice(held - width, None) if padding['direction'] == 'left' else slice(width)
-        return [_InputRow(row.ids[keep], row.attention_mask[keep]) for row in rows]
+        raise ValueError('embedding input_role must be passage or query')
 
     def _tokenize_queries(self, documents):
         """Queries share the vocabulary but are read whole: one past its window is refused, never cut."""
@@ -102,12 +79,46 @@ class _RoleEncoder(CustomTextEmbedding):
             if len(row) > window:
                 raise QueryWindowExceeded(model='embedder', tokens=len(row), limit=window)
             rows.append(row)
-        if padding and rows:
-            width = _padded_width(max(map(len, rows)), padding)
-            for row in rows:
-                row.pad(width, direction=padding['direction'], pad_id=padding['pad_id'],
-                        pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
+        width = _padded_width(max(map(len, rows), default=0), padding)
+        for row in rows:
+            row.pad(width, direction=padding['direction'], pad_id=padding['pad_id'],
+                    pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
         return rows
+
+    def _fit(self, rows, longest):
+        """The rows with only the padding this group needs. The planner tokenized a whole window, and a group may
+        shrink again after a refusal."""
+        padding = self._query[1]
+        width, held = _padded_width(longest, padding), len(rows[0])
+        if width == held:
+            return rows
+        keep = slice(held - width, None) if padding['direction'] == 'left' else slice(width)
+        return [_InputRow(row.ids[keep], row.attention_mask[keep]) for row in rows]
+
+    def embed(self, rows, longest):
+        """One vector per row of ``tokenize``, in order. ``longest`` counts the tokens of the longest text."""
+        rows = self._fit(rows, longest)
+        vectors = self.model.run(None, {
+            'input_ids': np.array([row.ids for row in rows], dtype=np.int64),
+            'attention_mask': np.array([row.attention_mask for row in rows], dtype=np.int64),
+        })[0]
+        if vectors.ndim != 2:
+            raise ValueError(f'the embedding graph returned shape {vectors.shape}, not one vector per text')
+        return vectors
+
+
+def _passage_tokenizer(bundle: Path, spec: EmbedModelSpec, provider: str) -> Tokenizer:
+    """The bundle's tokenizer, which carries its own padding, cut to the passage limit.
+
+    Queries and chunk counts share its vocabulary. This view alone is mutable.
+    """
+    tokenizer = Tokenizer.from_file(str(bundle / 'tokenizer.json'))
+    if tokenizer.padding is None:
+        raise ValueError(f'the tokenizer in {bundle} names no padding')
+    tokenizer.enable_truncation(max_length=spec.max_seq_len)
+    if provider == 'WebGpuExecutionProvider':
+        tokenizer.enable_padding(**{**tokenizer.padding, 'pad_to_multiple_of': PAD_MULTIPLE})
+    return tokenizer
 
 
 class _EmbeddingSession:
@@ -178,13 +189,13 @@ class _CallLimits:
 
 
 class _Window:
-    """A bounded run of texts with their rows, which wait longest first, and the vectors they receive."""
+    """The rows of a bounded run of texts, which wait longest first, and the vectors they receive."""
 
-    def __init__(self, texts, rows):
-        self.texts, self.rows = texts, rows
+    def __init__(self, rows):
+        self.rows = rows
         self.lengths = [sum(row.attention_mask) for row in rows]
-        self.pending = sorted(range(len(texts)), key=self.lengths.__getitem__, reverse=True)
-        self.results = [None] * len(texts)
+        self.pending = sorted(range(len(rows)), key=self.lengths.__getitem__, reverse=True)
+        self.results = [None] * len(rows)
 
     def finish(self, group, vectors) -> None:
         for index, vector in zip(group, vectors, strict=True):
@@ -196,12 +207,10 @@ class ManagedTextEmbedding:
     """An independent batch plan over one explicitly owned native session.
 
     Registration and bundle verification belong to the factory. This object
-    owns input roles and delegates inference/pooling to the same FastEmbed
-    encoder qualified by the release. FastEmbed parallel workers are disabled;
-    every session runs in the model worker for its provider. ``role`` is the
-    placement role this view serves, which its successful batches prove, whatever
-    the input role of the text; a view that serves none (``role=None``) proves
-    nothing.
+    owns input roles. Every session runs in the model worker for its provider.
+    ``role`` is the placement role this view serves, which its successful
+    batches prove, whatever the input role of the text; a view that serves
+    none (``role=None``) proves nothing.
     """
 
     def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path,
@@ -296,7 +305,7 @@ class ManagedTextEmbedding:
         window_size = min(batch_size, self._geometry.geometry.max_rows)
         limits = _CallLimits(batch_size)
         while taken := list(islice(iterator, window_size)):
-            window = _Window(taken, self.model.tokenize(taken, input_role=input_role))
+            window = _Window(self.model.tokenize(taken, input_role=input_role))
             while window.pending:
                 # Release the model-local lock too between GPU batches, so a
                 # queued interactive use of this same model can make progress.
@@ -319,9 +328,7 @@ class ManagedTextEmbedding:
             # or holding back finished outputs.
             with inference_batch(final=len(group) == len(window.pending), plan=self._geometry,
                                  rows=len(group), tokens=tokens):
-                vectors = list(encoder.embed(
-                    [window.texts[index] for index in group], batch_size=len(group), parallel=None, input_role=input_role,
-                    prepared=([window.rows[index] for index in group], window.lengths[group[0]])))
+                vectors = list(encoder.embed([window.rows[index] for index in group], window.lengths[group[0]]))
         except Exception as exc:
             if not self._can_retry(exc, limits, len(group), tokens, input_role):
                 raise
