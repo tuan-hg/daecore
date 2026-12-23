@@ -14,7 +14,7 @@ Place = tuple[str, str]
 """A workspace and a path in it."""
 
 _CLOSED = {
-    'private': "Daecore never reads it: its project's ignore rules leave it out, or it can hold secrets",
+    'private': 'Daecore never reads it: it can hold secrets, belongs to a tool, or lies outside its project',
     'too_large': f'it is larger than {FILE_BYTES_MAX // 1024 ** 2} MiB',
     'not_text': 'it is not a text file',
 }
@@ -87,7 +87,8 @@ class SourceFiles:
 
 def _unread(spec: str, exc: FileUnread) -> CitationError:
     if exc.closed:
-        return CitationError('invalid_request', f'{spec} cannot be quoted: {_CLOSED[exc.reason]}', field='target_path')
+        why = exc.ignored_by or _CLOSED[exc.reason]
+        return CitationError('invalid_request', f'{spec} cannot be quoted: {why}', field='target_path')
     return CitationError('citation_lookup_failed', f'{spec} could not be read just now; retry', retryable=True)
 
 

@@ -30,20 +30,20 @@ KEPT_BYTES_MAX = 32 * 1024 * 1024
 """How much text of unchanged files a process keeps between replies, enough for about 1,500 source files."""
 _SETTLED_NS = 3_000_000_000
 
-Unread = Literal['private', 'too_large', 'not_text', 'unreadable', 'not_answering']
+Unread = Literal['private', 'ignored', 'too_large', 'not_text', 'unreadable', 'not_answering']
 
 
 class FileUnread(Exception):
-    """A file's present text is not known; ``reason`` says why."""
+    """A file's present text is not known; ``reason`` says why, and ``ignored_by`` which rule leaves an ignored file out."""
 
-    def __init__(self, reason: Unread) -> None:
+    def __init__(self, reason: Unread, ignored_by: str = '') -> None:
         super().__init__(reason)
-        self.reason = reason
+        self.reason, self.ignored_by = reason, ignored_by
 
     @property
     def closed(self) -> bool:
         """Whether Daecore never reads such a file, rather than failing to read it now."""
-        return self.reason in ('private', 'too_large', 'not_text')
+        return self.reason in ('private', 'ignored', 'too_large', 'not_text')
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +154,7 @@ class ProjectFiles:
         found = self._read[key]
         if isinstance(found, FileUnread):
             # A kept exception raised again would grow its traceback with every citation of the file.
-            raise FileUnread(found.reason)
+            raise FileUnread(found.reason, found.ignored_by)
         return found
 
     def _open(self, workspace_id: str, path: str) -> FileText | None:
@@ -190,9 +190,21 @@ class ProjectFiles:
         spelled = stored_spelling(actual.relative_to(base).as_posix(), base, listed=self._listed)
         if callable(rules):
             rules = self._rules[workspace_id] = rules(base)
-        if _private(spelled) or rules.is_ignored(path) or rules.is_ignored(spelled):
+        if _private(spelled):
             raise FileUnread('private')
+        if rule := rules.exclusion_rule(path) or rules.exclusion_rule(spelled):
+            raise FileUnread('ignored', _rule_words(rule, base))
         return FileText(spelled, _kept_texts.read(actual, base))
+
+
+def _rule_words(rule: Mapping[str, str | None], root: Path) -> str:
+    """An ignore rule as a reply names it. A settings file outside the project is not located for the agent."""
+    if rule['pattern'] is None:
+        return f'{rule["path"]} is a linked Git worktree, which is its own workspace'
+    source = Path(rule['source'])
+    if source.is_absolute():
+        source = source.relative_to(root).as_posix() if source.is_relative_to(root) else "your Git ignore settings"
+    return f'the pattern "{rule["pattern"]}" in {source} leaves out {rule["path"]}'
 
 
 def _ignore_rules(workspace_id: str) -> Callable[[Path], WorkspaceIgnore]:

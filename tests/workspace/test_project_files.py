@@ -66,7 +66,7 @@ def test_a_file_reads_as_it_is_now_with_its_line_ends_evened(tmp_path) -> None:
     ('.env', 'TOKEN = 1\n', 'private'),
     ('deploy/.env.production', 'TOKEN = 1\n', 'private'),
     ('.git/config', '[core]\n', 'private'),
-    ('secrets/keys.py', 'KEY = 1\n', 'private'),
+    ('secrets/keys.py', 'KEY = 1\n', 'ignored'),
     ('big.py', b'x' * (FILE_BYTES_MAX + 1), 'too_large'),
     ('tool.exe', b'MZ\x00\x01', 'not_text'),
 ])
@@ -91,7 +91,7 @@ def test_a_path_in_another_case_is_the_file_its_folders_name(tmp_path) -> None:
         assert opened.read('ws-app', 'SRC/client.PY') is None and opened.read('ws-app', 'PRIVATE/keys.py') is None
         return
     assert opened.read('ws-app', 'SRC/client.PY').path == 'Src/Client.py'
-    assert _reason(opened, 'PRIVATE/keys.py') == 'private'
+    assert _reason(opened, 'PRIVATE/keys.py') == 'ignored'
 
 
 def test_only_a_file_inside_the_project_is_opened(tmp_path) -> None:
@@ -111,7 +111,30 @@ def test_a_projects_own_patterns_keep_a_file_closed(tmp_path) -> None:
                     stanza_bodies={'ws-app': '[workspace."ws-app".ignore]\npatterns = ["drafts/"]'})
     opened = ProjectFiles({'ws-app': str(root)})
     assert opened.read('ws-app', 'src/client.py') is not None
-    assert _reason(opened, 'drafts/client.py') == 'private'
+    assert _reason(opened, 'drafts/client.py') == 'ignored'
+
+
+@pytest.mark.parametrize(('path', 'words'), [
+    ('src/build/made.py', 'the pattern "build/" in .gitignore leaves out src/build'),
+    ('src/old.py', 'the pattern "old.py" in src/.gitignore leaves out src/old.py'),
+    ('local/a.py', 'the pattern "/local" in .git/info/exclude leaves out local'),
+    ('drafts/a.py', 'the pattern "drafts/" in daecore.toml leaves out drafts'),
+    ('mine/a.py', 'the pattern "mine/" in your Git ignore settings leaves out mine'),
+])
+def test_an_ignored_file_names_the_rule_that_leaves_it_out(tmp_path, path, words) -> None:
+    root = _project(tmp_path)
+    _write(tmp_path, 'my-ignores', 'mine/\n')
+    for name, data in (('.git/HEAD', 'ref: refs/heads/main\n'), ('.gitignore', '# Output\nbuild/\n'), ('src/.gitignore', 'old.py\n'),
+                       ('.git/info/exclude', '/local\n'), (path, 'x = 1\n'),
+                       ('.git/config', f'[core]\n\texcludesFile = {(tmp_path / "my-ignores").as_posix()}\n')):
+        _write(root, name, data)
+    write_authority(home(), workspace_ids=('ws-app',),
+                    stanza_bodies={'ws-app': '[workspace."ws-app".ignore]\npatterns = ["drafts/"]'})
+    opened = ProjectFiles({'ws-app': str(root)})
+    for _asked in range(2):
+        with pytest.raises(FileUnread) as unread:
+            opened.read('ws-app', path)
+        assert unread.value.closed and unread.value.ignored_by == words
 
 
 def test_a_reader_of_a_whole_store_keeps_few_files(tmp_path, monkeypatch) -> None:
@@ -143,7 +166,7 @@ def test_an_unchanged_file_is_opened_once_for_many_replies(tmp_path, monkeypatch
     assert read() == 'MAX_RETRIES = 4\n'
     _write(root, '.git/HEAD', 'ref: refs/heads/main\n')
     _write(root, '.gitignore', 'client.py\n')
-    assert _reason(ProjectFiles({'ws-app': str(root)}), 'client.py') == 'private'
+    assert _reason(ProjectFiles({'ws-app': str(root)}), 'client.py') == 'ignored'
 
 
 def test_the_texts_a_process_keeps_have_a_limit(tmp_path, monkeypatch) -> None:

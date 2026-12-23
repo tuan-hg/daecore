@@ -116,13 +116,15 @@ def test_a_path_names_the_one_file_it_ends(served, path):
     pytest.param({'path': 'src/missing.py', 'quote': None}, 'not_indexed', 'target_path', 'no file is at', id='neither'),
     pytest.param({'path': 'utils.py', 'quote': 'x'}, 'ambiguous_name', 'target_path', 'a/utils.py, b/utils.py', id='two-files'),
     pytest.param({'path': '.env', 'quote': 'TOKEN'}, 'invalid_request', 'target_path', 'never reads it', id='secrets'),
+    pytest.param({'path': 'node_modules/kit/a.py', 'quote': 'x'}, 'invalid_request', 'target_path',
+                 'the pattern "node_modules/" in daecore.toml leaves out node_modules', id='ignored'),
     pytest.param({'path': 'tool.bin', 'quote': 'MZ'}, 'invalid_request', 'target_path', 'not a text file', id='binary'),
     pytest.param({'path': 'notes.md', 'quote': 'Plain'}, 'not_indexed', 'target_path', 'quoted from its index', id='document'),
 ])
 def test_a_source_file_that_cannot_be_cited_is_refused_and_saves_nothing(served, citation, code, field, says):
     tools, base, store = served
     for path, text in (('src/client.py', CLIENT), ('a/utils.py', 'x = 1\n'), ('b/utils.py', 'x = 2\n'),
-                       ('.env', 'TOKEN = 1\n'), ('tool.bin', b'MZ\0\1'), ('notes.md', 'Plain words.\n')):
+                       ('.env', 'TOKEN = 1\n'), ('node_modules/kit/a.py', 'x = 1\n'), ('tool.bin', b'MZ\0\1'), ('notes.md', 'Plain words.\n')):
         _write(path, text)
     _scan(base)
     refused = _save(tools, **citation)
