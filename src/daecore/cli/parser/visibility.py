@@ -143,12 +143,12 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     'memory restore': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Integrity findings disclose the exact emergency recovery command; it also works when Doctor cannot run.',
-        owner='doctor/guidance.py', evidence='daecore memory restore',
+        owner='doctor/findings.py', evidence='daecore memory restore',
     ),
     'memory rebuild-word-index': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'The Doctor finding that the word index and the stored memories disagree prints the repair command.',
-        owner='doctor/guidance.py', evidence='daecore memory rebuild-word-index',
+        owner='doctor/findings.py', evidence='daecore memory rebuild-word-index',
     ),
 }
 

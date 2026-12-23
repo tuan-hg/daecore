@@ -314,7 +314,7 @@ def test_consistency_proof_distinguishes_chain_from_projection_failure(tmp_path)
     ),
 )
 def test_every_full_proof_failure_has_operator_guidance(reason_code) -> None:
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     action = action_for_reason(reason_code)
     assert action is not None

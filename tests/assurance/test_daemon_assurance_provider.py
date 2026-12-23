@@ -84,7 +84,7 @@ def test_the_restart_doctor_names_clears_a_damaged_schedule(tmp_path, damage) ->
     """Starting Daecore replays due work, which replaces a schedule Doctor reports as damaged."""
     from daecore.daemon.assurance_provider import inspect_background_state
     from daecore.daemon.scheduler import Scheduler
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     (tmp_path / "scheduler_state.json").write_text(damage, encoding="utf-8")
     assert inspect_background_state(tmp_path).task_faults == 1
@@ -99,7 +99,7 @@ def test_the_full_refresh_doctor_names_clears_an_unreadable_pause_record(monkeyp
     """A finished full refresh clears every pause, so the record Doctor reports as damaged goes too."""
     from daecore.corpus_pause import clear_corpus_pause, read_corpus_pauses
     from daecore.daemon.assurance_provider import inspect_background_state
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     (tmp_path / "watcher-state.json").write_text("{this is not valid json}", encoding="utf-8")

@@ -305,7 +305,7 @@ def test_an_unfinished_run_explains_itself_once(monkeypatch, reason, changed, ca
     from daecore import term
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.doctor.contracts import CheckResult, DoctorVerdict, ScanCompleteness
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
     from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
 
@@ -393,7 +393,7 @@ def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
 ])
 def test_every_problem_doctor_reports_names_what_to_do(reason):
     """The fix line is also the action agents read, so a problem never leaves them without one."""
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     assert '`daecore ' in action_for_reason(reason)
 
@@ -405,8 +405,7 @@ def test_every_problem_doctor_reports_names_what_to_do(reason):
 ])
 def test_a_choice_or_a_normal_state_names_no_fix(reason):
     """These report a choice, a state before setup or a developer install, which no command changes."""
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     assert action_for_reason(reason) is None
     assert message_for_reason(reason) != reason.replace('_', ' ').capitalize() + '.'

@@ -44,8 +44,7 @@ def test_storage_integrity_provider_preserves_breach_and_external_classification
 def test_storage_integrity_names_the_development_key_apart_from_an_unreadable_key(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
     from daecore.storage import assurance, integrity
     from daecore.storage.assurance_provider import StorageIntegrityProvider
 

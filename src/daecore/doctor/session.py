@@ -32,7 +32,7 @@ from daecore.doctor.contracts import (
     ScanResult,
     ScanTerminal,
 )
-from daecore.doctor.guidance import action_for_reason
+from daecore.doctor.findings import action_for_reason
 from daecore.doctor.identity import SubjectIdentity
 from daecore.doctor.records import reported_check, unobserved_record
 from daecore.doctor.results import summarize_checks

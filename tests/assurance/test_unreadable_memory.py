@@ -23,7 +23,7 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
 @pytest.mark.parametrize('fix', ['forget', 'restore'])
 def test_forgetting_or_restoring_clears_an_unreadable_memory(tmp_path, monkeypatch, fix):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
     from daecore.memory.assurance_provider import MemoryLifecycleProvider, MemoryReading
 
     home = tmp_path / 'destination'

@@ -293,7 +293,7 @@ def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
 
 
 def test_retrieval_provider_names_an_index_the_installed_models_cannot_serve() -> None:
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
     from daecore.retrieval.assurance_provider import (
         RetrievalInspection,
         RetrievalProvider,

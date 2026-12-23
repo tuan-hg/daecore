@@ -24,7 +24,8 @@ HEALTH_RECORD_WAIT_SECONDS = 30.0
 
 def _inspect(config):
     from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
-    from daecore.doctor.render import WAITING, message_for_reason, render_human, tally
+    from daecore.doctor.findings import message_for_reason
+    from daecore.doctor.render import WAITING, render_human, tally
     from daecore.doctor.session import run_doctor
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope

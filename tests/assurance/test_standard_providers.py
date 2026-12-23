@@ -54,8 +54,7 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
 def test_settings_check_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import SettingsFileProvider
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
     (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
@@ -282,8 +281,7 @@ def test_storage_provider_reports_locked_and_weak_key_states(tmp_path) -> None:
 
 def test_storage_provider_reports_a_missing_driver_as_a_damaged_runtime(tmp_path, monkeypatch) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
     from daecore.storage import database
     from daecore.storage.assurance_provider import StorageEncryptionProvider
 
@@ -337,8 +335,7 @@ def test_background_provider_reports_a_stopped_service_that_an_uninstall_keeps_f
     """A stopped service starts on demand only when nothing blocks its start; an uninstall's block does."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     result = BackgroundServicesProvider(
         tmp_path, reading=lambda: ServiceProbe(listening=False), startup_blocked=lambda: True,
@@ -452,8 +449,7 @@ def test_running_models_names_each_model_the_service_reports_not_serving(tmp_pat
     """Its own check under Models & hardware, so no other service warning can hide it."""
     from daecore.assurance.contracts import AssuranceArea
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     assert _health("background.models.health").area is AssuranceArea.MODELS_ACCELERATION
     models = {'reranker': {'state': 'degraded', 'failure': {'code': 'gpu_provider_failed'}},
@@ -473,8 +469,7 @@ def test_a_check_of_the_service_passes_offline_and_is_not_checked_while_unread(t
     """Unknown is attention, as for a busy background service: never a pass, never a failed diagnosis."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import ServiceProbe
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     offline = _running_models(tmp_path, lambda: ServiceProbe(listening=False))
     assert (offline.verdict, offline.reason_code) == (ObservationVerdict.PASS, "service_on_demand")
@@ -576,7 +571,7 @@ def test_with_no_service_running_doctor_judges_folder_privacy_itself(tmp_path) -
 def test_agent_memory_imports_warns_when_files_are_skipped(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import MemoryImportsProvider
-    from daecore.doctor.render import detail_for_counts
+    from daecore.doctor.findings import detail_for_counts
 
     def observe(live_updates):
         return MemoryImportsProvider(tmp_path, reading=lambda: _probe(report={'live_updates': live_updates})).observe(
@@ -605,7 +600,7 @@ def test_agent_memory_imports_warns_when_files_are_skipped(tmp_path) -> None:
 def test_searches_that_keep_running_out_of_time_are_a_warning_with_the_step_they_spend_it_on(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import SearchTimeoutsProvider
-    from daecore.doctor.render import detail_for_counts
+    from daecore.doctor.findings import detail_for_counts
 
     def observe(report):
         return SearchTimeoutsProvider(tmp_path, reading=lambda: _probe(report=report)).observe(
@@ -738,7 +733,7 @@ def test_a_direct_package_reports_that_its_document_reader_is_paused(tmp_path) -
     sandbox; this is told apart from a sandbox that is not confirmed yet."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
 
@@ -924,7 +919,7 @@ def test_folder_check_fails_a_damaged_location_record_and_names_setup(tmp_path, 
     """This Doctor run reached the home through DAECORE_HOME; every program without it cannot."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import HomeFolderProvider
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
     provider = HomeFolderProvider(

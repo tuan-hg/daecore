@@ -12,7 +12,7 @@ from daecore.doctor.contracts import (
     ScanTerminal,
     doctor_verdict,
 )
-from daecore.doctor.guidance import action_for_reason
+from daecore.doctor.findings import action_for_reason
 from daecore.time_utils import format_time
 
 _ANSWERED = frozenset({ScanTerminal.OBSERVED, ScanTerminal.NOT_APPLICABLE})

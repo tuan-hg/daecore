@@ -36,7 +36,7 @@ def test_accelerator_mode_is_advanced_and_has_runtime_authority():
 
 def test_accelerator_hints_name_every_accepted_mode():
     """Only `--help --all` lists the flag, so its hints are where most people learn the modes."""
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     listed = profile.PROFILE_STATE_REPAIR.removeprefix('daecore setup --accelerator <')
     listed = listed.removesuffix('>').split('|')

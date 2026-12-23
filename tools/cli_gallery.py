@@ -239,7 +239,7 @@ def doctor(*, verbose=False):
     from dataclasses import replace
 
     from daecore.doctor.contracts import DoctorVerdict
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
     from daecore.doctor.render import TITLE, DoctorTimes, render_human
     from tests._helpers.doctor import doctor_result
 

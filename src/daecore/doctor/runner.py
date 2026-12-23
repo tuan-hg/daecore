@@ -26,7 +26,7 @@ from daecore.doctor.contracts import (
     ScanResult,
     ScanTerminal,
 )
-from daecore.doctor.guidance import action_for_reason
+from daecore.doctor.findings import action_for_reason
 from daecore.doctor.records import observed_record, unobserved_record
 from daecore.doctor.results import summarize_checks
 from daecore.time_utils import utc_now

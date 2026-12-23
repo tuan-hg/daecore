@@ -100,7 +100,7 @@ def test_area_rollup_is_fail_then_attention_then_pass_then_not_applicable() -> N
 
 
 def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import message_for_reason
 
     assert message_for_reason("memory_consistency_failed") == (
         "Stored memory links reference data that no longer exists."
@@ -117,7 +117,7 @@ def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
 
 
 def test_a_busy_service_is_not_sent_to_restart() -> None:
-    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.findings import action_for_reason
 
     assert "restart" not in action_for_reason("service_busy")
     assert action_for_reason("service_unresponsive") == "Run `daecore restart`."
@@ -129,8 +129,7 @@ def test_a_check_that_met_a_failed_lock_names_the_lock_and_the_operators_repair(
         LifecycleLockError,
         OperationAdmissionLockError,
     )
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     for fault in (OperationAdmissionLockError, LifecycleLockError, ExecutionQueueLockError):
         assert message_for_reason(fault.code) == f"Daecore could not acquire its {fault.noun} lock."
@@ -139,7 +138,7 @@ def test_a_check_that_met_a_failed_lock_names_the_lock_and_the_operators_repair(
 
 
 def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
-    from daecore.doctor.render import detail_for_counts
+    from daecore.doctor.findings import detail_for_counts
 
     detail = detail_for_counts(
         "host_integration_drift",
@@ -156,7 +155,7 @@ def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
 
 
 def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
-    from daecore.doctor.render import detail_for_counts
+    from daecore.doctor.findings import detail_for_counts
 
     detail = detail_for_counts(
         "retrieval_generation_inconsistent",

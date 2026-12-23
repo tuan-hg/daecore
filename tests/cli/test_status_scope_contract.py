@@ -548,8 +548,7 @@ def test_doctor_names_each_way_the_home_refuses_control_writes(
     import daecore.cli.dispatch as cli_dispatch
     from daecore import private_files
     from daecore.config import packaged_authority_template_bytes
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     home = _isolate_dispatch_control(tmp_path, monkeypatch)
     _bound_owners(monkeypatch)

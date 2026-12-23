@@ -301,8 +301,7 @@ def test_the_note_index_follows_every_note_write(tmp_path, canonical_store_autho
 
 
 def test_doctor_names_the_rebuild_command_for_a_word_index_finding():
-    from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import message_for_reason
+    from daecore.doctor.findings import action_for_reason, message_for_reason
 
     assert 'daecore memory rebuild-word-index' in action_for_reason('memory_word_index_mismatch')
     assert 'word index' in message_for_reason('memory_word_index_mismatch')

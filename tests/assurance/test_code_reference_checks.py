@@ -178,7 +178,7 @@ def test_a_project_enabled_again_starts_without_a_blocked_name(tmp_path):
 
 
 def test_a_stall_still_shows_under_a_miscount(tmp_path):
-    from daecore.doctor.render import detail_for_counts
+    from daecore.doctor.findings import detail_for_counts
 
     # A refusal among checks that keep ending unfinished: the stall's latest reason still shows.
     rows = [checked(**BOTH), *times(13, unfinished('must_run_again')), refused(),
@@ -191,7 +191,7 @@ def test_a_stall_still_shows_under_a_miscount(tmp_path):
 
 
 def test_a_project_both_held_back_and_then_unreadable_counts_as_both(tmp_path):
-    from daecore.doctor.render import detail_for_counts
+    from daecore.doctor.findings import detail_for_counts
 
     # A name stayed blocked, and the 24 finished checks since could not read the project, carrying that count.
     rows = [checked(ws_a=BLOCKED, ws_b=CLEAN, stuck={'ws-a': 1}),
@@ -435,7 +435,7 @@ def test_other_lines_that_cannot_be_read_are_skipped(tmp_path):
 
 
 def test_doctor_states_what_it_counted():
-    from daecore.doctor.render import detail_for_counts, message_for_reason
+    from daecore.doctor.findings import detail_for_counts, message_for_reason
 
     assert detail_for_counts(STALLED, {'unfinished_checks': 40}) == '40 unfinished checks since the last finished one'
     # The thresholds Doctor applies are the ones the messages name.
