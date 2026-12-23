@@ -90,7 +90,6 @@ def make_embedder(
     providers=None,
     model_id: str | None = None,
     *,
-    cpu_batch_cap: int | None = None,
     share_with=None,
     role=ModelRole.CORPUS_EMBEDDING,
 ):
@@ -138,7 +137,6 @@ def make_embedder(
         providers=providers,
         threads=threads,
         specific_model_path=specific_path,
-        batch_limit=cpu_batch_cap if providers[0] == "CPUExecutionProvider" else None,
         role=role,
         **({'share_with': share_with} if share_with is not None else {}),
     )
@@ -150,10 +148,9 @@ def make_embedder(
 class BuildEmbedderLease:
     """Own a lazy embedding view. Only the service can offer an existing encoder."""
 
-    def __init__(self, *, model_id: str, providers=None, cpu_batch_cap: int | None = None, embedder_factory=None):
+    def __init__(self, *, model_id: str, providers=None, embedder_factory=None):
         self._model_id = model_id
         self._providers = tuple(providers) if providers is not None else None
-        self._cpu_batch_cap = cpu_batch_cap
         self._embedder_factory = embedder_factory
         self._session = None
         self.constructions = 0
@@ -172,8 +169,7 @@ class BuildEmbedderLease:
                 list(self._providers) if self._providers is not None else None
             )
             factory = make_embedder if self._embedder_factory is None else self._embedder_factory
-            options = {} if self._cpu_batch_cap is None else {'cpu_batch_cap': self._cpu_batch_cap}
-            self._session = factory(providers=providers, model_id=self._model_id, **options)
+            self._session = factory(providers=providers, model_id=self._model_id)
             self.constructions += 1
         return self._session
 

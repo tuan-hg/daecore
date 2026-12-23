@@ -126,7 +126,7 @@ def test_a_bundle_the_encoder_cannot_serve_allocates_no_session(monkeypatch, tmp
                                providers=['CPUExecutionProvider'], specific_model_path=str(tmp_path))
 
 
-@pytest.mark.parametrize('difference', ['threads', 'provider', 'artifact', 'prefix', 'geometry', 'path'])
+@pytest.mark.parametrize('difference', ['threads', 'provider', 'artifact', 'prefix', 'path'])
 def test_only_the_complete_session_contract_can_share(factory, difference):
     make, encoders = factory
     first = make()
@@ -135,7 +135,6 @@ def test_only_the_complete_session_contract_can_share(factory, difference):
         'provider': {'providers': ['CPUExecutionProvider']},
         'artifact': {'spec': replace(first.input_spec, revision='another-artifact')},
         'prefix': {'spec': replace(first.input_spec, query_prefix='different ')},
-        'geometry': {'batch_limit': 1},
         'path': {'specific_model_path': 'different-model-directory'},
     }
     second = make(share_with=first, **changes[difference])

@@ -31,7 +31,6 @@ _DIM = 768
 _EXHAUSTED = build_memory(device=0)
 _MID = build_memory(device=4 << 30)
 _ROOMY = build_memory()
-_CPU_CONSTRAINED = build_memory(host=None, cpu=True)
 _RAM_STARVED = build_memory(host=2 << 30)
 
 
@@ -224,7 +223,7 @@ def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch
 def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
     events: list = []
 
-    def _fake_make(providers=None, model_id=None, cpu_batch_cap=None):
+    def _fake_make(providers=None, model_id=None):
         events.append("embed_construct")
 
         class _E(_StubEmbedder):
@@ -274,37 +273,6 @@ def test_build_releases_checked_inputs_when_model_release_fails(tmp_path, monkey
     # A retry can take the writer's lease. The failed release did not publish the candidate.
     with generations.generation_lease(cfg.index_path):
         assert not generations.index_exists(cfg.index_path)
-
-
-# --------------------------------------------------------------------------
-# Unknown CPU capacity
-# --------------------------------------------------------------------------
-
-
-def test_unknown_cpu_capacity_forces_batch_one_on_the_dense_session(
-    tmp_path,
-    monkeypatch,
-):
-    cfg = _register_one(tmp_path)
-    observed_caps: list[int | None] = []
-
-    def _make_embedder(**kwargs):
-        observed_caps.append(kwargs.get("cpu_batch_cap"))
-        return _StubEmbedder()
-
-    monkeypatch.setattr(embedders, "make_embedder", _make_embedder)
-    monkeypatch.setattr(
-        embedders,
-        "embed_providers_for_model",
-        lambda _model: ["CPUExecutionProvider"],
-    )
-    monkeypatch.setattr(
-        build_residency, "capture_build_memory", lambda *_a, **_kwargs: _CPU_CONSTRAINED,
-    )
-
-    rebuild.build_global_index(cfg, load_registry())
-
-    assert 1 in observed_caps
 
 
 # --------------------------------------------------------------------------

@@ -191,7 +191,7 @@ class ModelResidency:
         # to its owner rather than lending a retired session to a new reader.
         return build if build is not None and build.execution_identity is not None else None
 
-    def build_embedder(self, *, model_id, providers, cpu_batch_cap=None):
+    def build_embedder(self, *, model_id, providers):
         """Give an automatic build its own plan over a compatible encoder."""
         from daecore.inference.execution import request_lock
         from daecore.inference.profile import ModelRole, placement, should_attempt
@@ -200,22 +200,19 @@ class ModelResidency:
         corpus = placement(ModelRole.CORPUS_EMBEDDING)
         if providers is None:
             providers = list(corpus.provider_chain)
-        options = {} if cpu_batch_cap is None else {'cpu_batch_cap': cpu_batch_cap}
         # The build retains its own admission policy. A different placement
         # or a paused serving role cannot lend or publish a serving peer.
         if tuple(providers) != tuple(corpus.provider_chain) or not should_attempt(ModelRole.CORPUS_EMBEDDING):
-            return embedders.make_embedder(model_id=model_id, providers=providers, **options)
+            return embedders.make_embedder(model_id=model_id, providers=providers)
 
         key = model_id, corpus.realization, tuple(providers)
         with request_lock(self._model_build_lock, provider=providers[0], availability_wait=False):
             with self._singleton_lock:
                 self._ensure_open()
                 peer = self._sharing_peer(key)
-            if peer is not None and peer.execution_identity is not None:
-                options['share_with'] = peer
-            # The managed encoder also checks the staged path, model, thread
-            # count, runtime and batch limit before accepting the peer.
-            view = embedders.make_embedder(model_id=model_id, providers=providers, **options)
+            sharing = {'share_with': peer} if peer is not None and peer.execution_identity is not None else {}
+            # The managed encoder also checks the staged path, model, thread count and runtime before it accepts the peer.
+            view = embedders.make_embedder(model_id=model_id, providers=providers, **sharing)
             self._build_views[key] = view
             return view
 

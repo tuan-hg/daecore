@@ -31,7 +31,6 @@ def test_sequential_fit_and_measured_shortfall(build, domain):
     expected = ResidencyMode.SEQUENTIAL if build is BuildClass.DELTA else ResidencyMode.OFFLINE_REQUIRED
     result = decide(build, replace(memory(host=2100, device=2100), **{domain: capacity(2099)}))
     assert result.mode is expected and result.pressure
-    assert result.batch_cap == 1
     shortfall = 1 / (1 << 20) if domain == 'host' and build is not BuildClass.DELTA else None
     assert host_memory_shortfall_mb(result) == shortfall
 
@@ -46,7 +45,7 @@ def test_unknown_never_refuses_or_moves_the_model_to_cpu(build, domain):
         m = replace(m, **{domain: capacity(None)})
     result = decide(build, m)
     assert result.mode is ResidencyMode.SEQUENTIAL
-    assert result.embedder_target == 'accelerator' and result.batch_cap == 1
+    assert result.embedder_target == 'accelerator'
     assert result.capacity_unknown and result.host_shortfall_mb is None
 
 
@@ -54,7 +53,7 @@ def test_cpu_uses_the_same_capacity_without_fixed_two_or_four_gib_floor():
     result = decide(BuildClass.FULL, memory(host=2100, device='cpu'))
     assert result.mode is ResidencyMode.SEQUENTIAL and result.embedder_target == 'cpu'
     assert not result.pressure
-    assert decide(BuildClass.FULL, memory(host=None, device='cpu')).batch_cap == 1
+    assert decide(BuildClass.FULL, memory(host=None, device='cpu')).mode is ResidencyMode.SEQUENTIAL
     assert decide(BuildClass.FULL, memory(host=2099, device='cpu')).mode is ResidencyMode.OFFLINE_REQUIRED
 
 

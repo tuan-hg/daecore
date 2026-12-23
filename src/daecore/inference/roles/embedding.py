@@ -152,7 +152,7 @@ class _EmbeddingSession:
             view._closed = True
 
 
-def _session_contract(spec, providers, threads, path, batch_limit):
+def _session_contract(spec, providers, threads, path):
     import onnxruntime
 
     from daecore.inference.providers import provider_entries
@@ -165,7 +165,7 @@ def _session_contract(spec, providers, threads, path, batch_limit):
                     (entry[0], tuple(sorted(entry[1].items())))
                     for entry in provider_entries(list(providers)))
     return (spec, tuple(providers), options, threads, str(Path(path).resolve()),
-            batch_limit, onnxruntime.__version__)
+            onnxruntime.__version__)
 
 
 def _is_count(value) -> bool:
@@ -215,19 +215,16 @@ class ManagedTextEmbedding:
     """
 
     def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path,
-                 batch_limit=None, share_with=None, role=ModelRole.CORPUS_EMBEDDING):
+                 share_with=None, role=ModelRole.CORPUS_EMBEDDING):
         if not providers:
             raise ValueError('managed embedding requires an explicit provider chain')
         geometry = dict(spec.batch_geometry).get(providers[0])
         if geometry is None:
             raise ValueError("embedding needs a qualified batch geometry for its provider")
-        if batch_limit is not None and not _is_count(batch_limit):
-            raise ValueError('embedding batch limit must be positive')
         self._provider = providers[0]
         self._role = role
-        self._batch_limit = min(batch_limit or geometry.max_rows, geometry.max_rows)
         self._geometry = SessionGeometry(geometry, None)
-        self._contract = _session_contract(spec, providers, threads, specific_model_path, self._batch_limit)
+        self._contract = _session_contract(spec, providers, threads, specific_model_path)
         self._closed = False
         self._native = self._session_of(share_with)
         if self._native is None:
@@ -370,7 +367,7 @@ class ManagedTextEmbedding:
             raise ValueError("embedding input_role must be passage or query")
         if not _is_count(batch_size):
             raise ValueError("embedding batch size must be positive")
-        yield from self._planned_embed(texts, min(batch_size, self._batch_limit), input_role)
+        yield from self._planned_embed(texts, batch_size, input_role)
 
 
 def create_embedder(
@@ -379,7 +376,6 @@ def create_embedder(
     providers: list[str],
     threads: int,
     specific_model_path: str,
-    batch_limit: int | None = None,
     share_with=None,
     role=ModelRole.CORPUS_EMBEDDING,
 ):
@@ -396,7 +392,6 @@ def create_embedder(
         providers=providers,
         threads=threads,
         specific_model_path=specific_model_path,
-        batch_limit=batch_limit,
         share_with=share_with,
         role=role,
     )

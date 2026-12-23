@@ -61,7 +61,6 @@ def plan_build_residency(config: Config, serving: Path, *, cold: bool, embedder_
     embed_lease = embedders.BuildEmbedderLease(
         model_id=config.embedder_model,
         providers=embedder_providers,
-        cpu_batch_cap=residency_decision.batch_cap,
         embedder_factory=embedder_factory,
     )
     return residency_decision, embed_lease

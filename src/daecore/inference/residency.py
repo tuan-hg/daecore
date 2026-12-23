@@ -64,7 +64,6 @@ class ResidencyDecision:
     embedder_target: str = 'accelerator'
     host_shortfall_mb: float | None = None
     capacity_unknown: bool = False
-    batch_cap: int | None = None
     pressure: bool = False
 
     def to_payload(self) -> dict:
@@ -122,7 +121,7 @@ def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> Re
         vram_reserve_mb=mb(memory.device.reserve_bytes) if memory.device else 0,
         ram_reserve_mb=mb(memory.host.reserve_bytes), override=override, embedder_target=target,
         host_shortfall_mb=shortfall, capacity_unknown=unknown,
-        batch_cap=1 if unknown or short else None, pressure=unknown or short,
+        pressure=unknown or short,
     )
 
 

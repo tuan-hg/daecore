@@ -97,10 +97,10 @@ class TestRefusalRendering:
     def test_a_non_residency_error_is_left_alone(self):
         assert host_memory_floor_refusal(RuntimeError("disk"), subject="refresh") is None
 
-    def test_an_unmeasurable_host_keeps_its_placement_and_attempts_one_row(self):
+    def test_an_unmeasurable_host_keeps_its_placement(self):
         decision = _floor_decision(None)
         assert decision.mode is residency.ResidencyMode.SEQUENTIAL
-        assert decision.batch_cap == 1 and decision.capacity_unknown
+        assert decision.capacity_unknown
         assert host_memory_floor_refusal(residency.ResidencyEscalationRequired(decision), subject='refresh') is None
 
     def test_the_accelerator_ram_floor_is_refused_the_same_way(self):
