@@ -10,7 +10,7 @@ import pytest
 
 from daecore.memory import index_projection
 from daecore.memory.code_references import limits
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
 from daecore.storage.index import connections
 from daecore.time_utils import utc_now
@@ -574,7 +574,7 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
 
 
 def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting(served):
-    from daecore.memory.code_references.decisions import NameReview
+    from daecore.memory.code_references.results import NameReview
     from daecore.memory.code_references.targets import assertion_basis, current_targets
 
     tools, _, store = served

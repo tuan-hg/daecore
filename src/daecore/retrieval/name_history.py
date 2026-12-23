@@ -13,9 +13,9 @@ from pathlib import Path
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
 from daecore.memory.code_references.check_record import UncheckedReason
-from daecore.memory.code_references.decisions import NameObservation
 from daecore.memory.code_references.listings import AliasListing, ListingChanged
 from daecore.memory.code_references.rounds import NameCapture, RoundProject, RoundReport
+from daecore.memory.code_references.rows import NameObservation
 from daecore.memory.code_references.support import current_name_support
 from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
 from daecore.memory.records.authorship import MemoryAuthor
@@ -410,7 +410,7 @@ def change_name_reviews(
 
 
 def _reviews(seen, reason, now, author):
-    from daecore.memory.code_references.decisions import NameReview
+    from daecore.memory.code_references.results import NameReview
 
     return {key: NameReview(disappearance, reason, now.timestamp(), author.client, author.model)
             for key, disappearance in seen.items()}

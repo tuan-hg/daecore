@@ -4,9 +4,9 @@ from __future__ import annotations
 from itertools import batched
 
 from daecore.memory.code_references.check_record import UncheckedReason
-from daecore.memory.code_references.decisions import NameObservation
 from daecore.memory.code_references.listings import AliasListing
 from daecore.memory.code_references.rounds import RoundProject
+from daecore.memory.code_references.rows import NameObservation
 from daecore.memory.code_references.targets import target_key
 
 

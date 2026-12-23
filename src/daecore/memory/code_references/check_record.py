@@ -42,6 +42,16 @@ class UnfinishedReason(StrEnum):
     UNACCOUNTED = 'unaccounted'
 
 
+# What a record can carry beside its kind and reason: a finished one, and an unfinished one by its reason.
+_FINISHED_PARTS = frozenset({'workspaces', 'unchecked', 'stuck'})
+_UNFINISHED_PARTS = {
+    UnfinishedReason.MUST_RUN_AGAIN: frozenset({'unchecked'}),
+    UnfinishedReason.FAILED: frozenset({'detail'}),
+    UnfinishedReason.UNACCOUNTED: frozenset({'missing', 'unexpected'}),
+}
+_PARTS = _FINISHED_PARTS.union(*_UNFINISHED_PARTS.values())
+
+
 @dataclass(frozen=True, slots=True)
 class CheckRecord:
     """The one record a round leaves in the daemon's log when it ends. The round writes it with ``checked`` or
@@ -69,19 +79,22 @@ class CheckRecord:
 
     def __post_init__(self) -> None:
         # No caller can make a record that contradicts itself, so none is ever written.
-        if self.finished:
-            if (self.reason is not None or self.detail is not None or self.missing or self.unexpected
-                    or self.workspaces.keys() & self.unchecked.keys()
-                    or not self.stuck.keys() <= self.workspaces.keys() | self.unchecked.keys()):
-                raise ValueError('a finished check names no end reason, no workspace both checked and not, and '
-                                 'blocked names only in a workspace it names')
-        elif (self.workspaces or self.stuck or self.reason is None
-              or (self.unchecked and self.reason is not UnfinishedReason.MUST_RUN_AGAIN)
-              or (self.detail is not None and self.reason is not UnfinishedReason.FAILED)
-              or ((self.missing or self.unexpected) and self.reason is not UnfinishedReason.UNACCOUNTED)
-              or (self.reason is UnfinishedReason.UNACCOUNTED and not (self.missing or self.unexpected))):
-            raise ValueError('an unfinished check names only its reason, a failure its error, a rerun the '
-                             'workspaces it could not check, and an unaccounted one what it missed')
+        carried = {part for part in _PARTS if getattr(self, part) not in (None, 0, {})}
+        if not (self._finished_agrees(carried) if self.finished else self._unfinished_agrees(carried)):
+            raise ValueError('a finished check names no end reason, no workspace both checked and not, and blocked names '
+                             'only in a workspace it names' if self.finished else
+                             'an unfinished check names only its reason, a failure its error, a rerun the workspaces it '
+                             'could not check, and an unaccounted one what it missed')
+
+    def _finished_agrees(self, carried) -> bool:
+        if self.reason is not None or not carried <= _FINISHED_PARTS or self.workspaces.keys() & self.unchecked.keys():
+            return False
+        return self.stuck.keys() <= self.workspaces.keys() | self.unchecked.keys()
+
+    def _unfinished_agrees(self, carried) -> bool:
+        if self.reason is None or not carried <= _UNFINISHED_PARTS.get(self.reason, frozenset()):
+            return False
+        return bool(carried) or self.reason is not UnfinishedReason.UNACCOUNTED
 
     @classmethod
     def checked(cls, counts, unchecked, stuck=None) -> CheckRecord:
@@ -128,35 +141,41 @@ class CheckRecord:
     @classmethod
     def parse(cls, kind: str, row: Mapping) -> CheckRecord:
         """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write."""
+        if kind == cls.FINISHED:
+            return cls._parse_finished(row)
         if kind == cls.UNFINISHED:
-            reason, detail = row.get('reason'), row.get('detail')
-            rerun = reason == UnfinishedReason.MUST_RUN_AGAIN
-            counted = reason == UnfinishedReason.UNACCOUNTED
-            if not (isinstance(reason, str) and reason in _UNFINISHED_REASONS and _detail(row)
-                    and 'workspaces' not in row and ('unchecked' in row) == rerun
-                    and (counted == ('missing' in row) == ('unexpected' in row))
-                    and (not counted or (_count(row['missing']) and _count(row['unexpected'])))):
-                raise ValueError('an unfinished code reference check left a record that cannot be read')
-            return cls(False, unchecked=_parse_unchecked(row['unchecked']) if rerun else {},
-                       reason=UnfinishedReason(reason), detail=detail,
-                       missing=row.get('missing', 0), unexpected=row.get('unexpected', 0))
-        if kind != cls.FINISHED:
-            raise ValueError(f'{kind!r} is not a code reference check record')
-        if row.keys() & {'reason', 'detail', 'missing', 'unexpected'}:
-            raise ValueError('a finished code reference check left a record that cannot be read')
-        workspaces, stuck = row.get('workspaces'), row.get('stuck_unstable')
-        unchecked = _parse_unchecked(row.get('unchecked'))
-        if not (isinstance(workspaces, dict) and not workspaces.keys() & unchecked.keys()
-                and all(_tally(counts) for counts in workspaces.values())
-                and isinstance(stuck, dict) and all(_count(count) for count in stuck.values())
-                and stuck.keys() <= workspaces.keys() | unchecked.keys()):
-            raise ValueError('a finished code reference check left a record that cannot be read')
+            return cls._parse_unfinished(row)
+        raise ValueError(f'{kind!r} is not a code reference check record')
+
+    @classmethod
+    def _parse_finished(cls, row: Mapping) -> CheckRecord:
+        workspaces, stuck, unchecked = row.get('workspaces'), row.get('stuck_unstable'), _parse_unchecked(row.get('unchecked'))
+        if row.keys() & {'reason', 'detail', 'missing', 'unexpected'} or not _counts(stuck):
+            raise _unreadable()
+        if not isinstance(workspaces, dict) or not all(map(_tally, workspaces.values())):
+            raise _unreadable()
+        if not stuck.keys() <= workspaces.keys() | unchecked.keys():
+            raise _unreadable()
         return cls(True, workspaces=workspaces, unchecked=unchecked,
                    stuck={key: value for key, value in stuck.items() if value})
 
+    @classmethod
+    def _parse_unfinished(cls, row: Mapping) -> CheckRecord:
+        reason = _reason(UnfinishedReason, row)
+        parts = _UNFINISHED_PARTS.get(reason, frozenset())
+        # A failure can go without its error's name; every other part is written whenever its reason carries it.
+        always = {'workspaces', 'unchecked', 'missing', 'unexpected'}
+        if row.keys() & always != parts & always:
+            raise _unreadable()
+        counts = {part: row[part] for part in parts & {'missing', 'unexpected'}}
+        if not _counts(counts):
+            raise _unreadable()
+        unchecked = _parse_unchecked(row['unchecked']) if 'unchecked' in parts else {}
+        return cls(False, unchecked=unchecked, reason=reason, detail=row.get('detail'), **counts)
 
-_UNFINISHED_REASONS = frozenset(UnfinishedReason)
-_UNCHECKED_REASONS = frozenset(UncheckedReason)
+
+def _unreadable() -> ValueError:
+    return ValueError('a code reference check left a record that cannot be read')
 
 
 def _why_unchecked(unchecked) -> dict[str, tuple[UncheckedReason, str | None]]:
@@ -167,22 +186,32 @@ def _count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _detail(fields: Mapping) -> bool:
-    """Whether ``fields`` has no error name, or a non-empty one, as a record is written."""
-    return 'detail' not in fields or isinstance(fields['detail'], str) and bool(fields['detail'])
+def _counts(value: object) -> bool:
+    return isinstance(value, dict) and all(map(_count, value.values()))
 
 
 def _tally(counts: object) -> bool:
-    return (isinstance(counts, dict) and 'eligible' in counts
-            and all(key in TALLY_KEYS and _count(value) for key, value in counts.items()))
+    return _counts(counts) and 'eligible' in counts and counts.keys() <= set(TALLY_KEYS)
+
+
+def _reason(reasons: type[StrEnum], fields: Mapping):
+    """The reason ``fields`` gives, one of ``reasons``, with no error name or a non-empty one, as a record is written."""
+    reason, detail = fields.get('reason'), fields.get('detail', 'none given')
+    if not isinstance(reason, str) or not isinstance(detail, str) or not detail:
+        raise _unreadable()
+    return reasons(reason)
 
 
 def _parse_unchecked(value: object) -> dict[str, tuple[UncheckedReason, str | None]]:
-    if not (isinstance(value, dict) and all(
-            isinstance(why, dict) and set(why) <= {'reason', 'detail'} and isinstance(why.get('reason'), str)
-            and why['reason'] in _UNCHECKED_REASONS and _detail(why) for why in value.values())):
-        raise ValueError('a code reference check left a record that cannot be read')
-    return {workspace_id: (UncheckedReason(why['reason']), why.get('detail')) for workspace_id, why in value.items()}
+    if not isinstance(value, dict):
+        raise _unreadable()
+    return {workspace_id: _parse_why(why) for workspace_id, why in value.items()}
+
+
+def _parse_why(why: object) -> tuple[UncheckedReason, str | None]:
+    if not isinstance(why, dict) or not why.keys() <= {'reason', 'detail'}:
+        raise _unreadable()
+    return _reason(UncheckedReason, why), why.get('detail')
 
 
 __all__ = ['CHANGED', 'CheckRecord', 'TALLY_KEYS', 'UncheckedReason', 'UnfinishedReason']

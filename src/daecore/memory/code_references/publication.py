@@ -7,8 +7,9 @@ from itertools import batched
 
 from daecore.memory.code_references import limits, listings
 from daecore.memory.code_references.check_record import CHANGED
-from daecore.memory.code_references.decisions import decide_result, decide_rows
+from daecore.memory.code_references.results import decide_result
 from daecore.memory.code_references.rounds import NameCapture, RoundReport
+from daecore.memory.code_references.rows import decide_rows
 from daecore.memory.code_references.targets import (
     assertion_basis,
     current_targets,

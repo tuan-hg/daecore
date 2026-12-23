@@ -10,8 +10,8 @@ from pathlib import PurePosixPath
 from typing import NotRequired, TypedDict
 
 from daecore.documents.excerpts import bounded_prefix
-from daecore.memory.code_references.decisions import NameHistory
 from daecore.memory.code_references.published_round import NameRound
+from daecore.memory.code_references.rows import NameHistory
 from daecore.memory.code_references.targets import (
     assertion_basis,
     current_targets,

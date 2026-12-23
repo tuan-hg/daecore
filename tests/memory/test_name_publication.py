@@ -5,7 +5,7 @@ import pytest
 
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.code_references import limits
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.targets import target_key
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement

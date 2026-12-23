@@ -2,7 +2,7 @@
 from contextlib import closing
 
 from daecore.config import load_config
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES

@@ -10,7 +10,7 @@ import pytest
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.daemon_process.name_observation import observe_names
 from daecore.memory.code_references import targets
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.support import current_name_support, read_names_upkeep
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator

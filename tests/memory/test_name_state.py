@@ -3,19 +3,21 @@ from dataclasses import replace
 
 import pytest
 
-from daecore.memory.code_references.decisions import (
+from daecore.memory.code_references.results import (
     ABSENCE_SECONDS,
+    NameResult,
+    decide_result,
+    disappearance_id,
+)
+from daecore.memory.code_references.rows import (
     CONCLUDED,
     HELD_BACK,
     UNSTABLE,
     UNSTABLE_LIMIT,
     NameObservation,
-    NameResult,
     RoundRow,
     decide_name,
-    decide_result,
     decide_rows,
-    disappearance_id,
 )
 from daecore.memory.code_references.targets import outside_every_root, root_parts
 from daecore.name_coverage import NameCoverage

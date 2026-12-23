@@ -71,6 +71,25 @@ class AliasListing:
         return hashlib.sha256(json.dumps(['listing', workspace_id, round_id, self.identity]).encode('ascii')).hexdigest()
 
 
+def _differences(stored, current):
+    """Walk two listings in path order: each path that differs, with its current pair, or None for one that is gone."""
+    earlier = iter(stored)
+    old = next(earlier, None)
+    for new in current:
+        while old is not None and old[0] < new[0]:
+            yield old[0], None
+            old = next(earlier, None)
+        if old is None or old[0] != new[0]:
+            yield new[0], new
+            continue
+        if old[1] != new[1]:
+            yield new[0], new
+        old = next(earlier, None)
+    while old is not None:
+        yield old[0], None
+        old = next(earlier, None)
+
+
 @dataclass(frozen=True, slots=True)
 class ListingChange:
     """The files that turn a project's stored listing into the one its round checked."""
@@ -83,27 +102,14 @@ class ListingChange:
     def between(cls, alias_map: str, stored, listing: AliasListing, *, limit: int) -> ListingChange | None:
         """Compare two lists in path order; None once more than ``limit`` files differ."""
         gone, written = [], []
-        kept = iter(stored)
-        old = next(kept, None)
         with closing(listing.verified_pages()) as pages:
-            for page in pages:
-                for new in page:
-                    while old is not None and old[0] < new[0]:
-                        gone.append(old[0])
-                        old = next(kept, None)
-                    if old is not None and old[0] == new[0]:
-                        if old[1] != new[1]:
-                            written.append(new)
-                        old = next(kept, None)
-                    else:
-                        written.append(new)
-                    if len(gone) + len(written) > limit:
-                        return None
-        while old is not None:
-            gone.append(old[0])
-            if len(gone) + len(written) > limit:
-                return None
-            old = next(kept, None)
+            for path, pair in _differences(stored, (pair for page in pages for pair in page)):
+                if pair is None:
+                    gone.append(path)
+                else:
+                    written.append(pair)
+                if len(gone) + len(written) > limit:
+                    return None
         return cls(alias_map, tuple(gone), tuple(written))
 
     def applied(self, stored):

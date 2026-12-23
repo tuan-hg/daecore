@@ -11,7 +11,7 @@ import pytest
 from daecore.memory.canonical import access_lock
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.code_references import limits, rounds, targets
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.targets import NameTarget, assertion_basis, target_key
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
@@ -221,7 +221,7 @@ def test_erasure_between_batches_stops_the_round_and_leaves_nothing_of_that_memo
 def test_an_acknowledgment_between_batches_lets_the_round_publish(store, monkeypatch):
     """An acknowledgment changes the review queue, never a round's names: a round staging across it publishes,
     and the acknowledged disappearance, which the round did not change, stays acknowledged."""
-    from daecore.memory.code_references.decisions import NameReview
+    from daecore.memory.code_references.results import NameReview
     from daecore.memory.code_references.targets import current_targets
 
     one_name_per_batch(monkeypatch)

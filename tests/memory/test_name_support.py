@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS, NameReview
+from daecore.memory.code_references.results import ABSENCE_SECONDS, NameReview
 from daecore.memory.code_references.support import (
     MissingName,
     MissingWorkspace,

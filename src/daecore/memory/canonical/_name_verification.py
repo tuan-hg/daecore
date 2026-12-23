@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from daecore.memory.canonical._name_history import _EVIDENCE_COLUMNS, _wanted_names
-from daecore.memory.code_references.decisions import FRESH_OUTCOMES, UNSTABLE_LIMIT
+from daecore.memory.code_references.rows import FRESH_OUTCOMES, UNSTABLE_LIMIT
 
 
 class StagedRound(NamedTuple):

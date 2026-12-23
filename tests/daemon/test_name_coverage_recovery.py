@@ -2,7 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from tests._helpers.name_rounds import histories
 from tests.daemon.test_name_state_recovery import NOW, git_root, roundtrip

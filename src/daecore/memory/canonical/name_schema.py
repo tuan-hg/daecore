@@ -11,12 +11,8 @@ from itertools import combinations
 
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.memory.code_references.check_record import UncheckedReason
-from daecore.memory.code_references.decisions import (
-    CARRIED,
-    FRESH_OUTCOMES,
-    RESULT_STATES,
-    RETAINED,
-)
+from daecore.memory.code_references.results import RESULT_STATES
+from daecore.memory.code_references.rows import CARRIED, FRESH_OUTCOMES, RETAINED
 
 _RECORD_CHECK = sql_reference_check('record_id', EvidenceKind.MEMORY)
 # Every kind store layout 41 has held. Since 2026-12-22 only file names and paths are written; a round checked

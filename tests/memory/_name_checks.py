@@ -2,7 +2,7 @@
 from datetime import UTC, datetime
 
 from daecore.memory.code_references import limits
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from tests._helpers.name_rounds import flags, publish_round
 
 NOW = datetime(2026, 10, 20, tzinfo=UTC)

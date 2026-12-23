@@ -15,7 +15,7 @@ import pytest
 
 from daecore.config import UpdatesConfig, load_authority, load_config, resolve_workspace_policy
 from daecore.daemon_process import name_observation
-from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.targets import assertion_basis, current_targets
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
