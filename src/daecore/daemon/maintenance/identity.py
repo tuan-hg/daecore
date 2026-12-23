@@ -16,6 +16,8 @@ from daecore.file_hash import sha256_file
 from daecore.time_utils import format_time, utc_now
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from daecore.memory.canonical.store_schema import StoreRead
 
 
@@ -93,7 +95,7 @@ def raw_family_sha256(path: Path, resource: str) -> str:
     return digest.hexdigest()
 
 
-def _required_snapshot_field(snapshot: dict[str, object], name: str) -> object:
+def _required_snapshot_field(snapshot: Mapping[str, object], name: str) -> object:
     if name not in snapshot:
         raise MaintenanceIdentityError(
             f"encrypted store identity omitted {name.replace('_', ' ')}"
@@ -101,100 +103,69 @@ def _required_snapshot_field(snapshot: dict[str, object], name: str) -> object:
     return snapshot[name]
 
 
-def _capture_store_identity(config: Any, read: _FileRead) -> StoreIdentitySnapshot:
-    from daecore.memory.canonical.location import resolve_memory_store_location
-    from daecore.memory.canonical.store_schema import StoreRead
-    from daecore.memory.store import (
-        EcsRequiredButUnavailableError,
-        MemoryStore,
-        StoreNotProvisionedError,
+def _absent_store() -> StoreIdentitySnapshot:
+    return StoreIdentitySnapshot(
+        semantic_sha256=hashlib.sha256(b"daecore:absent-store:v1").hexdigest(),
+        schema_version="absent",
+        record_count=0,
+        projection_outbox_count=0,
+        projection_outbox_max_seq=0,
     )
 
-    def absent() -> StoreIdentitySnapshot:
+
+def _raw_store_identity(store_path: Path, *, schema_version: str, reason: str) -> StoreIdentitySnapshot:
+    """Attest an unread store's bytes, which keeps its maintenance possible, and record the degradation.
+
+    `locked` means this runtime cannot decrypt a store that may be healthy. `unreadable` means the key worked and
+    the read failed, so the store is likely corrupt. Reopen verification refuses only `unreadable`, unless the store
+    was already degraded at entry.
+    """
+    from daecore.daemon.maintenance.events import emit_maintenance_event
+
+    emit_maintenance_event("maintenance.identity.unreadable", level="warn", reason=f"{reason}; identity is a raw byte hash")
+    return StoreIdentitySnapshot(
+        semantic_sha256=raw_family_sha256(store_path, 'encrypted store'),
+        schema_version=schema_version,
+        record_count=0,
+        projection_outbox_count=0,
+        projection_outbox_max_seq=0,
+    )
+
+
+def _locked_store(config: Any, cause: Exception) -> StoreIdentitySnapshot:
+    from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
+    from daecore.security.key_material import encrypted_artifacts_present
+
+    home = Path(config.memory_root).parent
+    if not encrypted_artifacts_present(home):
+        return _absent_store()
+    store_path = home / "projects" / GLOBAL_MEMORY_STORE_ID / "store.enc"
+    if file_probe.path_is_file(store_path):
+        return _raw_store_identity(
+            store_path, schema_version="locked", reason="encrypted store key plane unavailable")
+    raise MaintenanceIdentityError(
+        "maintenance identity could not locate the encrypted store"
+    ) from cause
+
+
+def _unreadable_store(store: Any, cause: Exception) -> StoreIdentitySnapshot:
+    store_path = getattr(store.database, "store_path", None)
+    if isinstance(store_path, Path) and file_probe.path_is_file(store_path):
+        # Refusing a corrupt store here would strand `memory restore`, the command that repairs it.
+        return _raw_store_identity(
+            store_path, schema_version="unreadable",
+            reason=f"encrypted store semantic read failed ({exception_text.type_name(cause)})")
+    raise MaintenanceIdentityError(
+        "maintenance identity could not read the canonical store"
+    ) from cause
+
+
+def _store_snapshot(config: Any, raw: Mapping[str, object]) -> StoreIdentitySnapshot:
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.canonical.store_schema import StoreRead
+
+    try:
         return StoreIdentitySnapshot(
-            semantic_sha256=hashlib.sha256(b"daecore:absent-store:v1").hexdigest(),
-            schema_version="absent",
-            record_count=0,
-            projection_outbox_count=0,
-            projection_outbox_max_seq=0,
-        )
-
-    try:
-        store = MemoryStore(config, create=False, recovery_ro=True)
-    except StoreNotProvisionedError:
-        return absent()
-    except EcsRequiredButUnavailableError as exc:
-        from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
-        from daecore.security.key_material import encrypted_artifacts_present
-
-        home = Path(config.memory_root).parent
-        if not encrypted_artifacts_present(home):
-            return absent()
-        store_path = home / "projects" / GLOBAL_MEMORY_STORE_ID / "store.enc"
-        if file_probe.path_is_file(store_path):
-            from daecore.daemon.maintenance.events import emit_maintenance_event
-
-            # Byte-stability attestation, not a health claim: the identity
-            # degrades to raw file hashing so maintenance of a store whose
-            # key plane is unavailable stays possible. Surface the
-            # degradation — verification still proves only that bytes did
-            # not change. `locked` (access-shaped: the artifact may be
-            # healthy, this runtime just cannot decrypt it) is deliberately
-            # distinct from `unreadable` (corruption-shaped: a readable
-            # surface failed its semantic read) — reopen verification
-            # refuses only the latter.
-            emit_maintenance_event(
-                "maintenance.identity.unreadable",
-                level="warn",
-                reason="encrypted store key plane unavailable; identity is a raw byte hash",
-            )
-            return StoreIdentitySnapshot(
-                semantic_sha256=raw_family_sha256(store_path, 'encrypted store'),
-                schema_version="locked",
-                record_count=0,
-                projection_outbox_count=0,
-                projection_outbox_max_seq=0,
-            )
-        raise MaintenanceIdentityError(
-            "maintenance identity could not locate the encrypted store"
-        ) from exc
-    except Exception as exc:
-        raise MaintenanceIdentityError(
-            "maintenance identity could not open the canonical store read-only"
-        ) from exc
-    try:
-        raw = store.read_identity_snapshot(known=lambda: read.known(store.database.store_path))
-    except Exception as exc:
-        database = store.database
-        store_path = getattr(database, "store_path", None)
-        from daecore.daemon.maintenance.events import emit_maintenance_event
-
-        if isinstance(store_path, Path) and file_probe.path_is_file(store_path):
-            # A corrupt encrypted store must still admit the fence: refusing
-            # here would strand `memory restore` — the verb that repairs
-            # exactly this state. Corruption-shaped (`unreadable`, not
-            # `locked`): the key plane worked and the semantic read failed,
-            # so reopen verification refuses to present this state as
-            # verified unless entry was already degraded.
-            emit_maintenance_event(
-                "maintenance.identity.unreadable",
-                level="warn",
-                reason=f"encrypted store semantic read failed ({exception_text.type_name(exc)}); identity is a raw byte hash",
-            )
-            return StoreIdentitySnapshot(
-                semantic_sha256=raw_family_sha256(store_path, 'encrypted store'),
-                schema_version="unreadable",
-                record_count=0,
-                projection_outbox_count=0,
-                projection_outbox_max_seq=0,
-            )
-        raise MaintenanceIdentityError(
-            "maintenance identity could not read the canonical store"
-        ) from exc
-    finally:
-        store.close()
-    try:
-        snapshot = StoreIdentitySnapshot(
             semantic_sha256=str(_required_snapshot_field(raw, "semantic_sha256")),
             schema_version=str(_required_snapshot_field(raw, "schema_version")),
             record_count=int(_required_snapshot_field(raw, "record_count")),
@@ -210,6 +181,32 @@ def _capture_store_identity(config: Any, read: _FileRead) -> StoreIdentitySnapsh
         raise MaintenanceIdentityError(
             "encrypted store identity contains invalid values"
         ) from exc
+
+
+def _capture_store_identity(config: Any, read: _FileRead) -> StoreIdentitySnapshot:
+    from daecore.memory.store import (
+        EcsRequiredButUnavailableError,
+        MemoryStore,
+        StoreNotProvisionedError,
+    )
+
+    try:
+        store = MemoryStore(config, create=False, recovery_ro=True)
+    except StoreNotProvisionedError:
+        return _absent_store()
+    except EcsRequiredButUnavailableError as exc:
+        return _locked_store(config, exc)
+    except Exception as exc:
+        raise MaintenanceIdentityError(
+            "maintenance identity could not open the canonical store read-only"
+        ) from exc
+    try:
+        raw = store.read_identity_snapshot(known=lambda: read.known(store.database.store_path))
+    except Exception as exc:  # noqa: BLE001 - any failed read is attested by its bytes
+        return _unreadable_store(store, exc)
+    finally:
+        store.close()
+    snapshot = _store_snapshot(config, raw)
     read.complete(raw)
     return snapshot
 
@@ -227,19 +224,24 @@ def _read_index_meta(conn: Any, key: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+def _is_plain_file(info: os.stat_result) -> bool:
+    return stat.S_ISREG(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
+
+
+def _journal_may_hold_pages(path: Path) -> bool:
+    beside = (file_probe.path_stat(Path(str(path) + suffix), follow_symlinks=False) for suffix in ('-wal', '-journal'))
+    return any(info is not None and (info.st_size or not _is_plain_file(info)) for info in beside)
+
+
 def _standalone_stamp(path: Path) -> tuple[int, int, int, int] | None:
     """Reject uncertain files and any database whose latest pages may be in a journal."""
     from daecore.file_read import regular_file_stamp
 
     try:
-        for suffix in ('-wal', '-journal'):
-            info = file_probe.path_stat(Path(str(path) + suffix), follow_symlinks=False)
-            if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_size
-                                     or getattr(info, 'st_file_attributes', 0) & 0x400):
-                return None
+        if _journal_may_hold_pages(path):
+            return None
         info = path.lstat()
-        if (stat.S_ISREG(info.st_mode) and info.st_size and info.st_ino
-                and not getattr(info, 'st_file_attributes', 0) & 0x400):
+        if _is_plain_file(info) and info.st_size and info.st_ino:
             return regular_file_stamp(info)
     except OSError:
         pass  # Only the extra evidence is unavailable. The ordinary SQL read still decides.
@@ -337,6 +339,21 @@ def _file_bytes(path: Path, pointer_sha256: str | None, streams: ExitStack) -> _
     return None
 
 
+def _raw_index_identity(snapshot: Any, pointer_sha256: str, cause: Exception) -> IndexIdentitySnapshot:
+    """Attest an unread index's bytes, `locked` or `unreadable` as for the store."""
+    from daecore.security.key_material import KeyMaterialUnavailableError
+
+    return IndexIdentitySnapshot(
+        generation=int(snapshot.generation),
+        pointer_sha256=pointer_sha256,
+        semantic_sha256=raw_family_sha256(snapshot.path, 'index'),
+        schema_version="locked" if isinstance(cause, KeyMaterialUnavailableError) else "unreadable",
+        config_hash=None,
+        chunk_count=0,
+        indexed_at_micro=None,
+    )
+
+
 def _capture_index_identity(index_path: Path, read: _FileRead) -> IndexIdentitySnapshot:
     from daecore.sqlite_identity import read_snapshot
     from daecore.storage.index import connections
@@ -370,26 +387,7 @@ def _capture_index_identity(index_path: Path, read: _FileRead) -> IndexIdentityS
                 identity = _read_index_rows(conn, snapshot.generation, pointer_sha256, schema_version)
     except Exception as exc:
         if generation_token(index_path) == snapshot.token:
-            from daecore.security.key_material import (
-                KeyMaterialUnavailableError,
-            )
-
-            # Same locked-vs-unreadable distinction as the store capture: a
-            # missing key plane attests bytes on a possibly healthy index,
-            # while any other read failure is corruption-shaped evidence.
-            return IndexIdentitySnapshot(
-                generation=int(snapshot.generation),
-                pointer_sha256=pointer_sha256,
-                semantic_sha256=raw_family_sha256(snapshot.path, 'index'),
-                schema_version=(
-                    "locked"
-                    if isinstance(exc, KeyMaterialUnavailableError)
-                    else "unreadable"
-                ),
-                config_hash=None,
-                chunk_count=0,
-                indexed_at_micro=None,
-            )
+            return _raw_index_identity(snapshot, pointer_sha256, exc)
         raise MaintenanceIdentityError(
             "maintenance identity could not read the serving index"
         ) from exc
