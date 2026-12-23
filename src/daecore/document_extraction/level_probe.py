@@ -12,8 +12,10 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from daecore import runtime_use
@@ -24,6 +26,8 @@ from daecore.subprocesses import no_window_kwargs
 # AppContainer may silently discard a loopback connection. The child reports its own attempt, and a delivered
 # token is queued at the listener before that report: the grace only lets the token's bytes arrive.
 LOOPBACK_GRACE_SECONDS = 1.0
+# The network check mostly waits, so a second check runs meanwhile. More would crowd a busy computer for little gain.
+_CHECKS_TOGETHER = 2
 
 
 @dataclass(frozen=True)
@@ -73,22 +77,34 @@ class ProbeProgram:
         if any(Path(outside).resolve().is_relative_to(root.resolve()) for root in
                (self.base.parent, self.entry.parent, *self.libraries)):
             raise ValueError('decoder probe needs scratch outside its read grants')
+        operations = protections(sys.platform)
         with tempfile.TemporaryDirectory(dir=outside) as directory:
-            evidence = {}
-            for operation in protections(sys.platform):
-                results = []
-                for channel in (('storage', 'registry') if operation == 'storage' else (operation,)):
-                    try:
-                        control = self.observe(channel, Path(directory), confined=False)
-                        result = self.observe(channel, Path(directory), confined=True) if control == 'allowed' else None
-                    except (OSError, ValueError, subprocess.SubprocessError, EOFError):
-                        result = None
-                    results.append(result)
-                if 'allowed' in results or 'unsupported' in results:
-                    evidence[operation] = 'allowed' if 'allowed' in results else 'unsupported'
-                elif all(result == 'denied' for result in results):
-                    evidence[operation] = 'denied'
-            return evidence
+            conclude = partial(self._conclude, Path(directory))
+            if sys.platform == 'win32':
+                with ThreadPoolExecutor(_CHECKS_TOGETHER, thread_name_prefix='daecore-reader-check') as pool:
+                    conclusions = list(pool.map(conclude, operations))
+            else:
+                # Linux ends a decoder when the thread that started it ends, so these stay on the caller's thread.
+                conclusions = list(map(conclude, operations))
+        return {operation: found for operation, found in zip(operations, conclusions, strict=True) if found is not None}
+
+    def _conclude(self, directory, operation):
+        """What one protection's checks prove together, or None when they prove nothing."""
+        channels = ('storage', 'registry') if operation == 'storage' else (operation,)
+        results = [self._paired(channel, directory) for channel in channels]
+        for failure in ('allowed', 'unsupported'):
+            if failure in results:
+                return failure
+        return 'denied' if all(result == 'denied' for result in results) else None
+
+    def _paired(self, channel, directory):
+        """The confined outcome counts only where a plain control could do the same thing."""
+        try:
+            if self.observe(channel, directory, confined=False) != 'allowed':
+                return None
+            return self.observe(channel, directory, confined=True)
+        except (OSError, ValueError, subprocess.SubprocessError, EOFError):
+            return None
 
     def observe(self, operation, directory, *, confined):
         """Run one operation through the selected launcher and witness its outcome in the parent."""

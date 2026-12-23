@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import sysconfig
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -110,6 +111,47 @@ def test_storage_needs_independent_registry_and_folder_denials(tmp_path, monkeyp
     monkeypatch.setattr(level_probe.ProbeProgram, 'observe', observe)
     evidence = program.measure(tmp_path)
     assert evidence.get('storage') == ('allowed' if registry == 'allowed' else None)
+
+
+def test_windows_checks_two_protections_at_a_time(tmp_path, monkeypatch):
+    program = level_probe.ProbeProgram(tmp_path / 'base/python', tmp_path / 'program/entry.py', ())
+    windows = sys.platform == 'win32'
+    together, lock = threading.Barrier(2), threading.Lock()
+    running, most, threads = set(), [], set()
+
+    def observe(self, channel, directory, *, confined):
+        with lock:
+            running.add(channel)
+            most.append(len(running))
+            threads.add(threading.current_thread())
+        # One at a time, the first check would wait here for a second that never comes.
+        if windows and channel in level.protections('win32')[:2] and not confined:
+            together.wait(30)
+        if confined or channel == 'process':
+            with lock:
+                running.discard(channel)
+        return 'denied' if confined else 'unconfirmed' if channel == 'process' else 'allowed'
+
+    monkeypatch.setattr(level_probe.ProbeProgram, 'observe', observe)
+    evidence = program.measure(tmp_path)
+    assert max(most) == len(threads) == (2 if windows else 1)
+    assert windows or threads == {threading.current_thread()}
+    # The one check that proved nothing is left out, and every other answer stays with its own protection.
+    assert evidence == {name: 'denied' for name in level.protections(sys.platform) if name != 'process'}
+
+
+def test_a_check_that_cannot_be_stopped_fails_the_measurement(tmp_path, monkeypatch):
+    program = level_probe.ProbeProgram(tmp_path / 'base/python', tmp_path / 'program/entry.py', ())
+
+    def observe(self, channel, directory, *, confined):
+        if channel == 'write':
+            raise RuntimeError('decoder check did not stop')
+        return 'denied' if confined else 'allowed'
+
+    monkeypatch.setattr(level_probe.ProbeProgram, 'observe', observe)
+    with pytest.raises(RuntimeError, match='did not stop'):
+        program.measure(tmp_path)
+    assert not [path for path in tmp_path.iterdir() if path.is_dir()]
 
 
 @pytest.mark.parametrize('fault', ['missing', 'wrong', 'timeout'])
