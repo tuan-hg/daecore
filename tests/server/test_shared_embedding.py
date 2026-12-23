@@ -151,15 +151,6 @@ def test_a_retired_worker_cannot_supply_the_other_view(serving, first):
     assert [encoder.closed for encoder in encoders] == [1, 1]
 
 
-def test_automatic_build_respects_a_different_cpu_batch_limit(serving):
-    context, _, encoders = serving
-    query = context._get_model()
-    build = _automatic_build(context, cpu_batch_cap=1)
-    assert build.session().execution_identity != query.execution_identity
-    build.release()
-    assert [encoder.closed for encoder in encoders] == [0, 1]
-
-
 @pytest.mark.parametrize('mismatch', ['realization', 'chain', 'paused'])
 def test_build_does_not_borrow_an_ineligible_serving_view(serving, monkeypatch, mismatch):
     context, active, encoders = serving

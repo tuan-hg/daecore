@@ -82,6 +82,14 @@ def test_background_embedding_learns_completed_holds_and_restores_all_outputs(pl
     assert planned._geometry.snapshot()['background_hold_samples'] == 4
 
 
+@pytest.mark.parametrize('planned', ['CPUExecutionProvider'], indirect=True)
+def test_the_release_model_never_pads_a_passage_on_the_cpu(planned):
+    released = embedding.ManagedTextEmbedding(next(iter(EMBED_MODEL_SPECS.values())), threads=1,
+                                              providers=['CPUExecutionProvider'], specific_model_path='fixture')
+    assert list(released.embed(['1', '90', '2'])) == [1, 90, 2]
+    assert released.model.calls == [('1',), ('90',), ('2',)]
+
+
 def test_planned_embedding_is_bounded_and_restores_input_order(planned):
     consumed = []
 

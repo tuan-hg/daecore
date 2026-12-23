@@ -61,19 +61,21 @@ class EmbedModelSpec:
     batch_geometry: tuple[tuple[str, RealizationGeometry], ...] = ()
 
     def __post_init__(self) -> None:
+        if fault := self._fault():
+            raise ValueError(fault)
+
+    def _fault(self) -> str | None:
         providers = [provider for provider, _ in self.batch_geometry]
         if len(providers) != len(set(providers)):
-            raise ValueError('embedding providers must have one batch geometry each')
+            return 'embedding providers must have one batch geometry each'
         if any(geometry.max_tokens != self.max_seq_len for _, geometry in self.batch_geometry):
-            raise ValueError('embedding batch geometry must match the passage token limit')
-        if not isinstance(self.query_prefix, str) or not isinstance(self.document_prefix, str):
-            raise ValueError("embedding prefixes must be strings")
-        if self.query_max_seq_len is not None and (
-            isinstance(self.query_max_seq_len, bool)
-            or not isinstance(self.query_max_seq_len, int)
-            or not 1 <= self.query_max_seq_len <= self.max_seq_len
-        ):
-            raise ValueError("query token budget must fit the model sequence limit")
+            return 'embedding batch geometry must match the passage token limit'
+        if not (isinstance(self.query_prefix, str) and isinstance(self.document_prefix, str)):
+            return 'embedding prefixes must be strings'
+        window = self.query_max_seq_len
+        if window is not None and (type(window) is not int or not 1 <= window <= self.max_seq_len):
+            return 'query token budget must fit the model sequence limit'
+        return None
 
 
 _GEMMA_TOKENIZER = ArtifactFile(
@@ -141,8 +143,9 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         document_prefix="title: none | text: ",
         license="gemma",
         batch_geometry=(
+            # A shared batch is padded to its longest passage, which costs a CPU more than sharing saves.
             ("CPUExecutionProvider", RealizationGeometry(
-                max_tokens=1024, floor_rows=1, max_rows=4,
+                max_tokens=1024, floor_rows=1, max_rows=1,
                 bytes_per_row_token=256 << 10,
                 reference_ms_per_row=1100,
             )),
