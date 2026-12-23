@@ -88,15 +88,17 @@ class CandidateFiles:
     def settle(self, embed: CountedEmbedding) -> None:
         """Bring every workspace that is ready up to its files, or to the files its approval listed."""
         ready = [workspace for workspace in self._request.workspaces if self.outcomes[workspace.workspace_id] == 'ready']
-        for workspace in ready:
-            key = workspace.workspace_id
-            with self._progress(workspace) as watch:
-                # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a
-                # full build's files do.
-                reading = Reading(workspace.config, embed, self._now, history=self._serving, checkpoint=self._checkpoint,
-                                  watch=watch, can_prepare=embed.governor.can_prepare_next)
-                self._looks[key] = (self._settle_approved(workspace, reading) if key in self._approved else
-                                    self._settle(workspace, reading))
+        # Nobody can search this candidate yet, so its files need not each write their keywords.
+        with self._conn.keywords_in_groups():
+            for workspace in ready:
+                key = workspace.workspace_id
+                with self._progress(workspace) as watch:
+                    # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's,
+                    # as a full build's files do.
+                    reading = Reading(workspace.config, embed, self._now, history=self._serving,
+                                      checkpoint=self._checkpoint, watch=watch, can_prepare=embed.governor.can_prepare_next)
+                    self._looks[key] = (self._settle_approved(workspace, reading) if key in self._approved else
+                                        self._settle(workspace, reading))
 
     def _settle(self, workspace: CandidateWorkspace, reading: Reading) -> settling.Look:
         """Settle one workspace, starting from the look its policy pass took when there is one."""

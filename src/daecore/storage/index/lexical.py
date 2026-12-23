@@ -1,7 +1,8 @@
 """Transactional keyword metadata with immutable pages in shared encrypted storage.
 
 Native indexing runs before the owning SQLite commit. Page references, live
-term counts and source changes commit together, after payload durability.
+term counts and source changes commit together, after payload durability. Only
+a build may commit its texts first and write their keywords in groups.
 """
 from __future__ import annotations
 
@@ -446,6 +447,7 @@ class _PublishingConnection:
     the keywords before a commit."""
     payloads = None
     _publishing = False
+    _groups_keywords = False
 
     def bind_payloads(self, path, key, *, readonly=False):
         """Bind encryption and generation identity after the key is verified."""
@@ -485,9 +487,12 @@ class _PublishingConnection:
             raise RuntimeError('a nested commit cannot publish an unfinished index transaction')
         self._publishing = True
         try:
+            keywords = self._keywords_due()
+            # A group is as much as a large file, so it too releases the shared storage between its batches.
+            document = document and not (keywords and self._groups_keywords)
             with self.payloads.document_write() if document else nullcontext():
                 yield
-                self._complete_transaction()
+                self._complete_transaction(keywords)
             if before_publish is not None:
                 before_publish()
             super().commit()
@@ -497,9 +502,26 @@ class _PublishingConnection:
         finally:
             self._publishing = False
 
-    def _complete_transaction(self):
-        """Write the keywords and the payloads that the open transaction's rows name."""
-        if self.in_transaction:
+    @contextmanager
+    def keywords_in_groups(self):
+        """Let a commit leave texts waiting for their words until a whole batch waits. Only for an index nobody can
+        search yet.
+
+        The texts wait in the index itself, so a build that stops and continues loses none of them. The first commit
+        after this block writes the rest.
+        """
+        self._groups_keywords = True
+        try:
+            yield
+        finally:
+            self._groups_keywords = False
+
+    def _keywords_due(self) -> bool:
+        return not self._groups_keywords or _holds(self, f'SELECT 1 FROM lexical_pending LIMIT 1 OFFSET {BATCH_ROWS - 1}')
+
+    def _complete_transaction(self, keywords: bool):
+        """Write the payloads that the open transaction's rows name, and with ``keywords`` the words of every text."""
+        if keywords and self.in_transaction:
             prepare_commit(self)
         if self.payloads is not None and not self._payload_readonly:
             self.payloads.flush()
