@@ -18,7 +18,10 @@ def main():
         before = DeviceMemory(provider, 'shared-adapter', 10000, 6000, None, 0, ('fake',))
         after = DeviceMemory(provider, 'shared-adapter', 10000, 6000, None, own, ('fake',))
         MEMORY_BUDGET.publish(provider, before, after, session=label, model=label, fallback=None)
-    (root / (label + '.ready')).write_text(json.dumps({'pid': os.getpid()}))
+    # The test reads this file as soon as it exists, so it must appear whole.
+    pending = root / (label + '.pending')
+    pending.write_text(json.dumps({'pid': os.getpid()}))
+    pending.replace(root / (label + '.ready'))
     deadline = time.monotonic() + 15
     while not (root / (label + '.release')).exists():
         if time.monotonic() > deadline:
