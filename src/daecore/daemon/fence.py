@@ -217,17 +217,20 @@ class OfflineMaintenanceFence:
             installation_identity=verification.selected_identity,
         )
         self._verification = verification
-        emit_maintenance_event(
-            "maintenance.verifying",
-            operation=manifest.operation,
-            correlation_id=self.intent.correlation_id,
-            outcome_path=outcome_path,
-            candidate_identity_digest=verification.selected_identity_sha256,
-        )
+        self._report_verifying(verification, outcome_path)
         from daecore.testing.crashpoints import crashpoint
 
         crashpoint('maintenance-selected-before-reopen')
         return manifest
+
+    def _report_verifying(self, verification: MaintenanceVerification, outcome_path: str) -> None:
+        emit_maintenance_event(
+            "maintenance.verifying",
+            operation=self.manifest.operation,
+            correlation_id=self.intent.correlation_id,
+            outcome_path=outcome_path,
+            candidate_identity_digest=verification.selected_identity_sha256,
+        )
 
     def begin_rollback(self, *, reason: str) -> MaintenanceManifest:
         normalized = str(reason).strip()
@@ -323,69 +326,52 @@ class OfflineMaintenanceFence:
         if not self.manifest.recovery_lineage:
             raise MaintenanceFenceError("maintenance recovery has no adoption record")
         target = self.manifest.recovery_lineage[-1].resume_phase
-        verification: MaintenanceVerification | None = None
-        if target in {MaintenancePhase.VERIFYING, MaintenancePhase.REOPENING}:
-            if (
-                expected_identity_sha256 is None
-                or operation_verification_sha256 is None
-            ):
-                raise MaintenanceFenceError(
-                    "recovery verification requires expected identity and operation evidence"
-                )
-            verification = verify_reopen_state(
-                self.config,
-                expected_identity_sha256=expected_identity_sha256,
-                operation_verification_sha256=operation_verification_sha256,
-                entry_identity=self.manifest.frozen_identity,
-            )
-        elif (
-            expected_identity_sha256 is not None
-            or operation_verification_sha256 is not None
-        ):
-            raise MaintenanceFenceError(
-                "recovery verification evidence is not accepted for this phase"
-            )
-        if target is MaintenancePhase.REOPENING:
-            persisted_selected = self.manifest.selected_identity
-            if (
-                verification is None
-                or persisted_selected is None
-                or installation_identity_sha256(persisted_selected)
-                != verification.selected_identity_sha256
-            ):
-                raise MaintenanceFenceError(
-                    "recovery selected identity does not match the verified state"
-                )
+        verification = self._verify_adopted_phase(target, expected_identity_sha256, operation_verification_sha256)
+        # Verifying records which identity was selected. Reopening records the proof of one already recorded.
+        proof = {}
+        if target is MaintenancePhase.VERIFYING:
+            proof['installation_identity'] = verification.selected_identity
+        elif target is MaintenancePhase.REOPENING:
+            self._require_selected(verification)
+            proof['verification_sha256'] = verification.verification_sha256
         self.manifest = resume_adopted_maintenance(
-            lease=self.lease,
-            expected_manifest_hash=self.manifest.manifest_hash,
-            installation_identity=(
-                verification.selected_identity
-                if verification is not None and target is MaintenancePhase.VERIFYING
-                else None
-            ),
-            verification_sha256=(
-                None
-                if verification is None or target is not MaintenancePhase.REOPENING
-                else verification.verification_sha256
-            ),
+            lease=self.lease, expected_manifest_hash=self.manifest.manifest_hash, **proof,
         )
         self.operation_context._set_offline_phase(self.manifest.phase.value)
         self._verification = verification
         if verification is not None:
-            emit_maintenance_event(
-                "maintenance.verifying",
-                operation=self.manifest.operation,
-                correlation_id=self.intent.correlation_id,
-                outcome_path=(
-                    "predecessor"
-                    if self.manifest.recovery_lineage[-1].disposition
-                    is RecoveryDisposition.ROLL_BACK
-                    else "candidate"
-                ),
-                candidate_identity_digest=verification.selected_identity_sha256,
-            )
+            undone = self.manifest.recovery_lineage[-1].disposition is RecoveryDisposition.ROLL_BACK
+            self._report_verifying(verification, "predecessor" if undone else "candidate")
         return self.manifest
+
+    def _verify_adopted_phase(
+        self, target: MaintenancePhase, expected_identity_sha256: str | None, operation_verification_sha256: str | None,
+    ) -> MaintenanceVerification | None:
+        """Verify the installation where the adopted phase needs it, and refuse evidence where it does not."""
+        evidence = (expected_identity_sha256, operation_verification_sha256)
+        if target not in {MaintenancePhase.VERIFYING, MaintenancePhase.REOPENING}:
+            if evidence != (None, None):
+                raise MaintenanceFenceError(
+                    "recovery verification evidence is not accepted for this phase"
+                )
+            return None
+        if None in evidence:
+            raise MaintenanceFenceError(
+                "recovery verification requires expected identity and operation evidence"
+            )
+        return verify_reopen_state(
+            self.config,
+            expected_identity_sha256=expected_identity_sha256,
+            operation_verification_sha256=operation_verification_sha256,
+            entry_identity=self.manifest.frozen_identity,
+        )
+
+    def _require_selected(self, verification: MaintenanceVerification) -> None:
+        selected = self.manifest.selected_identity
+        if selected is None or installation_identity_sha256(selected) != verification.selected_identity_sha256:
+            raise MaintenanceFenceError(
+                "recovery selected identity does not match the verified state"
+            )
 
     def _release_controls(self) -> None:
         if self._released:
@@ -416,9 +402,7 @@ class OfflineMaintenanceFence:
         finally:
             self._release_controls()
 
-    def reopen(self) -> None:
-        """Commit verified reopening, release controls, and restore prior service."""
-        self._assert_held()
+    def _commit_reopening(self) -> None:
         if self._verification is None:
             raise MaintenanceFenceError(
                 "maintenance reopening requires completed verification"
@@ -436,6 +420,11 @@ class OfflineMaintenanceFence:
             raise MaintenanceFenceError(
                 "maintenance manifest does not match completed verification"
             )
+
+    def reopen(self) -> None:
+        """Commit verified reopening, release controls, and restore prior service."""
+        self._assert_held()
+        self._commit_reopening()
         _finish_verified_maintenance(self)
         emit_maintenance_event(
             "maintenance.reopened",
@@ -453,13 +442,10 @@ class OfflineMaintenanceFence:
         from daecore.testing.crashpoints import crashpoint
 
         crashpoint('maintenance-reopened')
-        if should_restart and not restart_daemon():
-            from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-
-            if user_disabled_spawn_refusal() is None:
-                raise MaintenanceFenceError(
-                    "maintenance was verified and reopened, but Daecore restart failed"
-                )
+        if should_restart and _restart_failed():
+            raise MaintenanceFenceError(
+                "maintenance was verified and reopened, but Daecore restart failed"
+            )
 
     def __enter__(self) -> OfflineMaintenanceFence:
         return self
@@ -475,6 +461,15 @@ def _warn(message: str, *args: Any, exc_info: bool = False) -> None:
         logging.getLogger(__name__).warning(message, *args, exc_info=exc_info)
     except Exception:  # noqa: BLE001 - a log handler's failure must not replace fence cleanup
         pass
+
+
+def _restart_failed() -> bool:
+    """Start the service. A user who disabled Daecore meanwhile meant it to stay stopped, so that is no failure."""
+    if restart_daemon():
+        return False
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+    return user_disabled_spawn_refusal() is None
 
 
 class _MaintenanceEntry:
@@ -546,9 +541,9 @@ class _MaintenanceEntry:
             original_owner_identity=self.manifest.original_owner_start_identity,
         )
 
-    def _pause_daemon(self) -> None:
+    def _stop_or_confirm_exit(self) -> DaemonStopResult:
         try:
-            stopped = self._stop_or_retain_daemon()
+            return self._stop_or_retain_daemon()
         except Exception as exc:
             # An unconfirmed pause keeps the records armed, unless the daemon is proven gone.
             if not isinstance(exc, SafeMaintenanceEntryError):
@@ -556,14 +551,21 @@ class _MaintenanceEntry:
             if not (self.daemon_was_running and self._exited_on_its_own()):
                 raise
             self.clean_abort_allowed = True
-            stopped = DaemonStopResult(False, 'Daecore exited on its own while being paused')
-        if stopped.was_running and not self.daemon_was_running:
+            return DaemonStopResult(False, 'Daecore exited on its own while being paused')
+
+    def _pause_daemon(self) -> None:
+        stopped = self._stop_or_confirm_exit()
+        if stopped.was_running != self.daemon_was_running:
+            self._account_for_changed_daemon()
+        self.daemon_stopped = stopped.was_running and self.retained_daemon is None
+
+    def _account_for_changed_daemon(self) -> None:
+        if not self.daemon_was_running:
             raise MaintenanceFenceError("Daecore started during maintenance entry")
-        if self.daemon_was_running and not stopped.was_running and not self._exited_on_its_own():
+        if not self._exited_on_its_own():
             raise SafeMaintenanceEntryError(
                 "Daecore stopped answering during maintenance entry, but its process did not exit"
             )
-        self.daemon_stopped = stopped.was_running and self.retained_daemon is None
 
     def _exited_on_its_own(self) -> bool:
         """Whether the daemon seen at entry ended its own run, as it does at the end of its idle grace.
@@ -595,13 +597,14 @@ class _MaintenanceEntry:
             return quiesce_and_stop_daemon(self.intent, timeout_sec=self.timeout_sec)
         self.retained_daemon = quiesce_daemon(self.intent, timeout_sec=self.timeout_sec)
         daemon = self.retained_daemon
-        if daemon is not None and (not daemon.supports_reads or daemon.start_identity is None):
-            stopped = stop_quiesced_daemon(daemon, self.intent)
-            self.retained_daemon = None
-            return stopped
-        if daemon is not None:
+        if daemon is None:
+            return DaemonStopResult(False, 'retained for frozen reads')
+        if daemon.supports_reads and daemon.start_identity is not None:
             verify_quiesced_daemon(daemon, self.intent)
-        return DaemonStopResult(daemon is not None, 'retained for frozen reads')
+            return DaemonStopResult(True, 'retained for frozen reads')
+        stopped = stop_quiesced_daemon(daemon, self.intent)
+        self.retained_daemon = None
+        return stopped
 
     def _take_daemon_lock(self) -> None:
         if self.retained_daemon is None and self.daemon_lock is None:
@@ -707,18 +710,11 @@ class _MaintenanceEntry:
 
     def _restore_service(self, exc: Exception) -> None:
         """Bring back a daemon this entry stopped, then report the safe abort."""
-        if (
-            self.daemon_stopped
-            and self.daemon_was_running
-            and not self.intent.preexisting_user_disabled
-            and not restart_daemon()
-        ):
-            from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-
-            if user_disabled_spawn_refusal() is None:
-                raise MaintenanceFenceError(
-                    "maintenance entry aborted safely, but the prior Daecore service did not restart"
-                ) from exc
+        stopped_here = self.daemon_stopped and self.daemon_was_running
+        if stopped_here and not self.intent.preexisting_user_disabled and _restart_failed():
+            raise MaintenanceFenceError(
+                "maintenance entry aborted safely, but the prior Daecore service did not restart"
+            ) from exc
         emit_maintenance_event(
             "maintenance.entry_aborted",
             "warn",
@@ -726,6 +722,20 @@ class _MaintenanceEntry:
             correlation_id=self.intent.correlation_id,
             reason=exception_text.reason(exc),
         )
+
+
+def _require_offline_operation(operation_context: OperationContext, *, retains_reads: bool) -> None:
+    if current_operation_context() is not operation_context:
+        raise MaintenanceFenceError(
+            "offline maintenance must run inside its admitted operation scope"
+        )
+    postures = {operation_context.descriptor.minimum_posture, operation_context.effective_posture}
+    if postures != {Posture.OFFLINE}:
+        raise MaintenanceFenceError(
+            "operation descriptor does not authorize offline maintenance"
+        )
+    if retains_reads and operation_context.descriptor.operation_type != 'daecore.internal.runtime.update':
+        raise MaintenanceFenceError('only runtime updates may retain frozen reads')
 
 
 def enter_offline_maintenance(
@@ -738,20 +748,8 @@ def enter_offline_maintenance(
     update_read_measurement: tuple | None = None,
 ) -> OfflineMaintenanceFence:
     """Enter the offline fence and return only after frozen identity is durable."""
-    if current_operation_context() is not operation_context:
-        raise MaintenanceFenceError(
-            "offline maintenance must run inside its admitted operation scope"
-        )
-    if (
-        operation_context.descriptor.minimum_posture is not Posture.OFFLINE
-        or operation_context.effective_posture is not Posture.OFFLINE
-    ):
-        raise MaintenanceFenceError(
-            "operation descriptor does not authorize offline maintenance"
-        )
+    _require_offline_operation(operation_context, retains_reads=update_read_measurement is not None)
     operation = operation_context.descriptor.operation_type
-    if update_read_measurement is not None and operation != 'daecore.internal.runtime.update':
-        raise MaintenanceFenceError('only runtime updates may retain frozen reads')
     started_at = time.monotonic()
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
