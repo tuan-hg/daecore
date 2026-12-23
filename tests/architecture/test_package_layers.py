@@ -119,6 +119,7 @@ LAYERS = {
             'daecore.inference.probe',
             'daecore.inference.system',
             'daecore.inference.webgpu',
+            'daecore.inference.word_table',
         ),
         'profile': (
             'daecore.inference.batch_geometry',

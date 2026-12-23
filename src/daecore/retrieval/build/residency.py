@@ -24,12 +24,8 @@ _INGEST_PERF_MIN_CHUNKS = 64
 
 
 def _ingest_perf_sig(embedder_model: str) -> str:
-    """Identity of the perf-relevant stack for `ingest_perf` telemetry:
-    embedder, its sequence window, and execution-provider kind. The regression baseline resets whenever any of these change —
-    slower ms/chunk under a NEW stack is a new baseline, not a regression."""
-    # Filtered through the registry exclusions so the recorded stack matches
-    # what embedding actually runs on — a sig that says 'cuda' while the int8
-    # graph runs CPU would baseline the wrong stack.
+    """What `ingest_perf` was measured on: embedder, its window and the kind of device. A change starts a new baseline."""
+    # Filtered through the registry exclusions, so that it names the device embedding really runs on.
     provs = embedders.embed_providers_for_model(embedder_model) or []
     kind = runtime_mode_for_provider(provs[0]) if provs else 'cpu'
     return f'{embedder_model}|seq{embedders._embedder_seq_len(embedder_model)}|{kind}'
@@ -39,12 +35,9 @@ def record_ingest_perf(
     conn, sig: str, *,
     embed_ms: float | None = None, embed_n: int = 0,
 ) -> None:
-    """Record per-chunk ingest throughput into `daecore_meta.ingest_perf` and
-    fold the best-known values forward under the current stack signature. The
-    doctor's `ingest-perf` check compares the last run against the best under
-    the SAME signature; a changed signature resets the baseline. `*_ms` are
-    per-chunk milliseconds; segments under `_INGEST_PERF_MIN_CHUNKS` chunks
-    are dropped as warmup noise. Telemetry only: never raises into ingest."""
+    """Keep the last and the best milliseconds per chunk under this signature, for the doctor's `ingest-perf` check.
+
+    Telemetry only: never raises into ingest."""
     try:
         rec_embed = embed_ms is not None and embed_n >= _INGEST_PERF_MIN_CHUNKS
         if not rec_embed:
@@ -99,9 +92,8 @@ def _estimate_embed_progress_units_from_len(
     window = max(1, embedders._embedder_seq_len(model_id))
     est_seq = int(max(0, n_chars) / _INGEST_EST_CHARS_PER_TOKEN) + 2
     est_seq = max(8, min(window, est_seq))
-    # Interpolate from a short-text floor to full-window cost. This is not a
-    # benchmark; it prevents the first longest-first slice from representing the
-    # whole job and keeps short-chunk-heavy tails from looking cost-free.
+    # Between a floor for short text and the cost of a full window, so that neither the long first slice nor a tail of
+    # short chunks stands for the whole job.
     frac = min(1.0, max(0.0, est_seq / window))
     ms = _INGEST_PROGRESS_EMBED_MIN_MS + (
         (_INGEST_PROGRESS_EMBED_MAX_MS - _INGEST_PROGRESS_EMBED_MIN_MS) * frac
@@ -126,7 +118,7 @@ def capture_build_memory(model_id: str, *, embedder_providers=None):
                        if item.local_path == graph or Path(item.local_path).suffix.lower()
                        not in {'.onnx', '.json', '.txt', '.md', '.lock'})
         size = MEMORY_BUDGET.estimate(provider, bundle.dir() / graph,
-                                      adapter=capacity.adapter, fallback=fallback)
+                                      adapter=capacity.adapter, fallback=fallback, lead=lead)
         workspace = geometry.batch_bytes(1, geometry.max_tokens) if geometry else 0
         return residency.ModelNeed(size, workspace)
 

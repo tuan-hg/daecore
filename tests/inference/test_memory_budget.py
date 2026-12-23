@@ -135,6 +135,26 @@ def test_external_tensors_count_and_invalidate_learned_identity(tmp_path):
     assert artifact_bytes(tmp_path / 'absent.onnx') is None
 
 
+def test_a_session_must_fit_only_what_it_loads(tmp_path, monkeypatch):
+    monkeypatch.setattr('daecore.inference.memory_budget.bytes_in_file',
+                        lambda _path, provider: 2500 if provider == CUDA_PROVIDER else 0)
+    artifact = tmp_path / 'model.onnx'
+    artifact.write_bytes(bytes(5000))
+    owner = MemoryBudget(probe=lambda provider: reading(provider=provider, used=7000, own=0))
+    assert owner.estimate(CPU_PROVIDER, artifact) == 5000
+    assert owner.estimate(CUDA_PROVIDER, artifact) == owner.estimate(CPU_PROVIDER, artifact, lead=CUDA_PROVIDER) == 2500
+    with MODEL_SCHEDULER.hold():
+        with pytest.raises(AcceleratorError) as caught, ModelMemory(CPU_PROVIDER, artifact, owner=owner).construction():
+            pytest.fail('3,000 free bytes cannot hold a model of 5,000')
+        assert caught.value.code == 'gpu_memory_insufficient'
+        with ModelMemory(CUDA_PROVIDER, artifact, owner=owner).construction() as capacity:
+            assert capacity.resident_bytes == 2500
+    # What a session was seen to take counts from then on, whatever it leaves in the file.
+    owner.publish(CUDA_PROVIDER, reading(own=0), reading(own=2700), session='one', model=model_identity(artifact),
+                  fallback=5, at_construction=True)
+    assert owner.estimate(CUDA_PROVIDER, artifact, adapter='gpu-a') == 2700
+
+
 def test_unstaged_model_identity_never_scans_its_parent_directory(tmp_path, monkeypatch):
     import os
     monkeypatch.setattr(os, 'scandir', lambda *_args: pytest.fail('unstaged model scanned unrelated files'))

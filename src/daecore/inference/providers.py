@@ -1,16 +1,7 @@
-"""ONNX execution-provider selection, backed by the execution-profile authority.
+"""Choose ONNX Runtime's providers and open model sessions, for indexing and for search.
 
-Shared by both write-side (indexer bulk embedding) and read-side (searcher
-reranker init) callers. Lives in the inference package because indexer and
-searcher both depend on it and importing one from the other inverts the
-layering.
-
-Every selector answers from the active release-registered execution profile
-(``daecore.inference.profile``) — the persisted record install/update wrote —
-never from ``onnxruntime.get_available_providers()`` or install-order
-precedence. An installation without a healthy record serves the CPU floor
-with the corruption visible in status, health, and Doctor. Registered models
-still validate their exact serving realization separately.
+Each choice comes from the active execution profile that install or update recorded, never from what ONNX Runtime reports
+as available. Without a healthy record the CPU serves, and status, health and Doctor say so.
 """
 from __future__ import annotations
 
@@ -19,6 +10,7 @@ import io
 import threading
 from pathlib import Path
 
+from daecore.inference import word_table
 from daecore.inference.profile import ModelRole, placement
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import unused_package_files
@@ -29,11 +21,10 @@ _cuda_preload_lock = threading.Lock()
 
 @contextlib.contextmanager
 def cuda_preload_output():
-    """Pass on what ONNX Runtime prints while it loads the NVIDIA libraries, to stderr.
+    """Pass on to stderr what ONNX Runtime prints while it loads the NVIDIA libraries: stdout may carry MCP or a result.
 
-    Stdout may be an MCP stdio channel or a probe's result. ONNX Runtime asks for every cuDNN library by
-    name, so it reports each one this release leaves out as a failed load and then advises installing
-    CUDA. Those lines are dropped. Any other library it could not load still shows, with the advice.
+    It reports each cuDNN library that this release leaves out as a failed load and advises installing CUDA. Those lines
+    are dropped. Any other library it could not load still shows, with the advice.
     """
     output = io.StringIO()
     try:
@@ -51,19 +42,11 @@ def cuda_preload_output():
 
 
 def ensure_cuda_ready(providers: list[str]) -> None:
-    """Load the NVIDIA pip wheels' libraries before this process builds a CUDA session.
+    """Load the libraries of the NVIDIA packages once, before this process builds a CUDA session.
 
-    ``onnxruntime-gpu`` resolves cuBLAS/cuDNN from the ``nvidia-*`` pip
-    packages only after ``onnxruntime.preload_dlls()`` adds their directories
-    to the process DLL search path; without it, CUDA session creation fails
-    on Windows with a missing ``cublasLt64_12.dll`` even though every wheel
-    is installed. Only a process about to build a native CUDA session calls
-    this: the GPU worker and the placement probe's own process.
-    Choosing providers loads nothing, because a CUDA-led session always runs
-    in the worker, and the libraries cost each process that loads them about
-    half a gigabyte of committed memory. Runs once per process; CPU runtimes
-    do not expose the hook and need no preload. Failures stay silent here —
-    session creation surfaces the real error to its caller.
+    Without this the session fails on Windows although every package is installed. Only the GPU worker and the placement
+    probe call it, because the libraries cost a process about half a gigabyte of committed memory. A failure stays silent
+    here: building the session reports it.
     """
     global _cuda_dlls_preloaded
     if 'CUDAExecutionProvider' not in providers or _cuda_dlls_preloaded:
@@ -88,34 +71,22 @@ def _role_chain(role: ModelRole) -> list[str]:
 
 
 def embedder_providers() -> list[str]:
-    """Providers for bulk corpus/document embedding (indexer and deltas).
-
-    The active profile's corpus placement: CUDA, Vulkan, or CPU. Graph exclusions also apply
-    to explicit provider requests at construction.
-    """
+    """Providers for embedding passages while indexing."""
     return _role_chain(ModelRole.CORPUS_EMBEDDING)
 
 
 def query_path_providers() -> list[str]:
-    """Providers for query-time embedding (single-shot inference).
-
-    Queries use the qualified CUDA or CPU realization selected by the profile.
-    """
+    """Providers for embedding a question."""
     return _role_chain(ModelRole.QUERY_EMBEDDING)
 
 
 def rerank_providers() -> list[str]:
-    """Providers for query-time cross-encoder reranking (batched inference).
-
-    The active profile's reranking placement chain. A trailing CPU entry is
-    an accelerated realization's shape/control allowance; the registered
-    reranker never accepts a silent whole-graph CPU fallback.
-    """
+    """Providers for reranking. A trailing CPU entry allows shape work there, never a silent fallback of the whole graph."""
     return _role_chain(ModelRole.RERANKING)
 
 
 def _configured_intra_op_threads() -> int | None:
-    """Return the positive global ORT override, or ``None`` for auto."""
+    """The user's own thread count, or ``None`` for auto."""
     from daecore import envconf
 
     try:
@@ -126,15 +97,9 @@ def _configured_intra_op_threads() -> int | None:
 
 
 def resident_intra_op_threads() -> int:
-    """Intra-op thread cap for long-lived ONNX sessions.
+    """Threads of a long-lived session: ``DAECORE_ORT_INTRA_OP_THREADS``, else at most four, enough for small batches.
 
-    ``DAECORE_ORT_INTRA_OP_THREADS`` overrides; 0/unset means auto —
-    ``min(4, cpu_count)``. Resident sessions serve small batches (query
-    embeds) where four workers cover the latency need; the
-    bulk paths follow the active profile (see the provider selectors above),
-    where under an accelerated placement the CPU pool only executes declared
-    control nodes, so the cap does not gate ingest throughput on GPU
-    machines. CPU-only bulk work can raise the cap via the env var.
+    On a GPU the CPU runs only control steps, so the limit does not slow indexing there.
     """
     import os
 
@@ -149,17 +114,9 @@ def resident_session_options(
     log_severity_level: int | None = None,
     intra_op_threads: int | None = None,
 ):
-    """``ort.SessionOptions`` for daemon-resident / long-lived sessions:
-    capped thread pools, worker spinning DISABLED.
+    """Options for a long-lived session: few threads, and none that spin while they wait.
 
-    Default ORT CPU sessions spawn roughly one intra-op worker per core with
-    spin-waiting enabled (``session.intra_op.allow_spinning`` defaults to
-    ``1``); on a long-lived daemon that native pool can keep burning CPU while
-    the process is idle — observed as an idle `daecore serve` holding ~12 of
-    20 logical cores until killed. Spin-waiting buys microseconds of dispatch
-    latency, irrelevant at these batch sizes; politeness wins for every session
-    this process keeps resident. Applies to GPU sessions too (their CPU pool
-    serves fallback nodes).
+    ONNX Runtime's default is one spinning thread per core, which kept 12 of 20 cores busy in an idle service.
     """
     import onnxruntime as ort
 
@@ -184,19 +141,11 @@ def provider_entries(
     *,
     cuda_memory_limit_bytes: int | None = None,
 ) -> list:
-    """The ``providers`` argument every product session is built with.
+    """The ``providers`` argument of every product session and of the placement proof.
 
-    CUDA always runs with TensorFloat-32 disabled: ONNX Runtime enables it by
-    default on Ampere and later, which rounds fp32 matrix products to ten
-    mantissa bits and moved a release graph's outputs by 7.5e-4
-    against the CPU reference, past the 1e-4 parity gate; with it off the
-    same graph agrees to 2e-6. Provider parity is a release invariant, so
-    the option is not per caller. ``cuda_memory_limit_bytes`` caps the CUDA
-    arena at the budget a batch plan was made against, extended only by what
-    a request needs, so exceeding the plan is a refused allocation the plan
-    can react to instead of the silent paging Windows would do. The proof
-    session in candidate preparation uses the same entries, so what it proves
-    is what serves.
+    CUDA runs without TensorFloat-32, which rounds matrix products and moved a release graph's outputs by 7.5e-4 against
+    the CPU, past the parity limit of 1e-4. With a memory limit, a batch over its plan is refused, and the planner can
+    react; without one, Windows would page silently.
     """
     entries: list = []
     for provider in providers:
@@ -214,11 +163,10 @@ def provider_entries(
 
 
 def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_bytes=None) -> dict:
-    """Construct sessions with the provider API that actually binds their route.
+    """Arguments for a session that really runs on ``providers``.
 
-    Plugin devices are configured on SessionOptions. Passing a providers list
-    as well makes ORT discard that configuration and can silently build CPU.
-    Both serving and placement proofs use this boundary.
+    WebGPU is configured on the options. With a providers list as well, ONNX Runtime drops that and can silently build a
+    CPU session.
     """
     from daecore.inference.hardware import WEBGPU_PROVIDER
     from daecore.inference.webgpu import configure_session
@@ -239,8 +187,7 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
 def create_session(ort, path: Path, providers: list[str], make_options, memory_limit: int | None):
     """Choose a graph once at the common placement and execution boundary."""
     def arguments():
-        # Registering a custom library mutates the options even if session
-        # creation subsequently fails. Never retry with those options.
+        # Fresh options for each attempt: registering a custom library changes them even when the session then fails.
         options = make_options()
         if options is not None and providers == ['CPUExecutionProvider']:
             # The pool would keep the largest batch as long as the session lives. Without it a run takes its memory
@@ -250,18 +197,32 @@ def create_session(ort, path: Path, providers: list[str], make_options, memory_l
 
     from daecore.runtime_contracts import WEBGPU_PROVIDER
 
-    selected = None
-    if providers and providers[0] == 'CUDAExecutionProvider':
+    lead, selected = providers[0] if providers else '', None
+    if lead == 'CUDAExecutionProvider':
         from daecore.inference import cuda_scorer
 
         selected = cuda_scorer.open_scorer(ort, path, providers, arguments)
-    elif providers and providers[0] == WEBGPU_PROVIDER:
+    elif lead == WEBGPU_PROVIDER:
         from daecore.inference import vulkan_scorer
 
         selected = vulkan_scorer.open_scorer(ort, path, providers, arguments)
     if selected is not None:
         return selected
+    if word_table.stays_in_file(path, lead):
+        return _divided_session(ort, path, arguments()), None
     return ort.InferenceSession(str(path), **arguments()), None
+
+
+def _divided_session(ort, path: Path, gpu: dict):
+    """The search model with its word table left in the file: the lookup on the CPU, all other steps on the GPU."""
+    # On the CPU, ONNX Runtime maps the table and keeps no file open, so a damaged file can still be replaced.
+    reader = resident_session_options(intra_op_threads=word_table.READERS)
+    reader.enable_cpu_mem_arena = False
+    for options in (reader, gpu['sess_options']):
+        options.add_session_config_entry('session.model_external_initializers_file_folder_path', str(path.parent))
+    first, rest = word_table.divided(path.read_bytes())
+    lookup = ort.InferenceSession(first, reader, providers=['CPUExecutionProvider'])
+    return word_table.DividedSession(lookup, ort.InferenceSession(rest, **gpu))
 
 
 __all__ = [

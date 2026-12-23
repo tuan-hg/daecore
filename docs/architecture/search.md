@@ -201,6 +201,10 @@ the fusion order and the reply reports the failure. Configuration also permits
 reranking to be turned off. That is a different condition from an enabled
 reranker failing during a request, and the reply says which one happened.
 
+With CUDA and Vulkan, the embedding model leaves its largest table, which holds
+the first vector of every token, in the model file. It reads only the rows a
+text needs, and the vectors are the same as with the whole table in GPU memory.
+
 Each model also has its own boundary during a request:
 
 - **Warm-up.** While a required search component is still loading, the service

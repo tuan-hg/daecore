@@ -31,6 +31,7 @@ from daecore.inference.failures import (
     native_failure,
 )
 from daecore.inference.hardware import CPU_PROVIDER
+from daecore.inference.word_table import bytes_in_file
 
 _MIB = 1024 * 1024
 _WINDOW_NS = 60 * 1_000_000_000
@@ -399,14 +400,18 @@ class MemoryBudget:
         with MODEL_SCHEDULER.hold(operation='memory release', background_timeout=None), self._journal() as journal:
             journal.forget(session)
 
-    def estimate(self, provider, artifact, *, adapter=None, fallback=None):
-        """The largest learned cost of building this model's session on one device, else its staged size."""
+    def estimate(self, provider, artifact, *, adapter=None, fallback=None, lead=None):
+        """The largest learned cost of building this model's session on one device, else what it loads of its files.
+
+        ``lead`` is the device the session runs on, when ``provider`` is only the host's share of it.
+        """
         if artifact is None:
             return fallback
-        staged = artifact_bytes(artifact)
-        fallback = staged if staged is not None else fallback
         learned = self.learned_estimate(provider, artifact, adapter=adapter)
-        return fallback if learned is None else learned
+        if learned is not None:
+            return learned
+        staged = artifact_bytes(artifact)
+        return fallback if staged is None else staged - bytes_in_file(Path(artifact), lead or provider)
 
     def learned_estimate(self, provider, artifact, *, adapter):
         """The largest cost measured building this model's session on one device; None until one is."""
@@ -501,7 +506,7 @@ class ModelMemory:
         self.identity = uuid.uuid4().hex
         self.model = model_identity(artifact) if artifact is not None else self.identity
         self.artifact = Path(artifact) if artifact is not None else None
-        self.fallback = artifact_bytes(artifact)
+        self.fallback = owner.estimate(provider, artifact)
         self.pressure = False
         self.arena_limit_bytes = None
 
@@ -516,7 +521,7 @@ class ModelMemory:
         measured = False
         for provider, reading in before.items():
             learned = self.owner.learned_estimate(provider, self.artifact, adapter=reading.adapter if reading else None)
-            size = self.owner.estimate(provider, self.artifact) if learned is None else learned
+            size = self.fallback if learned is None else learned
             capacity = self.owner.observe(provider, reading=reading)
             if size is None:
                 capacity = replace(capacity, available_bytes=None, attribution='artifact-unknown')
