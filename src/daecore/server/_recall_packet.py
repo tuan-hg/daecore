@@ -1,5 +1,4 @@
 """Fit recall metadata and evidence without changing selected identities or order."""
-
 from copy import deepcopy
 
 from daecore.memory.read_facts import show_note_times
@@ -18,15 +17,10 @@ from ._packet_render import (
     recall_details,
     serialized_size,
 )
-from .packet_contracts import (
-    RecallPacket,
-    envelope,
-    failure_outcome,
-)
+from .packet_contracts import RecallPacket, envelope, refusal
 
-# What the agent reads about ranking: whether relevance was confirmed and, when
-# the operator turned reranking off, that this is the chosen state. A
-# confident or empty selection carries no label.
+# What the agent reads about ranking. A confident or empty selection carries no label, and reranking the operator turned
+# off reads as the chosen state.
 _SELECTION_LABELS = {
     'low_confidence_best_available': 'low_confidence',
     'reranker_not_configured': 'unconfirmed_no_reranker',
@@ -45,8 +39,7 @@ def _recall_metadata_size(packet: dict, view: ReplyView | None) -> int:
 def recall_error_packet(code: str, error: str, *, retryable: bool = False, field: str | None = None,
                         duration_ms: float = 0.0) -> RecallPacket:
     return {
-        **envelope('recall', outcome=failure_outcome(code), ok=False, code=code, error=error, retryable=retryable,
-                   field=field, duration_ms=duration_ms),
+        **refusal('recall', code, error, duration_ms=duration_ms, retryable=retryable, field=field),
         'returned': 0, 'items': [], 'notices': [],
     }
 
@@ -141,9 +134,8 @@ class _RecallFitter:
         duration = self.packet['duration_ms']
         self.packet['duration_ms'] = 0.0
         seed_note_previews(self.packet, self.view)
-        # Each pass fits the notes again from these previews, as it fits the
-        # passages again from the composed excerpts: room that removed details
-        # free goes first to a note the pass before had to leave out.
+        # Each pass fits the notes again from these previews, so room that removed details free goes first to a note the
+        # pass before had to leave out.
         previews = [deepcopy(item.get('annotations')) for item in self.all_items]
 
         self.fit_metadata()
@@ -152,9 +144,8 @@ class _RecallFitter:
             # Every measure includes the suggested calls, so shortening an
             # excerpt pays for the call it adds in the same pass.
             _fit_evidence(self.packet, delivered, previews, self.view)
-            # Shortening adds metadata. Bound those disclosures too, then reclaim
-            # any room metadata removal freed for the original excerpts. Each
-            # repeat removes optional metadata.
+            # Shortening adds metadata, so that is bounded too, and room that removed metadata frees goes back to the
+            # original excerpts.
             if not self.fit_metadata():
                 self.packet['duration_ms'] = duration
                 return self.packet

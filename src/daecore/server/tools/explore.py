@@ -1,9 +1,4 @@
-"""MCP tool for following written links: citations and document links from one known item.
-
-The walk engine and graph live in ``daecore.server.reads``; this tool binds
-one request to the reader's access, the serving index generation and the
-daemon's continuation cache, and reports refusals with a stable code.
-"""
+"""MCP tool for following written links: citations and document links from one known item."""
 from __future__ import annotations
 
 import logging
@@ -19,7 +14,13 @@ from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
-from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet, serialized_size
+from daecore.server.packets import (
+    ExplorePacket,
+    PendingToolResult,
+    explore_packet,
+    explore_refusal,
+    serialized_size,
+)
 from daecore.server.reads.link_walks import Direction
 from daecore.server.refusals import DOCTOR, InvalidField
 from daecore.server.rendering import reply_view
@@ -109,10 +110,8 @@ def explore_link(
 
     def failed(code: str, message: str, *, retryable: bool = False, action: str | None = None,
                by: str | None = None, field: str | None = None):
-        return PendingToolResult(explore_packet(
-            None, duration_ms=(time.perf_counter() - started) * 1000, code=code, error=message,
-            retryable=retryable, action=action, by=by, field=field,
-        ))
+        return PendingToolResult(explore_refusal(code, message, retryable=retryable, action=action, by=by, field=field,
+                                                 duration_ms=(time.perf_counter() - started) * 1000))
 
     try:
         access, notices = reader_access(workspaces, cwd=extract_request_cwd(ctx))

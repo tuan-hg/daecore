@@ -1,15 +1,7 @@
 """Self-contained MCP JSON packages, validated before serialization.
 
-Each tool sends one text block containing its complete JSON response. Evidence
-and its metadata travel together; there is no competing structuredContent copy.
-Return annotations remain the internal schema authority. The execution guard
-supplies the schema and admission clock, including on answered failures.
-
-A failed packet is ``refused`` (the agent must change its request) or
-``error`` (Daecore failed), with flat ``code``, ``error``, ``retryable``,
-``by`` and optional ``action`` fields; the reply renders them as one ``error``
-object. Runtime refusals before tool execution remain typed MCP protocol
-errors.
+Each tool sends one text block holding its complete JSON response, with no competing structuredContent copy. The reply
+renders a failed packet's flat fields as one ``error`` object. Refusals before a tool runs stay MCP protocol errors.
 """
 import time
 from collections.abc import Callable
@@ -20,6 +12,30 @@ from typing import get_type_hints
 from daecore.server.rendering import ReplyView, capture_view
 from daecore.server.reply_contracts import validate_result
 
+from ._activity_packet import (
+    activity_fits as activity_fits,
+)
+from ._activity_packet import (
+    activity_packet as activity_packet,
+)
+from ._activity_packet import (
+    activity_refusal as activity_refusal,
+)
+from ._exact_packets import (
+    browse_packet as browse_packet,
+)
+from ._exact_packets import (
+    browse_refusal as browse_refusal,
+)
+from ._exact_packets import (
+    fitted_browse_packet as fitted_browse_packet,
+)
+from ._exact_packets import (
+    stats_packet as stats_packet,
+)
+from ._exact_packets import (
+    stats_refusal as stats_refusal,
+)
 from ._packet_render import _text_tool_result
 from ._packet_render import (
     recall_delivery_size as recall_delivery_size,
@@ -33,29 +49,17 @@ from ._packet_render import (
 from ._packet_render import (
     shortened_references as shortened_references,
 )
-from ._read_packets import (
-    activity_fits as activity_fits,
-)
-from ._read_packets import (
-    activity_packet as activity_packet,
-)
-from ._read_packets import (
-    browse_packet as browse_packet,
-)
-from ._read_packets import (
-    explore_packet as explore_packet,
-)
-from ._read_packets import (
-    fitted_browse_packet as fitted_browse_packet,
-)
-from ._read_packets import (
-    stats_packet as stats_packet,
-)
 from ._recall_packet import (
     recall_error_packet as recall_error_packet,
 )
 from ._recall_packet import (
     recall_packet as recall_packet,
+)
+from ._walk_packet import (
+    explore_packet as explore_packet,
+)
+from ._walk_packet import (
+    explore_refusal as explore_refusal,
 )
 from ._write_packets import (
     annotation_packet as annotation_packet,
@@ -238,15 +242,9 @@ from .packet_contracts import (
 
 @dataclass
 class PendingToolResult:
-    """Worker result awaiting final timing and serialization by the tool guard.
-
-    The optional callback binds the recall's delivery record to the exact
-    serialized response; only successful transport delivery can write it.
-    ``audit`` holds the content-free facts only the tool body knows, such as
-    how many records it read; the request middleware writes them into the
-    call's one audit row. ``view`` is what the reply depends on beyond the
-    packet: the sections asked for and the workspace a request resolved to.
-    """
+    """A worker's result, before the tool guard times and serializes it. ``audit`` holds content-free facts for the
+    call's one audit row, and ``view`` what the reply depends on beyond the packet. ``on_serialized`` sees the exact
+    response, though only a successful delivery may record it."""
 
     packet: dict
     meta: dict | None = None
@@ -332,8 +330,10 @@ __all__ = [
     'ActivityPacket', 'AnnotationPacket', 'BrowseItem', 'BrowsePacket', 'CitationsPacket', 'CorrectionPacket',
     'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
     'RememberPacket', 'StatsPacket',
-    'ToolPacket', 'activity_fits', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
-    'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'failure_text', 'inspection_result',
+    'ToolPacket', 'activity_fits', 'activity_packet', 'activity_refusal', 'annotation_packet', 'browse_packet',
+    'browse_refusal', 'citations_packet',
+    'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'explore_refusal', 'failure_text',
+    'inspection_result',
     'memory_neighbors', 'recall_error_packet',
-    'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'PendingToolResult',
+    'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'stats_refusal', 'PendingToolResult',
 ]

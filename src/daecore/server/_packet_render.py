@@ -42,13 +42,8 @@ def _canonical_reference():
 
 
 def shortened_references(packet: dict, aliases: dict[str, str] | None = None) -> dict:
-    """``packet`` with its navigation references shortened for the caller.
-
-    References are 16 hexadecimal characters after the namespace, lengthened
-    where two in the same response would otherwise read alike; any unique
-    prefix resolves on input. Storage, cursors and replayed outcomes keep the
-    canonical references. Evidence, provenance and revision tokens stay whole.
-    """
+    """``packet`` with its navigation references shortened, longer where two in one response would read alike. Storage,
+    cursors, replayed outcomes, evidence, provenance and revision tokens keep theirs whole."""
     from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
 
     pattern = _canonical_reference()
@@ -136,11 +131,8 @@ _NOTE_UNITS = (0,)
 
 
 def recall_details(body: dict) -> dict:
-    """What recall's detail cap measures: each item without its passage text or the notes it shows.
-
-    Passage text and shown notes are evidence, which the whole reply budget bounds;
-    the cap bounds everything else an item says about itself, the count of its notes included.
-    """
+    """What recall's detail cap measures: each item without its passage text or the notes it shows, which are evidence
+    that the whole reply budget bounds."""
     def details(item):
         shown = {**item, 'content': ''}
         if item.get('annotations'):
@@ -194,6 +186,12 @@ def serialized_size(packet: dict, view: ReplyView | None = None, *, fields: tupl
     return len(reply_body(packet, view, fields=fields, automatic=automatic).encode('utf-8'))
 
 
+def reply_excess(packet: dict, view: ReplyView | None, budget: int) -> int:
+    """How many rendered bytes ``packet`` is over ``budget``, zero or less when it fits. Digits stay reserved for the
+    processing time, which only the final serializer knows; all other fields are exact."""
+    return serialized_size({**packet, 'duration_ms': 0}, view, automatic=False) + 32 - budget
+
+
 @lru_cache(maxsize=4)
 def _text_result_overhead(ok: bool, *, publication: bool) -> int:
     # Derive fixed framing from the real SDK once per outcome; the two quotes
@@ -206,12 +204,8 @@ def _text_result_overhead(ok: bool, *, publication: bool) -> int:
 
 
 def recall_delivery_size(packet: dict, view: ReplyView | None = None, *, automatic: bool = True) -> int:
-    """Charge the single-text MCP envelope, including its escaping of the JSON body.
-
-    Code-mode hosts stringify this result before applying their output limit.
-    Charge the complete SDK result, including its publication metadata and
-    fields a host may omit. The retrieval text fitter stays SDK-independent.
-    """
+    """Charge the whole SDK result, with its JSON escaping, publication metadata and fields a host may omit, because
+    code-mode hosts stringify it before they apply their output limit."""
     view = capture_view(view)
     escaped_body = json.dumps(reply_body(packet, view, automatic=automatic), ensure_ascii=False).encode('utf-8')
     return _text_result_overhead(packet['ok'], publication=bool(view.publication_ticket)) + len(escaped_body)

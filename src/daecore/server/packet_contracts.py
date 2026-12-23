@@ -110,6 +110,12 @@ def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, co
     return packet
 
 
+def refusal(tool: str, code: str, error: str, *, duration_ms: float, **details) -> dict[str, Any]:
+    """A read tool's failed reply: ``refused`` for a request the agent must change, else Daecore's own ``error``.
+    ``details`` are what the envelope takes beyond the cause."""
+    return envelope(tool, outcome=failure_outcome(code), ok=False, code=code, error=error, duration_ms=duration_ms, **details)
+
+
 # --------------------------------------------------------------------------- #
 # recall
 # --------------------------------------------------------------------------- #

@@ -18,9 +18,10 @@ from daecore.server.packets import (
     BrowsePacket,
     PendingToolResult,
     StatsPacket,
-    browse_packet,
+    browse_refusal,
     fitted_browse_packet,
     stats_packet,
+    stats_refusal,
 )
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_workspace_selection
@@ -194,9 +195,8 @@ def browse(
     calendar = process_calendar()
 
     def failed(code: str, message: str, field: str | None = None):
-        return PendingToolResult(browse_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                              code=code, error=message, retryable=code in _RETRYABLE_CODES,
-                                              field=field))
+        return PendingToolResult(browse_refusal(code, message, retryable=code in _RETRYABLE_CODES, field=field,
+                                                duration_ms=(time.perf_counter() - started) * 1000))
 
     try:
         selection, policy_snapshot, names = _read_context(workspaces, ctx)
@@ -317,9 +317,8 @@ def fetch_stats(
     started = time.perf_counter()
 
     def failed(code: str, message: str, field: str | None = None):
-        return PendingToolResult(stats_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                             code=code, error=message, retryable=code in _RETRYABLE_CODES,
-                                             field=field))
+        return PendingToolResult(stats_refusal(code, message, retryable=code in _RETRYABLE_CODES, field=field,
+                                               duration_ms=(time.perf_counter() - started) * 1000))
 
     try:
         selection, policy_snapshot, names = _read_context(workspaces, ctx)

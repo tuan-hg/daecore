@@ -23,6 +23,7 @@ from daecore.server.packets import (
     RecallPacket,
     activity_fits,
     activity_packet,
+    activity_refusal,
     recall_error_packet,
     recall_packet,
 )
@@ -40,10 +41,8 @@ if TYPE_CHECKING:
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
 _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_changed', 'activity_changed'})
-# Notices that leave a recall's evidence whole. Any other notice means reduced
-# coverage: a channel, an index, a model or the reranker fell short. The call
-# log and the operator's recall window both count that as degraded; the
-# agent's outcome says only whether evidence came back.
+# Notices that leave a recall's evidence whole. The call log and the operator's recall window count any other as
+# degraded; the agent's outcome says only whether evidence came back.
 _WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'worktree_checkout', 'recall_limit_reached',
                                      'link_support_unavailable', 'later_records_excluded',
                                      'search_suggestion_unavailable', 'ranked_results_left_out',
@@ -537,9 +536,8 @@ def recent_context(
     calendar = process_calendar()
 
     def failed(code: str, message: str, field: str | None = None):
-        return PendingToolResult(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                           code=code, error=message, retryable=code in _RETRYABLE_CODES,
-                                           field=field))
+        return PendingToolResult(activity_refusal(code, message, retryable=code in _RETRYABLE_CODES, field=field,
+                                                  duration_ms=(time.perf_counter() - started) * 1000))
 
     try:
         kinds = _activity_kinds(id_prefix)
