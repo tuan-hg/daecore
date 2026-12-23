@@ -23,7 +23,8 @@ first under Improved.
 - Improved two command screens: `daecore memory health` shows `<1%` instead of `0%` or `1%` for a share under one percent, and long list items in search results no longer run past the edge of the terminal.
 - Improved update speed: after the test search, an update no longer reads all of your memories and the search index again if the files are byte-for-byte unchanged.
 - Reduced how long updates take when agent memory is connected: Daecore now checks all your agent memory files together instead of saving each one again. The update now counts only what it changed in search, not every file it checked.
-- Reduced the instructions Daecore adds to your agents' own instruction files by about 40%. They now say more clearly what to save, including lasting facts you mention in passing, such as a preference or a deadline, even in a small request. They also tell agents never to save passwords, API keys or other secret values.
+- Improved how fast updates and setup run on Windows: preparing the reader for PDF, Word, PowerPoint and HTML files no longer waits for antivirus to scan its new files one at a time.
+- Reduced the instructions Daecore adds to your agents' own instruction files by about 40%. They now say more clearly what to save, including lasting facts you mention in passing, such as a preference or a deadline. They also tell agents never to save passwords, API keys or other secret values.
 
 ### Fixed
 
