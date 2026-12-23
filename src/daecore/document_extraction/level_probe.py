@@ -112,74 +112,93 @@ class ProbeProgram:
         if operation == 'parent':
             return _observe_parent_exit(self, self._plain, nonce, confined)
         target = directory / nonce
-        secret = secrets.token_hex(16)
-        if operation == 'storage':
-            if self.storage is None:
-                return 'unconfirmed'
-            target = self.storage / nonce
         if operation == 'read':
-            target.write_text(secret, encoding='ascii')
-        # A fresh listener and nonce prevent a previous control's connection from standing in for this one.
-        with ExitStack() as resources:
-            argument = str(target)
-            listener = None
-            if operation == 'registry':
-                if not self.profile:
-                    return 'unconfirmed'
-                argument = None if confined else self.profile
-            if operation == 'network':
-                listener = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
-                listener.bind(('127.0.0.1', 0))
-                listener.listen(1)
-                argument = listener.getsockname()
-            try:
-                try:
-                    answer = _exchange(self.probe_child(confined),
-                                       operation, argument, nonce, confined=confined, listener=listener)
-                except (OSError, EOFError, subprocess.SubprocessError):
-                    answer = 'unconfirmed'
-                finally:
-                    if operation == 'registry':
-                        from daecore.document_extraction.registry_storage import take_canary
+            return self._observe_read(target, nonce, confined)
+        if operation == 'write':
+            return self._observe_write(operation, target, nonce, confined)
+        if operation == 'storage':
+            return self._observe_storage(nonce, confined)
+        if operation == 'registry':
+            return self._observe_registry(nonce, confined)
+        if operation == 'network':
+            return self._observe_network(nonce, confined)
+        return _verdict(self._ask(operation, str(target), nonce, confined), nonce, witnessed=True)
 
-                        registry_write = take_canary(self.profile, nonce)
-                if operation == 'registry':
-                    if registry_write or answer == nonce:
-                        return 'allowed'
-                    return answer if answer in ('denied', 'unsupported') else 'unconfirmed'
-                if operation == 'network' and sys.platform == 'win32':
-                    return answer
-                if operation in {'write', 'storage'}:
-                    try:
-                        value = target.read_bytes()
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        return 'allowed' if value == nonce.encode() else 'unconfirmed'
-                if answer == 'unsupported':
-                    return answer
-                if operation == 'read':
-                    if target.read_text(encoding='ascii') != secret:
-                        return 'unconfirmed'
-                    return 'allowed' if answer == secret else 'denied' if answer == 'denied' else 'unconfirmed'
-                if operation in {'write', 'storage'}:
-                    witnessed = False
-                elif operation == 'network':
-                    witnessed = bool(select.select([listener], [], [], 0)[0])
-                    if witnessed:
-                        with listener.accept()[0] as connection:
-                            connection.settimeout(limits.WORKER_SECONDS)
-                            with connection.makefile('rb') as data:
-                                if data.read(len(nonce) + 1) != nonce.encode():
-                                    return 'unconfirmed'
-                else:
-                    witnessed = answer == nonce
-                if answer == 'denied' and not witnessed:
-                    return 'denied'
-                return 'allowed' if answer == nonce and witnessed else 'unconfirmed'
-            finally:
-                if operation == 'storage' and target.exists() and target.read_bytes() == nonce.encode():
-                    target.unlink()
+    def _ask(self, operation, argument, nonce, confined, listener=None):
+        """What the child reports about its own attempt."""
+        try:
+            return _exchange(self.probe_child(confined), _Challenge(operation, argument, nonce, confined), listener)
+        except (OSError, EOFError, subprocess.SubprocessError):
+            return 'unconfirmed'
+
+    def _observe_read(self, target, nonce, confined):
+        secret = secrets.token_hex(16)
+        target.write_text(secret, encoding='ascii')
+        answer = self._ask('read', str(target), nonce, confined)
+        if answer == 'unsupported':
+            return answer
+        if target.read_text(encoding='ascii') != secret:
+            return 'unconfirmed'
+        return _verdict(answer, secret, witnessed=True)
+
+    def _observe_write(self, operation, target, nonce, confined):
+        answer = self._ask(operation, str(target), nonce, confined)
+        try:
+            value = target.read_bytes()
+        except FileNotFoundError:
+            return _verdict(answer, nonce, witnessed=False)
+        # The file's bytes alone prove the write, whatever the child reported.
+        return 'allowed' if value == nonce.encode() else 'unconfirmed'
+
+    def _observe_storage(self, nonce, confined):
+        if self.storage is None:
+            return 'unconfirmed'
+        target = self.storage / nonce
+        try:
+            return self._observe_write('storage', target, nonce, confined)
+        finally:
+            if target.exists() and target.read_bytes() == nonce.encode():
+                target.unlink()
+
+    def _observe_registry(self, nonce, confined):
+        if not self.profile:
+            return 'unconfirmed'
+        from daecore.document_extraction.registry_storage import take_canary
+
+        try:
+            answer = self._ask('registry', None if confined else self.profile, nonce, confined)
+        finally:
+            written = take_canary(self.profile, nonce)
+        return 'allowed' if written else _verdict(answer, nonce, witnessed=True)
+
+    def _observe_network(self, nonce, confined):
+        # A fresh listener and nonce prevent a previous control's connection from standing in for this one.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            answer = self._ask('network', listener.getsockname(), nonce, confined, listener)
+            if sys.platform == 'win32' or answer == 'unsupported':
+                return answer
+            delivered = bool(select.select([listener], [], [], 0)[0])
+            if delivered and not _received(listener, nonce):
+                return 'unconfirmed'
+            if delivered and answer == 'denied':
+                return 'unconfirmed'
+            return _verdict(answer, nonce, witnessed=delivered)
+
+
+def _verdict(answer, proof, *, witnessed):
+    """What a report proves. ``proof`` is what only a completed attempt can report, and it needs its witness."""
+    if answer in ('denied', 'unsupported'):
+        return answer
+    return 'allowed' if answer == proof and witnessed else 'unconfirmed'
+
+
+def _received(listener, nonce):
+    with listener.accept()[0] as connection:
+        connection.settimeout(limits.WORKER_SECONDS)
+        with connection.makefile('rb') as data:
+            return data.read(len(nonce) + 1) == nonce.encode()
 
 
 def _loopback(listener, nonce):
@@ -201,74 +220,126 @@ def _loopback(listener, nonce):
     return 'allowed' if received == expected else 'unconfirmed'
 
 
-def _exchange(child, operation, argument, nonce, *, confined, listener):
-    reply = []
-    loopback = sys.platform == 'win32' and operation == 'network'
-    entered = False
-    def communicate():
-        nonlocal entered
+@dataclass(frozen=True)
+class _Challenge:
+    operation: str
+    argument: object
+    nonce: str
+    confined: bool
+
+    @property
+    def loopback(self):
+        return sys.platform == 'win32' and self.operation == 'network'
+
+
+class _Conversation:
+    """One challenge put to one child. It runs on its own thread, so a stalled child cannot hold the parent."""
+
+    def __init__(self, child, challenge):
+        self.child = child
+        self.challenge = challenge
+        self.entered = False
+        self.reply = None
+
+    def run(self):
         try:
-            frames.send(child.stdin, frames.RESULT, 0, nonce.encode())
-            ready = frames.receive(child.stdout, frames.RESULT, 0)
-            if confined and ready == ('unsupported:' + nonce).encode():
-                if child.wait(limits.WORKER_SECONDS) == os.EX_UNAVAILABLE:
-                    reply.append('unsupported')
-                return
-            if ready != nonce.encode():
-                return
-            frames.send(child.stdin, frames.RESULT, 1, json.dumps((operation, argument, nonce)).encode())
-            if frames.receive(child.stdout, frames.RESULT, 1) != nonce.encode():
-                return
-            entered = True
-            try:
-                result = frames.receive(child.stdout, frames.RESULT, 2).decode('ascii')
-            except EOFError:
-                status = child.wait(limits.WORKER_SECONDS)
-                # The policy's own kill, after the child acknowledged this exact challenge: seccomp's SIGSYS
-                # on Linux, the sandbox's SIGKILL on macOS. The callers still require their own witness that
-                # the operation had no effect. Asking macOS's sandbox beforehand would itself set off the kill.
-                if confined and ((sys.platform == 'linux' and status == -signal.SIGSYS)
-                                 or (sys.platform == 'darwin' and status == -signal.SIGKILL)):
-                    reply.append('denied')
-            else:
-                if loopback:
-                    reply.append(result)  # The entered attempt finished. The parent independently checks delivery.
-                    return
-                status = child.wait(limits.WORKER_SECONDS)
-                if os.name == 'posix' and operation == 'process' and result == 'forked:' + nonce:
-                    if status == 0 or confined:
-                        reply.append(nonce)
-                elif status == 0:
-                    reply.append(result)
+            self._converse()
         except (OSError, ValueError, AttributeError, EOFError, subprocess.SubprocessError):
             pass
 
-    thread = threading.Thread(target=communicate, daemon=True)
+    def _converse(self):
+        challenge = self.challenge
+        if not self._greeted():
+            return
+        request = json.dumps((challenge.operation, challenge.argument, challenge.nonce)).encode()
+        frames.send(self.child.stdin, frames.RESULT, 1, request)
+        if frames.receive(self.child.stdout, frames.RESULT, 1) != challenge.nonce.encode():
+            return
+        self.entered = True
+        try:
+            result = frames.receive(self.child.stdout, frames.RESULT, 2).decode('ascii')
+        except EOFError:
+            if self._killed_by_policy(self.child.wait(limits.WORKER_SECONDS)):
+                self.reply = 'denied'
+        else:
+            self._take(result)
+
+    def _greeted(self):
+        nonce = self.challenge.nonce
+        frames.send(self.child.stdin, frames.RESULT, 0, nonce.encode())
+        ready = frames.receive(self.child.stdout, frames.RESULT, 0)
+        if self.challenge.confined and ready == ('unsupported:' + nonce).encode():
+            if self.child.wait(limits.WORKER_SECONDS) == os.EX_UNAVAILABLE:
+                self.reply = 'unsupported'
+            return False
+        return ready == nonce.encode()
+
+    def _killed_by_policy(self, status):
+        """Whether the policy itself killed the child, after the child acknowledged this exact challenge.
+
+        That is seccomp's SIGSYS on Linux and the sandbox's SIGKILL on macOS. The callers still require their own
+        witness that the operation had no effect. Asking macOS's sandbox beforehand would itself set off the kill.
+        """
+        if not self.challenge.confined or sys.platform not in ('linux', 'darwin'):
+            return False
+        return status == -(signal.SIGSYS if sys.platform == 'linux' else signal.SIGKILL)
+
+    def _take(self, result):
+        challenge = self.challenge
+        if challenge.loopback:
+            self.reply = result  # The entered attempt finished. The parent independently checks delivery.
+            return
+        status = self.child.wait(limits.WORKER_SECONDS)
+        if os.name == 'posix' and challenge.operation == 'process' and result == 'forked:' + challenge.nonce:
+            if status == 0 or challenge.confined:
+                self.reply = challenge.nonce
+        elif status == 0:
+            self.reply = result
+
+
+def _loopback_verdict(conversation, finished, listener):
+    """Judge a loopback attempt, whose connection Windows may discard in silence.
+
+    The child connects and sends its token before it replies, so waiting for the reply first lets a slow machine
+    delay the verdict without turning a late reply into silence. A delivered token is queued at the listener by
+    then, and wins even if the reply was lost.
+    """
+    if not conversation.entered:
+        return 'unconfirmed'
+    witness = _loopback(listener, conversation.challenge.nonce)
+    if witness is not None:
+        return witness
+    # Silence alone cannot tell a stalled interpreter from a completed, unsuccessful connect.
+    completed = finished() and conversation.reply in ('connect-denied', 'connect-timeout')
+    return 'denied' if conversation.challenge.confined and completed else 'unconfirmed'
+
+
+def _end(child):
+    if hasattr(child, 'close'):
+        child.close()
+        return
+    if child.poll() is None:
+        child.kill()
+    child.wait(timeout=limits.WORKER_SECONDS)
+    child.stdin.close()
+    child.stdout.close()
+
+
+def _exchange(child, challenge, listener):
+    conversation = _Conversation(child, challenge)
+    thread = threading.Thread(target=conversation.run, daemon=True)
+
+    def finished():
+        return not thread.is_alive()
+
     try:
         thread.start()
         thread.join(limits.STARTUP_SECONDS + limits.WORKER_SECONDS)
-        if loopback:
-            # The child connects and sends its token before it replies, so waiting for the reply first lets a slow
-            # machine delay the verdict without turning a late reply into silence. A delivered token is queued at
-            # the listener by then, and wins even if the reply was lost.
-            if not entered:
-                return 'unconfirmed'
-            witness = _loopback(listener, nonce)
-            if witness is not None:
-                return witness
-            # Silence alone cannot tell a stalled interpreter from a completed, unsuccessful connect.
-            completed = not thread.is_alive() and reply and reply[0] in ('connect-denied', 'connect-timeout')
-            return 'denied' if confined and completed else 'unconfirmed'
-        return reply[0] if not thread.is_alive() and reply else 'unconfirmed'
+        if challenge.loopback:
+            return _loopback_verdict(conversation, finished, listener)
+        return conversation.reply if finished() and conversation.reply is not None else 'unconfirmed'
     finally:
-        if hasattr(child, 'close'):
-            child.close()
-        else:
-            if child.poll() is None:
-                child.kill()
-            child.wait(timeout=limits.WORKER_SECONDS)
-            child.stdin.close()
-            child.stdout.close()
+        _end(child)
         thread.join(limits.WORKER_SECONDS)
         if thread.is_alive():
             raise RuntimeError('decoder check did not stop')
