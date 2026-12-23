@@ -215,40 +215,40 @@ def compiled_lists(python_version: str, *, upgrade: bool = False) -> dict[Path, 
 
 def problems_with_lock(runtime: str, group: list[str]) -> list[str]:
     """Why ``runtime`` no longer satisfies the runtime group; empty when it does."""
+    pinned = locked_versions(runtime)
+    problems = (_requirement_problem(raw, pinned) for raw in group if requirement_name(raw) != CORE)
+    return [problem for problem in problems if problem is not None]
+
+
+def _requirement_problem(raw: str, pinned: dict[str, str]) -> str | None:
     from packaging.requirements import Requirement
 
-    pinned = locked_versions(runtime)
-    problems = []
-    for raw in group:
-        requirement = Requirement(raw)
-        name = normalized(requirement.name)
-        if name == CORE:
-            continue
-        if name not in pinned:
-            if requirement.marker is None or requirement.marker.evaluate({'sys_platform': 'win32'}):
-                problems.append(f'{name} is missing from the lock')
-            continue
-        if not requirement.specifier.contains(pinned[name], prereleases=True):
-            problems.append(f'{name} {pinned[name]} no longer satisfies {requirement.specifier}')
-    return problems
+    requirement = Requirement(raw)
+    name = normalized(requirement.name)
+    if name in pinned:
+        fits = requirement.specifier.contains(pinned[name], prereleases=True)
+        return None if fits else f'{name} {pinned[name]} no longer satisfies {requirement.specifier}'
+    needed = requirement.marker is None or requirement.marker.evaluate({'sys_platform': 'win32'})
+    return f'{name} is missing from the lock' if needed else None
 
 
 def core_lock_text(wheels: list[Path], requirement: str, *, require_all_platforms: bool) -> str:
     """``core.lock`` for exactly these built wheels."""
-    version = requirement.split('==', 1)[1].strip()
-    hashes = []
-    found = set()
-    for wheel in sorted(wheels, key=lambda path: path.name):
-        pieces = wheel.name.removesuffix('.whl').split('-')
-        if len(pieces) != 5 or normalized(pieces[0]) != CORE or pieces[1] != version:
-            raise LockError(f'{wheel.name} is not the {requirement} wheel')
-        found.update(platform for platform in CORE_PLATFORMS if pieces[4].startswith(platform))
-        hashes.append(f'sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}')
+    wheels = sorted(wheels, key=lambda path: path.name)
+    found = {platform for wheel in wheels for platform in _wheel_platforms(wheel, requirement)}
     missing = [platform for platform in CORE_PLATFORMS if platform not in found]
-    if not hashes or (require_all_platforms and missing):
+    if not wheels or (require_all_platforms and missing):
         raise LockError(f'{CORE} wheels are missing for: {", ".join(missing) or "every platform"}')
-    lines = [f'{requirement} \\'] + [f'    --hash={value} \\' for value in hashes[:-1]] + [f'    --hash={hashes[-1]}']
-    return '\n'.join(lines) + '\n'
+    hashes = [f'--hash=sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}' for wheel in wheels]
+    return ' \\\n    '.join([requirement, *hashes]) + '\n'
+
+
+def _wheel_platforms(wheel: Path, requirement: str) -> list[str]:
+    version = requirement.split('==', 1)[1].strip()
+    pieces = wheel.name.removesuffix('.whl').split('-')
+    if len(pieces) != 5 or normalized(pieces[0]) != CORE or pieces[1] != version:
+        raise LockError(f'{wheel.name} is not the {requirement} wheel')
+    return [platform for platform in CORE_PLATFORMS if pieces[4].startswith(platform)]
 
 
 def core_lock_problems(text: str, requirement: str, *, require_hashes: bool) -> list[str]:
@@ -320,15 +320,18 @@ def core_state(root: Path = ROOT) -> tuple[str, list[str]]:
         if requirement != source_core_requirement(root):
             raise LockError('a pin without wheel hashes must match the Core built from source')
         return 'pin-only', []
-    tag = require_core_tag(root)
+    changed = _changed_core_inputs(root, require_core_tag(root))
+    return ('changed', changed) if changed else ('locked', [])
+
+
+def _changed_core_inputs(root: Path, tag: str) -> list[str]:
     inputs = core_build_inputs(root)
     tracked = _git(root, 'diff', '--name-only', f'refs/tags/{tag}', '--', *inputs)
     untracked = _git(root, 'ls-files', '--others', '--exclude-standard', '--', *inputs)
     for result in (tracked, untracked):
         if result.returncode != 0:
             raise LockError(f'git could not compare the core with {tag}: {result.stderr.strip()}')
-    changed = sorted({line for result in (tracked, untracked) for line in result.stdout.splitlines() if line})
-    return ('changed', changed) if changed else ('locked', [])
+    return sorted({line for result in (tracked, untracked) for line in result.stdout.splitlines() if line})
 
 
 def platform_problems(python_version: str) -> list[str]:
@@ -354,6 +357,53 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode('utf-8'))
 
 
+def _report(problems: list[str]) -> int:
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
+def _lock_problems(requirement: str) -> list[str]:
+    runtime = RUNTIME_LOCK.read_text(encoding='utf-8')
+    problems = problems_with_lock(runtime, runtime_group())
+    problems += core_lock_problems(CORE_LOCK.read_text(encoding='utf-8'), requirement, require_hashes=False)
+    if HANDOVER_LOCK.read_text(encoding='utf-8') != handover_list(runtime):
+        problems.append('handover.lock no longer matches runtime.lock')
+    return problems
+
+
+def _print_core_state() -> int:
+    state, changed = core_state()
+    print(state)
+    for path in changed:
+        print(f'differs from {core_tag()}: {path}', file=sys.stderr)
+    return 0
+
+
+def _write_lists(python_version: str, requirement: str, *, upgrade: bool) -> int:
+    for path, text in compiled_lists(python_version, upgrade=upgrade).items():
+        _write(path, text)
+    if not CORE_LOCK.exists():
+        _write(CORE_LOCK, requirement + '\n')
+    return 0
+
+
+def _run(args: argparse.Namespace) -> int:
+    requirement = core_requirement()
+    if args.core_wheels is not None:
+        wheels = sorted(args.core_wheels.glob('daecore_core-*.whl'))
+        _write(CORE_LOCK, core_lock_text(wheels, requirement, require_all_platforms=args.require_all_platforms))
+        return 0
+    if args.core_state:
+        return _print_core_state()
+    if args.check:
+        return _report(_lock_problems(requirement))
+    python_version = PYTHON_VERSION.read_text(encoding='utf-8').strip()
+    if args.check_platforms:
+        return _report(platform_problems(python_version))
+    return _write_lists(python_version, requirement, upgrade=args.upgrade)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--check', action='store_true', help='Refuse a lock that no longer satisfies pyproject.toml.')
@@ -363,42 +413,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--core-state', action='store_true',
                         help='Print whether this tree\'s core is the one core.lock names: pin-only, locked or changed.')
     parser.add_argument('--upgrade', action='store_true', help='Pick the newest versions, not the locked ones.')
-    args = parser.parse_args(argv)
     try:
-        requirement = core_requirement()
-        if args.core_wheels is not None:
-            wheels = sorted(args.core_wheels.glob('daecore_core-*.whl'))
-            _write(CORE_LOCK, core_lock_text(wheels, requirement, require_all_platforms=args.require_all_platforms))
-            return 0
-        if args.core_state:
-            state, changed = core_state()
-            print(state)
-            for path in changed:
-                print(f'differs from {core_tag()}: {path}', file=sys.stderr)
-            return 0
-        if args.check:
-            runtime = RUNTIME_LOCK.read_text(encoding='utf-8')
-            problems = problems_with_lock(runtime, runtime_group())
-            problems += core_lock_problems(CORE_LOCK.read_text(encoding='utf-8'), requirement, require_hashes=False)
-            if HANDOVER_LOCK.read_text(encoding='utf-8') != handover_list(runtime):
-                problems.append('handover.lock no longer matches runtime.lock')
-            for problem in problems:
-                print(problem, file=sys.stderr)
-            return 1 if problems else 0
-        python_version = PYTHON_VERSION.read_text(encoding='utf-8').strip()
-        if args.check_platforms:
-            problems = platform_problems(python_version)
-            for problem in problems:
-                print(problem, file=sys.stderr)
-            return 1 if problems else 0
-        for path, text in compiled_lists(python_version, upgrade=args.upgrade).items():
-            _write(path, text)
-        if not CORE_LOCK.exists():
-            _write(CORE_LOCK, requirement + '\n')
+        return _run(parser.parse_args(argv))
     except LockError as exc:
         print(exc, file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == '__main__':

@@ -268,23 +268,26 @@ def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = 
         with control_directory(target, private=True):
             if initialize is not None:
                 initialize(target)
-            with private_uv_project() as project, TemporaryFile() as transcript:
-                command = [
-                    uv or require_uv(sys.executable), 'venv', '--relocatable', '--allow-existing',
-                    '--no-python-downloads', '--python', python, str(target),
-                ]
-                result = runtime_use.runtime_run(
-                    command, stdout=transcript, stderr=subprocess.STDOUT, check=False,
-                    runtime_roots=(target,), cwd=project,
-                    env={**_installer_environment(target), 'UV_VENV_CLEAR': 'false'},
-                    **no_window_kwargs(),
-                )
-                if result.returncode:
-                    detail = failure_output(transcript)
-                    raise RuntimeError(f'runtime creation failed (exit {result.returncode})' +
-                                       (f'\n{detail}' if detail else ''))
+            _make_environment(target, python, uv or require_uv(sys.executable))
             if initialize is not None:
                 runtime_enrollment.install_runtime_hook(target)
+
+
+def _make_environment(target: Path, python: str, uv: str) -> None:
+    command = [uv, 'venv', '--relocatable', '--allow-existing', '--no-python-downloads', '--python', python, str(target)]
+    with private_uv_project() as project, TemporaryFile() as transcript:
+        result = runtime_use.runtime_run(
+            command, stdout=transcript, stderr=subprocess.STDOUT, check=False, runtime_roots=(target,), cwd=project,
+            env={**_installer_environment(target), 'UV_VENV_CLEAR': 'false'}, **no_window_kwargs(),
+        )
+        if result.returncode:
+            raise RuntimeError(_with_output(f'runtime creation failed (exit {result.returncode})', transcript))
+
+
+def _with_output(message: str, transcript) -> str:
+    """``message`` with what the installer printed, when that says anything."""
+    detail = failure_output(transcript)
+    return f'{message}\n{detail}' if detail else message
 
 
 def _download_interrupted(transcript) -> bool:
@@ -324,27 +327,17 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
                 env=_installer_environment(Path(python_executable).parent.parent), **no_window_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
-            detail = failure_output(transcript)
-            raise PackageDownloadError(f'package installation timed out after {timeout:g} seconds' +
-                                       (f'\n{detail}' if detail else '')) from exc
+            raise PackageDownloadError(
+                _with_output(f'package installation timed out after {timeout:g} seconds', transcript)) from exc
         if result.returncode:
-            interrupted = _download_interrupted(transcript)
-            detail = failure_output(transcript)
             # uv uses the same exit code for connection failures and rejected
             # packages. Only explicit transport errors can skip an optional trial.
-            message = f'package installation failed (exit {result.returncode})' + (f'\n{detail}' if detail else '')
-            if interrupted:
-                raise PackageDownloadError(message)
-            raise RuntimeError(message)
+            failure = PackageDownloadError if _download_interrupted(transcript) else RuntimeError
+            raise failure(_with_output(f'package installation failed (exit {result.returncode})', transcript))
 
 
-def _unused_cache_bytes(cache: Path) -> tuple[int, int]:
-    """Bytes only the cache names: in Daecore's own unpacked builds, then in every other package.
-
-    uv links a cached file into each runtime that installs it, so a file with a single
-    name is held for nothing but a later install. An unreadable entry counts as used.
-    """
-    own = other = 0
+def _cached_files(cache: Path) -> Iterator[tuple[bool, os.stat_result]]:
+    """Every readable file in the cache, and whether it is part of one of Daecore's own unpacked builds."""
     builds: list[str] = []
     for folder, children, files in file_probe.path_walk(cache):
         mine = any(folder.startswith(build) for build in builds)
@@ -356,12 +349,20 @@ def _unused_cache_bytes(cache: Path) -> tuple[int, int]:
                 info = os.lstat(os.path.join(folder, name))
             except OSError:
                 continue
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                if mine:
-                    own += info.st_size
-                else:
-                    other += info.st_size
-    return own, other
+            yield mine, info
+
+
+def _unused_cache_bytes(cache: Path) -> tuple[int, int]:
+    """Bytes only the cache names: in Daecore's own unpacked builds, then in every other package.
+
+    uv links a cached file into each runtime that installs it, so a file with a single
+    name is held for nothing but a later install. An unreadable entry counts as used.
+    """
+    unused = {True: 0, False: 0}
+    for mine, info in _cached_files(cache):
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            unused[mine] += info.st_size
+    return unused[True], unused[False]
 
 
 def _clean_cache(cache: Path, *packages: str, uv: str | None = None) -> None:
@@ -407,10 +408,7 @@ def _fetch_whole_again(runtime: Path, packages=(), *, uv: str | None = None) -> 
     if record is None:
         _clean_cache(cache, uv=uv)
         return
-    unused = unused_package_files()
-    short = [package for package, names in record.items()
-             if package in packages or not set(names) <= set(unused.get(package, ()))]
-    if not short:
+    if not (short := _lacking(record, packages)):
         return
     _clean_cache(cache, *short, uv=uv)
     # Read again under the lock, since cleanup may have added to it. Busy or not, a record that
@@ -418,6 +416,13 @@ def _fetch_whole_again(runtime: Path, packages=(), *, uv: str | None = None) -> 
     with suppress(OSError, LockHeldError), _cache_held(cache):
         record = _cached_left_out(cache) or {}
         _record_left_out(cache, {package: names for package, names in record.items() if package not in short})
+
+
+def _lacking(record: dict[str, list[str]], packages) -> list[str]:
+    """The packages whose trimmed copy lacks a file this release uses, and all of ``packages``."""
+    unused = unused_package_files()
+    return [package for package, names in record.items()
+            if package in packages or not set(names) <= set(unused.get(package, ()))]
 
 
 def _cache_held(cache: Path):
@@ -460,6 +465,12 @@ def _unlinked_bytes(path: Path) -> int:
     return sum(info.st_size for info in held) if all(info.st_nlink == 1 for info in held) else 0
 
 
+def _is_own_folder(path: Path) -> bool:
+    if file_probe.path_is_symlink(path) or file_probe.path_is_junction(path):
+        return False
+    return file_probe.path_is_dir(path)
+
+
 def collect_package_cache(home: Path):
     """Bound the managed runtimes' package cache for the artifact janitor.
 
@@ -476,8 +487,7 @@ def collect_package_cache(home: Path):
     from daecore.operation_files import WorkResult
 
     cache = Path(home) / 'runtime' / PACKAGE_CACHE_NAME
-    if (file_probe.path_is_symlink(cache) or file_probe.path_is_junction(cache) or not file_probe.path_is_dir(cache)
-            or file_probe.path_exists(Path(home) / 'runtime-update.json')):
+    if not _is_own_folder(cache) or file_probe.path_exists(Path(home) / 'runtime-update.json'):
         return ()
     results = []
     try:
