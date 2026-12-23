@@ -71,9 +71,9 @@ def window(canonical_store_authority, request, monkeypatch):
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_args: False)
     registry = install_registry(AttachmentRegistry())
     registry.install_attach_token('fixture-secret')
-    monkeypatch.setattr(identity, 'daemon_secret_for', lambda *_args: 'fixture-secret')
-    monkeypatch.setattr(identity, 'credential_header', lambda *_args, **_kwargs:
-                        ticket_header(registry, 'fixture-secret'))
+    monkeypatch.setattr(identity, 'daemon_secret_for', lambda *_args, **_kwargs: 'fixture-secret')
+    monkeypatch.setattr(identity, 'credential_header_detail', lambda *_args, **_kwargs:
+                        (ticket_header(registry, 'fixture-secret'), protocol.TICKET_OK))
     app = wrap_http_app(Starlette())
     stopped = []
     if scenario == 'retained':
@@ -183,7 +183,7 @@ def test_lost_close_acknowledgement_prevents_stop_and_cutover_until_retried(wind
         return body
 
     window.intercept[0] = lost_close
-    with pytest.raises(TimeoutError, match='acknowledgement lost'):
+    with pytest.raises(fence.MaintenanceFenceError, match='did not acknowledge'):
         window.owner.mark_cutover()
     assert window.stopped == []
     assert window.owner.manifest.phase is MaintenancePhase.FENCED

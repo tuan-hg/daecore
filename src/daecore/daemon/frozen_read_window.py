@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from daecore.daemon.maintenance.intent import MaintenanceIntent
@@ -11,7 +10,6 @@ from daecore.daemon.maintenance.verification import installation_identity_sha256
 from daecore.daemon.maintenance_client import (
     MaintenanceFenceError,
     QuiescedDaemon,
-    admin_credential,
     daemon_lock_context,
     stop_quiesced_daemon,
 )
@@ -42,6 +40,22 @@ def _read_binding(config, manifest, intent, events, result) -> dict | None:
         'retry_after_sec': estimate,
         'sources': sources,
     }
+
+
+def _is_original_fenced_update(manifest: MaintenanceManifest) -> bool:
+    return (manifest.operation_type == 'daecore.internal.runtime.update'
+            and manifest.phase is MaintenancePhase.FENCED
+            and manifest.frozen_identity is not None and not manifest.recovery_lineage)
+
+
+def _answers_binding(answer: dict, binding: dict) -> bool:
+    """Whether the answer speaks this window version and names this update's own operation."""
+    from daecore.relay_support import protocol
+
+    return (type(answer.get('version')) is int
+            and answer['version'] == protocol.UPDATE_WINDOW_VERSION
+            and all(answer.get(key) == binding[key] for key in (
+                'operation_id', 'manifest_hash', 'intent_hash', 'correlation_id')))
 
 
 def _acknowledges_pin(answer: dict, frozen, estimate: int) -> bool:
@@ -91,29 +105,30 @@ class FrozenReadWindow:
         means no reads were opened, and the caller must close this window
         before going on offline.
         """
-        if (manifest.operation_type != 'daecore.internal.runtime.update'
-                or manifest.phase is not MaintenancePhase.FENCED
-                or manifest.frozen_identity is None or manifest.recovery_lineage):
+        if not _is_original_fenced_update(manifest):
             raise MaintenanceFenceError('only the original fenced update may negotiate frozen reads')
         binding = _read_binding(config, manifest, intent, events, result)
         if binding is None:
             return None
-        if self._pin is not None and self._pin != (host, port, binding):
+        if self._pin not in (None, (host, port, binding)):
             raise MaintenanceFenceError('a different frozen read negotiation is already owned')
         self._pin = host, port, binding
         try:
-            answer = self._request('open', timeout_sec=timeout_sec)
-            # A predecessor without this route, or one refusing, stays offline.
-            if answer is None or answer.get('state') == 'closed':
-                self._pin = None
-                return None
-            if not _acknowledges_pin(answer, manifest.frozen_identity, binding['retry_after_sec']):
-                raise MaintenanceFenceError('Daecore returned an unbound frozen read acknowledgement')
-            return answer
+            return self._negotiate(manifest.frozen_identity, binding['retry_after_sec'], timeout_sec=timeout_sec)
         except Exception:  # noqa: BLE001 - optional availability falls back only after proven release
             # A response may be lost after capture. Cancellation must settle
             # before offline fallback; a timeout is never evidence of release.
             return None
+
+    def _negotiate(self, frozen, estimate: int, *, timeout_sec: float) -> dict | None:
+        answer = self._request('open', timeout_sec=timeout_sec)
+        # A predecessor without this route, or one refusing, stays offline.
+        if answer is None or answer.get('state') == 'closed':
+            self._pin = None
+            return None
+        if not _acknowledges_pin(answer, frozen, estimate):
+            raise MaintenanceFenceError('Daecore returned an unbound frozen read acknowledgement')
+        return answer
 
     def close(self, intent: MaintenanceIntent, *, timeout_sec: float):
         """Finish whatever remains, and return the daemon lock if this call took it."""
@@ -133,33 +148,22 @@ class FrozenReadWindow:
         self._lock_owed = False
         return daemon_lock
 
-    def _request(self, action, *, timeout_sec):
-        from urllib.error import HTTPError
-        from urllib.request import Request
-
+    def _request(self, action, *, timeout_sec) -> dict | None:
+        """The daemon's bound acknowledgement, or None from a predecessor without this route."""
+        from daecore.daemon import admin_request
         from daecore.relay_support import protocol
-        from daecore.relay_support.identity import urlopen
 
         host, port, binding = self._pin
-        credential = admin_credential(host, port, timeout=min(5.0, timeout_sec), attempts=3)
-        if credential is None:
+        reply = admin_request.send(
+            host, port, protocol.UPDATE_WINDOW_ROUTE, {**binding, 'action': action, 'timeout_sec': timeout_sec},
+            expected_pid=self.retained_pid, timeout=timeout_sec + 1,
+        )
+        if reply.unproven:
             raise MaintenanceFenceError('Daecore identity is not proven for frozen reads')
-        request = Request(
-            protocol.http_url(host, port, protocol.UPDATE_WINDOW_ROUTE),
-            data=json.dumps({**binding, 'action': action, 'timeout_sec': timeout_sec}).encode('utf-8'),
-            headers={'Content-Type': 'application/json', **credential}, method='POST')
-        try:
-            with urlopen(request, timeout=timeout_sec + 1) as response:  # noqa: S310
-                answer = json.loads(response.read(65536))
-                status = response.status
-        except HTTPError as exc:
-            if action == 'open' and exc.code == 404:
-                return None
-            raise MaintenanceFenceError('Daecore did not acknowledge frozen read release or capture') from exc
-        if (status != 200 or not isinstance(answer, dict)
-                or type(answer.get('version')) is not int
-                or answer['version'] != protocol.UPDATE_WINDOW_VERSION
-                or any(answer.get(key) != binding[key] for key in (
-                    'operation_id', 'manifest_hash', 'intent_hash', 'correlation_id'))):
+        if action == 'open' and reply.status == 404:
+            return None
+        if not reply.succeeded:
+            raise MaintenanceFenceError('Daecore did not acknowledge frozen read release or capture')
+        if not _answers_binding(reply.body, binding):
             raise MaintenanceFenceError('Daecore returned an invalid frozen read acknowledgement')
-        return answer
+        return reply.body

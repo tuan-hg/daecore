@@ -91,8 +91,9 @@ def serving_daemon(tmp_path, monkeypatch):
                         lambda _host, _port, pid, _start: observed.stopped.append(pid) or True)
     monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: "fixture-secret")
-    monkeypatch.setattr(relay_identity, "credential_header", lambda *_a, **_k: {"Authorization": "Ticket fixture"})
+    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a, **_k: "fixture-secret")
+    monkeypatch.setattr(relay_identity, "credential_header_detail",
+                        lambda *_a, **_k: ({"Authorization": "Ticket fixture"}, "ok"))
     process_identity = lifecycle_gate.process_start_identity
     monkeypatch.setattr(lifecycle_gate, "process_start_identity", lambda pid: "fixture-start" if pid == 101 else process_identity(pid))
 
@@ -588,17 +589,18 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
 def test_unproven_daemon_identity_is_a_safe_entry_abort(
     isolated_control, tmp_path, monkeypatch, serving_daemon,
 ) -> None:
-    """An unproven listener gets three identity attempts, no request or signal."""
+    """An unproven listener gets the whole proof budget, but no challenge, request or signal."""
     proofs = []
-    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: proofs.append(1))
-    monkeypatch.setattr(relay_identity, "credential_header", lambda *_a, **_k: pytest.fail("no challenge without a proven secret"))
+    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a, **bound: proofs.append(bound))
+    monkeypatch.setattr(relay_identity, "credential_header_detail",
+                        lambda *_a, **_k: pytest.fail("no challenge without a proven secret"))
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         with pytest.raises(MaintenanceFenceError, match="did not prove its identity"):
             enter_offline_maintenance(
                 _config(tmp_path), operation_context=operation,
                 operation_journal_kind="store-restore", operation_journal_id=uuid4().hex,
             )
-    assert len(proofs) == 3
+    assert proofs == [{"expected_pid": 101, "timeout": 2 * trust.IDENTITY_PROOF_TIMEOUT_SEC}]
     assert serving_daemon.requests == []
     assert serving_daemon.stopped == []
     assert read_maintenance_intent() is None
@@ -617,6 +619,11 @@ def _exits_on_its_own(monkeypatch, serving_daemon, exit_point: str) -> None:
         looks = []
         monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a, **_k: looks.append(1) or len(looks) == 1)
         return
+    if exit_point == 'while_proving_itself':
+        # Its record is gone before its endpoint closes, which the pause gives it a moment to do.
+        monkeypatch.setattr(relay_identity, 'daemon_secret_for', lambda *_a, **_k: None)
+        monkeypatch.setattr(replacement, 'wait_for_endpoint_down', lambda *_a, **_k: gone() or True)
+        return
     answer = relay_identity.urlopen
 
     def respond(request, *, timeout):
@@ -630,7 +637,9 @@ def _exits_on_its_own(monkeypatch, serving_daemon, exit_point: str) -> None:
     monkeypatch.setattr(relay_identity, 'urlopen', respond)
 
 
-@pytest.mark.parametrize('exit_point', ['before_the_pause', 'during_the_pause_request', 'after_pausing'])
+@pytest.mark.parametrize('exit_point', [
+    'before_the_pause', 'while_proving_itself', 'during_the_pause_request', 'after_pausing',
+])
 @pytest.mark.parametrize('operation_type', [_RESTORE_OPERATION, 'daecore.internal.runtime.update'])
 def test_a_daemon_that_exits_on_its_own_during_entry_counts_as_stopped(
     isolated_control, tmp_path, monkeypatch, serving_daemon, exit_point, operation_type,
@@ -984,30 +993,29 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
     assert read_lifecycle_decision().active is False
 
 
-def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
+def test_a_daemon_that_misses_a_challenge_proves_itself_again_before_the_one_pause_request(
     monkeypatch, serving_daemon,
 ) -> None:
-    """Retry the pidfile/health proof before issuing the one authenticated request."""
-    proofs = iter([None, None, "fixture-secret"])
+    from daecore.relay_support import protocol
+
+    answers = iter([(None, protocol.TICKET_TIMED_OUT), ({"Authorization": "Ticket fixture"}, protocol.TICKET_OK)])
     seen = []
 
-    def secret_for(_host, _port):
-        value = next(proofs)
-        seen.append("proof:none" if value is None else "proof:ok")
-        return value
+    def secret_for(_host, _port, *, expected_pid, timeout):
+        seen.append(("proof", expected_pid))
+        return "fixture-secret"
 
-    def header(_host, _port, secret, *, timeout):
-        assert secret == "fixture-secret" and timeout == 5.0
-        seen.append("challenge")
-        return {"Authorization": "Ticket fixture"}
+    def challenge(_host, _port, secret, *, timeout):
+        seen.append(("challenge", secret))
+        return next(answers)
 
     monkeypatch.setattr(relay_identity, "daemon_secret_for", secret_for)
-    monkeypatch.setattr(relay_identity, "credential_header", header)
+    monkeypatch.setattr(relay_identity, "credential_header_detail", challenge)
     intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
     result = fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
     assert result.was_running is True
     assert serving_daemon.stopped == [101]
-    assert seen == ["proof:none", "proof:none", "proof:ok", "challenge"]
+    assert seen == [("proof", 101), ("challenge", "fixture-secret")] * 2
     assert len(serving_daemon.requests) == 1
     url, payload, credential, timeout = serving_daemon.requests[0]
     assert url.endswith("/admin/maintenance/quiesce")

@@ -416,8 +416,9 @@ def drained_daemon(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     observed = SimpleNamespace(reopened=True, records_present=[])
     monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348', '127.0.0.1', 12348, False))
     monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: True)
-    monkeypatch.setattr(relay_identity, 'daemon_secret_for', lambda *_a: 'fixture-secret')
-    monkeypatch.setattr(relay_identity, 'credential_header', lambda *_a, **_k: {'Authorization': 'Ticket fixture'})
+    monkeypatch.setattr(relay_identity, 'daemon_secret_for', lambda *_a, **_k: 'fixture-secret')
+    monkeypatch.setattr(relay_identity, 'credential_header_detail',
+                        lambda *_a, **_k: ({'Authorization': 'Ticket fixture'}, 'ok'))
 
     def response(_request, *, timeout):
         observed.records_present.append(read_maintenance_manifest() is not None)

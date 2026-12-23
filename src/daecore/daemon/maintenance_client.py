@@ -7,10 +7,12 @@ unconfirmed pause can never read as a clean one.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 from daecore.daemon.maintenance.intent import MaintenanceIntent
+
+# How long a daemon that is already shutting down gets to close its endpoint.
+_EXIT_SETTLE_SEC = 1.0
 
 
 class MaintenanceFenceError(RuntimeError):
@@ -52,99 +54,41 @@ def daemon_service_was_running() -> bool:
     return bool(identity.tcp_alive(host, port))
 
 
-def admin_credential(
-    host: str, port: int, *, timeout: float, attempts: int = 1,
-) -> dict[str, str] | None:
-    """One per-request ticket for the daemon's admin routes, or ``None``.
-
-    The daemon must prove this run's secret through the challenge before any
-    credential leaves. The whole proof is retried ``attempts`` times, the
-    pidfile-to-health identity read included: a daemon that is still loading
-    its models answers ``/health`` late, and one late answer must not read
-    as a listener that never proves itself. Nothing is sent to one that
-    never does.
-    """
-    import time
-
-    from daecore.relay_support.identity import credential_header, daemon_secret_for
-
-    for attempt in range(max(1, attempts)):
-        if attempt:
-            time.sleep(0.2)
-        secret = daemon_secret_for(host, port)
-        if secret is None:
-            continue
-        credential = credential_header(host, port, secret, timeout=timeout)
-        if credential is not None:
-            return credential
-    return None
+def _named(intent: MaintenanceIntent) -> dict:
+    """The fields by which the daemon matches a request to the maintenance records on disk."""
+    return {"intent_hash": intent.intent_hash, "correlation_id": intent.correlation_id}
 
 
 def _request_daemon_quiescence(
     host: str,
     port: int,
+    pid: int,
     intent: MaintenanceIntent,
     *,
     timeout_sec: float,
 ) -> dict:
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request
+    from daecore.daemon import admin_request, replacement
 
-    from daecore.relay_support.identity import urlopen
-
-    payload = json.dumps(
-        {
-            "intent_hash": intent.intent_hash,
-            "correlation_id": intent.correlation_id,
-            "timeout_sec": timeout_sec,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    from daecore.relay_support.protocol import http_url
-
-    # Admin routes sit behind the authentication gate: the ticket is minted
-    # from the secret the daemon published only after it proved that secret.
-    # Nothing was sent when the proof fails, so there is nothing to reopen and
-    # the provisional entry unwinds cleanly instead of leaving the installation
-    # awaiting recovery. A listener that answers TCP but cannot be proven is
-    # typically a daemon in its last shutdown moments, whose pidfile is already
-    # gone, so the challenge is retried briefly before the entry aborts.
-    credential = admin_credential(host, port, timeout=5.0, attempts=3)
-    if credential is None:
+    reply = admin_request.send(
+        host, port, '/admin/maintenance/quiesce', {**_named(intent), "timeout_sec": timeout_sec},
+        expected_pid=pid, timeout=timeout_sec + min(5.0, max(1.0, timeout_sec * 0.1)),
+    )
+    if reply.confirms("quiesced"):
+        return reply.body
+    if reply.unproven:
+        # Nothing was sent, so there is no pause to cancel. A daemon in its last moments has already
+        # removed its record: once its endpoint closes too, the entry can count it as stopped.
+        replacement.wait_for_endpoint_down(host, port, _EXIT_SETTLE_SEC)
         raise SafeMaintenanceEntryError(
             "Daecore did not prove its identity, so it was not asked to pause"
         )
-    request = Request(
-        http_url(host, port, '/admin/maintenance/quiesce'),
-        data=payload,
-        headers={"Content-Type": "application/json", **credential},
-        method="POST",
-    )
-    response_grace = min(5.0, max(1.0, timeout_sec * 0.1))
-    try:
-        with urlopen(request, timeout=timeout_sec + response_grace) as response:  # noqa: S310
-            body = json.loads(response.read(65536).decode("utf-8"))
-            status = int(response.status)
-    except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
-        if request_daemon_reopen(host, port, intent):
-            raise SafeMaintenanceEntryError(
-                "Daecore did not confirm the pause and is accepting work again"
-            ) from exc
-        raise MaintenanceFenceError(
-            "Daecore may still be pausing, and the pause could not be cancelled"
-        ) from exc
-    if not 200 <= status < 300 or not isinstance(body, dict) or body.get(
-        "quiesced"
-    ) is not True:
-        if request_daemon_reopen(host, port, intent):
-            raise SafeMaintenanceEntryError(
-                "Daecore gave an invalid answer to the pause request and is accepting work again"
-            )
-        raise MaintenanceFenceError(
-            "Daecore gave an invalid answer to the pause request, and the pause could not be cancelled"
+    if request_daemon_reopen(host, port, intent):
+        raise SafeMaintenanceEntryError(
+            "Daecore did not confirm the pause and is accepting work again"
         )
-    return body
+    raise MaintenanceFenceError(
+        "Daecore may still be pausing, and the pause could not be cancelled"
+    )
 
 
 def request_daemon_reopen(
@@ -152,39 +96,16 @@ def request_daemon_reopen(
     port: int,
     intent: MaintenanceIntent,
 ) -> bool:
-    """Ask the daemon to undo only this operation's provisional quiescence."""
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request
+    """Ask the daemon to undo only this operation's provisional quiescence.
 
-    from daecore.relay_support.identity import urlopen
+    Any proven Daecore there may be asked: the request names this operation's
+    records, so it changes nothing on a daemon that this operation never paused.
+    """
+    from daecore.daemon import admin_request
 
-    payload = json.dumps(
-        {
-            "intent_hash": intent.intent_hash,
-            "correlation_id": intent.correlation_id,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    from daecore.relay_support.protocol import http_url
-
-    # Reopening is the safety valve after a failed quiescence: give the
-    # challenge a few attempts before declaring the daemon unreachable.
-    credential = admin_credential(host, port, timeout=5.0, attempts=3)
-    if credential is None:
-        return False
-    request = Request(
-        http_url(host, port, '/admin/maintenance/reopen'),
-        data=payload,
-        headers={"Content-Type": "application/json", **credential},
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=5.0) as response:  # noqa: S310
-            body = json.loads(response.read(65536).decode("utf-8"))
-            return 200 <= int(response.status) < 300 and body.get("reopened") is True
-    except (HTTPError, OSError, TimeoutError, URLError, ValueError):
-        return False
+    return admin_request.send(
+        host, port, '/admin/maintenance/reopen', _named(intent), timeout=5.0,
+    ).confirms("reopened")
 
 
 def _raise_quiescence_abort(
@@ -216,7 +137,7 @@ def quiesce_daemon(
     _url, host, port, _explicit_url = trust.resolve_endpoint()
     if not identity.tcp_alive(host, port):
         return None
-    health = trust.daemon_health(host, port)
+    health = trust.proof_health(host, port)
     if not identity.health_identifies_daecore(health):
         raise SafeMaintenanceEntryError(
             f"{host}:{port} answers, but not as a proven Daecore"
@@ -229,12 +150,7 @@ def quiesce_daemon(
     from daecore.lifecycle_gate import process_start_identity
 
     expected_start_identity = process_start_identity(pid)
-    answer = _request_daemon_quiescence(
-        host,
-        port,
-        intent,
-        timeout_sec=timeout_sec,
-    )
+    answer = _request_daemon_quiescence(host, port, pid, intent, timeout_sec=timeout_sec)
     from daecore.relay_support.protocol import supports_update_window
 
     return QuiescedDaemon(host, port, pid, expected_start_identity,
