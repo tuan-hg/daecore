@@ -50,10 +50,10 @@ def _source_service(home, *, models, site=None):
             assert record.fields['port'] == int(port)
             try:
                 yield f'https://127.0.0.1:{port}/mcp'
+                assert service.wait(timeout=90) == 0
             except BaseException:
                 _print_logs(home)
                 raise
-            assert service.wait(timeout=90) == 0
             assert not path.exists()
         finally:
             if service.poll() is None:
