@@ -130,8 +130,10 @@ a new Core, rehearse it before tagging Daecore.
    (cd core && cargo update --workspace)
    ```
 
-2. Add the version's entry to `core/CHANGELOG.md`. Leave the app's
-   `daecore-core==` pin and `core.lock` intact. Check the current locks.
+2. Check that the version's entry in `core/CHANGELOG.md` covers every change to
+   the package since the last tag (`git log core-v<last>..HEAD -- core`). Leave
+   the app's `daecore-core==` pin and `core.lock` intact. Check the current
+   locks.
 
    ```text
    python scripts/lock_runtime.py --check

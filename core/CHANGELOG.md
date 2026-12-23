@@ -5,6 +5,16 @@ encrypted storage and keyword search, newest first. Each Daecore release
 requires one exact version of it, so most readers want
 [Daecore's changelog](https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md).
 
+## 0.3.2
+
+- New: the package can split text into the pieces that Daecore's search model
+  reads, from the model's own `tokenizer.json`. It gives the same pieces as the
+  `tokenizers` library and keeps about 6 MiB in memory, where the library keeps
+  about 70. It refuses a file whose rules it does not follow.
+- `libsqlite3-sys`, the Rust interface to SQLite that keyword search uses, is
+  updated to 0.41.0, and `serde` to 1.0.230. The bundled storage engine and the
+  encrypted file format are unchanged.
+
 ## 0.3.1
 
 - The bundled storage engine is now SQLCipher 4.21.0, built on SQLite 3.54.1,
