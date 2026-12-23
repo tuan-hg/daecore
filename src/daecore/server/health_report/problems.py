@@ -1,6 +1,7 @@
 """The problems agents' ``health`` names, each with its next step.
 
-A refusal's reason and fix come from the read gate that refuses instead.
+An entry gives its own step or names the Doctor findings that explain it, so no reader is sent to Doctor for
+something Doctor never reports. A refusal's reason and fix come from the read gate that refuses instead.
 """
 from __future__ import annotations
 
@@ -17,23 +18,35 @@ class HealthProblem:
     message: str | None = None
     # What to do next. None sends the reader to Doctor.
     action: str | None = None
+    # What Doctor reports for it, each with its own fix.
+    doctor: tuple[str, ...] = ()
 
 
 HEALTH_PROBLEMS: dict[str, HealthProblem] = {
     'native_memory_sync_failed': HealthProblem(
-        'The service could not sync all agent memory.'),
-    'memory_store_unavailable': HealthProblem(),
-    'projection_failed': HealthProblem('Some saved memory changes exhausted search-publication retries.'),
+        'The service could not sync all agent memory.', doctor=('native_memory_sync_failed',)),
+    'memory_store_unavailable': HealthProblem(
+        doctor=('storage_external_block', 'storage_integrity_failed', 'provider_crashed')),
+    'projection_failed': HealthProblem(
+        'Some saved memory changes exhausted search-publication retries.', doctor=('memory_projection_pending',)),
+    'memory_record_unreadable': HealthProblem(doctor=('memory_record_unreadable',)),
     'index_schema_mismatch': HealthProblem(
         'The index needs rebuilding for the current runtime.', 'Run daecore refresh --all.'),
     'index_missing': HealthProblem('No corpus index is available.', 'Run daecore refresh.'),
-    'corpus_index_unavailable': HealthProblem(),
+    'corpus_index_unavailable': HealthProblem(
+        doctor=('retrieval_index_unusable', 'retrieval_generation_missing', 'provider_crashed')),
     'capacity_blocked': HealthProblem(action='Reduce the served population or increase the search cache budget.'),
-    'search_timeouts_repeating': HealthProblem(),
-    'rerank_degradation_objective_breached': HealthProblem('Repeated recent reranker attempts degraded.'),
-    'calibration_unavailable': HealthProblem('Adaptive selection is unavailable; recall uses its fallback.'),
+    'search_timeouts_repeating': HealthProblem(doctor=('search_timeouts_repeating',)),
+    # Doctor sees the reranker as it is now, so a pass there does not contradict the failures counted here.
+    'rerank_degradation_objective_breached': HealthProblem(
+        'Reranking failed more than once in its last 1,000 attempts; those results kept their search order.',
+        'If it keeps failing, run daecore doctor, which tests the model.', doctor=('model_functional_probe_failed',)),
+    # The selector's data comes with the installed program, which an update installs again.
+    'calibration_unavailable': HealthProblem(
+        'Adaptive selection is unavailable; recall uses its fallback.', 'Run daecore update.'),
     'execution_profile_degraded': HealthProblem(
-        'A model provider is marked degraded.', 'Run daecore doctor for the affected provider and repair.'),
+        'A model provider is marked degraded.', 'Run daecore doctor for the affected provider and repair.',
+        doctor=('profile_suspect_degraded', 'profile_state_invalid')),
 }
 
 

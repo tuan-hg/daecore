@@ -63,7 +63,7 @@ def _search_updates(report: Report, counts: dict) -> dict:
         report.problem('projection_failed')
     if counts.get('held_records'):
         shown['held_records'] = counts['held_records']
-        report.notices.append(tool_notice('memory_record_unreadable'))
+        report.problem('memory_record_unreadable')
     return shown
 
 
