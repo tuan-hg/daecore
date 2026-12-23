@@ -87,10 +87,10 @@ def test_a_busy_daemon_that_did_not_confirm_its_pause_is_put_back_to_work(busy_d
     assert busy_daemon.asked == [QUIESCE, REOPEN]
 
 
-@pytest.mark.parametrize('delay', [0, 2.3], ids=['free', 'busy at first'])
-def test_recovery_puts_a_paused_daemon_back_to_work_before_it_clears_the_records(busy_daemon, delay):
+@pytest.mark.parametrize('delays', [(), (2.3,), (2.3,) * 9], ids=['free', 'busy at first', 'busy throughout'])
+def test_recovery_puts_a_paused_daemon_back_to_work_before_it_clears_the_records(busy_daemon, delays):
     provisional_entry()
-    busy_daemon.delays = iter([delay])
+    busy_daemon.delays = iter(delays)
 
     recover_offline_maintenance(SimpleNamespace(), apply=True)
 

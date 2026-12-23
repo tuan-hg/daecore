@@ -108,9 +108,10 @@ def request_daemon_reopen(
     ).confirms("reopened")
 
 
-def reopen_abandoned_daemon(intent: MaintenanceIntent) -> None:
+def reopen_abandoned_daemon(intent: MaintenanceIntent) -> bool:
     """Resume a daemon that a dead owner may have left paused, or refuse while it may still be.
 
+    True means that this installation's daemon confirmed that it is taking work.
     Only the maintenance records authorize the resume, so the caller must keep them when this
     refuses: without them the daemon would turn work away until somebody restarts it.
     """
@@ -119,16 +120,17 @@ def reopen_abandoned_daemon(intent: MaintenanceIntent) -> None:
 
     _url, host, port, _explicit_url = trust.resolve_endpoint()
     if not identity.tcp_alive(host, port):
-        return
+        return False
     health = trust.proof_health(host, port)
     pid = trust.owned_daemon_pid(host, port, health=health)
     if pid is None or (health is None and not _is_published_process(pid)):
-        return
+        return False
     if health is None or not request_daemon_reopen(host, port, intent):
         raise MaintenanceFenceError(
             f"Daecore (process {pid}) may still be paused by the interrupted operation and did not "
             f"confirm that it resumed; run the command again, and if this repeats, end process {pid} first"
         )
+    return True
 
 
 def _is_published_process(pid: int) -> bool:

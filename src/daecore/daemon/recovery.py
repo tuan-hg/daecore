@@ -267,13 +267,12 @@ def abort_provisional_maintenance(
         # artifacts, so the cancel must land BEFORE they are removed; after
         # removal no request can ever authorize it and the daemon stays
         # drained until a manual restart.
-        if _may_have_paused_daemon(session.manifest):
-            reopen_abandoned_daemon(session.intent)
+        resumed = _may_have_paused_daemon(session.manifest) and reopen_abandoned_daemon(session.intent)
         removed = abort_provisional_maintenance_recovery(
             lease=session.lease,
             decision=decision,
         )
-    if restart_daemon and session.manifest.daemon_was_running:
+    if restart_daemon and session.manifest.daemon_was_running and not resumed:
         _restart_prior_service(session.intent)
     return removed
 
