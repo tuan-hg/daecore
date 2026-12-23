@@ -23,7 +23,7 @@ def _event(kind: str, **fields: object) -> dict[str, object]:
 
 
 def _observe(tmp_path, rows):
-    from daecore.daemon.assurance_provider import McpContinuityProvider
+    from daecore.daemon.assurance_provider.connections import McpContinuityProvider
 
     provider = McpContinuityProvider(
         tmp_path,

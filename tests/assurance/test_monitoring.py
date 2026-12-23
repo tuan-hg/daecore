@@ -278,7 +278,7 @@ def test_saving_the_settings_file_rechecks_it_on_the_next_pass(tmp_path) -> None
     from daecore.assurance.monitoring import AssuranceMonitor
     from daecore.assurance.providers import ObservationVerdict
     from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     home = tmp_path / "home"
     home.mkdir()

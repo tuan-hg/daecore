@@ -62,7 +62,7 @@
   "daemon/update/preimage.py"
  ],
  "daemon->config": [
-  "daemon/assurance_provider.py",
+  "daemon/assurance_provider/settings_file.py",
   "daemon/automatic_recovery.py",
   "daemon/embedding_transition.py",
   "daemon/release_notices.py",

@@ -155,20 +155,22 @@ def build_assurance_provider_set(
         RecoveryCheckpointProvider,
         RecoverySemanticProvider,
     )
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        BackgroundTasksProvider,
-        FolderPrivacyProvider,
+    from daecore.daemon.assurance_provider.connections import McpContinuityProvider
+    from daecore.daemon.assurance_provider.installation import (
         HomeFolderProvider,
+        RuntimeConfigurationProvider,
+    )
+    from daecore.daemon.assurance_provider.saved_state import BackgroundTasksProvider
+    from daecore.daemon.assurance_provider.service_checks import (
+        BackgroundServicesProvider,
+        FolderPrivacyProvider,
         LiveUpdatesProvider,
-        McpContinuityProvider,
         MemoryImportsProvider,
         RunningModelsProvider,
-        RuntimeConfigurationProvider,
         SearchTimeoutsProvider,
-        ServiceReading,
-        SettingsFileProvider,
     )
+    from daecore.daemon.assurance_provider.service_reading import ServiceReading
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
     from daecore.inference.assurance_provider import (
         AccelerationProvider,
         ModelInferenceProvider,

@@ -25,7 +25,7 @@ SAFETY_OWNERS = (
     'daemon/runtime_install.py',
     'daemon/uninstall_transaction.py', 'daemon/relocation', 'daemon/runtime_retirement.py', 'daemon/runtime_switch.py',
     'daemon/fence.py', 'daemon/identity.py', 'daemon/drift_state.py', 'daemon/tls.py',
-    'daemon/maintenance/', 'daemon/assurance_provider.py', 'daemon/runtime/', 'daemon/pidfile.py',
+    'daemon/maintenance/', 'daemon/assurance_provider/', 'daemon/runtime/', 'daemon/pidfile.py',
     'setup/uninstall', 'setup/execute.py', 'setup/bootstrap/',
     'server/boot.py', 'server/watch/native_sync.py', 'server/watch/native_findings.py', 'server/watch/corpus_mutation.py',
     'server/watch/relevance.py', 'server/watch/update_policy.py', 'server/watch/rescans.py',

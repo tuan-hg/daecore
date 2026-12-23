@@ -13,7 +13,7 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.document_extraction import level
     from daecore.paths import relay_script_path
     from daecore.security.key_material import home_identity
@@ -53,7 +53,7 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
 @pytest.mark.parametrize('both', [False, True])
 def test_settings_check_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
     from daecore.doctor.findings import action_for_reason, message_for_reason
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
@@ -103,7 +103,7 @@ def _intact_runtime(home, relay_bytes=None, *, held=True):
 
 def test_settings_check_fails_a_missing_settings_file(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     result = SettingsFileProvider(tmp_path).observe(
         _health("runtime.settings.health")
@@ -115,7 +115,7 @@ def test_settings_check_fails_a_missing_settings_file(tmp_path) -> None:
 
 def test_settings_check_validates_one_capped_settings_file(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     config = tmp_path / "daecore.toml"
     config.write_text("schema_version = 2\n", encoding="utf-8")
@@ -133,7 +133,7 @@ def test_settings_check_validates_one_capped_settings_file(tmp_path) -> None:
 
 def test_settings_check_names_the_keys_the_settings_file_carries_in_vain(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     (tmp_path / "daecore.toml").write_text(
         'schema_version = 2\n[old_table]\nvalue = 1\n[setup.daemon]\nbind_host = "x"\n',
@@ -152,7 +152,7 @@ def test_settings_check_names_the_keys_the_settings_file_carries_in_vain(tmp_pat
 
 
 def test_settings_check_bounds_any_number_and_length_of_ignored_keys(tmp_path) -> None:
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     long_stanza = f'[workspace.ws-{"a" * 600}]\n' + ''.join(f'old_{n} = 1\n' for n in range(25))
     (tmp_path / "daecore.toml").write_text('schema_version = 2\n' + long_stanza, encoding="utf-8")
@@ -187,7 +187,7 @@ def test_settings_check_names_an_invalid_setting_without_its_value(tmp_path, bod
     # Doctor records persist, so the detail carries the key and the rule but
     # neither the value nor the full path.
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import SettingsFileProvider
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n" + body, encoding="utf-8")
 
@@ -209,7 +209,7 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -306,14 +306,15 @@ def test_storage_provider_reports_a_missing_driver_as_a_damaged_runtime(tmp_path
 
 def _probe(**fields):
     """A reading of a service that answered as this installation, with ``fields`` overriding it."""
-    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
 
     return ServiceProbe(**{'listening': True, 'health_valid': True, 'pidfile_valid': True, **fields})
 
 
 @pytest.mark.parametrize("uninstalled", [False, True])
 def test_background_provider_reads_the_uninstall_block_itself(tmp_path, uninstalled) -> None:
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.assurance_provider.service_checks import BackgroundServicesProvider
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
     from daecore.daemon.uninstall_transaction import (
         commit_uninstall_transaction,
         complete_uninstall_transaction,
@@ -334,7 +335,8 @@ def test_background_provider_reads_the_uninstall_block_itself(tmp_path, uninstal
 def test_background_provider_reports_a_stopped_service_that_an_uninstall_keeps_from_starting(tmp_path) -> None:
     """A stopped service starts on demand only when nothing blocks its start; an uninstall's block does."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.assurance_provider.service_checks import BackgroundServicesProvider
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
     from daecore.doctor.findings import action_for_reason, message_for_reason
 
     result = BackgroundServicesProvider(
@@ -349,7 +351,8 @@ def test_background_provider_reports_a_stopped_service_that_an_uninstall_keeps_f
 
 def test_background_provider_treats_cold_on_demand_service_as_passing(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.assurance_provider.service_checks import BackgroundServicesProvider
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
 
     result = BackgroundServicesProvider(
         tmp_path, reading=lambda: ServiceProbe(listening=False),
@@ -363,7 +366,7 @@ def test_background_failures_survive_restart_and_clear_after_a_successful_retry(
     tmp_path, daemon_scheduler_authority,
 ) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundTasksProvider
+    from daecore.daemon.assurance_provider.saved_state import BackgroundTasksProvider
     from daecore.daemon.scheduler import Scheduler
 
     path = tmp_path / 'scheduler_state.json'
@@ -395,7 +398,7 @@ def test_background_failures_survive_restart_and_clear_after_a_successful_retry(
 
 def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider
+    from daecore.daemon.assurance_provider.service_checks import BackgroundServicesProvider
 
     result = BackgroundServicesProvider(
         tmp_path, reading=lambda: _probe(version_current=False),
@@ -407,7 +410,8 @@ def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
 
 def test_background_provider_tells_a_busy_service_from_an_unresponsive_one(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.assurance_provider.service_checks import BackgroundServicesProvider
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
 
     health = _health("background.services.health")
     busy = BackgroundServicesProvider(
@@ -428,7 +432,10 @@ def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_
     """Only the public tier could be read: the service warns, and each check of its private blocks is not
     checked, never clean."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, LiveUpdatesProvider
+    from daecore.daemon.assurance_provider.service_checks import (
+        BackgroundServicesProvider,
+        LiveUpdatesProvider,
+    )
 
     unproven = _probe(credential_unproven=True, report={'live_updates': {}})
     result = BackgroundServicesProvider(tmp_path, reading=lambda: unproven).observe(
@@ -440,7 +447,7 @@ def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_
 
 
 def _running_models(tmp_path, reading):
-    from daecore.daemon.assurance_provider import RunningModelsProvider
+    from daecore.daemon.assurance_provider.service_checks import RunningModelsProvider
 
     return RunningModelsProvider(tmp_path, reading=reading).observe(_health("background.models.health"))
 
@@ -468,7 +475,7 @@ def test_running_models_names_each_model_the_service_reports_not_serving(tmp_pat
 def test_a_check_of_the_service_passes_offline_and_is_not_checked_while_unread(tmp_path) -> None:
     """Unknown is attention, as for a busy background service: never a pass, never a failed diagnosis."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
     from daecore.doctor.findings import action_for_reason, message_for_reason
 
     offline = _running_models(tmp_path, lambda: ServiceProbe(listening=False))
@@ -495,7 +502,7 @@ def test_running_models_drops_a_row_that_is_not_one_printable_line(tmp_path) -> 
 
 
 def test_one_service_reading_serves_the_checks_that_run_moments_apart() -> None:
-    from daecore.daemon.assurance_provider import ServiceReading
+    from daecore.daemon.assurance_provider.service_reading import ServiceReading
 
     now, reads = [0.0], []
 
@@ -520,7 +527,7 @@ def test_one_service_reading_serves_the_checks_that_run_moments_apart() -> None:
 
 
 def _privacy(tmp_path, reading, inspect=None):
-    from daecore.daemon.assurance_provider import FolderPrivacyProvider
+    from daecore.daemon.assurance_provider.service_checks import FolderPrivacyProvider
 
     def unexpected():
         raise AssertionError('Doctor inspects the files itself only while the service is stopped')
@@ -552,7 +559,7 @@ def test_a_posture_the_service_could_not_inspect_is_not_proven_private(tmp_path)
 
 
 def test_with_no_service_running_doctor_judges_folder_privacy_itself(tmp_path) -> None:
-    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
     from daecore.security.posture import PostureItem, PostureReport
 
     def inspect():
@@ -570,7 +577,7 @@ def test_with_no_service_running_doctor_judges_folder_privacy_itself(tmp_path) -
 
 def test_agent_memory_imports_warns_when_files_are_skipped(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import MemoryImportsProvider
+    from daecore.daemon.assurance_provider.service_checks import MemoryImportsProvider
     from daecore.doctor.findings import detail_for_counts
 
     def observe(live_updates):
@@ -599,7 +606,7 @@ def test_agent_memory_imports_warns_when_files_are_skipped(tmp_path) -> None:
 
 def test_searches_that_keep_running_out_of_time_are_a_warning_with_the_step_they_spend_it_on(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import SearchTimeoutsProvider
+    from daecore.daemon.assurance_provider.service_checks import SearchTimeoutsProvider
     from daecore.doctor.findings import detail_for_counts
 
     def observe(report):
@@ -620,7 +627,7 @@ def test_searches_that_keep_running_out_of_time_are_a_warning_with_the_step_they
 
 @pytest.mark.parametrize(('blocked', 'faults'), [(0, 0), (2, 1)])
 def test_blocked_workspace_work_is_a_live_update_fault(tmp_path, monkeypatch, blocked, faults):
-    from daecore.daemon.assurance_provider import LiveUpdatesProvider
+    from daecore.daemon.assurance_provider.service_checks import LiveUpdatesProvider
 
     section = {
         'state': 'active', 'watch_count': 1, 'requested_watch_count': 1, 'blocked_scopes': 0,
@@ -637,7 +644,7 @@ def test_blocked_workspace_work_is_a_live_update_fault(tmp_path, monkeypatch, bl
 
 
 def test_checks_read_their_blocks_through_one_authenticated_health_read(tmp_path, monkeypatch) -> None:
-    from daecore.daemon.assurance_provider import FolderPrivacyProvider
+    from daecore.daemon.assurance_provider.service_checks import FolderPrivacyProvider
 
     result, requests = _observe_health(
         tmp_path, monkeypatch, FolderPrivacyProvider, 'background.privacy.health',
@@ -681,12 +688,12 @@ def _observe_health(tmp_path, monkeypatch, provider_class, health_id, *, inspect
 
 def test_doctor_validates_the_saved_task_and_pause_state(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
+    from daecore.daemon.assurance_provider.saved_state import (
         BackgroundStateInspection,
         BackgroundTasksProvider,
-        LiveUpdatesProvider,
-        ServiceProbe,
     )
+    from daecore.daemon.assurance_provider.service_checks import LiveUpdatesProvider
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
 
     tasks = BackgroundTasksProvider(tmp_path, inspect=lambda: BackgroundStateInspection(task_faults=1))
     result = tasks.observe_campaign(_health("background.tasks.health"), None)
@@ -713,7 +720,7 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
@@ -732,7 +739,7 @@ def test_a_direct_package_reports_that_its_document_reader_is_paused(tmp_path) -
     """Without a managed runtime the command runs its installed package directly, so no restart can set up the
     sandbox; this is told apart from a sandbox that is not confirmed yet."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.doctor.findings import action_for_reason
 
     result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
@@ -747,11 +754,11 @@ def test_each_installation_check_reports_its_own_problem(tmp_path, monkeypatch) 
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
+    from daecore.daemon.assurance_provider.installation import (
         HomeFolderProvider,
         RuntimeConfigurationProvider,
-        SettingsFileProvider,
     )
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -783,7 +790,7 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.assurance_runtime.repair import build_builtin_repair_registry
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -811,7 +818,7 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon import runtime
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -845,7 +852,7 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -883,7 +890,7 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon import runtime
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
@@ -918,7 +925,7 @@ def _location(*, damaged=None, disagreeing=()):
 def test_folder_check_fails_a_damaged_location_record_and_names_setup(tmp_path, monkeypatch):
     """This Doctor run reached the home through DAECORE_HOME; every program without it cannot."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import HomeFolderProvider
+    from daecore.daemon.assurance_provider.installation import HomeFolderProvider
     from daecore.doctor.findings import action_for_reason
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
@@ -937,7 +944,7 @@ def test_folder_check_fails_a_damaged_location_record_and_names_setup(tmp_path, 
 
 def test_folder_check_warns_when_the_variable_names_another_folder_than_the_record(tmp_path, monkeypatch):
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import HomeFolderProvider
+    from daecore.daemon.assurance_provider.installation import HomeFolderProvider
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
     provider = HomeFolderProvider(

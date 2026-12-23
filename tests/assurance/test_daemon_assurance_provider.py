@@ -6,7 +6,7 @@ import pytest
 
 
 def test_background_state_inspection_rejects_malformed_scheduler_state(tmp_path) -> None:
-    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.daemon.assurance_provider.saved_state import inspect_background_state
 
     (tmp_path / "scheduler_state.json").write_text(
         json.dumps({"version": 1, "tasks": {"release": "yesterday"}}),
@@ -20,7 +20,7 @@ def test_background_state_inspection_rejects_malformed_scheduler_state(tmp_path)
 
 def test_background_state_inspection_counts_valid_pauses_and_tasks(tmp_path) -> None:
     from daecore.corpus_pause import SCHEMA_VERSION
-    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.daemon.assurance_provider.saved_state import inspect_background_state
 
     (tmp_path / "watcher-state.json").write_text(
         json.dumps(
@@ -59,7 +59,7 @@ def test_doctor_faults_exactly_the_watcher_state_serving_cannot_read(
     monkeypatch, tmp_path, watcher_state, faults, paused,
 ) -> None:
     from daecore.corpus_pause import SCHEMA_VERSION, read_corpus_pauses
-    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.daemon.assurance_provider.saved_state import inspect_background_state
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     payload = {"schema_version": SCHEMA_VERSION, **watcher_state} if isinstance(watcher_state, dict) else watcher_state
@@ -82,7 +82,7 @@ def test_doctor_faults_exactly_the_watcher_state_serving_cannot_read(
 ], ids=["not-json", "list", "null", "task-list", "task-text", "failure-number", "other-version"])
 def test_the_restart_doctor_names_clears_a_damaged_schedule(tmp_path, damage) -> None:
     """Starting Daecore replays due work, which replaces a schedule Doctor reports as damaged."""
-    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.daemon.assurance_provider.saved_state import inspect_background_state
     from daecore.daemon.scheduler import Scheduler
     from daecore.doctor.findings import action_for_reason
 
@@ -98,7 +98,7 @@ def test_the_restart_doctor_names_clears_a_damaged_schedule(tmp_path, damage) ->
 def test_the_full_refresh_doctor_names_clears_an_unreadable_pause_record(monkeypatch, tmp_path) -> None:
     """A finished full refresh clears every pause, so the record Doctor reports as damaged goes too."""
     from daecore.corpus_pause import clear_corpus_pause, read_corpus_pauses
-    from daecore.daemon.assurance_provider import inspect_background_state
+    from daecore.daemon.assurance_provider.saved_state import inspect_background_state
     from daecore.doctor.findings import action_for_reason
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))

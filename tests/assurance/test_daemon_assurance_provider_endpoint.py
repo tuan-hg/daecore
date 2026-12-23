@@ -8,7 +8,7 @@ from urllib.error import URLError
 
 import pytest
 
-from daecore.daemon.assurance_provider import probe_local_service
+from daecore.daemon.assurance_provider.service_reading import probe_local_service
 from daecore.daemon.pidfile import running_record, write_pidfile
 from tests._helpers.daemon_tls import fixture_certificate
 
@@ -123,7 +123,7 @@ def _probe(home, *, responses, credential):
 ])
 def test_running_models_names_what_this_installations_service_reports(tmp_path, pid, models, expected):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.daemon.assurance_provider import RunningModelsProvider
+    from daecore.daemon.assurance_provider.service_checks import RunningModelsProvider
 
     _write_running_pidfile(tmp_path, pid)
 

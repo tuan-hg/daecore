@@ -160,6 +160,7 @@ LAYERS = {
 
 # A shared entry leaves only the loop guard between its files. List each file for stronger ordering.
 ONE_LAYER_PACKAGES = frozenset({
+    'daecore.daemon.assurance_provider',
     'daecore.daemon.maintenance',
     'daecore.daemon.runtime',
     'daecore.inference.model',

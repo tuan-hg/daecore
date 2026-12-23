@@ -23,7 +23,7 @@ def _doctor(provider_type, health_id, *arguments, **options):
 
 def _service_check(provider_type, health_id):
     """A check that reads the running service, given this process's own /health document."""
-    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.daemon.assurance_provider.service_reading import ServiceProbe
     from daecore.paths import home
     from daecore.server.health import build_health_snapshot
 
@@ -40,7 +40,7 @@ def _store_check(provider_type, health_id):
 
 
 def _failed_sync(monkeypatch):
-    from daecore.daemon.assurance_provider import MemoryImportsProvider
+    from daecore.daemon.assurance_provider.service_checks import MemoryImportsProvider
     from daecore.server.watch.native_sync import NativeSync
 
     monkeypatch.setattr(NativeSync, 'sync_failures', lambda self: (['note.md: cannot be read'], 1))
@@ -48,7 +48,7 @@ def _failed_sync(monkeypatch):
 
 
 def _timeouts(_monkeypatch):
-    from daecore.daemon.assurance_provider import SearchTimeoutsProvider
+    from daecore.daemon.assurance_provider.service_checks import SearchTimeoutsProvider
     from daecore.observability import rolling
 
     for _ in range(2):
