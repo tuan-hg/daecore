@@ -339,6 +339,20 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase, held
     crashpoint("update-data-verified")
 
 
+def _require_unchanged_configuration(journal: update_journal.Journal) -> None:
+    from daecore.config import resolve_daemon_authority
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+
+    _, authority = resolve_daemon_authority('exact')
+    current_sha256 = authority.content_sha256 if authority.path is not None else None
+    manifest = read_maintenance_manifest()
+    frozen = manifest.frozen_identity if manifest is not None and manifest.operation_journal_id == journal.id else None
+    if frozen is None:
+        raise RuntimeError('candidate verification requires its frozen maintenance identity')
+    if current_sha256 != frozen.config_sha256:
+        raise RuntimeError('configuration changed during update; candidate cannot be certified')
+
+
 def verify_candidate(
     config, journal: update_journal.Journal, *, check_data: bool = True, plan_read_back: bool = False,
 ) -> None:
@@ -348,17 +362,7 @@ def verify_candidate(
     if mismatch is not None:
         raise RuntimeError(_FORWARD_MISMATCH[mismatch])
     if check_data:
-        from daecore.config import resolve_daemon_authority
-        from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-
-        _, authority = resolve_daemon_authority('exact')
-        current_sha256 = authority.content_sha256 if authority.path is not None else None
-        manifest = read_maintenance_manifest()
-        if (manifest is None or manifest.operation_journal_id != journal.id
-                or manifest.frozen_identity is None):
-            raise RuntimeError('candidate verification requires its frozen maintenance identity')
-        if current_sha256 != manifest.frozen_identity.config_sha256:
-            raise RuntimeError('configuration changed during update; candidate cannot be certified')
+        _require_unchanged_configuration(journal)
         # Activation uses the pending profile already checked under this fence.
         if not plan_read_back and plan_current(config):
             raise RuntimeError("selected candidate still owes a data migration")

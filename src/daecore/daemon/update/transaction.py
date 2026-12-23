@@ -53,10 +53,24 @@ def _refuse_unstarted(journal: update_journal.Journal, summary: str, exc: BaseEx
     update_journal.active_path().unlink()
 
 
+def _prepare_acceleration(journal: update_journal.Journal) -> None:
+    from daecore.inference.accelerator import ensure_runtime_provider, runtime_install_plan
+
+    update_progress.progress_stage("Preparing acceleration support")
+    selected, _, _, _ = update_convergence.select_profile(journal)
+    ensure_runtime_provider(
+        runtime_install_plan(selected.mode), python_executable=sys.executable,
+        allow_install=journal.replaces_runtime,
+    )
+    if journal.request['explicit_accelerator'] and journal.request['requested_mode'] == 'auto':
+        # Keep the verified choice through the second hardware read. The first fenced
+        # predecessor capture persists it for recovery. A rejected entry stays unstarted.
+        journal.state['verified_auto_profile'] = selected.profile_id
+
+
 def _prepare_execution(journal: update_journal.Journal, status):
     """Resolve configuration and provider support before any new maintenance entry."""
     from daecore.config import resolve_daemon_authority
-    from daecore.inference.accelerator import ensure_runtime_provider, runtime_install_plan
 
     try:
         config, authority = resolve_daemon_authority('exact')
@@ -70,16 +84,7 @@ def _prepare_execution(journal: update_journal.Journal, status):
                 _refuse_unstarted(journal, "the search index cannot be rebuilt for this version",
                                   RuntimeError(problem), repair=f"{fix}, then run `daecore update`")
                 return
-            update_progress.progress_stage("Preparing acceleration support")
-            selected, _, _, _ = update_convergence.select_profile(journal)
-            ensure_runtime_provider(
-                runtime_install_plan(selected.mode), python_executable=sys.executable,
-                allow_install=journal.replaces_runtime,
-            )
-            if journal.request['explicit_accelerator'] and journal.request['requested_mode'] == 'auto':
-                # Keep the verified choice through the second hardware read. The first fenced
-                # predecessor capture persists it for recovery. A rejected entry stays unstarted.
-                journal.state['verified_auto_profile'] = selected.profile_id
+            _prepare_acceleration(journal)
     except Exception as exc:
         if status.active or journal.state != {"schema": PROTOCOL_VERSION, "decision": "forward"}:
             raise
@@ -91,50 +96,43 @@ def _prepare_execution(journal: update_journal.Journal, status):
     return config, configuration_sha256
 
 
-def _recover_interrupted(config, journal: update_journal.Journal, *, restart_service: bool) -> bool:
-    """Resume the existing fence, returning whether it undid an entry that changed nothing.
+def _undo_cause(state: dict, *, starting: bool) -> str | None:
+    """Why an undecided update is undone instead of finished, or None when it is not."""
+    if state.get("decided"):
+        return None
+    if not state.get("preimage_sha256"):
+        return state.get("failure") or "the update stopped before it changed anything"
+    if starting and state.get("decision") == "forward":
+        return (f"{state.get('failure') or 'the update was interrupted'}; Daecore restored the previous "
+                "version while starting instead of finishing it; run `daecore update` to try again")
+    return None
 
-    A caller that does not restart the service is the service starting up. It
-    restores the previous version of an undecided update instead of finishing
-    it: the forward work can take minutes, longer than a start may wait.
+
+def _record_stopped_service(journal: update_journal.Journal) -> None:
+    """Record the service an entry stopped before it captured its predecessor.
+
+    Recovery leaves service start to this update and removes the manifest, the only other record of it.
     """
-    from daecore import term
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+
+    manifest = read_maintenance_manifest()
+    if manifest is None or manifest.operation_journal_id != journal.id or not manifest.daemon_was_running:
+        return
+    if journal.state.get("daemon_was_running") is not True:
+        journal.record(daemon_was_running=True)
+
+
+def _recover_or_compensate(config, journal: update_journal.Journal) -> None:
+    from daecore import term
     from daecore.daemon.recovery import recover_offline_maintenance
 
-    update_progress.progress_stage("Recovering the interrupted update")
-    state = journal.state
-    if not state.get("decided") and not state.get("preimage_sha256"):
-        journal.record(
-            decision="rollback",
-            failure=state.get("failure") or "the update stopped before it changed anything",
-        )
-    elif not state.get("decided") and not restart_service and state.get("decision") == "forward":
-        journal.record(
-            decision="rollback",
-            failure=f"{state.get('failure') or 'the update was interrupted'}; Daecore restored the previous "
-                    "version while starting instead of finishing it; run `daecore update` to try again",
-        )
-    if state.get("decision") == "rollback" and state.get("failure"):
-        # The interrupted run's cause, told once on this run's screen.
-        update_progress.show_failure(RuntimeError(state["failure"]))
-    manifest = read_maintenance_manifest()
-    if (manifest is not None and manifest.operation_journal_id == journal.id
-            and manifest.daemon_was_running and state.get("daemon_was_running") is not True):
-        # Recovery leaves service start to this update. An entry that died
-        # before capturing its predecessor never recorded the service it had
-        # stopped, so record it before recovery removes the manifest.
-        journal.record(daemon_was_running=True)
     # Already inside the selected candidate: call the central adoption
     # owner directly; automatic dispatch must never recursively spawn us.
     try:
         recover_offline_maintenance(config, apply=True, restart_daemon=False)
     except Exception as exc:
         failed = update_journal.read_state(journal.directory)
-        if (
-            failed.get("decided")
-            or failed["decision"] == "rollback"
-        ):
+        if failed.get("decided") or failed["decision"] == "rollback":
             raise
         # The first recovery fence has closed without reopening. Record
         # compensation, then obtain a NEW adjudication bound to rollback;
@@ -143,9 +141,36 @@ def _recover_interrupted(config, journal: update_journal.Journal, *, restart_ser
         failed.update(decision="rollback", failure=term.reason(exc))
         update_protocol.write_record(journal.directory / "state.json", failed)
         recover_offline_maintenance(config, apply=True, restart_daemon=False)
+
+
+def _recover_interrupted(config, journal: update_journal.Journal, *, restart_service: bool) -> bool:
+    """Resume the existing fence, returning whether it undid an entry that changed nothing.
+
+    A caller that does not restart the service is the service starting up. It
+    restores the previous version of an undecided update instead of finishing
+    it: the forward work can take minutes, longer than a start may wait.
+    """
+    update_progress.progress_stage("Recovering the interrupted update")
+    if (cause := _undo_cause(journal.state, starting=not restart_service)) is not None:
+        journal.record(decision="rollback", failure=cause)
+    if journal.state.get("decision") == "rollback" and journal.state.get("failure"):
+        # The interrupted run's cause, told once on this run's screen.
+        update_progress.show_failure(RuntimeError(journal.state["failure"]))
+    _record_stopped_service(journal)
+    _recover_or_compensate(config, journal)
     # An interrupted entry may be safely aborted by the central owner before a
     # domain transaction existed; the update is then closed, not started again.
     return not update_journal.read_state(journal.directory).get("decided")
+
+
+def _restart_stopped_service(journal: update_journal.Journal) -> None:
+    from daecore.daemon import fence
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+    if journal.state.get("daemon_was_running") is not True or fence.restart_daemon():
+        return
+    if user_disabled_spawn_refusal() is None:
+        raise RuntimeError("the interrupted update was cleared, but Daecore did not restart; retry the update")
 
 
 def _close_undone_update(journal: update_journal.Journal, *, restart_service: bool) -> bool:
@@ -160,16 +185,12 @@ def _close_undone_update(journal: update_journal.Journal, *, restart_service: bo
     still owes the start. A caller that is the starting service gets no second
     one. Returns whether there was such an update.
     """
-    from daecore.daemon import fence
-    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-
     state = journal.state
     unstarted = {"schema": PROTOCOL_VERSION, "decision": "forward"}
     if state.get("decided") or state.get("preimage_sha256") or state == unstarted:
         return False
-    if (restart_service and state.get("daemon_was_running") is True
-            and not fence.restart_daemon() and user_disabled_spawn_refusal() is None):
-        raise RuntimeError("the interrupted update was cleared, but Daecore did not restart; retry the update")
+    if restart_service:
+        _restart_stopped_service(journal)
     journal.state = unstarted
     journal.save()
     cause = RuntimeError(state.get("failure") or "the update stopped before it changed anything")
@@ -293,15 +314,9 @@ def _execute(request, directory, *, restart_service: bool = True):
     _finish_execution(config, journal, timings, restart_service=restart_service)
 
 
-def run_candidate(arguments: list[str]) -> int:
-    """Carry out the update a predecessor dispatched to this candidate (the ``update`` entry of daecore.entry).
-
-    ``arguments`` are the journal id, the predecessor's process id and start identity, and
-    ``--defer-service-start`` when the predecessor restarts the daemon itself.
-    """
-    from daecore import term
+def _dispatched_update(arguments: list[str]) -> tuple[str, bool]:
+    """The update a live predecessor handed over, and whether this process restarts the service."""
     from daecore.daemon.update.ownership import update_owner_is_live
-    from daecore.held_lock import acquire_held_lock
 
     args = list(arguments)
     restart_service = not (len(args) == 4 and args[-1] == "--defer-service-start")
@@ -310,9 +325,21 @@ def run_candidate(arguments: list[str]) -> int:
     if len(args) != 3:
         raise RuntimeError("candidate continuation requires a request and live parent custody")
     journal_id, pid_text, start = args
-    parent = int(pid_text)
-    if not update_owner_is_live(parent, start):
+    if not update_owner_is_live(int(pid_text), start):
         raise RuntimeError("update parent custody is no longer live or does not hold the OS update lock")
+    return journal_id, restart_service
+
+
+def run_candidate(arguments: list[str]) -> int:
+    """Carry out the update a predecessor dispatched to this candidate (the ``update`` entry of daecore.entry).
+
+    ``arguments`` are the journal id, the predecessor's process id and start identity, and
+    ``--defer-service-start`` when the predecessor restarts the daemon itself.
+    """
+    from daecore import term
+    from daecore.held_lock import acquire_held_lock
+
+    journal_id, restart_service = _dispatched_update(arguments)
     executor = acquire_held_lock(update_journal.executor_lock_path())
     if executor is None:
         raise RuntimeError("the update candidate is already executing")
