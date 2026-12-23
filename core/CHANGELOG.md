@@ -14,6 +14,9 @@ requires one exact version of it, so most readers want
 - Updated Rust packages: `libsqlite3-sys` 0.41.0, the interface to SQLite that
   keyword search uses, `serde` 1.0.230 and, for Linux and macOS, `libc` 0.2.192.
   The bundled storage engine and the encrypted file format are unchanged.
+- Fixed: building the package from source on Windows stopped with "'jimsh0.exe'
+  is not recognized" in a shell that does not start programs from the current
+  folder.
 
 ## 0.3.1
 

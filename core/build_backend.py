@@ -51,9 +51,9 @@ def _measure(timings, name):
         timings[name] = round((time.perf_counter() - started) * 1000, 3)
 
 
-def _run(command, *, cwd=None, capture=False):
+def _run(command, *, cwd=None, capture=False, env=None):
     command = [_executable(command[0]), *command[1:]]
-    return subprocess.run(command, cwd=cwd or ROOT, check=True, text=True,
+    return subprocess.run(command, cwd=cwd or ROOT, check=True, text=True, env=env,
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
@@ -193,7 +193,10 @@ def _amalgamation(root, source):
     output = root / 'amalgamation'
     output.mkdir()
     if sys.platform == 'win32':
-        _run(['nmake', '/nologo', '/f', str(source / 'Makefile.msc'), f'TOP={source}', 'sqlite3.c'], cwd=output)
+        # The makefile starts a program that it has just built in this new folder. Some apps, such as Claude's,
+        # forbid that to every shell they open.
+        env = {name: value for name, value in os.environ.items() if name != 'NODEFAULTCURRENTDIRECTORYINEXEPATH'}
+        _run(['nmake', '/nologo', '/f', str(source / 'Makefile.msc'), f'TOP={source}', 'sqlite3.c'], cwd=output, env=env)
     else:
         _run(['sh', str(source / 'configure'), '--disable-tcl'], cwd=output)
         _run(['make', '-j2', 'sqlite3.c'], cwd=output)

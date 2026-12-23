@@ -87,6 +87,18 @@ def test_unusable_pinned_toolchain_fails_before_storage_work(backend, monkeypatc
     assert caught.value is failure
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='only the Windows build runs nmake')
+def test_the_storage_makefile_may_start_the_helper_it_has_just_built(backend, monkeypatch, tmp_path):
+    tools, root = tmp_path / 'tools', tmp_path / 'root'
+    tools.mkdir()
+    root.mkdir()
+    (tools / 'nmake.cmd').write_text('@echo @echo generated^>sqlite3.c>helper.cmd\n@helper.cmd\n', encoding='ascii')
+    monkeypatch.setenv('PATH', str(tools) + os.pathsep + os.environ['PATH'])
+    monkeypatch.setenv('NoDefaultCurrentDirectoryInExePath', '1')
+    built = backend._amalgamation(root, tmp_path / 'source')
+    assert (built / 'sqlite3.c').read_text(encoding='ascii').strip() == 'generated'
+
+
 def _resolve_crypto(backend, monkeypatch, root, package_folder):
     """Drive ``_crypto`` with Conan stubbed out, returning its command log."""
     commands = []
