@@ -108,6 +108,38 @@ def request_daemon_reopen(
     ).confirms("reopened")
 
 
+def reopen_abandoned_daemon(intent: MaintenanceIntent) -> None:
+    """Resume a daemon that a dead owner may have left paused, or refuse while it may still be.
+
+    Only the maintenance records authorize the resume, so the caller must keep them when this
+    refuses: without them the daemon would turn work away until somebody restarts it.
+    """
+    from daecore.daemon import trust
+    from daecore.relay_support import identity
+
+    _url, host, port, _explicit_url = trust.resolve_endpoint()
+    if not identity.tcp_alive(host, port):
+        return
+    health = trust.proof_health(host, port)
+    pid = trust.owned_daemon_pid(host, port, health=health)
+    if pid is None or (health is None and not _is_published_process(pid)):
+        return
+    if health is None or not request_daemon_reopen(host, port, intent):
+        raise MaintenanceFenceError(
+            f"Daecore (process {pid}) may still be paused by the interrupted operation and did not "
+            f"confirm that it resumed; run the command again, and if this repeats, end process {pid} first"
+        )
+
+
+def _is_published_process(pid: int) -> bool:
+    """Whether ``pid`` is still the process that published itself, and not a later one with its number."""
+    from daecore.daemon import trust
+    from daecore.relay_support import processes
+
+    start = trust.published_start_token(pid)
+    return start is not None and processes.process_start_token(pid) == start
+
+
 def _raise_quiescence_abort(
     message: str,
     *,

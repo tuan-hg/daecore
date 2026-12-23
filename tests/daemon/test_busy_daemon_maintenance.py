@@ -13,10 +13,14 @@ import pytest
 from daecore.config import authority_config_path
 from daecore.daemon import maintenance_client, trust
 from daecore.daemon.identity import runtime_fingerprint
+from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+from daecore.daemon.maintenance_client import MaintenanceFenceError
 from daecore.daemon.pidfile import running_record, write_pidfile
+from daecore.daemon.recovery import recover_offline_maintenance
 from daecore.daemon.tls import generate_identity
 from daecore.paths import home
 from daecore.relay_support import processes, protocol
+from tests.daemon._recovery_support import provisional_entry
 from tests.daemon.test_pinned_tls import listener, silent_listener
 
 QUIESCE, REOPEN = '/admin/maintenance/quiesce', '/admin/maintenance/reopen'
@@ -83,6 +87,27 @@ def test_a_busy_daemon_that_did_not_confirm_its_pause_is_put_back_to_work(busy_d
     assert busy_daemon.asked == [QUIESCE, REOPEN]
 
 
+@pytest.mark.parametrize('delay', [0, 2.3], ids=['free', 'busy at first'])
+def test_recovery_puts_a_paused_daemon_back_to_work_before_it_clears_the_records(busy_daemon, delay):
+    provisional_entry()
+    busy_daemon.delays = iter([delay])
+
+    recover_offline_maintenance(SimpleNamespace(), apply=True)
+
+    assert busy_daemon.asked == [REOPEN]
+    assert read_maintenance_manifest() is None
+
+
+def test_recovery_resumes_a_paused_daemon_of_another_version(busy_daemon, monkeypatch):
+    """An installation that changed since the pause must not leave the older daemon paused."""
+    provisional_entry()
+    monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: False)
+
+    recover_offline_maintenance(SimpleNamespace(), apply=True, restart_daemon=False)
+
+    assert busy_daemon.asked == [REOPEN]
+
+
 @pytest.fixture
 def silent_daemon(isolated_control, monkeypatch):
     """A published daemon that takes connections and never answers, on a short proof window."""
@@ -92,6 +117,28 @@ def silent_daemon(isolated_control, monkeypatch):
     with silent_listener() as port:
         monkeypatch.setenv('DAECORE_DAEMON_PORT', str(port))
         yield SimpleNamespace(port=port, certificate=certificate)
+
+
+def test_a_silent_daemon_keeps_the_records_that_can_still_resume_it(silent_daemon):
+    _publish(silent_daemon.port, silent_daemon.certificate)
+    provisional_entry()
+    manifest = read_maintenance_manifest()
+
+    with pytest.raises(MaintenanceFenceError, match=f'end process {os.getpid()} first'):
+        recover_offline_maintenance(SimpleNamespace(), apply=True)
+
+    assert read_maintenance_manifest() == manifest
+
+
+@pytest.mark.parametrize('published', [True, False], ids=['an earlier process with its number', 'nothing'])
+def test_a_silent_listener_that_is_not_the_published_daemon_never_blocks_recovery(silent_daemon, published):
+    if published:
+        _publish(silent_daemon.port, silent_daemon.certificate, started_earlier=1)
+    provisional_entry()
+
+    recover_offline_maintenance(SimpleNamespace(), apply=True, restart_daemon=False)
+
+    assert read_maintenance_manifest() is None
 
 
 def test_a_silent_listener_is_refused_the_pause_and_asked_nothing(silent_daemon):

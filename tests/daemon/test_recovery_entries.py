@@ -22,10 +22,7 @@ from daecore.daemon.maintenance.intent import (
     begin_maintenance_intent,
     read_maintenance_intent,
 )
-from daecore.daemon.maintenance.manifest import (
-    begin_maintenance_manifest,
-    read_maintenance_manifest,
-)
+from daecore.daemon.maintenance.manifest import read_maintenance_manifest
 from daecore.daemon.recovery import (
     abort_provisional_maintenance,
     adopt_offline_maintenance,
@@ -38,7 +35,6 @@ from daecore.operations import context as context_module
 from daecore.operations.context import OperationContext
 from daecore.operations.contract import Initiator, Posture
 from daecore.operations.recovery_contracts import OperationRecoveryError
-from daecore.operations.registry import policy_binding_for
 from daecore.operations.runtime import recovery_operation_scope
 from daecore.relay_support import identity as relay_identity
 from tests.daemon._recovery_support import (
@@ -48,28 +44,13 @@ from tests.daemon._recovery_support import (
     decision_for,
     isolate_recovery_io,
     maintenance_lease,
+    provisional_entry,
 )
 
 
 def _intent_only():
     lease = maintenance_lease()
     intent = begin_maintenance_intent(lease=lease)
-    lease.release()
-    return intent
-
-
-def _provisional_entry(*, daemon_was_running: bool = True):
-    """A dead owner's fence that never froze, which recovery aborts."""
-    lease = maintenance_lease()
-    intent = begin_maintenance_intent(lease=lease)
-    begin_maintenance_manifest(
-        lease=lease,
-        intent=intent,
-        operation_journal_kind="store-restore",
-        operation_journal_id="restore-provisional",
-        daemon_was_running=daemon_was_running,
-        operation_binding=policy_binding_for(RESTORE_OPERATION),
-    )
     lease.release()
     return intent
 
@@ -103,7 +84,7 @@ _ENTRIES = {
     ),
     'abort': _Entry(
         run=lambda operation, decision: abort_provisional_maintenance(operation_context=operation, decision=decision),
-        begin=_provisional_entry,
+        begin=provisional_entry,
         context_refusal="provisional-entry recovery requires its admitted recovery context",
         failure="provisional-entry maintenance recovery failed",
     ),
@@ -178,8 +159,8 @@ def test_an_entry_refuses_all_but_its_own_admitted_recovery_context(
 
 
 @pytest.mark.parametrize(('run', 'begin', 'refusal'), [
-    (_ENTRIES['adopt'].run, _provisional_entry, 'does not authorize adoption'),
-    (_ENTRIES['clear'].run, _provisional_entry, 'does not authorize intent removal'),
+    (_ENTRIES['adopt'].run, provisional_entry, 'does not authorize adoption'),
+    (_ENTRIES['clear'].run, provisional_entry, 'does not authorize intent removal'),
     (_ENTRIES['abort'].run, lambda: crashed_fence()[0], 'does not authorize entry abort'),
 ], ids=['adopt', 'clear', 'abort'])
 def test_an_entry_refuses_a_true_decision_meant_for_another_entry(
@@ -415,7 +396,9 @@ def drained_daemon(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A trusted daemon at the public HTTP boundary, noting whether the records still exist when it is asked."""
     observed = SimpleNamespace(reopened=True, records_present=[])
     monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348', '127.0.0.1', 12348, False))
-    monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: True)
+    monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a, **_k: True)
+    monkeypatch.setattr(trust, 'daemon_health', lambda *_a, **_k: {'version': 'test', 'pid': 101, 'drain': {}})
+    monkeypatch.setattr(trust, 'owned_daemon_pid', lambda *_a, **_k: 101)
     monkeypatch.setattr(relay_identity, 'daemon_secret_for', lambda *_a, **_k: 'fixture-secret')
     monkeypatch.setattr(relay_identity, 'credential_header_detail',
                         lambda *_a, **_k: ({'Authorization': 'Ticket fixture'}, 'ok'))
@@ -435,7 +418,7 @@ def test_an_abort_reopens_a_drained_daemon_while_the_records_can_still_authorize
     monkeypatch: pytest.MonkeyPatch,
     drained_daemon: SimpleNamespace,
 ) -> None:
-    _provisional_entry()
+    provisional_entry()
     monkeypatch.setattr(fence_module, 'restart_daemon', lambda: True)
 
     recover_offline_maintenance(SimpleNamespace(), apply=True)
@@ -448,11 +431,11 @@ def test_a_daemon_that_will_not_reopen_leaves_the_abort_to_retry(
     isolated_control: Path,
     drained_daemon: SimpleNamespace,
 ) -> None:
-    intent = _provisional_entry()
+    intent = provisional_entry()
     manifest = read_maintenance_manifest()
     drained_daemon.reopened = False
 
-    with pytest.raises(MaintenanceFenceError, match='did not confirm provisional-drain reopen'):
+    with pytest.raises(MaintenanceFenceError, match='did not confirm that it resumed'):
         recover_offline_maintenance(SimpleNamespace(), apply=True)
 
     assert read_maintenance_intent() == intent
@@ -475,7 +458,7 @@ def test_an_abort_restarts_only_the_service_it_interrupted(
         path = sentinel_path('user')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('{"operator":true}\n', encoding='utf-8')
-    _provisional_entry(daemon_was_running=running)
+    provisional_entry(daemon_was_running=running)
     restarted: list[bool] = []
     monkeypatch.setattr(fence_module, 'restart_daemon', lambda: restarted.append(True) or True)
 
@@ -491,7 +474,7 @@ def test_a_failed_restart_is_reported_unless_the_user_turned_daecore_off(
     monkeypatch: pytest.MonkeyPatch,
     turned_off: bool,
 ) -> None:
-    _provisional_entry()
+    provisional_entry()
     monkeypatch.setattr(fence_module, 'restart_daemon', lambda: False)
     monkeypatch.setattr(spawn_guard, 'user_disabled_spawn_refusal', lambda: object() if turned_off else None)
 

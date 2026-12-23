@@ -28,7 +28,7 @@ from daecore.daemon.maintenance.manifest import (
     restore_torn_records,
 )
 from daecore.daemon.maintenance.records import MaintenancePhase
-from daecore.daemon.maintenance_client import daemon_lock_context, request_daemon_reopen
+from daecore.daemon.maintenance_client import daemon_lock_context, reopen_abandoned_daemon
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Initiator, Posture
@@ -38,6 +38,12 @@ from daecore.operations.recovery import (
     verify_operation_recovery,
 )
 from daecore.operations.recovery_contracts import OperationRecoveryError
+
+
+def _is_admitted_recovery(operation_context: OperationContext) -> bool:
+    return (current_operation_context() is operation_context
+            and operation_context.initiator is Initiator.RECOVERY
+            and operation_context.effective_posture is Posture.OFFLINE)
 
 
 class _RecoverySession:
@@ -57,11 +63,7 @@ class _RecoverySession:
         failure: str,
         announce_block: bool = False,
     ) -> None:
-        if (
-            current_operation_context() is not operation_context
-            or operation_context.initiator is not Initiator.RECOVERY
-            or operation_context.effective_posture is not Posture.OFFLINE
-        ):
+        if not _is_admitted_recovery(operation_context):
             raise MaintenanceFenceError(context_refusal)
         self.context = operation_context
         self.intent = None
@@ -134,6 +136,13 @@ class _RecoverySession:
         self._held.pop_all()
 
 
+def _authorizes_adoption(decision: MaintenanceRecoveryDecision) -> bool:
+    adopts = {RecoveryDecisionKind.SELECT_IDENTITY, RecoveryDecisionKind.APPLY_OPERATION_JOURNAL}
+    return decision.kind in adopts and None not in (
+        decision.disposition, decision.resume_phase, decision.operation_journal_kind, decision.operation_journal_id,
+    )
+
+
 def adopt_offline_maintenance(
     config: Any,
     *,
@@ -154,17 +163,7 @@ def adopt_offline_maintenance(
             decision,
             missing="maintenance recovery requires both intent and operation manifest",
         )
-        if (
-            decision.kind
-            not in {
-                RecoveryDecisionKind.SELECT_IDENTITY,
-                RecoveryDecisionKind.APPLY_OPERATION_JOURNAL,
-            }
-            or decision.disposition is None
-            or decision.resume_phase is None
-            or decision.operation_journal_kind is None
-            or decision.operation_journal_id is None
-        ):
+        if not _authorizes_adoption(decision):
             raise MaintenanceFenceError(
                 "maintenance recovery decision does not authorize adoption"
             )
@@ -225,41 +224,15 @@ def clear_intent_only_maintenance(
         )
 
 
-def _reopen_provisionally_drained_daemon(*, intent, manifest) -> None:
-    """Cancel a provisional drain on a daemon the dead coordinator left behind.
+def _may_have_paused_daemon(manifest) -> bool:
+    """Whether the dead coordinator's entry can have left the daemon paused.
 
-    Both phases that reach a provisional abort can have drained a daemon:
-    ENTERING (the coordinator died mid-entry) and RECOVERY_REQUIRED (the
-    entry failed after the daemon acknowledged quiescence and durably marked
-    itself for recovery). Neither reached the frozen boundary — the
-    adjudicated decision proves `frozen_identity is None` — so the drain was
-    provisional in both. A daemon that was never drained treats the cancel
-    as a no-op.
+    ENTERING means it died mid-entry; RECOVERY_REQUIRED means the entry failed
+    after the daemon acknowledged the pause. Neither froze an identity, so the
+    pause was provisional. A daemon that never paused treats the cancel as a no-op.
     """
-    if (
-        manifest.phase not in {
-            MaintenancePhase.ENTERING,
-            MaintenancePhase.RECOVERY_REQUIRED,
-        }
-        or manifest.frozen_identity is not None
-        or not manifest.daemon_was_running
-    ):
-        return
-    from daecore.daemon import trust
-
-    _url, host, port, explicit_url = trust.resolve_endpoint()
-    if not trust.daemon_trusted(
-        host,
-        port,
-        explicit_url=explicit_url,
-    ):
-        return
-    if not request_daemon_reopen(host, port, intent):
-        raise MaintenanceFenceError(
-            "a Daecore process from the interrupted maintenance entry is still serving "
-            "but did not confirm provisional-drain reopen; restart Daecore "
-            "and retry recovery"
-        )
+    provisional = manifest.phase in {MaintenancePhase.ENTERING, MaintenancePhase.RECOVERY_REQUIRED}
+    return provisional and manifest.frozen_identity is None and manifest.daemon_was_running
 
 
 def abort_provisional_maintenance(
@@ -294,25 +267,28 @@ def abort_provisional_maintenance(
         # artifacts, so the cancel must land BEFORE they are removed; after
         # removal no request can ever authorize it and the daemon stays
         # drained until a manual restart.
-        _reopen_provisionally_drained_daemon(intent=session.intent, manifest=session.manifest)
+        if _may_have_paused_daemon(session.manifest):
+            reopen_abandoned_daemon(session.intent)
         removed = abort_provisional_maintenance_recovery(
             lease=session.lease,
             decision=decision,
         )
-    should_restart = (
-        restart_daemon
-        and session.manifest.daemon_was_running
-        and not session.intent.preexisting_user_disabled
-    )
-    if should_restart and not fence.restart_daemon():
-        from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-
-        if user_disabled_spawn_refusal() is None:
-            raise MaintenanceFenceError(
-                "provisional maintenance entry was cleared, but the prior "
-                "Daecore service did not restart"
-            )
+    if restart_daemon and session.manifest.daemon_was_running:
+        _restart_prior_service(session.intent)
     return removed
+
+
+def _restart_prior_service(intent) -> None:
+    """Bring back the service the entry interrupted, unless the user has turned Daecore off."""
+    if intent.preexisting_user_disabled or fence.restart_daemon():
+        return
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+    if user_disabled_spawn_refusal() is None:
+        raise MaintenanceFenceError(
+            "provisional maintenance entry was cleared, but the prior "
+            "Daecore service did not restart"
+        )
 
 
 def _sealed_operation_plan(decision: MaintenanceRecoveryDecision):

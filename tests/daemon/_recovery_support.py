@@ -91,6 +91,22 @@ def crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED,
     return intent, manifest
 
 
+def provisional_entry(*, daemon_was_running: bool = True):
+    """A dead owner's fence that never froze, which recovery aborts."""
+    lease = maintenance_lease()
+    intent = begin_maintenance_intent(lease=lease)
+    begin_maintenance_manifest(
+        lease=lease,
+        intent=intent,
+        operation_journal_kind="store-restore",
+        operation_journal_id="restore-provisional",
+        daemon_was_running=daemon_was_running,
+        operation_binding=policy_binding_for(RESTORE_OPERATION),
+    )
+    lease.release()
+    return intent
+
+
 def isolate_recovery_io(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     events: list[str] = []
     monkeypatch.setattr(
