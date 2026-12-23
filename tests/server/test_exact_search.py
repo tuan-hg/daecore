@@ -458,4 +458,4 @@ def test_access_recheck_compares_to_the_original_binding(exact_population, monke
     monkeypatch.setattr(TextMatcher, 'first_span', changed)
     with pytest.raises(PageError) as error:
         read_exact_page(Request(words({'contains': 'anchor'})), **deps)
-    assert error.value.code == 'cursor_stale'
+    assert error.value.code == 'retrieval_changed'

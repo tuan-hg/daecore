@@ -14,6 +14,7 @@ from daecore.request_deadline import (
 from daecore.server.reads.exact import (
     PageLimits,
     Request,
+    StatsLimits,
     continuation_for,
     fetch_stats,
     read_exact_page,
@@ -91,9 +92,12 @@ def test_a_real_continuation_stays_stale_under_a_request_deadline(exact_populati
 
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
-def test_access_changes_are_not_retried_with_an_old_selection(exact_population, surface):
-    _, database, deps = exact_population
-    commit_test_records(database, [make_record('eligible anchor')])
+@pytest.mark.parametrize('resumed', [False, True], ids=['first-page', 'next-page'])
+def test_access_changes_are_not_retried_with_an_old_selection(exact_population, surface, resumed):
+    """The read ends at once. Only a caller that sent a cursor is told to drop it; any other repeats its call."""
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('eligible anchor'), make_record('another anchor')])
+    add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
     policy = deps['policy_snapshot']()
     observations = []
 
@@ -103,13 +107,16 @@ def test_access_changes_are_not_retried_with_an_old_selection(exact_population, 
         observations.append(True)
         return policy
 
-    deps = {**deps, 'policy_snapshot': current_policy}
-    with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
+    def read(cursor=None, **changed):
+        options = {**deps, **changed, 'cursor': cursor}
         if surface == 'page':
-            read_exact_page(Request(words(None)), **deps)
-        else:
-            fetch_stats(Request(words(None)), **deps)
-    assert error.value.code == 'cursor_stale'
+            return continuation_for(read_exact_page(Request(words(None)), **options, limits=PageLimits(1)).prefix())
+        return fetch_stats(Request(words(None), group=('id_prefix',)), **options, limits=StatsLimits(groups=1))['cursor']
+
+    cursor = read() if resumed else None
+    with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
+        read(cursor, policy_snapshot=current_policy)
+    assert error.value.code == ('cursor_stale' if resumed else 'retrieval_changed')
 
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
@@ -135,7 +142,7 @@ def test_retries_do_not_adopt_changed_access(exact_population, monkeypatch, surf
             read_exact_page(Request(words(_JOINED)), **deps)
         else:
             fetch_stats(Request(words(_JOINED)), **deps)
-    assert error.value.code == 'cursor_stale' and len(writes) == 1
+    assert error.value.code == 'retrieval_changed' and len(writes) == 1
 
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
@@ -212,7 +219,7 @@ def test_invalidated_pages_do_not_replenish_confirmation_work(exact_population, 
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         read_exact_page(Request(words({'contains': 'anchor'})), **deps,
                         limits=PageLimits(1, ordinary_confirmations=2))
-    assert error.value.code == 'cursor_stale'
+    assert error.value.code == 'retrieval_changed'
     assert len(writes) == 1
 
 
@@ -254,7 +261,7 @@ def test_data_withdrawal_retries_but_retired_searchers_refuse(exact_population, 
         if change == 'close':
             with pytest.raises(PageError) as error:
                 read()
-            assert error.value.code == ('cursor_stale' if surface == 'page' else 'retrieval_changed')
+            assert error.value.code == 'retrieval_changed'
         else:
             read()
     assert changes == [change]

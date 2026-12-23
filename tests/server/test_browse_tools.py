@@ -1,6 +1,7 @@
 """browse and fetch_stats: exact populations, closed filters, stable cursors, exact counts."""
 from __future__ import annotations
 
+import itertools
 import json
 from contextlib import contextmanager
 from functools import partial
@@ -320,6 +321,18 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     stale = _call(browse, workspaces='all', cursor=first['cursor'])
     assert stale['code'] == 'cursor_stale' and stale['items'] == []
     assert stale['retryable'] is True
+
+
+@pytest.mark.parametrize('tool', ['browse', 'fetch_stats'])
+def test_a_change_under_a_first_page_asks_for_the_same_call_again(population, monkeypatch, tool):
+    """No cursor was sent, so the reply must not ask the agent to leave one out."""
+    # Imported memory's source changes each time the read looks what it may see.
+    source = itertools.count()
+    monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: {
+        'imported:codex': {'enabled': True, 'source_id': f'src_{next(source):032x}'}})
+    changed = _call(population.tools[tool], workspaces='all')
+    assert (changed['ok'], changed['code'], changed['retryable']) == (False, 'retrieval_changed', True), changed
+    assert 'cursor' not in changed['error'] + changed['action']
 
 
 @pytest.mark.parametrize('arguments', [
