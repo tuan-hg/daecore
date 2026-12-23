@@ -285,7 +285,7 @@ class ReplacementRequestTests:
 
         clock = SimpleNamespace(monotonic=lambda: now[0], sleep=spend)
         monkeypatch.setattr(identity, "time", clock)
-        monkeypatch.setattr(replacement, "time", clock)
+        monkeypatch.setattr(replacement.admin_request, "time", clock)
         monkeypatch.setattr(identity, "tcp_alive", lambda *a, **kw: True)
 
         def health(host, port, *, timeout):

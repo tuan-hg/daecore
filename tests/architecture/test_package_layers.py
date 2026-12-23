@@ -44,6 +44,7 @@ LAYERS = {
             'daecore.daemon.update.ownership',
         ),
         'daemon_control': (
+            'daecore.daemon.admin_request',
             'daecore.daemon.disable',
             'daecore.daemon.replacement',
             'daecore.daemon.spawning',

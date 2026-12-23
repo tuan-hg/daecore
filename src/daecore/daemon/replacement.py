@@ -9,8 +9,8 @@ from __future__ import annotations
 import time
 from typing import Literal
 
-from daecore.daemon import trust
-from daecore.relay_support import identity, processes, protocol
+from daecore.daemon import admin_request, trust
+from daecore.relay_support import identity, processes
 from daecore.relay_support.diagnostics import stderr_note
 
 # Replacement waits for accepted calls within the daemon's 30 s force-close
@@ -51,7 +51,7 @@ def request_replacement(
     payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
     if target_version:
         payload["target_version"] = target_version
-    outcome = _post_admin(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout)
+    outcome = _ask(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout)
     return "unavailable" if outcome == "unanswered" else outcome
 
 
@@ -65,74 +65,23 @@ def request_exit(
     including a daemon without the route; ``'unanswered'`` means no reply came,
     so it may have received the request and be exiting.
     """
-    outcome = _post_admin(host, port, "/admin/exit", {}, expected_pid=expected_pid, timeout=timeout)
+    outcome = _ask(host, port, "/admin/exit", {}, expected_pid=expected_pid, timeout=timeout)
     return "unavailable" if outcome == "refused" else outcome
 
 
-def _admin_ticket(host: str, port: int, expected_pid: int, timeout: float) -> dict[str, str] | None:
-    """Share the two proof windows between health and the credential challenge.
-
-    A newly started daemon can spend most of the wait answering health. A
-    missed challenge can be repeated before sending anything administrative,
-    but only after proving the same process and secret again.
-    """
-    window = min(timeout, trust.IDENTITY_PROOF_TIMEOUT_SEC)
-    remaining = 2 * window
-    deadline = time.monotonic() + remaining
-    previous = None
-    while True:
-        secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid, timeout=remaining)
-        if secret is None or (previous is not None and secret != previous):
-            stderr_note("daecore: the daemon identity record and live health could not be verified", bounded=True)
-            return None
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            stderr_note("daecore: the daemon health check ran out of time", bounded=True)
-            return None
-        credential, reason = identity.credential_header_detail(host, port, secret, timeout=min(window, remaining))
-        if credential is not None:
-            return credential
-        remaining = deadline - time.monotonic()
-        if previous is not None or remaining <= 0 or reason not in (protocol.TICKET_TIMED_OUT, protocol.TICKET_UNREACHABLE):
-            stderr_note(f"daecore: the daemon identity challenge failed ({reason})", bounded=True)
-            return None
-        previous = secret
-
-
-def _post_admin(
+def _ask(
     host: str, port: int, route: str, payload: dict, *, expected_pid: int, timeout: float,
 ) -> Literal["accepted", "refused", "unanswered", "unavailable", "unproven"]:
-    """POST ``payload`` to an authenticated admin ``route`` of the proven daemon.
-
-    ``'unanswered'`` means no reply arrived, so the daemon may have acted on it.
-    """
-    import json as _json
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request
-
-    from daecore.relay_support.identity import urlopen
-
-    # Admin routes sit behind the authentication gate. The credential is a
-    # per-request ticket minted from the secret the daemon published, after
-    # that daemon proved the secret through the challenge; a listener that
-    # fails the proof is not one this owner may direct.
-    credential = _admin_ticket(host, port, expected_pid, timeout)
-    if credential is None:
+    """Send one admin request to the process the caller will stop, and name what came of it."""
+    reply = admin_request.send(host, port, route, payload, expected_pid=expected_pid, timeout=timeout)
+    if reply.unproven:
+        stderr_note(f"daecore: {reply.unproven}", bounded=True)
         return "unproven"
-    request = Request(
-        protocol.http_url(host, port, route),
-        data=_json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **credential},
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
-            response.read(65536)
-            return "accepted" if 200 <= response.status < 300 else "unavailable"
-    except HTTPError as exc:
-        return "refused" if exc.code == 409 else "unavailable"
-    except (OSError, TimeoutError, URLError):
+    if reply.status is None:
         return "unanswered"
+    if reply.status == 409:
+        return "refused"
+    return "accepted" if reply.succeeded else "unavailable"
 
 
 def stop_drained_daemon(host: str, port: int, pid: int, start: str | None) -> bool:
