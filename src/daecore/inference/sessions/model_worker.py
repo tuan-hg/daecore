@@ -1,17 +1,4 @@
-"""Crash-contained model sessions, one worker process per execution domain.
-
-Native execution providers can fail below Python: an access violation bypasses
-exception handling, so running a model inside the daemon can tear down the MCP
-connection mid-call. Every serving session therefore runs in a spawn-based
-child process, one for model sessions and one for CPU sessions, so CPU
-work outlives a failed device context. Requests use a private socket
-connection; native failure closes that connection and becomes a normal Python
-exception in the daemon, where that worker's recovery owner replaces the
-session or the worker.
-
-A worker is not a second daemon, owns no authority, persists no content, and
-exits with its parent.
-"""
+"""Model sessions that run in processes of their own, so a native crash cannot take the service down."""
 from __future__ import annotations
 
 import atexit
@@ -20,7 +7,8 @@ import threading
 import time
 import uuid
 import weakref
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -30,362 +18,26 @@ from daecore.inference.execution import (
     GPU_PROVIDERS,
     NATIVE_OPERATION_SECONDS,
     final_inference_batch,
-    inference_batch,
-    inference_wait,
     request_budget,
     request_lock,
-    request_scope,
 )
 from daecore.inference.failures import AcceleratorError, FailureEvidence, is_capacity_refusal
-from daecore.inference.hardware import CPU_PROVIDER
+from daecore.inference.hardware import CPU_PROVIDER, WEBGPU_PROVIDER
 
+from . import worker_process
 from ._recovery import WorkerRecovery, adequate_minimum, recoverable
+from ._session_interface import SessionInterface, _NodeArg
 from ._worker_client import _WorkerClient
-from ._worker_protocol import (
-    ModelWorkerCrashed,
-    ModelWorkerError,
-    _decode_worker_admission,
-    _worker_failure,
-)
+from ._worker_protocol import ModelWorkerCrashed, ModelWorkerError, _valid_seconds
 
-
-def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
-    """Worker loss invalidates proxies; Vulkan OOM also rebuilds sessions."""
-    if isinstance(exc, ModelWorkerCrashed) or isinstance(exc, AcceleratorError) and exc.worker_invalid:
-        return True
-    preflight = isinstance(exc, AcceleratorError) and exc.preflight_refusal
-    return provider == 'WebGpuExecutionProvider' and is_capacity_refusal(exc) and not preflight
-
-
-@dataclass(frozen=True, slots=True)
-class _NodeArg:
-    name: str
-    shape: list[int | str | None]
-    type: str
-
-
-@dataclass
-class _Resident:
-    session: Any
-    provider: str
-    plan: Any
-
-
-def _plain_shape(shape: Any) -> list[int | str | None]:
-    values = list(shape) if isinstance(shape, list | tuple) else []
-    return [
-        value
-        if value is None or isinstance(value, int | str)
-        else str(value)
-        for value in values
-    ]
-
-
-def _session_metadata(session: Any) -> dict[str, Any]:
-    def nodes(values) -> list[dict[str, Any]]:
-        return [
-            {
-                "name": str(node.name),
-                "shape": _plain_shape(node.shape),
-                "type": str(node.type),
-            }
-            for node in values
-        ]
-
-    return {
-        "providers": [str(value) for value in session.get_providers()],
-        "provider_options": session.get_provider_options(),
-        "inputs": nodes(session.get_inputs()),
-        "outputs": nodes(session.get_outputs()),
-    }
-
-
-def _build_session_options(options: dict[str, Any], providers: list[str]):
-    from daecore.inference.providers import resident_session_options
-
-    allowed = {
-        "disable_cpu_fallback",
-        "log_severity_level",
-        "intra_op_threads",
-    }
-    if set(options) != allowed:
-        raise ValueError("Model session options do not match the protocol")
-    severity = options["log_severity_level"]
-    if severity is not None and (
-        isinstance(severity, bool) or not isinstance(severity, int)
-    ):
-        raise ValueError("Model worker log severity must be an integer or null")
-    disable_cpu = options["disable_cpu_fallback"]
-    if not isinstance(disable_cpu, bool):
-        raise ValueError("Model worker CPU-fallback policy must be boolean")
-
-    threads = options['intra_op_threads']
-    if threads is not None and (isinstance(threads, bool) or not isinstance(threads, int) or threads < 1):
-        raise ValueError('Model worker thread count must be a positive integer or null')
-    session_options = resident_session_options(
-        log_severity_level=severity, intra_op_threads=threads,
-    )
-    if disable_cpu:
-        session_options.add_session_config_entry(
-            "session.disable_cpu_ep_fallback",
-            "1",
-        )
-    return session_options
-
-
-def _validate_providers(raw: Any) -> list[str]:
-    if not isinstance(raw, list) or not raw or not all(
-        isinstance(value, str) and value for value in raw
-    ):
-        raise ValueError("Model worker providers must be a non-empty string list")
-    # The parent chose this worker from the whole chain (see _worker_for).
-    return list(raw)
-
-
-def _bind_session_provider(session: Any, providers: list[str]) -> None:
-    """Require the requested lead and leave runtime recovery to the role owner.
-
-    ORT can silently substitute CPU during construction and retry on CPU
-    after an execution-provider failure. Neither may keep the requested
-    accelerated identity. This does not prohibit qualified CPU shape nodes.
-    """
-    session.disable_fallback()
-    actual = session.get_providers()
-    if not providers or not actual or actual[0] != providers[0]:
-        raise RuntimeError(
-            f'Execution provider {providers[0] if providers else "<missing>"} '
-            f'did not load as requested; realized providers: {actual}'
-        )
-
-
-def _worker_main(connection) -> None:
-    sessions: dict[str, Any] = {}
-    try:
-        from daecore.inference.model.assets import enforce_read_only_model_opens
-
-        enforce_read_only_model_opens()
-        connection.send({"kind": "ready"})
-        while True:
-            try:
-                message = connection.recv()
-            except (EOFError, OSError):
-                return
-            request_id = message.get("request_id") if isinstance(message, dict) else None
-            native_scope = None
-            provider, operation = 'GPU', 'inference'
-            admission = None
-            wait_remaining = 0.
-            admission_started, admission_seconds = time.perf_counter(), None
-            try:
-                if isinstance(message, dict):
-                    raw = message.pop('execution_provider', 'GPU')
-                    if not isinstance(raw, str) or not raw or len(raw) > 256:
-                        raise ValueError('invalid native execution provider')
-                    provider = raw
-                    if isinstance(message.get('operation'), str) and message['operation']:
-                        operation = message['operation'][:256]
-                message, ticket, quiet, admission, wait_policy = _decode_worker_admission(message)
-                wait_remaining = 0. if admission is None else admission.wait_remaining
-                # Admission and footprint publication belong inside the lease
-                # held by this executor, never its dispatching parent.
-                cleanup = message.get('operation') == 'release_session'
-                with inference_wait(wait_policy), \
-                        execution.MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission, quiet=quiet,
-                                             background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS,
-                                             provider=provider) as native_scope, \
-                        request_scope(admission):
-                    admission_seconds = time.perf_counter() - admission_started
-                    result = _handle_worker_request(message, sessions=sessions)
-            except Exception as exc:  # noqa: BLE001 - remote boundary returns typed failure
-                response = _worker_failure(request_id, exc, provider=provider, operation=operation)
-            else:
-                response = {
-                    "request_id": request_id,
-                    "ok": True,
-                    "result": result,
-                }
-            try:
-                response['hold_seconds'] = native_scope.hold_seconds if native_scope is not None else None
-                response['memory_decisions'] = native_scope.memory_decisions if native_scope is not None else []
-                response['admission_wait'] = 0. if admission is None else wait_remaining - admission.wait_remaining
-                # Elapsed admission: a required wait can outlast the allowance it charges.
-                response['admission_seconds'] = (time.perf_counter() - admission_started
-                                                 if admission_seconds is None else admission_seconds)
-                connection.send(response)
-            except (EOFError, OSError):
-                return  # the parent has retired this connection
-    finally:
-        try:
-            if sessions:
-                with execution.MODEL_SCHEDULER.hold(operation='worker shutdown', background_timeout=None):
-                    sessions.clear()
-        finally:
-            connection.close()
-
-
-def _handle_worker_request(
-    message: Any,
-    *,
-    sessions: dict[str, Any],
-) -> Any:
-    if not isinstance(message, dict):
-        raise ValueError("Model worker request must be an object")
-    request_id = message.get("request_id")
-    if isinstance(request_id, bool) or not isinstance(request_id, int):
-        raise ValueError("Model worker request id must be an integer")
-    operation = message.get("operation")
-
-    if operation == "create_session":
-        return _create_session(message, sessions)
-
-
-    if operation == "run_session":
-        return _run_session(message, sessions)
-
-
-    if operation == "session_memory":
-        return _session_memory(message, sessions)
-
-
-    if operation == "release_session":
-        return _release_session(message, sessions)
-
-
-    raise ValueError(f"unknown model worker operation: {operation!r}")
-
-
-def _create_session(message, sessions):
-    required = {
-        "request_id",
-        "operation",
-        "session_id",
-        "model_path",
-        "providers",
-        "options",
-        "geometry",
-    }
-    if set(message) != required:
-        raise ValueError("Model worker create-session request has unexpected fields")
-    session_id = str(message["session_id"])
-    if not session_id or session_id in sessions:
-        raise ValueError("Model session id is missing or duplicated")
-    model_path = Path(str(message["model_path"]))
-    if not model_path.is_absolute() or model_path.suffix.casefold() != ".onnx":
-        raise ValueError("Model session model path must name an absolute ONNX file")
-    if not model_path.is_file():
-        raise FileNotFoundError(f"Model is missing: {model_path}")
-    providers = _validate_providers(message["providers"])
-    if not isinstance(message["options"], dict):
-        raise ValueError("Model session options must be an object")
-    import onnxruntime as ort
-
-    from daecore.inference.batch_geometry import (
-        PAD_MULTIPLE,
-        RealizationGeometry,
-        SessionGeometry,
-    )
-    from daecore.inference.memory_budget import ModelMemory
-    from daecore.inference.providers import create_session, ensure_cuda_ready
-    from daecore.inference.sessions.locked_session import LockedSession
-
-    ensure_cuda_ready(providers)
-    geometry = message['geometry']
-    plan = SessionGeometry(RealizationGeometry(**geometry), None) if geometry is not None else None
-    memory = ModelMemory(providers[0], model_path)
-    with memory.construction(workspace_bytes=plan.geometry.batch_bytes(1, PAD_MULTIPLE) if plan else 0) as capacity:
-        if plan is not None:
-            plan.observe_budget(capacity)
-            memory.arena_limit_bytes = plan.memory_limit_bytes()
-        session, scorer = create_session(
-            ort, model_path, providers, lambda: _build_session_options(message["options"], providers),
-            memory.arena_limit_bytes,
-        )
-        _bind_session_provider(session, providers)
-    if plan is not None:
-        plan.session_started()
-    metadata = _session_metadata(session)
-    if scorer is not None:
-        metadata['scorer'] = scorer
-    sessions[session_id] = _Resident(LockedSession(session, memory=memory, plan=plan), providers[0], plan)
-    return metadata
-
-
-def _run_inputs(message, resident):
-    output_names = message["output_names"]
-    if output_names is not None and not (
-        isinstance(output_names, list)
-        and all(isinstance(value, str) for value in output_names)
-    ):
-        raise ValueError("Model worker output names must be a string list or null")
-    feeds = message["feeds"]
-    if not isinstance(feeds, dict) or not all(
-        isinstance(key, str) for key in feeds
-    ):
-        raise ValueError("Model worker feeds must be a string-keyed object")
-    if resident.plan is not None:
-        import numpy as np
-
-        ids = feeds.get('input_ids')
-        if not isinstance(ids, np.ndarray) or ids.ndim != 2 or min(ids.shape) < 1:
-            raise ValueError('registered geometry requires nonempty two-dimensional input_ids')
-    return output_names, feeds
-
-
-def _run_session(message, sessions):
-    required = {
-        "request_id",
-        "operation",
-        "session_id",
-        "output_names",
-        "feeds",
-        "final_batch",
-    }
-    if set(message) != required:
-        raise ValueError("Model worker run-session request has unexpected fields")
-    if type(message['final_batch']) is not bool:
-        raise ValueError('Model worker final batch marker must be a boolean')
-    resident = sessions.get(str(message["session_id"]))
-    if resident is None:
-        raise RuntimeError("Model session is no longer available")
-    output_names, feeds = _run_inputs(message, resident)
-    with inference_batch(final=message['final_batch']):
-        outputs = resident.session.run(output_names, feeds)
-    return {'outputs': outputs, 'native_seconds': resident.session.last_run_seconds}
-
-
-def _session_memory(message, sessions):
-    required = {"request_id", "operation", "session_id"}
-    if set(message) != required:
-        raise ValueError("Model session-memory request has unexpected fields")
-    if str(message["session_id"]) not in sessions:
-        raise RuntimeError("Model session is no longer available")
-    reading = sessions[str(message['session_id'])].session.device_memory()
-    return None if reading is None else asdict(reading)
-
-
-def _release_session(message, sessions):
-    required = {"request_id", "operation", "session_id"}
-    if set(message) != required:
-        raise ValueError("Model worker release-session request has unexpected fields")
-    resident = sessions.pop(str(message["session_id"]), None)
-    if resident is not None:
-        resident.session.close()
-    return None
-
-
-# One worker process serves every model session and another every CPU
-# session. Each worker owns its child process, its recovery and its queued
-# releases; both execute under the one user-wide model scheduler.
-_GPU_WORKER = _WorkerClient(worker_main=_worker_main, provider='GPU')
-_CPU_WORKER = _WorkerClient(worker_main=_worker_main, provider=CPU_PROVIDER)
+# One process serves every GPU session and another every CPU session, so CPU work outlives a failed device. Each
+# client owns its process, its recovery and its queued releases. Both take turns in the user's one model queue.
+_GPU_WORKER = _WorkerClient(worker_main=worker_process.serve, provider='GPU')
+_CPU_WORKER = _WorkerClient(worker_main=worker_process.serve, provider=CPU_PROVIDER)
 
 
 def _worker_for(providers) -> _WorkerClient:
-    """The worker whose process runs a session on this provider chain.
-
-    A chain led by an accelerator runs in the GPU worker. The CPU worker runs
-    only CPU chains, so it never loads accelerator libraries.
-    """
+    """The worker for this provider chain. The CPU worker never loads accelerator libraries."""
     if providers and providers[0] in GPU_PROVIDERS:
         return _GPU_WORKER
     if providers and all(provider == CPU_PROVIDER for provider in providers):
@@ -403,41 +55,51 @@ def recovery_snapshot(provider: str, model_path=None):
     return _worker_for([provider]).recovery.snapshot(None if model_path is None else _model_key(model_path))
 
 
-def _release_remote_state(
-    worker: _WorkerClient,
-    operation: str,
-    identity_key: str,
-    state: dict[str, Any],
-) -> None:
-    with state['lock']:
-        identity = state.pop("identity", None)
-        generation = state.pop("generation", None)
-    if not isinstance(identity, str) or not isinstance(generation, int):
-        return
-    worker.release(
-        operation,
-        {identity_key: identity},
-        generation=generation,
-    )
+def restart_model_workers() -> None:
+    """Stop both workers and forget their recovery, as a new process would.
+
+    For a caller that changed the files a worker loads: what failed before shows nothing about the next one.
+    """
+    for client in (_GPU_WORKER, _CPU_WORKER):
+        client.shutdown()
+        client.recovery = WorkerRecovery(client, time.monotonic)
 
 
-def _read_session_metadata(result):
-    if not isinstance(result, dict) or set(result) - {'scorer'} != {
-        'providers', 'provider_options', 'inputs', 'outputs',
-    }:
-        raise ValueError('unexpected fields')
-    providers = tuple(str(value) for value in result['providers'])
-    options = {name: dict(value) for name, value in result['provider_options'].items()}
-    inputs = tuple(_NodeArg(**value) for value in result['inputs'])
-    outputs = tuple(_NodeArg(**value) for value in result['outputs'])
-    if 'scorer' in result:
-        from daecore.inference import cuda_scorer, vulkan_scorer
+def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
+    """Whether a failure costs the session: its process is gone, or Vulkan ran out of memory while it ran."""
+    if isinstance(exc, AcceleratorError):
+        if isinstance(exc, ModelWorkerCrashed) or exc.worker_invalid:
+            return True
+        if exc.preflight_refusal:
+            return False
+    return provider == WEBGPU_PROVIDER and is_capacity_refusal(exc)
 
-        provider = {cuda_scorer.SCORER: 'CUDAExecutionProvider',
-                    vulkan_scorer.SCORER: 'WebGpuExecutionProvider'}[result['scorer']]
-        if providers[:1] != (provider,):
-            raise ValueError('unexpected scoring implementation')
-    return providers, options, inputs, outputs, result.get('scorer')
+
+def _release_remote_session(worker: _WorkerClient, owned: dict[str, Any]) -> None:
+    with owned['lock']:
+        session_id, generation = owned.pop('session_id', None), owned.pop('generation', None)
+    if session_id is not None:
+        worker.release('release_session', {'session_id': session_id}, generation=generation)
+
+
+def _checked_run(result) -> tuple[list, float]:
+    """The outputs and native seconds of a finished run."""
+    if not isinstance(result, dict) or set(result) != {'outputs', 'native_seconds'}:
+        raise ModelWorkerError('Model worker returned invalid session output')
+    outputs, seconds = result['outputs'], result['native_seconds']
+    if not isinstance(outputs, list) or not _valid_seconds(seconds):
+        raise ModelWorkerError('Model worker returned invalid session output')
+    return outputs, seconds
+
+
+def _capacity(reading):
+    """None for a reading that is missing or malformed."""
+    from daecore.inference.memory_budget import Capacity
+
+    try:
+        return None if reading is None else Capacity(**reading)
+    except (TypeError, ValueError):
+        return None
 
 
 class _SessionRetired(Exception):
@@ -455,7 +117,6 @@ class WorkerSession:
         *,
         providers: list[str],
         intra_op_threads: int | None = None,
-        log_severity_level: int | None = None,
         disable_cpu_fallback: bool = False,
         operation_timeout_sec: float = NATIVE_OPERATION_SECONDS,
         geometry=None,
@@ -463,31 +124,29 @@ class WorkerSession:
         self._model_path = _model_key(model_path)
         self._requested_providers = list(providers)
         self._worker = _worker_for(self._requested_providers)
-        self._intra_op_threads = intra_op_threads
-        self._log_severity_level = log_severity_level
-        self._disable_cpu_fallback = bool(disable_cpu_fallback)
+        self._recipe = {
+            'model_path': self._model_path,
+            'providers': self._requested_providers,
+            'geometry': asdict(geometry) if geometry is not None else None,
+            'options': {'disable_cpu_fallback': bool(disable_cpu_fallback), 'intra_op_threads': intra_op_threads},
+        }
         self._operation_timeout_sec = float(operation_timeout_sec)
-        self._geometry = geometry
+        if not math.isfinite(self._operation_timeout_sec) or self._operation_timeout_sec <= 0:
+            raise ValueError('Model worker operation timeout must be finite and positive')
         self._rebuild_required = True
         self._session_id = self._generation = None
-        self._inputs = self._outputs = None
+        self._interface: SessionInterface | None = None
         self._timing = threading.local()
-        if not math.isfinite(self._operation_timeout_sec) or self._operation_timeout_sec <= 0:
-            raise ValueError("Model worker operation timeout must be finite and positive")
         self._state_lock = threading.RLock()
-        self._release_state: dict[str, Any] = {'lock': threading.Lock()}
-        self._finalizer = weakref.finalize(
-            self,
-            _release_remote_state,
-            self._worker,
-            "release_session",
-            "session_id",
-            self._release_state,
-        )
-        # The client shutdown releases the entire child at interpreter exit;
-        # individual finalizers must not start cleanup threads during atexit.
+        self._owned: dict[str, Any] = {'lock': threading.Lock()}
+        self._finalizer = weakref.finalize(self, _release_remote_session, self._worker, self._owned)
+        # At interpreter exit the client ends the whole process. A finalizer must not start cleanup threads then.
         self._finalizer.atexit = False
         self._create_remote()
+
+    def _require_open(self) -> None:
+        if not self._finalizer.alive:
+            raise ValueError('model session is closed')
 
     def _create_remote(self):
         return self._worker.recovery.construct(self._build, model=self._model_path)
@@ -495,9 +154,7 @@ class WorkerSession:
     def _build(self):
         """Create this proxy's session, unless a concurrent borrower already did.
 
-        Like every native call here, construction takes its model ticket
-        before this proxy's lock. Queued releases finish before that ticket:
-        their cleanup needs a ticket of its own.
+        Queued releases finish first, because their cleanup needs a turn in the model queue of its own.
         """
         if not self._rebuild_required:
             return self._session_id
@@ -511,48 +168,42 @@ class WorkerSession:
             return self._create_once(ticket)
 
     def _create_once(self, ticket):
-        if not self._finalizer.alive:
-            raise ValueError('model session is closed')
+        self._require_open()
         session_id = uuid.uuid4().hex
-        payload = {
-            "session_id": session_id,
-            "model_path": self._model_path,
-            "providers": list(self._requested_providers),
-            "geometry": asdict(self._geometry) if self._geometry is not None else None,
-            "options": {
-                "disable_cpu_fallback": self._disable_cpu_fallback,
-                "log_severity_level": self._log_severity_level,
-                "intra_op_threads": self._intra_op_threads,
-            },
-        }
         result, generation = self._worker.request(
-            "create_session", payload, timeout_sec=self._operation_timeout_sec,
+            'create_session', {'session_id': session_id, **self._recipe}, timeout_sec=self._operation_timeout_sec,
             start=True, provider=self._requested_providers[0], ticket=ticket, model=self._model_path,
         )
-        # Own the allocation before interpreting its reply. Closure and reply
-        # publication share only this short lock, never a native call's wait.
-        with self._release_state['lock']:
-            if not self._finalizer.alive:
-                self._worker.release('release_session', {'session_id': session_id}, generation=generation)
-                raise ValueError('model session was closed during construction')
-            self._release_state.update({'identity': session_id, 'generation': generation})
-        try:
-            providers, options, inputs, outputs, scorer = _read_session_metadata(result)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
-            self._refuse_session('Model worker returned invalid session metadata', exc)
-        if self._inputs is not None and (inputs, outputs, scorer) != (self._inputs, self._outputs, self.scorer):
-            # A replacement rebuilds the same file. The interface its role
-            # validated when the first session was built must still hold.
-            self._refuse_session('The model interface changed when its session was replaced')
-        with self._release_state['lock']:
+        self._own(session_id, generation)
+        interface = self._read_interface(result)
+        with self._owned['lock']:
             if not self._finalizer.alive:
                 raise ValueError('model session was closed during construction')
             self._session_id, self._generation = session_id, generation
-            self._providers, self._provider_options = providers, options
-            self._inputs, self._outputs = inputs, outputs
-            self.scorer = scorer
+            self._interface = interface
             self._rebuild_required = False
         return session_id
+
+    def _own(self, session_id, generation) -> None:
+        """Own the new session before its description is read, so that a refusal or a close releases it.
+
+        Closing takes only this short lock and never waits for a native call.
+        """
+        with self._owned['lock']:
+            if not self._finalizer.alive:
+                self._worker.release('release_session', {'session_id': session_id}, generation=generation)
+                raise ValueError('model session was closed during construction')
+            self._owned.update({'session_id': session_id, 'generation': generation})
+
+    def _read_interface(self, result) -> SessionInterface:
+        try:
+            interface = SessionInterface.read(result)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            self._refuse_session('Model worker returned invalid session metadata', exc)
+        if self._interface is not None and not interface.used_like(self._interface):
+            # The role checked the interface of its first session only.
+            self._refuse_session('The model interface changed when its session was replaced')
+        return interface
 
     def _refuse_session(self, detail, cause=None):
         self.close()
@@ -560,17 +211,21 @@ class WorkerSession:
             provider=self._requested_providers[0], operation='session construction',
             evidence=FailureEvidence(stage='construction')) from cause
 
+    @property
+    def scorer(self) -> str | None:
+        return self._interface.scorer
+
     def get_providers(self) -> list[str]:
-        return list(self._providers)
+        return list(self._interface.providers)
 
     def get_provider_options(self) -> dict[str, dict[str, str]]:
-        return {name: dict(options) for name, options in self._provider_options.items()}
+        return {name: dict(options) for name, options in self._interface.provider_options.items()}
 
     def get_inputs(self) -> list[_NodeArg]:
-        return list(self._inputs)
+        return list(self._interface.inputs)
 
     def get_outputs(self) -> list[_NodeArg]:
-        return list(self._outputs)
+        return list(self._interface.outputs)
 
     @property
     def execution_identity(self):
@@ -581,50 +236,40 @@ class WorkerSession:
         return self._session_id, self._generation
 
     def _admission(self, operation):
-        # Every native call registers with the model scheduler before taking
-        # this proxy's lock, so a queued watcher cannot hide an interactive
-        # borrower, and a lock holder never waits for the one admitted call.
-        # The child still holds the native OS lease.
+        """A turn in the model queue. Take it before this proxy's lock: then index work that waits for a turn never
+        holds up a search, and whoever holds the lock never waits for the running call."""
         return execution.MODEL_SCHEDULER.dispatch(provider=self._requested_providers[0], operation=operation)
 
+    @contextmanager
+    def _turn(self, operation):
+        with self._admission(operation) as ticket, request_lock(
+            self._state_lock, provider=self._requested_providers[0],
+        ):
+            self._require_open()
+            yield ticket
+
+    def _call(self, operation, payload, *, ticket, model=None):
+        """One request to the session this proxy holds now."""
+        result, _generation = self._worker.request(
+            operation, {'session_id': self._session_id, **payload}, timeout_sec=self._operation_timeout_sec,
+            start=False, generation=self._generation, provider=self._requested_providers[0], ticket=ticket, model=model,
+        )
+        return result
+
     def device_memory(self):
-        """Read the serving worker's budget, never the caller's DXGI usage.
-
-        Like local probes this is best-effort. A dead worker is still
-        surfaced by run(), where the shared recovery owner handles it.
-        """
-        from daecore.inference.memory_budget import Capacity
-
-        if not self._finalizer.alive:
-            raise ValueError('model session is closed')
+        """The serving worker's memory budget, or None when it cannot be read now. run() reports a lost worker."""
+        self._require_open()
         budget = request_budget()
         if budget is not None and budget.wait_remaining <= 0:
-            return None  # no measurement allowance; the owner plans one conservative row
+            return None  # no time to measure; the owner plans one conservative row
         try:
-            with self._admission('session_memory') as ticket, request_lock(
-                self._state_lock, provider=self._requested_providers[0],
-            ):
-                if not self._finalizer.alive:
-                    raise ValueError('model session is closed')
+            with self._turn('session_memory') as ticket:
                 if self._rebuild_required:
                     return None  # nothing to measure until the next use builds a session
-                result, _generation = self._worker.request(
-                    "session_memory",
-                    {"session_id": self._session_id},
-                    timeout_sec=self._operation_timeout_sec,
-                    start=False,
-                    generation=self._generation,
-                    provider=self._requested_providers[0],
-                    **({'ticket': ticket} if ticket is not None else {}),
-                )
+                reading = self._call('session_memory', {}, ticket=ticket)
         except AcceleratorError:
-            # This observation never owns model recovery. run() checks both
-            # the request deadline and the worker generation before execution.
             return None
-        try:
-            return None if result is None else Capacity(**result)
-        except (TypeError, ValueError):
-            return None
+        return _capacity(reading)
 
     def run(self, output_names, feeds):
         try:
@@ -632,9 +277,7 @@ class WorkerSession:
         except AcceleratorError as fault:
             failure = fault
         if adequate_minimum(failure):
-            # One independent attempt with fresh admission distinguishes a
-            # transient refusal from repeated failure of an adequately sized
-            # minimum batch. The transport owns escalation and generation fencing.
+            # One more attempt with fresh admission tells a passing refusal from a lasting one.
             self._retire_unusable(failure)
             try:
                 return self._run_current(output_names, feeds, build=self._create_remote)
@@ -650,10 +293,8 @@ class WorkerSession:
             model=self._model_path, superseded=self._superseded)
 
     def _retire_unusable(self, failure):
+        # A frozen read keeps the session it holds, because it cannot build another.
         if needs_session_rebuild(failure, self._requested_providers[0]) and not read_posture.active():
-            # Vulkan can leave an allocation-refused session unusable. The
-            # next use builds a fresh one, as part of shrinking the batch. A
-            # frozen read keeps the session it holds: it cannot build another.
             self._retire(failure)
 
     def _run_current(self, output_names, feeds, *, build):
@@ -665,6 +306,20 @@ class WorkerSession:
                 return self._run_checked(output_names, feeds)
             except _SessionRetired:
                 continue
+
+    def _run_checked(self, output_names, feeds):
+        with self._turn('run_session') as ticket:
+            if self._rebuild_required:
+                raise _SessionRetired
+            result = self._call(
+                'run_session', {'output_names': output_names, 'feeds': feeds, 'final_batch': final_inference_batch()},
+                ticket=ticket, model=self._model_path)
+        outputs, self._timing.seconds = _checked_run(result)
+        return outputs
+
+    @property
+    def last_run_seconds(self) -> float | None:
+        return getattr(self._timing, 'seconds', None)
 
     def _produced(self, fault):
         """Whether ``fault`` came from this proxy's current session; unknown origin counts."""
@@ -682,55 +337,14 @@ class WorkerSession:
             if self._rebuild_required or not self._produced(fault):
                 return  # already retired, or a borrower replaced it
             self._rebuild_required = True
-            _release_remote_state(self._worker, 'release_session', 'session_id', self._release_state)
+            _release_remote_session(self._worker, self._owned)
 
     def _replace_remote(self, fault):
         self._retire(fault)
         return self._build()
 
-    def _run_checked(self, output_names, feeds):
-        with self._admission('run_session') as ticket, request_lock(
-            self._state_lock, provider=self._requested_providers[0],
-        ):
-            if not self._finalizer.alive:
-                raise ValueError('model session is closed')
-            if self._rebuild_required:
-                raise _SessionRetired
-            result, _generation = self._run_remote(output_names, feeds, ticket=ticket)
-        if (not isinstance(result, dict) or set(result) != {'outputs', 'native_seconds'}
-                or not isinstance(result['outputs'], list)
-                or not isinstance(result['native_seconds'], float)
-                or not math.isfinite(result['native_seconds']) or result['native_seconds'] < 0):
-            raise ModelWorkerError("Model worker returned invalid session output")
-        self._timing.seconds = result['native_seconds']
-        return result['outputs']
-
-    @property
-    def last_run_seconds(self) -> float | None:
-        return getattr(self._timing, 'seconds', None)
-
-    def _run_remote(self, output_names, feeds, *, ticket=None) -> tuple[Any, int]:
-        return self._worker.request(
-            "run_session",
-            {
-                "session_id": self._session_id,
-                "output_names": output_names,
-                "feeds": feeds,
-                "final_batch": final_inference_batch(),
-            },
-            timeout_sec=self._operation_timeout_sec,
-            start=False,
-            generation=self._generation,
-            provider=self._requested_providers[0],
-            model=self._model_path,
-            **({'ticket': ticket} if ticket is not None else {}),
-        )
-
     def close(self) -> None:
-        # Cleanup cannot inherit a caller deadline or wait on native work.
-        # The finalizer atomically takes the release identity; construction
-        # checks it under that same lock before publishing a replacement.
-        # Already-dispatched work retains admission until native completion.
+        """Release the session without waiting for a running call, which keeps its turn until it ends."""
         self._finalizer()
 
 
@@ -739,36 +353,21 @@ def create_resident_session(
     *,
     providers: list[str],
     intra_op_threads: int | None = None,
-    log_severity_level: int | None = None,
     disable_cpu_fallback: bool = False,
     operation_timeout_sec: float = NATIVE_OPERATION_SECONDS,
     geometry=None,
 ):
-    """A serving session in the worker for its provider chain; the worker admits
-    allocations using the registered geometry."""
-    if intra_op_threads is not None and (
-        isinstance(intra_op_threads, bool) or not isinstance(intra_op_threads, int) or intra_op_threads < 1
-    ):
+    """A serving session in the worker for its provider chain, which admits its memory by ``geometry``."""
+    if intra_op_threads is not None and not worker_process.is_count(intra_op_threads):
         raise ValueError('thread count must be a positive integer or null')
     return WorkerSession(
         model_path,
         providers=providers,
         intra_op_threads=intra_op_threads,
-        log_severity_level=log_severity_level,
         disable_cpu_fallback=disable_cpu_fallback,
         operation_timeout_sec=operation_timeout_sec,
         geometry=geometry,
     )
-
-
-def restart_model_workers() -> None:
-    """Stop both workers and forget their recovery, as a new process would.
-
-    For a caller that changed the files a worker loads: what failed before shows nothing about the next one.
-    """
-    for client in (_GPU_WORKER, _CPU_WORKER):
-        client.shutdown()
-        client.recovery = WorkerRecovery(client, time.monotonic)
 
 
 atexit.register(_GPU_WORKER.shutdown)

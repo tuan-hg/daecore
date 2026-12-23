@@ -15,6 +15,7 @@ from daecore.inference.failures import (
     native_failure,
 )
 from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
 
 CUDA = 'CUDAExecutionProvider'
 # A CPU worker can report every model failure code except a device-context
@@ -217,7 +218,7 @@ def test_malformed_request_returns_input_refusal_without_killing_worker(message)
 
     connection = Mock()
     connection.recv.side_effect = [message, EOFError()]
-    worker._worker_main(connection)
+    worker_process.serve(connection)
     ready, refused = [call.args[0] for call in connection.send.call_args_list]
     assert ready == {'kind': 'ready'}
     assert refused['fault_kind'] == 'input' and refused['ok'] is False
@@ -231,8 +232,8 @@ def _native_failure_worker(connection):
         if message['operation'] == 'fatal_native':
             raise RuntimeError('CUDA failure 700: illegal memory access; expr=cudaMalloc(&p, bytes)')
         return {'pid': os.getpid()}
-    worker._handle_worker_request = dispatch
-    worker._worker_main(connection)
+    worker_process.handle_request = dispatch
+    worker_process.serve(connection)
 
 
 def test_fatal_response_retires_generation_before_next_allocation():

@@ -93,10 +93,7 @@
   "_stage_rerank_bundle"
  ],
  "daecore.inference.sessions.model_worker": [
-  "_WorkerClient",
-  "_build_session_options",
-  "_handle_worker_request",
-  "_worker_main"
+  "_WorkerClient"
  ],
  "daecore.operations.registry": [
   "_checked_while_disabled_policy",

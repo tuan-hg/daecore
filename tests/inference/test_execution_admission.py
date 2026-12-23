@@ -405,12 +405,12 @@ def test_cancellation_racing_the_cleanup_workers_exit_keeps_an_owner(monkeypatch
 
 
 def _echo_worker(connection):
-    from daecore.inference.sessions import model_worker as worker
+    from daecore.inference.sessions import worker_process
 
     # Exercise the real process, protocol and admission. Native model work is
     # an echo so this queue regression needs no installed accelerator or model.
-    worker._handle_worker_request = lambda message, **kwargs: message['operation']
-    worker._worker_main(connection)
+    worker_process.handle_request = lambda message, **kwargs: message['operation']
+    worker_process.serve(connection)
 
 
 @pytest.mark.parametrize('policy', ['allowance', 'required', 'never'])

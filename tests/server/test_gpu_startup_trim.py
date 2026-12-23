@@ -18,7 +18,7 @@ from daecore.server.boot import common_boot
 from daecore.server.lifecycle import get_context
 from daecore.server.readiness import POSTURE_RERANKER_FALLBACK
 from tests._helpers.boot import boot_stages, isolated_content_plane
-from tests.inference.test_model_worker import _echo_after_ready
+from tests._helpers.model_workers import echo_after_ready
 from tests.server.test_readiness import _require_models
 from tests.server.test_readiness import warm as warm
 
@@ -187,7 +187,7 @@ def test_windows_failure_cannot_break_readiness(monkeypatch, startup):
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows process handle')
 def test_real_worker_survives_reclamation(monkeypatch):
-    client = model_worker._WorkerClient(worker_main=_echo_after_ready)
+    client = model_worker._WorkerClient(worker_main=echo_after_ready)
     monkeypatch.setattr(model_worker, '_GPU_WORKER', client)
     try:
         _, generation = client.request('before', {}, timeout_sec=5, start=True)

@@ -27,3 +27,22 @@ def model_home(monkeypatch, tmp_path):
 def models_home(model_home):
     """The models directory of the test's installation home."""
     return model_home / 'models'
+
+
+@pytest.fixture
+def identity_model(tmp_path):
+    """A model that returns its input, for tests that need a real native session."""
+    import onnx
+    from onnx import TensorProto, helper
+
+    graph = helper.make_graph(
+        [helper.make_node('Identity', ['input'], ['output'])],
+        'provider-boundary',
+        [helper.make_tensor_value_info('input', TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info('output', TensorProto.FLOAT, [1])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
+    model.ir_version = 9
+    path = tmp_path / 'identity.onnx'
+    onnx.save(model, path)
+    return path

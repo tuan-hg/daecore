@@ -13,6 +13,7 @@ from test_locked_session import LockedSession
 
 from daecore.inference.execution import inference_request
 from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
 
 
 def publish(path, value):
@@ -46,8 +47,8 @@ def native_worker(connection):
     def handle(message, *, sessions):
         return session.run(None, message['feeds'])
 
-    worker._handle_worker_request = handle
-    worker._worker_main(connection)
+    worker_process.handle_request = handle
+    worker_process.serve(connection)
 
 
 def multiplex(client, root, label):

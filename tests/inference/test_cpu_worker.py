@@ -14,6 +14,7 @@ import pytest
 
 from daecore.inference import execution
 from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
 from tests._helpers.model_memory import held_sessions, wait_until_released
 from tests._helpers.model_queue import busy_model_queue
 
@@ -58,7 +59,7 @@ def _count(session, trips):
 
 def test_a_cpu_worker_words_the_failure_of_a_call_that_names_no_provider():
     # A queued session release names no provider; its worker supplies its own.
-    client = worker._WorkerClient(worker_main=worker._worker_main, provider=CPU)
+    client = worker._WorkerClient(worker_main=worker_process.serve, provider=CPU)
     try:
         with pytest.raises(worker.ModelWorkerCrashed) as caught:
             client.request('release_session', {'session_id': 'gone'}, timeout_sec=1., start=False, generation=1)

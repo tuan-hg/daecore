@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.failures import AcceleratorError, FailureEvidence
-from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
 from tests._helpers.memory_capacity import capacity
 
 CUDA = 'CUDAExecutionProvider'
@@ -134,5 +134,5 @@ def faulting_worker(connection, first_pid, counts, mode, metadata=None, create_e
                     rows=rows, tokens=tokens))
         return {'outputs': [np.asarray(message['feeds']['input_ids'])[:, 0]], 'native_seconds': .001}
 
-    worker._handle_worker_request = native
-    worker._worker_main(connection)
+    worker_process.handle_request = native
+    worker_process.serve(connection)

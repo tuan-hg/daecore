@@ -158,6 +158,7 @@ PUBLIC_MODULES = {
         'daecore.inference.sessions',
         'daecore.inference.sessions.model_worker',
         'daecore.inference.sessions.locked_session',
+        'daecore.inference.sessions.worker_process',
         'daecore.inference.speed_check',
         'daecore.inference.system',
         'daecore.inference.vulkan_scorer',
@@ -428,8 +429,10 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.device_memory': {
         'tests/inference/test_native_failures.py':
             'opaque allocator status and fatal memory observation after a different native failure',
-        'tests/inference/test_model_worker.py':
-            'worker budgets changing after readiness, exhausted or unknown capacity, and stale memory replies',
+        'tests/inference/test_worker_session.py':
+            'worker budgets changing after readiness, and stale memory replies',
+        'tests/inference/test_worker_process.py':
+            'exhausted or unknown capacity at a worker that already holds a session',
         'tests/inference/test_batch_geometry.py':
             'missing native libraries, partial or ambiguous adapter evidence, and changing readings',
         'tests/inference/test_vulkan.py':

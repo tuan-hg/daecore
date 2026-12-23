@@ -1,8 +1,7 @@
-"""Native model failures stay outside the daemon process."""
+"""The service side of a model process: its start, its deadlines, its failures and its queued releases."""
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -14,6 +13,8 @@ import pytest
 
 from daecore.inference import execution
 from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
+from tests._helpers.model_workers import delayed_after_ready, echo_after_ready, hang_after_ready
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows worker creation flags')
@@ -27,262 +28,16 @@ def test_worker_start_uses_windowless_spawn_policy(monkeypatch):
         raise OSError('mocked worker start')
 
     monkeypatch.setattr(_winapi, 'CreateProcess', start)
-    client = worker._WorkerClient(worker_main=worker._worker_main)
+    client = worker._WorkerClient(worker_main=worker_process.serve)
     with pytest.raises(worker.ModelWorkerError, match='mocked worker start'):
         client._start_locked(deadline=time.perf_counter() + 1)
     assert events == [subprocess.CREATE_NO_WINDOW]
-
-
-def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatch):
-    from unittest.mock import Mock
-
-    connection = Mock()
-    connection.recv.side_effect = [
-        {'request_id': 1, 'operation': 'unknown-operation', 'admission': None},
-        EOFError(),
-    ]
-    with monkeypatch.context() as child:
-        child.setattr(sys, 'stdout', None)
-        child.setattr(sys, 'stderr', None)
-        worker._worker_main(connection)
-    ready, failure = [call.args[0] for call in connection.send.call_args_list]
-    assert ready == {'kind': 'ready'}
-    assert failure['ok'] is False
-    assert failure['error_type'] == 'ValueError'
-    # The protocol refuses any request without a dispatch ticket first.
-    assert failure['detail'] == 'native execution requires a dispatch ticket'
-    connection.close.assert_called_once()
-
-
-@pytest.fixture
-def identity_model(tmp_path):
-    import onnx
-    from onnx import TensorProto, helper
-
-    graph = helper.make_graph(
-        [helper.make_node('Identity', ['input'], ['output'])],
-        'provider-boundary',
-        [helper.make_tensor_value_info('input', TensorProto.FLOAT, [1])],
-        [helper.make_tensor_value_info('output', TensorProto.FLOAT, [1])],
-    )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
-    model.ir_version = 9
-    path = tmp_path / 'identity.onnx'
-    onnx.save(model, path)
-    return path
-
-
-@pytest.mark.parametrize('providers', [['UnavailableTestExecutionProvider', 'CPUExecutionProvider'],
-                                       ['CPUExecutionProvider', 'CUDAExecutionProvider']])
-def test_a_chain_no_worker_runs_is_refused_before_any_worker_starts(identity_model, providers):
-    # The CPU worker runs only CPU chains, so it never loads accelerator libraries.
-    started = (worker._GPU_WORKER.generation, worker._CPU_WORKER.generation)
-    with pytest.raises(ValueError, match='no model worker runs'):
-        worker.create_resident_session(identity_model, providers=providers)
-    assert (worker._GPU_WORKER.generation, worker._CPU_WORKER.generation) == started
-
-
-def test_native_vulkan_metadata_round_trips_through_the_worker(identity_model):
-    import numpy as np
-
-    from daecore.inference.accelerator import available_provider_names
-
-    if 'WebGpuExecutionProvider' not in available_provider_names():
-        pytest.skip('requires the Vulkan runtime')
-    session = worker.create_resident_session(
-        identity_model, providers=['WebGpuExecutionProvider', 'CPUExecutionProvider'],
-    )
-    try:
-        options = session.get_provider_options()
-        assert set(options) == set(session.get_providers())
-        options.clear()
-        assert session.get_provider_options()  # callers cannot mutate stored metadata
-        result = session.run(None, {'input': np.array([7], dtype=np.float32)})
-        np.testing.assert_array_equal(result[0], [7])
-    finally:
-        session.close()
-        worker.restart_model_workers()
-
-
-def test_a_native_failure_in_the_worker_is_typed_with_its_cause(identity_model, monkeypatch):
-    import numpy as np
-    from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
-
-    sessions = {}
-    worker._handle_worker_request({
-        'request_id': 1, 'operation': 'create_session', 'session_id': 's',
-        'model_path': str(identity_model.resolve()), 'providers': ['CPUExecutionProvider'],
-        'options': {'disable_cpu_fallback': False, 'log_severity_level': 3, 'intra_op_threads': 1},
-        'geometry': None,
-    }, sessions=sessions)
-    run = {'request_id': 2, 'operation': 'run_session', 'session_id': 's', 'output_names': None,
-           'feeds': {'input': np.array([7], dtype=np.float32)}, 'final_batch': True}
-    np.testing.assert_array_equal(worker._handle_worker_request(run, sessions=sessions)['outputs'][0], [7])
-
-    class FailedBackend:
-        @staticmethod
-        def run(*_args):
-            raise EPFail('injected native provider failure')
-
-    # Keep ORT's real Python run/retry boundary. If its independent fallback
-    # is enabled, it reconstructs CPU and returns success instead of raising.
-    monkeypatch.setattr(sessions['s'].session._session, '_sess', FailedBackend())
-    with pytest.raises(worker.AcceleratorError, match='injected native provider failure') as caught:
-        worker._handle_worker_request(run, sessions=sessions)
-    assert isinstance(caught.value.__cause__, EPFail)
-    assert caught.value.provider == 'CPUExecutionProvider'
-
-
-@pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'WebGpuExecutionProvider', 'CPUExecutionProvider'])
-def test_losing_a_worker_invalidates_its_sessions_whatever_their_provider(provider):
-    assert worker.needs_session_rebuild(worker.ModelWorkerCrashed(exit_code=1, operation='run_session'), provider)
-
-
-def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch):
-    model = tmp_path / 'model.onnx'
-    model.write_bytes(b'constructor-double')
-
-    class CpuSession:
-        def disable_fallback(self):
-            self.fallback_disabled = True
-
-        @staticmethod
-        def get_providers():
-            return ['CPUExecutionProvider']
-
-    session = CpuSession()
-    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=lambda *_a, **_k: session))
-    monkeypatch.setattr(worker, '_build_session_options', lambda _options, _providers: None)
-    sessions = {}
-    with pytest.raises(RuntimeError, match='CUDAExecutionProvider did not load'):
-        worker._handle_worker_request(
-            {'request_id': 1, 'operation': 'create_session', 'session_id': 's',
-             'model_path': str(model.resolve()), 'providers': ['CUDAExecutionProvider', 'CPUExecutionProvider'],
-             'options': {}, 'geometry': None},
-            sessions=sessions,
-        )
-    assert session.fallback_disabled
-    assert sessions == {}
 
 
 def _crash_after_ready(connection) -> None:
     connection.send({"kind": "ready"})
     connection.recv()
     os._exit(37)
-
-
-def _hang_after_ready(connection, *, started=None) -> None:
-    connection.send({"kind": "ready"})
-    connection.recv()
-    if started is not None:
-        started.set()
-    time.sleep(60.0)
-
-
-def _echo_after_ready(connection) -> None:
-    connection.send({"kind": "ready"})
-    while True:
-        message = connection.recv()
-        if message.get("operation") == "shutdown":
-            return
-        connection.send({
-            "request_id": message["request_id"],
-            "ok": True,
-            "admission_wait": 0.,
-            "hold_seconds": 0., "admission_seconds": 0.,
-            "result": message["operation"],
-        })
-
-
-@pytest.mark.parametrize('disconnect_at', ['receive', 'send'])
-def test_worker_exits_cleanly_when_parent_socket_is_reset(monkeypatch, disconnect_at):
-    class Connection:
-        closed = False
-        sends = 0
-
-        def send(self, payload):
-            self.sends += 1
-            if self.sends > 1:
-                raise ConnectionResetError('parent exited')
-
-        def recv(self):
-            if disconnect_at == 'receive':
-                raise ConnectionResetError('parent exited')
-            return {'request_id': 1}
-
-        def close(self):
-            self.closed = True
-
-    connection = Connection()
-    monkeypatch.setattr(worker, '_handle_worker_request', lambda *a, **kw: None)
-    worker._worker_main(connection)
-    assert connection.closed and connection.sends == (1 if disconnect_at == 'receive' else 2)
-
-
-def _memory_after_ready(connection) -> None:
-    import daecore.inference.device_memory as memory
-
-    def probe(provider, *, max_age_seconds):
-        return memory.DeviceMemory(
-            provider=provider, adapter=str(os.getpid()), total_bytes=8192,
-            device_used_bytes=6000, process_budget_bytes=7000,
-            process_used_bytes=5000, sources=(f'age={max_age_seconds}',),
-        )
-
-    from daecore.inference.memory_budget import MEMORY_BUDGET
-    MEMORY_BUDGET.probe = lambda provider: probe(provider, max_age_seconds=0)
-    handle = worker._handle_worker_request
-    resident = SimpleNamespace(provider='WebGpuExecutionProvider', session=SimpleNamespace(
-        device_memory=lambda: MEMORY_BUDGET.observe('WebGpuExecutionProvider')))
-    worker._handle_worker_request = lambda message, **kwargs: handle(message, sessions={'s': resident})
-    worker._worker_main(connection)
-
-
-@pytest.mark.parametrize('reserve_mb', [0, 1])
-def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_reuse_it(monkeypatch, tmp_path, reserve_mb):
-    from daecore.config import load_config
-    from daecore.inference.memory_budget import pin_gpu_reserve_mb
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_VRAM_RESERVE_MB', '999')
-    settings = tmp_path / 'daecore.toml'
-    settings.write_bytes(f'schema_version = 2\n[resources]\ngpu_reserve_mb = {reserve_mb}\n'.encode())
-    pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
-    client = worker._WorkerClient(worker_main=_memory_after_ready, start_timeout_sec=5.0)
-    try:
-        _, generation = client.request('session_memory', {'session_id': 's'}, timeout_sec=5.0, start=True)
-        proxy = object.__new__(worker.WorkerSession)
-        proxy._worker = client
-        proxy._rebuild_required = False
-        proxy._finalizer = SimpleNamespace(alive=True)
-        proxy._session_id = 's'
-        proxy._generation = generation
-        proxy._state_lock = threading.RLock()
-        proxy._operation_timeout_sec = 5.0
-        proxy._requested_providers = ['WebGpuExecutionProvider']
-        reading = proxy.device_memory()
-        assert int(reading.adapter) == client._process.pid != os.getpid()
-        assert reading.daecore_bytes == 5000
-        assert reading.reserve_bytes == reserve_mb << 20
-        assert reading.available_bytes == (2000 if reserve_mb == 0 else 0)
-        reading.admit(reading.available_bytes)
-        with pytest.raises(worker.AcceleratorError) as refused:
-            reading.admit(reading.available_bytes + 1)
-        assert refused.value.code == 'gpu_memory_insufficient'
-        assert reading.sources == ('age=0',)
-        assert proxy.device_memory().sources == ('age=0',), 'admission reads current worker usage'
-        client._generation += 1
-        assert proxy.device_memory() is None
-        assert client._process.is_alive()
-        settings.write_bytes(b'schema_version = 2\n[resources]\ngpu_reserve_mb = 17\n')
-        assert load_config().resources.gpu_reserve_mb == 17
-        client._process.terminate()
-        client._process.join(timeout=5)
-        replacement, _ = client.request('session_memory', {'session_id': 's'}, timeout_sec=5.0, start=True)
-        assert replacement['reserve_bytes'] == reserve_mb << 20
-        assert replacement['available_bytes'] == (2000 if reserve_mb == 0 else 0)
-    finally:
-        client.shutdown()
 
 
 def test_native_child_crash_becomes_a_parent_exception() -> None:
@@ -307,7 +62,7 @@ def test_native_child_crash_becomes_a_parent_exception() -> None:
 
 def test_unresponsive_child_is_terminated_at_an_explicit_boundary() -> None:
     client = worker._WorkerClient(
-        worker_main=_hang_after_ready,
+        worker_main=hang_after_ready,
         start_timeout_sec=5.0,
     )
     try:
@@ -328,7 +83,7 @@ def test_unresponsive_child_is_terminated_at_an_explicit_boundary() -> None:
 
 def test_stale_proxy_does_not_discard_the_restarted_worker() -> None:
     client = worker._WorkerClient(
-        worker_main=_echo_after_ready,
+        worker_main=echo_after_ready,
         start_timeout_sec=5.0,
     )
     try:
@@ -354,90 +109,6 @@ def test_stale_proxy_does_not_discard_the_restarted_worker() -> None:
         assert process is not None and process.is_alive()
     finally:
         client.shutdown()
-
-
-def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
-    calls = []
-
-    class _Connection:
-        def send(self, payload):
-            calls.append(("send", payload))
-
-        @staticmethod
-        def recv():
-            raise EOFError
-
-        def close(self):
-            calls.append(("close", None))
-
-    monkeypatch.setattr(
-        "daecore.inference.model.assets.enforce_read_only_model_opens",
-        lambda: calls.append(("read-only", None)),
-    )
-
-    worker._worker_main(_Connection())
-
-    assert calls[:2] == [
-        ("read-only", None),
-        ("send", {"kind": "ready"}),
-    ]
-    assert calls[-1] == ("close", None)
-
-
-@pytest.mark.parametrize('ticket', [None, 'unregistered'])
-def test_worker_refuses_native_work_without_an_admitted_ticket(monkeypatch, ticket):
-    native_calls = []
-    monkeypatch.setattr(worker, '_handle_worker_request', lambda *args, **kwargs: native_calls.append(args))
-    responses = []
-    messages = iter([{'request_id': 1,
-                      'operation': 'run_session', 'ticket': ticket, 'admission': None}])
-
-    class Connection:
-        def send(self, response):
-            responses.append(response)
-
-        def recv(self):
-            try:
-                return next(messages)
-            except StopIteration as exc:
-                raise EOFError from exc
-
-        def close(self):
-            pass
-
-    worker._worker_main(Connection())
-    assert not native_calls
-    assert responses[-1]['ok'] is False
-
-
-@pytest.mark.parametrize('limits', [
-    {}, {'admission': True}, {'admission': {}},
-    {'admission': {'deadline': None}},
-    {'admission': {'deadline': None, 'wait_remaining': .1}},
-    *({'admission': {'deadline': None, 'wait_remaining': value, 'wait_policy': 'allowance'}}
-      for value in [-1, True, float('nan'), float('inf'), 10 ** 400]),
-    {'admission': {'deadline': False, 'wait_remaining': .1, 'wait_policy': 'allowance'}},
-    *({'admission': {'deadline': None, 'wait_remaining': .1, 'wait_policy': policy}}
-      for policy in ['eventually', None, ['never']]),
-    {'admission': {'deadline': None, 'wait_remaining': .1, 'wait_policy': 'allowance', 'unknown': 1}},
-])
-def test_worker_rejects_invalid_admission_limits_before_native_work(monkeypatch, limits):
-    from unittest.mock import Mock
-
-    calls = []
-    monkeypatch.setattr(worker, '_handle_worker_request', lambda *args, **kwargs: calls.append(args))
-    with execution.MODEL_SCHEDULER.dispatch() as ticket:
-        connection = Mock()
-        connection.recv.side_effect = [
-            {'request_id': 1,
-             'operation': 'run_session', 'ticket': ticket.identity, **limits},
-            EOFError(),
-        ]
-        worker._worker_main(connection)
-        response = connection.send.call_args_list[-1].args[0]
-        assert not calls and response['ok'] is False
-        assert response['error_type'] == 'ValueError' and 'admission' in response['detail']
-        assert response['admission_wait'] == 0.
 
 
 def _invalid_admission_wait_after_ready(connection):
@@ -472,147 +143,6 @@ def test_parent_rejects_invalid_worker_wait_accounting(field, spent):
         client.shutdown()
 
 
-def test_worker_session_options_preserve_thread_and_fallback_policy(
-    monkeypatch,
-) -> None:
-    class _Options:
-        def __init__(self):
-            self.entries = {}
-            self.enable_mem_pattern = True
-            self.execution_mode = None
-
-        def add_session_config_entry(self, name, value):
-            self.entries[name] = value
-
-    monkeypatch.setitem(
-        sys.modules,
-        'onnxruntime',
-        SimpleNamespace(SessionOptions=_Options, ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL='sequential')),
-    )
-
-    options = worker._build_session_options({
-        "disable_cpu_fallback": True,
-        "log_severity_level": 3,
-        "intra_op_threads": 2,
-    }, ['WebGpuExecutionProvider'])
-
-    assert options.intra_op_num_threads == 2
-    assert options.log_severity_level == 3
-    assert options.entries == {
-        "session.disable_cpu_ep_fallback": "1",
-        "session.intra_op.allow_spinning": "0",
-        "session.inter_op.allow_spinning": "0",
-    }
-
-
-@pytest.mark.parametrize('providers', [['WebGpuExecutionProvider', 'CPUExecutionProvider'],
-                                       ['CUDAExecutionProvider', 'CPUExecutionProvider'],
-                                       ['CPUExecutionProvider']])
-def test_every_serving_session_is_a_worker_proxy(monkeypatch, providers) -> None:
-    captured = {}
-    sentinel = object()
-
-    def create(model_path, **kwargs):
-        captured["model_path"] = model_path
-        captured.update(kwargs)
-        return sentinel
-
-    monkeypatch.setattr(worker, "WorkerSession", create)
-
-    result = worker.create_resident_session(
-        "model.onnx",
-        providers=list(providers),
-        disable_cpu_fallback=False,
-    )
-
-    assert result is sentinel
-    assert captured["providers"] == providers
-
-
-@pytest.mark.parametrize('final', [False, True])
-def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch, tmp_path, final):
-    import numpy as np
-
-    from tests.inference._worker_recovery_support import faulting_worker
-
-    ctx = get_context('spawn')
-    counts, first_pid = ctx.Array('i', [0, 0, 0]), ctx.Value('i', 0)
-    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='crash'))
-    monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
-    try:
-        with execution.inference_batch(final=final):
-            result = session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
-        np.testing.assert_array_equal(result[0], [1])
-        assert counts[:] == [2, 2, 2 if final else 0]
-        assert client.generation == 2
-    finally:
-        session.close()
-        client.shutdown()
-
-
-def test_persistent_worker_crash_stops_after_one_replacement(monkeypatch, tmp_path):
-    import numpy as np
-
-    from tests.inference._worker_recovery_support import faulting_worker
-
-    ctx = get_context('spawn')
-    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
-    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='always_crash'))
-    monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
-    try:
-        with pytest.raises(worker.ModelWorkerCrashed) as caught:
-            session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
-        assert caught.value.exit_code == 37
-        assert counts[:] == [2, 2] and client.generation == 2
-        assert client.recovery.snapshot()['failed_recoveries'] == 1
-    finally:
-        session.close()
-        client.shutdown()
-
-
-def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
-    with pytest.raises(ValueError, match="unexpected fields"):
-        worker._handle_worker_request(
-            {
-                "request_id": 1,
-                "operation": "run_session",
-                "session_id": "session",
-                "output_names": None,
-                "feeds": {},
-                "surprise": True,
-            },
-            sessions={"session": object()},
-
-        )
-
-
-def test_worker_applies_the_required_final_batch_marker_before_native_execution():
-    from daecore.inference.execution import final_inference_batch
-
-    seen = []
-    session = SimpleNamespace(
-        run=lambda *_args: seen.append(final_inference_batch()) or ['scores'],
-        last_run_seconds=.01,
-    )
-    sessions = {'session': SimpleNamespace(session=session, provider='CUDAExecutionProvider', plan=None)}
-    message = {'request_id': 1, 'operation': 'run_session',
-               'session_id': 'session', 'output_names': None, 'feeds': {}}
-    with pytest.raises(ValueError, match='unexpected fields'):
-        worker._handle_worker_request(message, sessions=sessions)
-    for value in (None, 0, 1, 'false'):
-        with pytest.raises(ValueError, match='must be a boolean'):
-            worker._handle_worker_request(dict(message, final_batch=value), sessions=sessions)
-    assert seen == []
-    for value in (False, True):
-        assert worker._handle_worker_request(dict(message, final_batch=value), sessions=sessions) == {
-            'outputs': ['scores'], 'native_seconds': .01,
-        }
-        assert final_inference_batch() is True
-    assert seen == [False, True]
-
-
 def _stuck_before_read(connection):
     connection.send({'kind': 'ready'})
     time.sleep(60)
@@ -630,7 +160,7 @@ def test_deadline_also_interrupts_a_pipe_send_and_allows_a_fresh_worker():
         assert caught.value.code == 'gpu_execution_timeout'
         child.join(timeout=2)
         assert not child.is_alive()
-        client._worker_main = _echo_after_ready
+        client._worker_main = echo_after_ready
         result, _ = client.request('recovered', {}, timeout_sec=5., start=True)
         assert result == 'recovered' and client._process.pid != child.pid
     finally:
@@ -685,106 +215,11 @@ def test_session_release_survives_an_expired_request_and_precedes_replacement(mo
         client.shutdown()
 
 
-def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatch, tmp_path):
-    from dataclasses import asdict
-
-    import numpy as np
-    import onnxruntime as ort
-
-    from daecore.inference.device_memory import DeviceMemory
-    from daecore.inference.model.registry import RealizationGeometry
-
-    calls = []
-    session = SimpleNamespace(
-        run=lambda *a, **kw: calls.append('ran') or [np.array([1.])],
-        get_providers=lambda: ['CUDAExecutionProvider'], get_provider_options=lambda: {},
-        get_inputs=lambda: [], get_outputs=lambda: [], disable_fallback=lambda: None,
-    )
-    monkeypatch.setattr(ort, 'InferenceSession', lambda *a, **kw: session)
-    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *a, **kw: None)
-    geometry = RealizationGeometry(max_tokens=32, floor_rows=1, max_rows=4, bytes_per_row_token=1, reference_ms_per_row=1,)
-    model = tmp_path / 'model.onnx'
-    model.touch()
-    sessions = {}
-    worker._handle_worker_request({
-        'request_id': 1, 'operation': 'create_session',
-        'session_id': 's', 'model_path': str(model), 'providers': ['CUDAExecutionProvider'],
-        'options': {'disable_cpu_fallback': True, 'log_severity_level': 3, 'intra_op_threads': 1},
-        'geometry': asdict(geometry),
-    }, sessions=sessions)
-    message = {'request_id': 1, 'operation': 'run_session',
-               'session_id': 's', 'output_names': None, 'feeds': {'input_ids': np.zeros((2, 32), dtype=np.int64)},
-               'final_batch': True}
-    monkeypatch.setattr('daecore.inference.memory_budget.device_memory',
-                        lambda provider, **kw: DeviceMemory(provider, 'device', 100, 100, None, None, ('fixture',)))
-    with pytest.raises(worker.AcceleratorError) as caught:
-        worker._handle_worker_request(message, sessions=sessions)
-    assert caught.value.code == 'gpu_memory_insufficient' and calls == []
-    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *a, **kw: None)
-    with pytest.raises(worker.AcceleratorError) as unknown:
-        worker._handle_worker_request(message, sessions=sessions)
-    assert unknown.value.code == 'gpu_capacity_unknown' and calls == []
-    message['feeds']['input_ids'] = np.zeros((1, 32), dtype=np.int64)
-    result = worker._handle_worker_request(message, sessions=sessions)
-    assert calls == ['ran'] and result['native_seconds'] >= 0
-    for feeds in ({'other_input': np.zeros((8, 32))}, {'input_ids': np.zeros(32)}, {'input_ids': []}):
-        message['feeds'] = feeds
-        with pytest.raises(ValueError, match='two-dimensional input_ids'):
-            worker._handle_worker_request(message, sessions=sessions)
-    assert calls == ['ran'], 'malformed feeds cannot bypass admission'
-
-
-def test_worker_loads_cuda_libraries_before_it_builds_a_cuda_session(monkeypatch, tmp_path):
-    # Serving builds every CUDA session here, and nowhere else loads the NVIDIA
-    # libraries, so without this preload the session fails on a missing DLL.
-    from dataclasses import asdict
-
-    import onnxruntime as ort
-
-    from daecore.inference import providers
-    from daecore.inference.model.registry import RealizationGeometry
-
-    events = []
-    session = SimpleNamespace(
-        get_providers=lambda: ['CUDAExecutionProvider'], get_provider_options=lambda: {},
-        get_inputs=lambda: [], get_outputs=lambda: [], disable_fallback=lambda: None,
-    )
-    monkeypatch.setattr(ort, 'preload_dlls', lambda directory=None: events.append('preload'), raising=False)
-    monkeypatch.setattr(providers, '_cuda_dlls_preloaded', False)
-    monkeypatch.setattr(ort, 'InferenceSession', lambda *a, **kw: events.append('construct') or session)
-    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *a, **kw: None)
-    geometry = RealizationGeometry(max_tokens=32, floor_rows=1, max_rows=4, bytes_per_row_token=1, reference_ms_per_row=1)
-    model = tmp_path / 'model.onnx'
-    model.touch()
-    worker._handle_worker_request({
-        'request_id': 1, 'operation': 'create_session',
-        'session_id': 's', 'model_path': str(model), 'providers': ['CUDAExecutionProvider'],
-        'options': {'disable_cpu_fallback': True, 'log_severity_level': 3, 'intra_op_threads': 1},
-        'geometry': asdict(geometry),
-    }, sessions={})
-
-    assert events == ['preload', 'construct']
-
-
-def _delayed_after_ready(connection, *, hold=None):
-    connection.send({'kind': 'ready'})
-    operations = []
-    while True:
-        message = connection.recv()
-        operations.append(message['operation'])
-        if hold is not None and message['operation'] in {'run_session', 'create_session'}:
-            # Bounded, so a caller that waits for this operation fails instead of hanging.
-            hold.wait(10)
-        time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
-        connection.send({'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
-
-
 def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
     from daecore.inference.execution import inference_request
 
     finish = get_context('spawn').Event()
-    client = worker._WorkerClient(worker_main=partial(_delayed_after_ready, hold=finish), start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=partial(delayed_after_ready, hold=finish), start_timeout_sec=5.)
     try:
         _, generation = client.request('resident', {}, timeout_sec=30., start=True)
         process = client._process
@@ -836,7 +271,7 @@ def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, 
         deadlines.append(expire)
         return SimpleNamespace(start=lambda: None, cancel=lambda: None)
 
-    client = worker._WorkerClient(worker_main=partial(_hang_after_ready, started=started), start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=partial(hang_after_ready, started=started), start_timeout_sec=5.)
     try:
         client._start_locked(deadline=time.perf_counter() + 5)
         process, generation = client._process, client.generation
@@ -850,7 +285,7 @@ def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, 
                 client.request('run_session', {}, timeout_sec=30., start=False)
         assert process.is_alive()
         assert len(deadlines) == 1
-        client._worker_main = _echo_after_ready
+        client._worker_main = echo_after_ready
         deadlines[0]()
         result, current = client.request('recovered', {}, timeout_sec=2., start=True)
         assert result == 'recovered' and current > generation
@@ -863,7 +298,7 @@ def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, 
 def test_startup_exhaustion_does_not_send_work_or_kill_a_ready_worker(monkeypatch):
     from daecore.inference.execution import inference_request
 
-    client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=echo_after_ready, start_timeout_sec=5.)
     start = client._start_locked
     ready, resume = threading.Event(), threading.Event()
 
@@ -890,85 +325,11 @@ def test_startup_exhaustion_does_not_send_work_or_kill_a_ready_worker(monkeypatc
         client.shutdown()
 
 
-def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker():
-    from daecore.inference.execution import inference_request
-
-    client = worker._WorkerClient(worker_main=_delayed_after_ready, start_timeout_sec=5.)
-    proxy = object.__new__(worker.WorkerSession)
-    proxy._worker = client
-    proxy._rebuild_required = False
-    proxy._finalizer = SimpleNamespace(alive=True)
-    proxy._requested_providers = ['CUDAExecutionProvider']
-    proxy._state_lock = threading.RLock()
-    proxy._operation_timeout_sec = 2.
-    proxy._session_id = 'resident'
-    try:
-        _, proxy._generation = client.request('resident', {}, timeout_sec=2., start=True)
-        process = client._process
-        with inference_request(deadline=time.perf_counter() + 5) as budget:
-            budget.wait_remaining = .03
-            assert proxy.device_memory() is None
-            assert budget.wait_remaining == 0
-        assert process.is_alive()
-        result, generation = client.request('next', {}, timeout_sec=2., start=False)
-        assert result == ['resident', 'session_memory', 'next']
-        assert generation == proxy._generation and client._process is process
-    finally:
-        client.shutdown()
-
-
-def test_shared_proxy_registers_interactive_work_before_its_instance_lock():
-    from concurrent.futures import ThreadPoolExecutor
-
-    from daecore.inference.execution import MODEL_SCHEDULER, inference_request
-
-    order = []
-
-    class Client:
-        def request(self, operation, payload, *, ticket, **kwargs):
-            with MODEL_SCHEDULER.execute(ticket.identity):
-                order.append(payload['feeds']['label'])
-                return {'outputs': [], 'native_seconds': 0.0}, 1
-
-    proxy = object.__new__(worker.WorkerSession)
-    proxy._worker = Client()
-    proxy._rebuild_required = False
-    proxy._finalizer = SimpleNamespace(alive=True)
-    proxy._requested_providers = ['CUDAExecutionProvider']
-    proxy._state_lock = threading.RLock()
-    proxy._operation_timeout_sec = 2.
-    proxy._session_id, proxy._generation = 'shared', 1
-    proxy._model_path = 'model'
-    proxy._timing = threading.local()
-
-    def interactive():
-        with inference_request(deadline=time.perf_counter() + 10):
-            proxy.run(None, {'label': 'interactive'})
-
-    def queued(count):
-        until = time.monotonic() + 2
-        while time.monotonic() < until:
-            if len(MODEL_SCHEDULER.snapshot()['waiting']) == count:
-                return
-            time.sleep(.005)
-        pytest.fail('shared session hid a waiting batch from the scheduler')
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        with MODEL_SCHEDULER.dispatch():
-            background = pool.submit(proxy.run, None, {'label': 'background'})
-            queued(1)
-            foreground = pool.submit(interactive)
-            queued(2)
-        background.result(timeout=5)
-        foreground.result(timeout=5)
-    assert order == ['interactive', 'background']
-
-
 def test_abandoned_session_creation_releases_only_its_own_allocation():
     from daecore.inference.execution import inference_request
 
     finish = get_context('spawn').Event()
-    client = worker._WorkerClient(worker_main=partial(_delayed_after_ready, hold=finish), start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=partial(delayed_after_ready, hold=finish), start_timeout_sec=5.)
     try:
         _, generation = client.request('resident', {}, timeout_sec=30., start=True)
         process = client._process
@@ -985,160 +346,10 @@ def test_abandoned_session_creation_releases_only_its_own_allocation():
         client.shutdown()
 
 
-def _session_after_ready(connection):
-    connection.send({'kind': 'ready'})
-    while True:
-        try:
-            message = connection.recv()
-        except (EOFError, OSError):
-            return
-        operation = message['operation']
-        if operation == 'create_session':
-            result = {'providers': ['CUDAExecutionProvider'], 'provider_options': {}, 'inputs': [], 'outputs': []}
-        elif operation == 'run_session':
-            from pathlib import Path
-            Path(message['feeds']['started']).write_text('started')
-            time.sleep(.25)
-            result = {'outputs': [7], 'native_seconds': .25}
-        else:
-            result = None
-        connection.send({'request_id': message['request_id'], 'ok': True,
-                         'result': result, 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
-
-
-def test_close_survives_expired_deadline_and_preserves_started_native_work(monkeypatch, tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
-    from daecore.inference.execution import inference_request
-
-    client = worker._WorkerClient(worker_main=_session_after_ready)
-    monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.WorkerSession('model.onnx', providers=['CUDAExecutionProvider'])
-    native_started = tmp_path / 'started'
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            result = pool.submit(session.run, None, {'started': str(native_started)})
-            deadline = time.monotonic() + 2
-            while not native_started.exists():
-                assert time.monotonic() < deadline
-                time.sleep(.001)
-            with inference_request(deadline=time.perf_counter() - 1):
-                session.close()
-                assert not session._finalizer.alive
-                assert not result.done(), 'logical close waited for native execution'
-                with pytest.raises(ValueError, match='closed'):
-                    session.device_memory()
-            assert result.result(timeout=2) == [7]
-        assert client._released.wait(2)
-        with pytest.raises(ValueError, match='closed'):
-            session.run(None, {})
-    finally:
-        session.close()
-        client.shutdown()
-
-
-def test_spent_measurement_allowance_still_allows_an_immediately_available_single_row(monkeypatch):
-    from daecore.inference.execution import inference_request
-
-    client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
-    proxy = object.__new__(worker.WorkerSession)
-    proxy._worker = client
-    proxy._rebuild_required = False
-    proxy._finalizer = SimpleNamespace(alive=True)
-    proxy._requested_providers = ['CUDAExecutionProvider']
-    try:
-        client._start_locked(deadline=time.perf_counter() + 5)
-        with inference_request(deadline=time.perf_counter() + 5) as budget:
-            budget.wait_remaining = 0
-            assert proxy.device_memory() is None
-            # The final worker admission still owns the actual capacity check.
-            assert client.request('single-row', {}, timeout_sec=5., start=False)[0] == 'single-row'
-    finally:
-        client.shutdown()
-
-
-@pytest.mark.parametrize('code', ['gpu_worker_failed', 'gpu_execution_timeout', 'gpu_provider_failed',
-                                 'gpu_request_deadline', 'gpu_queue_timeout', 'gpu_availability_timeout'])
-def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(monkeypatch, code):
-    client = worker._WorkerClient(worker_main=worker._worker_main)
-    proxy = object.__new__(worker.WorkerSession)
-    proxy._worker = client
-    proxy._rebuild_required = False
-    proxy._finalizer = SimpleNamespace(alive=True)
-    proxy._requested_providers = ['CUDAExecutionProvider']
-    proxy._state_lock = threading.RLock()
-    proxy._operation_timeout_sec = 1.
-    proxy._session_id, proxy._generation = 's', 1
-
-    def fail(*args, **kwargs):
-        raise worker.AcceleratorError(code)
-
-    monkeypatch.setattr(client, 'request', fail)
-    assert proxy.device_memory() is None
-
-
-def test_close_during_recovery_releases_the_unpublished_replacement(monkeypatch, tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
-    import numpy as np
-
-    from tests.inference._worker_recovery_support import faulting_worker
-
-    ctx = get_context('spawn')
-    entered, finish = ctx.Event(), ctx.Event()
-    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
-    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
-        mode='fatal', create_entered=entered, create_release=finish))
-    monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=['CUDAExecutionProvider'])
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            result = pool.submit(session.run, None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
-            assert entered.wait(5)
-            session.close()
-            finish.set()
-            with pytest.raises(ValueError, match='closed during construction'):
-                result.result(timeout=5)
-        assert client._released.wait(3)
-        assert client.request('resident_count', {}, timeout_sec=3, start=False)[0] == 0
-        assert counts[0] == 2
-    finally:
-        finish.set()
-        session.close()
-        client.shutdown()
-
-
-@pytest.mark.parametrize('metadata', [{}, {'providers': [], 'provider_options': [], 'inputs': [], 'outputs': []},
-                                     dict(providers=['CUDAExecutionProvider'], provider_options={}, inputs=[],
-                                          outputs=[], scorer='unregistered'),
-                                     dict(providers=['CPUExecutionProvider'], provider_options={}, inputs=[],
-                                          outputs=[], scorer='ettin-cuda-v1'),
-                                     dict(providers=['CUDAExecutionProvider'], provider_options={}, inputs=[],
-                                          outputs=[], scorer='ettin-vulkan-v1'),
-                                     {'providers': [], 'provider_options': {}, 'inputs': [{}], 'outputs': []}])
-def test_bad_creation_metadata_releases_the_allocation(monkeypatch, tmp_path, metadata):
-    from tests.inference._worker_recovery_support import faulting_worker
-
-    ctx = get_context('spawn')
-    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
-    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
-                                                     mode='healthy', metadata=metadata))
-    monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    try:
-        with pytest.raises(worker.ModelWorkerError, match='invalid session metadata') as caught:
-            worker.WorkerSession(tmp_path / 'model.onnx', providers=['CUDAExecutionProvider'])
-        assert caught.value.fault_kind == 'non_retryable'
-        assert client._released.wait(3)
-        assert client.request('resident_count', {}, timeout_sec=3, start=False)[0] == 0
-        assert counts[0] == 1
-    finally:
-        client.shutdown()
-
-
 @pytest.mark.parametrize('frozen', [False, True])
 def test_dispatcher_thread_failure_answers_queued_callers_and_restarts(monkeypatch, caplog, frozen):
     from daecore import read_posture
-    client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=echo_after_ready, start_timeout_sec=5.)
     drain = client._drain_calls
     attempts = []
 
@@ -1163,7 +374,7 @@ def test_dispatcher_thread_failure_answers_queued_callers_and_restarts(monkeypat
 def test_shutdown_terminates_native_work_without_waiting_for_its_full_deadline():
     from concurrent.futures import ThreadPoolExecutor
 
-    client = worker._WorkerClient(worker_main=_hang_after_ready, start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=hang_after_ready, start_timeout_sec=5.)
     try:
         client._start_locked(deadline=time.perf_counter() + 5)
         process = client._process
@@ -1179,7 +390,7 @@ def test_shutdown_terminates_native_work_without_waiting_for_its_full_deadline()
             with pytest.raises(worker.ModelWorkerError):
                 pending.result(timeout=1)
         assert not process.is_alive()
-        client._worker_main = _echo_after_ready
+        client._worker_main = echo_after_ready
         assert client.request('next', {}, timeout_sec=2., start=True)[0] == 'next'
     finally:
         client.shutdown()
@@ -1212,7 +423,7 @@ def test_cleanup_thread_start_failure_keeps_the_obligation_and_next_allocation_r
 @pytest.mark.parametrize('frozen', [False, True])
 def test_unexpected_release_failure_retires_its_owner_without_stranding_replacements(monkeypatch, caplog, frozen):
     from daecore import read_posture
-    client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
+    client = worker._WorkerClient(worker_main=echo_after_ready, start_timeout_sec=5.)
     request = client.request
 
     def fail_release(operation, *args, **kwargs):

@@ -5,6 +5,7 @@ import pytest
 
 from daecore.inference.execution import ModelScheduler, inference_request
 from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
 from daecore.observability import rolling
 from daecore.stage_timings import CallTimings, bind_timings, stage
 
@@ -40,8 +41,8 @@ def _typed_error_after_ready(connection):
     def refuse(*args, **kwargs):
         raise worker.AcceleratorError('gpu_capacity_unknown', operation='batch admission')
 
-    worker._handle_worker_request = refuse
-    worker._worker_main(connection)
+    worker_process.handle_request = refuse
+    worker_process.serve(connection)
 
 
 def test_worker_error_keeps_empty_detail_and_original_operation(monkeypatch):

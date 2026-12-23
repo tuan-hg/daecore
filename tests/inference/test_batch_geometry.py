@@ -24,6 +24,7 @@ from daecore.inference.execution import (
 )
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.sessions import model_worker as worker
+from daecore.inference.sessions import worker_process
 from tests._helpers.memory_capacity import capacity
 
 MIB = 1024 * 1024
@@ -475,8 +476,8 @@ def _measured_worker(connection):
         time.sleep(.002)
         return {}
 
-    worker._handle_worker_request = kernel
-    worker._worker_main(connection)
+    worker_process.handle_request = kernel
+    worker_process.serve(connection)
 
 
 def test_worker_reply_delivers_its_hold_to_the_original_callers_geometry():
