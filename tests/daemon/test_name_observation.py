@@ -143,6 +143,22 @@ def test_cancelled_observation_checks_nothing_and_keeps_the_last_scan(installed_
     assert last_scan() == finished
 
 
+def test_a_round_cancelled_before_a_project_keeps_its_last_scan(installed_workspace):
+    """Even for a project it could not have checked, whose scan it would otherwise record as unavailable."""
+    config, _, entry = installed_workspace
+
+    def last_scan():
+        with closing(open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as conn:
+            return read_scan(conn, entry.workspace_id)
+
+    assert run(config)[0].complete
+    finished, answers = last_scan(), iter([False])  # cancelled once the round has begun
+    with pytest.raises(InterruptedError):
+        run(config, registry=Registry(workspaces=(replace(entry, availability='missing'),)),
+            cancelled=lambda: next(answers, True))
+    assert last_scan() == finished
+
+
 def test_a_walk_cancelled_in_the_last_workspace_ends_the_round(installed_workspace, monkeypatch):
     from daecore.retrieval import name_scan
 

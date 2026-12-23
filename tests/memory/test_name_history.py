@@ -40,14 +40,14 @@ def test_repeated_coverage_still_checks_each_row_and_rolls_back_a_bad_batch(stor
     scope = coverage()
     write = store.database.write_name_batch
 
-    def conflict(round_id, before, removals, assertions):
+    def conflict(fence, assertions):
         names = assertions[0][3]
         assert len(names) == 2
         first, second = (item[1]['workspace'] for item in names)
         assert first.history.coverage_hash == second.history.coverage_hash == scope.digest
         bad = replace(second.history, coverage=coverage('other/'))
         names[1][1]['workspace'] = replace(second, history=bad)
-        return write(round_id, before, removals, assertions)
+        return write(fence, assertions)
 
     with monkeypatch.context() as fault:
         fault.setattr(store.database, 'write_name_batch', conflict)
@@ -74,7 +74,7 @@ def test_recapturing_every_assertion_skips_copy_turns_but_an_older_version_survi
     calls = []
 
     def counted(*args):
-        calls.append(args[3])
+        calls.append(args[1])
         return copy(*args)
 
     monkeypatch.setattr(store.database, 'copy_name_retained', counted)

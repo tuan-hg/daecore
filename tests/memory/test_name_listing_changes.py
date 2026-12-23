@@ -165,8 +165,7 @@ def test_a_round_that_does_not_publish_leaves_the_listing_as_it_was(store, monke
         publish = store.database.publish_name_round
         with monkeypatch.context() as patched:
             patched.setattr(store.database, 'publish_name_round',
-                            lambda number, predecessor, removals, **options: publish(
-                                number, predecessor, removals + 1, **options))
+                            lambda fence, **options: publish(fence._replace(removals=fence.removals + 1), **options))
             assert not _publish(store, 10, changed).published
     else:
         conn = store.database._connection()

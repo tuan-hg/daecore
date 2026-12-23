@@ -37,10 +37,10 @@ def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(s
     monkeypatch.setattr(limits, 'ROUND_READ_NAMES', 1)
     write = store.database.write_name_batch
 
-    def planted(round_id, predecessor, removals, entries):
+    def planted(fence, entries):
         for _record, _assertion, _first, names in entries:
             alter(names)
-        return write(round_id, predecessor, removals, entries)
+        return write(fence, entries)
 
     def alter(names):
         for index, (target, evidence, result) in enumerate(names):
@@ -151,7 +151,7 @@ def _damage_listing(store, monkeypatch, defect):
     pieces, projects = store.database.write_name_alias_pairs, store.database.write_name_projects
     written = []
 
-    def last_piece_left_out(round_id, before, removals, alias_map, pairs):
+    def last_piece_left_out(fence, alias_map, pairs):
         written.append(pairs)
         if (len(written), defect) == (3, 'piece left out'):
             return True
@@ -159,14 +159,14 @@ def _damage_listing(store, monkeypatch, defect):
             # As many files, one of them pointing at another file.
             (logical, _physical), *rest = pairs
             pairs = ((logical, '/workspace/src/elsewhere.py'), *rest)
-        return pieces(round_id, before, removals, alias_map, pairs)
+        return pieces(fence, alias_map, pairs)
 
-    def projects_changed(round_id, before, removals, stored):
+    def projects_changed(fence, stored):
         if defect == 'project left out':
             stored = stored[:-1]
         else:
             stored = [(*row[:-2], '0' * 64, row[-1]) for row in stored]  # a listing no check made
-        return projects(round_id, before, removals, stored)
+        return projects(fence, stored)
 
     if defect.startswith('piece'):
         monkeypatch.setattr(store.database, 'write_name_alias_pairs', last_piece_left_out)
@@ -221,16 +221,16 @@ def test_a_round_keeps_exactly_the_predecessors_evidence_for_text_it_did_not_cap
     store.remember(record.content, now=NOW + timedelta(hours=1))
     copy = store.database.copy_name_retained
 
-    def tampered(round_id, before, removals, after, limit):
-        found = copy(round_id, before, removals, after, limit)
+    def tampered(fence, after, limit):
+        found = copy(fence, after, limit)
         if found is None:  # the copy is finished
             with store.database._connection() as conn:
                 if plant == 'result left out':
                     conn.execute('DELETE FROM name_results WHERE round_id=? AND target_id IN '
-                                 '(SELECT target_id FROM name_results WHERE round_id=?)', (round_id, before))
+                                 '(SELECT target_id FROM name_results WHERE round_id=?)', (fence.round_id, fence.predecessor))
                 else:
                     cursor = conn.execute("SELECT * FROM name_rows WHERE round_id=? AND outcome='retained' LIMIT 1",
-                                          (round_id,))
+                                          (fence.round_id,))
                     columns = [column[0] for column in cursor.description]
                     values = dict(zip(columns, cursor.fetchone(), strict=True), workspace_id='ghost')
                     conn.execute(f"INSERT INTO name_rows({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
@@ -254,13 +254,13 @@ def test_a_round_keeps_the_rows_of_a_project_it_could_not_check(store, monkeypat
     publish_round(store, START + 1, True, workspaces=both)
     write = store.database.write_name_batch
 
-    def tampered(round_id, before, removals, assertions):
+    def tampered(fence, assertions):
         for _record, _assertion, _first, names in assertions:
             for _target, evidence, _result in names:
                 row = evidence.pop('other')
                 if defect == 'altered':
                     evidence['other'] = replace(row, history=replace(row.history, scan_id='different'))
-        return write(round_id, before, removals, assertions)
+        return write(fence, assertions)
 
     monkeypatch.setattr(store.database, 'write_name_batch', tampered)
     report = publish_round(store, START + 100, True, workspaces=both, unchecked={'other': 'scan_incomplete'})
@@ -298,9 +298,9 @@ def _correct_between_batches(store, winner, loser, at):
     write = store.database.write_name_batch
     batches, correction = [], []
 
-    def counted(round_id, before_round, removals, assertions):
+    def counted(fence, assertions):
         batches.extend(1 for entry in assertions if entry[0] == winner.id)
-        return write(round_id, before_round, removals, assertions)
+        return write(fence, assertions)
 
     def between_steps():
         # Runs before each step takes the store: correct after the winner's first batch, undo after its second.
@@ -355,15 +355,15 @@ def test_a_result_staged_for_a_dropped_text_refuses_the_round(store, monkeypatch
     write = store.database.write_name_batch
     calls = []
 
-    def drop_then_stray(round_id, before, removals, assertions):
+    def drop_then_stray(fence, assertions):
         calls.append(1)
-        result = write(round_id, before, removals, assertions)
+        result = write(fence, assertions)
         if len(calls) == 1:
             store.remember(record.content, now=NOW + timedelta(hours=1))
         elif len(calls) == 2:
             with store.database._connection() as conn:
                 conn.execute("INSERT INTO name_results(round_id,target_id,state) SELECT ?,target_id,'awaiting' "
-                             'FROM name_targets WHERE record_id=?', (round_id, record.id))
+                             'FROM name_targets WHERE record_id=?', (fence.round_id, record.id))
         return result
 
     monkeypatch.setattr(store.database, 'write_name_batch', drop_then_stray)

@@ -218,6 +218,29 @@ def test_erasure_between_batches_stops_the_round_and_leaves_nothing_of_that_memo
     assert_erased_everywhere(store, records[1].id)
 
 
+@pytest.mark.parametrize('broken', ['round_id', 'predecessor', 'removals'])
+def test_every_write_of_a_round_needs_its_whole_fence(store, broken):
+    """Another round, a newer published check or a forgotten memory each stops the round on its own."""
+    store.remember('Use `old.py`.', now=NOW)
+    publish_round(store, START + 1, True)
+    database, removals = store.database, store.capture_name_targets().removals
+    round_id, predecessor = database.begin_name_round(started_at=START + 2, authorities={})
+    fence = rounds.RoundFence(round_id, predecessor, removals)
+    stale = fence._replace(**{broken: getattr(fence, broken) + 1})
+
+    def writes(using):
+        return [database.write_name_projects(using, []), database.write_name_alias_pairs(using, 'listing', []),
+                database.write_name_batch(using, []), database.copy_name_retained(using, 0, 1)]
+
+    assert writes(stale) == [False] * 4 and False not in writes(fence)
+    assert not database.seal_name_round(stale)
+    assert not database.publish_name_round(fence, published_at=START + 3)  # not sealed yet
+    assert database.seal_name_round(fence) and writes(fence) == [False] * 4  # a sealed round takes no more
+    assert not database.publish_name_round(stale, published_at=START + 3)
+    assert published(store) == predecessor
+    assert database.publish_name_round(fence, published_at=START + 3) and published(store) == round_id
+
+
 def test_an_acknowledgment_between_batches_lets_the_round_publish(store, monkeypatch):
     """An acknowledgment changes the review queue, never a round's names: a round staging across it publishes,
     and the acknowledged disappearance, which the round did not change, stays acknowledged."""
@@ -295,7 +318,7 @@ def test_the_seal_counts_from_the_capture_not_from_what_the_round_built(store, m
     write = store.database.write_name_batch
     calls = []
 
-    def left_out(round_id, before, removals, assertions):
+    def left_out(fence, assertions):
         calls.append(1)
         if defect == 'built':
             Hiding.hidden = False  # built: the seal sees every captured name
@@ -303,7 +326,7 @@ def test_the_seal_counts_from_the_capture_not_from_what_the_round_built(store, m
             record_id, assertion_id, first, names = assertions[0]
             assertions = [(record_id, assertion_id, first, names[1:]) if defect == 'name'
                           else (record_id, assertion_id, False, names), *assertions[1:]]
-        return write(round_id, before, removals, assertions)
+        return write(fence, assertions)
 
     monkeypatch.setattr(store.database, 'write_name_batch', left_out)
     report = publish_round(store, START + 1, True, capture=capture)

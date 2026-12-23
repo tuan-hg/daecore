@@ -10,6 +10,7 @@ from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.canonical.name_schema import FILE_KIND_SETS
 from daecore.memory.code_references.listings import ordered_path_digest
 from daecore.memory.code_references.results import NameResult, NameReview
+from daecore.memory.code_references.rounds import RoundFence
 from daecore.memory.code_references.rows import NameHistory, RoundRow
 from daecore.memory.code_references.targets import NameTarget
 from daecore.name_coverage import NameCoverage
@@ -119,12 +120,12 @@ def begin_round(conn, *, started_at: float, authorities: dict) -> tuple[int, int
     return round_id, before
 
 
-def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
-    """Whether round ``round_id`` may still write: it is being staged, nothing replaced its predecessor, and no
-    memory's names left the store since it captured them (``removals``)."""
-    row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
-    return (row is not None and row[0] == 'staging' and published_round(conn) == before
-            and removal_revision(conn) == removals)
+def may_write(conn, fence: RoundFence, state: str = 'staging') -> bool:
+    """Whether the fenced round is still in ``state``, nothing replaced its predecessor, and no memory's names
+    left the store since it captured them."""
+    row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (fence.round_id,)).fetchone()
+    return (row is not None and row[0] == state and published_round(conn) == fence.predecessor
+            and removal_revision(conn) == fence.removals)
 
 
 def listing_identity(conn, alias_map: str, change=None) -> str:
@@ -264,13 +265,9 @@ def seal(conn, round_id: int) -> None:
     conn.execute("UPDATE name_rounds SET state='sealed' WHERE round_id=? AND state='staging'", (round_id,))
 
 
-def publish(conn, round_id: int, before: int | None, removals: int, *, published_at: float,
-            listing_changes=()) -> bool:
+def publish(conn, fence: RoundFence, *, published_at: float, listing_changes=()) -> bool:
     """Publish the sealed round and shared listing edits atomically while its predecessor still stands."""
-    row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
-    if row is None or row[0] != 'sealed':
-        return False
-    if published_round(conn) != before or removal_revision(conn) != removals:
+    if not may_write(conn, fence, 'sealed'):
         return False
     for change in listing_changes:
         conn.executemany('DELETE FROM name_alias_maps WHERE alias_map=? AND logical=?',
@@ -279,8 +276,8 @@ def publish(conn, round_id: int, before: int | None, removals: int, *, published
                          'ON CONFLICT(alias_map,logical) DO UPDATE SET physical=excluded.physical',
                          ((change.alias_map, logical, physical) for logical, physical in change.written))
     conn.execute("UPDATE name_rounds SET state='retired' WHERE state='published'")
-    conn.execute("UPDATE name_rounds SET state='published',published_at=? WHERE round_id=?", (published_at, round_id))
-    _set_number(conn, _PUBLISHED_KEY, round_id)
+    conn.execute("UPDATE name_rounds SET state='published',published_at=? WHERE round_id=?", (published_at, fence.round_id))
+    _set_number(conn, _PUBLISHED_KEY, fence.round_id)
     return True
 
 

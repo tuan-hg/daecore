@@ -514,8 +514,8 @@ class RecordReads:
     def name_needs_retained(self, round_id, before) -> bool:
         return _name_history.needs_retained(self._connection(), round_id, before)
 
-    def name_round_staging(self, round_id, before, removals) -> bool:
-        return _name_history.staging(self._connection(), round_id, before, removals)
+    def name_round_may_write(self, fence) -> bool:
+        return _name_history.may_write(self._connection(), fence)
 
     def name_staged_round(self, round_id):
         return _name_verification.staged_round(self._connection(), round_id)

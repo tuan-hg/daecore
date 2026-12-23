@@ -8,7 +8,7 @@ from itertools import batched
 from daecore.memory.code_references import limits, listings
 from daecore.memory.code_references.check_record import CHANGED
 from daecore.memory.code_references.results import decide_result
-from daecore.memory.code_references.rounds import NameCapture, RoundReport
+from daecore.memory.code_references.rounds import NameCapture, RoundFence, RoundReport
 from daecore.memory.code_references.rows import decide_rows
 from daecore.memory.code_references.targets import (
     assertion_basis,
@@ -111,7 +111,7 @@ class NamePublication:
     def publish(self, round_id, capture, projects, observations, set_aside, still_valid, clock):
         self.round_id = round_id
         self.capture = capture
-        self.fence = (round_id, capture.predecessor, capture.removals)
+        self.fence = RoundFence(round_id, capture.predecessor, capture.removals)
         self.enabled = {p.workspace_id for p in projects}
         self.checked = {p.workspace_id for p in projects if p.unchecked is None}
         self.set_aside = set_aside
@@ -164,13 +164,13 @@ class NamePublication:
     def _stage_listings(self):
         # Claim each listing before writing any page so concurrent cleanup cannot remove it.
         with self.turn(1, self.cancelled):
-            if not self.database.write_name_projects(*self.fence, self.stored):
+            if not self.database.write_name_projects(self.fence, self.stored):
                 return False
         for listing, alias_map in self.unwritten:
             with closing(listing.verified_pages()) as pages:
                 for pairs in pages:
                     with self.turn(1, self.cancelled):
-                        if not self.database.write_name_alias_pairs(*self.fence, alias_map, pairs):
+                        if not self.database.write_name_alias_pairs(self.fence, alias_map, pairs):
                             return False
         return True
 
@@ -196,7 +196,7 @@ class NamePublication:
         with coverage_comparison_round():
             for batch in _round_entries(self.capture, self._decisions(observations)):
                 with self.turn(1, self.cancelled):
-                    if not self.database.write_name_batch(*self.fence, batch):
+                    if not self.database.write_name_batch(self.fence, batch):
                         return False
         return True
 
@@ -212,7 +212,7 @@ class NamePublication:
         after, position = 0, 1
         while after is not None:
             with self.turn(position, self.cancelled):
-                after = self.database.copy_name_retained(*self.fence, after, max(1, limits.ROUND_BATCH_ROWS // 4))
+                after = self.database.copy_name_retained(self.fence, after, max(1, limits.ROUND_BATCH_ROWS // 4))
             if after is False:
                 return False
             position += 1
@@ -245,20 +245,20 @@ class NamePublication:
 
     def _finish(self, still_valid, clock):
         with self.snapshot() as reader:
-            if not reader.name_round_staging(*self.fence):
+            if not reader.name_round_may_write(self.fence):
                 return RoundReport(False)
             stuck = reader.name_stuck_counts(self.round_id)
             report = self._report(reader)
         if report.missing or report.unexpected:
             return report
         with self.turn(1, self.cancelled):
-            if not self.database.seal_name_round(*self.fence):
+            if not self.database.seal_name_round(self.fence):
                 return RoundReport(False)
         if not still_valid():
             return RoundReport(False)
         with self.turn(1, None):
             if not self.database.publish_name_round(
-                    *self.fence, published_at=clock(),
+                    self.fence, published_at=clock(),
                     listing_changes=tuple(change for *_, change in self.listings if change is not None)):
                 return RoundReport(False)
         return replace(report, published=True, stuck=stuck)

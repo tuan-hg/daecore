@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from operator import itemgetter
+from typing import NamedTuple
 
 from daecore.memory.code_references import limits
 from daecore.memory.code_references.check_record import UncheckedReason
@@ -52,6 +53,15 @@ class NameCapture:
     floors: dict[str, float] = field(default_factory=dict)
     carried: dict[str, float] = field(default_factory=dict)
     listings: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+
+
+class RoundFence(NamedTuple):
+    """What must still hold for a round to write: ``predecessor`` is still published, and names have left the
+    store no more than ``removals`` times, both as the round captured them."""
+
+    round_id: int
+    predecessor: int | None
+    removals: int
 
 
 @dataclass(frozen=True, slots=True)
