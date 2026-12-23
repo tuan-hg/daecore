@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from daecore import config as configuration
 from daecore import envconf, exit_codes, term
 from daecore.retrieval import rebuild
 from daecore.retrieval.build.results import PublicationStatus
@@ -40,7 +41,6 @@ def _refuse_pending_profile_transition() -> int | None:
     )
     term.fix_hint('daecore update', stream=sys.stderr)
     return exit_codes.FAILED
-
 
 
 def cmd_refresh(
@@ -99,7 +99,6 @@ def cmd_refresh(
                 detail='refresh did not reach a verified index receipt',
             )
         return rc
-
 
 
 def _cmd_refresh(
@@ -167,8 +166,6 @@ class _RefreshExecution:
         return self._run_live()
 
     def _resolve_configuration(self):
-        from daecore import config as configuration
-        from daecore import term
         self.cold = bool(getattr(self.args, 'cold', False))
         if self.cold and not bool(getattr(self.args, 'rebuild_global', False)):
             term.step(
@@ -181,80 +178,77 @@ class _RefreshExecution:
             return exit_codes.USAGE
         requested_all = bool(getattr(self.args, 'rebuild_global', False))
         self.request = rebuild.RefreshRequest(None if requested_all else targets.workspace_root(self.args), self.cold)
-        # Resolve hard authority drift before the cwd gate. A plain refresh is
-        # workspace-scoped only in the ordinary case; applying a model/index
-        # geometry change is installation-wide and must work from any directory.
-        if self.config_override is not None:
-            self.config = self.config_override
-        else:
-            self.config = getattr(self.args, '_daecore_resolved_config', None)
-            if self.config is None:
-                self.config = configuration.load_config()
+        self.config = self._load_config()
         from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
         pin_gpu_reserve_mb(self.config.resources.gpu_reserve_mb)
         pending_rc = _refuse_pending_profile_transition()
         if pending_rc is not None:
             return pending_rc
+        # Resolve hard authority drift before the cwd gate. A plain refresh is
+        # workspace-scoped only in the ordinary case; applying a model/index
+        # geometry change is installation-wide and must work from any directory.
         # Install has already approved one exact workspace, authority revision,
         # registry, and source snapshot, and hands them here as overrides. A missing
         # first generation is expected on that path and must not widen the approved
         # scoped build into an unrelated all-workspace cold refresh.
-        approved_scoped_inputs = self.workspace_config_overrides is not None
         self.hard_pending = bool(
             not self.cold
-            and not approved_scoped_inputs
+            and self.workspace_config_overrides is None
             and configuration.hard_refresh_required(self.config)
         )
         self.refresh_all = requested_all or self.hard_pending
-        # `--all` is a maintenance op on the resolved (global) index used by
-        # update/import/install/embedder-swap: it rebuilds EXISTING rows and intakes
-        # nothing, so it skips the per-workspace cwd gate ("rebuild the index", not
-        # "intake this directory"). A bare
-        # `refresh` additionally requires the cwd workspace to be registered (it is
-        # the per-workspace re-index path). `refresh --all` also owns an existing
-        # memory-only index created before any corpus intake; that exception is
-        # admitted only after a read-only proof that no corpus rows could be lost.
-        self.scoped_entry = None
         return None
 
+    def _load_config(self):
+        if self.config_override is not None:
+            return self.config_override
+        resolved = getattr(self.args, '_daecore_resolved_config', None)
+        return configuration.load_config() if resolved is None else resolved
+
     def _select_target(self):
-        if self.refresh_all:
-            from daecore.workspace.registry import load_registry
-            reg = load_registry()
-            if reg is None or not reg.workspaces:
-                if not (reg is not None and rebuild.memory_only_index_exists(self.config)):
-                    report.no_workspace_registered(stream=sys.stderr)
-                    return exit_codes.FAILED
-            if not reg.enabled_workspaces():
-                if reg.workspaces:
-                    term.state_notice(
-                        'Every registered workspace is disabled',
-                        detail='nothing to rebuild',
-                        action_label='enable',
-                        action='daecore enable <workspace>',
-                        stream=sys.stderr,
-                    )
-                    return exit_codes.DISABLED
-        else:
-            gate = targets.require_registered(self.args)
-            if isinstance(gate, int):
-                return gate
-            self.scoped_entry = gate
-        if self.hard_pending:
-            # The ordinary verb selects the minimum *correct* rebuild.  A hard
-            # authority swap cannot reuse the prior generation safely, so promote
-            # it internally to the one clean global path; operators need not know
-            # or repeat the implementation flag.
-            self.cold = True
-            self.refresh_all = True
-            term.step(
-                'info',
-                'Hard configuration change',
-                detail='refreshing every workspace without reusable build state',
-                stream=sys.stdout,
-            )
+        self.scoped_entry = None
+        code = self._select_every_workspace() if self.refresh_all else self._select_one_workspace()
+        if code is None and self.hard_pending:
+            self._widen_for_hard_change()
+        return code
+
+    def _select_every_workspace(self):
+        """Refuse when nothing is registered or enabled. ``--all`` rebuilds what the index holds and registers nothing,
+        so it needs no registered current folder. It also owns a memory-only index made before any folder was added,
+        once a read-only check shows that no corpus rows could be lost."""
+        from daecore.workspace.registry import load_registry
+
+        reg = load_registry()
+        if reg is None or not reg.workspaces:
+            if reg is None or not rebuild.memory_only_index_exists(self.config):
+                report.no_workspace_registered(stream=sys.stderr)
+                return exit_codes.FAILED
+            return None
+        if reg.enabled_workspaces():
+            return None
+        term.state_notice(
+            'Every registered workspace is disabled', detail='nothing to rebuild',
+            action_label='enable', action='daecore enable <workspace>', stream=sys.stderr,
+        )
+        return exit_codes.DISABLED
+
+    def _select_one_workspace(self):
+        gate = targets.require_registered(self.args)
+        if isinstance(gate, int):
+            return gate
+        self.scoped_entry = gate
         return None
+
+    def _widen_for_hard_change(self):
+        """The ordinary verb selects the minimum *correct* rebuild. A hard authority swap cannot reuse the prior
+        generation safely, so it becomes the one clean global build; operators need not know or repeat the flag."""
+        self.cold = True
+        self.refresh_all = True
+        term.step(
+            'info', 'Hard configuration change',
+            detail='refreshing every workspace without reusable build state', stream=sys.stdout,
+        )
 
     def _describe_target(self):
         # Default `refresh` re-indexes ONLY the current workspace, which the
@@ -300,23 +294,17 @@ class _RefreshExecution:
         # reach it: scoped builds never attest a publication. Explicit
         # cold mode requests a new clean-room generation, so it bypasses this warm
         # completion shortcut.
-        if self.refresh_all and not self.cold:
-            recovery = _complete_interrupted_publication(
-                self.config, self.registry_override or self.live_registry,
-            )
-            if recovery is not None:
-                recovery_rc, note = recovery
-                if self.flow is not None:
-                    self.flow.stage(
-                        'verify', 'Completing interrupted publication', detail=note,
-                    )
-                    if self.finish_flow:
-                        self.flow.finish(
-                            'ready' if recovery_rc == exit_codes.OK else 'partial',
-                            detail=note,
-                        )
-                return recovery_rc
-        return None
+        if self.cold or not self.refresh_all:
+            return None
+        recovery = _complete_interrupted_publication(self.config, self.registry_override or self.live_registry)
+        if recovery is None:
+            return None
+        recovery_rc, note = recovery
+        if self.flow is not None:
+            self.flow.stage('verify', 'Completing interrupted publication', detail=note)
+        if self.flow is not None and self.finish_flow:
+            self.flow.finish('ready' if recovery_rc == exit_codes.OK else 'partial', detail=note)
+        return recovery_rc
 
     def _run_live(self):
         report.preflight(
@@ -445,43 +433,21 @@ class _RefreshExecution:
         # immediately — restart is graceful (drain + spawn) and connected hosts
         # reattach through their relay on the next tool call.
         self.restart_failed = False
-        if self.chunk_count > 0 and not bool(getattr(self.args, '_skip_daemon_restart', False)):
-            alive = False
-            try:
-                from daecore.daemon.status import build_snapshot as _build_snap
-                alive = bool(_build_snap().get('alive'))
-            except Exception:  # noqa: BLE001 — liveness probe is best-effort
-                pass
-            if alive:
-                if self.flow is not None:
-                    self.flow.stage(
-                        'apply',
-                        'Restarting Daecore',
-                        detail='published generation serves immediately',
-                    )
-                try:
-                    from daecore.cli.commands.restart import cmd_restart
-                    restart_rc = cmd_restart(
-                        self.args,
-                        flow=term.child_flow(stream=sys.stdout),
-                    )
-                    if restart_rc != exit_codes.OK:
-                        self.restart_failed = True
-                        term.step(
-                            'warn',
-                            'Daecore restart deferred',
-                            detail='Daecore may still serve the previous index',
-                            stream=sys.stdout,
-                        )
-                        term.fix_hint('daecore restart', stream=sys.stdout)
-                except Exception as e:  # noqa: BLE001 — refresh already succeeded
-                    self.restart_failed = True
-                    term.step(
-                        'warn', 'Daecore restart failed',
-                        detail=f'{term.reason(e)}; Daecore is serving the previous index',
-                        stream=sys.stdout,
-                    )
-                    term.fix_hint('daecore restart', stream=sys.stdout)
+        if self.chunk_count == 0 or getattr(self.args, '_skip_daemon_restart', False) or not _daemon_is_running():
+            return
+        if self.flow is not None:
+            self.flow.stage('apply', 'Restarting Daecore', detail='published generation serves immediately')
+        try:
+            from daecore.cli.commands.restart import cmd_restart
+
+            if cmd_restart(self.args, flow=term.child_flow(stream=sys.stdout)) == exit_codes.OK:
+                return
+            title, detail = 'Daecore restart deferred', 'Daecore may still serve the previous index'
+        except Exception as e:  # noqa: BLE001 — refresh already succeeded
+            title, detail = 'Daecore restart failed', f'{term.reason(e)}; Daecore is serving the previous index'
+        self.restart_failed = True
+        term.step('warn', title, detail=detail, stream=sys.stdout)
+        term.fix_hint('daecore restart', stream=sys.stdout)
 
     def _final_receipt(self):
         if self.flow is not None:
@@ -500,6 +466,15 @@ class _RefreshExecution:
                 stream=sys.stdout,
             )
         return report.refresh_exit(self.publication, restart_failed=self.restart_failed)
+
+
+def _daemon_is_running() -> bool:
+    try:
+        from daecore.daemon.status import build_snapshot
+
+        return bool(build_snapshot().get('alive'))
+    except Exception:  # noqa: BLE001 — liveness probe is best-effort
+        return False
 
 
 def _complete_interrupted_publication(config, registry):
