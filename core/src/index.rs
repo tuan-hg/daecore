@@ -1,3 +1,4 @@
+//! The keyword index: writing passages into Tantivy, and opening it for search.
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::{PyTraverseError, PyVisit};
@@ -7,15 +8,19 @@ use std::{error::Error, io};
 use tantivy::columnar::Column;
 use tantivy::directory::error::{DeleteError, LockError, OpenReadError, OpenWriteError};
 use tantivy::schema::{
-    FAST, INDEXED, IndexRecordOption, Schema, TantivyDocument, TextFieldIndexing, TextOptions,
+    FAST, Field, INDEXED, IndexRecordOption, Schema, TantivyDocument, TextFieldIndexing, TextOptions,
 };
 use tantivy::tokenizer::{PreTokenizedString, Token};
 use tantivy::{
-    Index, IndexReader, IndexSettings, InvertedIndexReader, ReloadPolicy, Searcher, Term,
+    Index, IndexReader, IndexSettings, InvertedIndexReader, ReloadPolicy, Searcher, TantivyError, Term,
 };
 
 use crate::directory::SqlDirectory;
 use crate::scoring;
+use crate::segment::segments;
+
+/// Documents that Python compares with its records in one call.
+const VERIFY_BATCH: usize = 1024;
 
 pyo3::create_exception!(daecore_core, LexicalIndexError, PyRuntimeError);
 
@@ -23,73 +28,85 @@ pub fn invalid(message: &str) -> PyErr {
     LexicalIndexError::new_err(message.to_owned())
 }
 
+type Cause<'a> = Option<&'a (dyn Error + 'static)>;
+
+/// The Python error inside a failure, or one that tells a damaged index from any other failure.
 pub fn error(value: impl Error + 'static) -> PyErr {
-    let mut current: Option<&(dyn Error + 'static)> = Some(&value);
-    let mut corruption = false;
+    let mut current: Cause = Some(&value);
+    let mut damaged = false;
     while let Some(cause) = current {
         if let Some(original) = cause.downcast_ref::<PyErr>() {
             return Python::attach(|py| original.clone_ref(py));
         }
-        current = if let Some(error) = cause.downcast_ref::<io::Error>() {
-            corruption |= error.kind() == io::ErrorKind::InvalidData;
-            error.get_ref().map(|inner| inner as &(dyn Error + 'static))
-        } else if let Some(error) = cause.downcast_ref::<OpenReadError>() {
-            match error {
-                OpenReadError::IoError { io_error, .. } => Some(io_error.as_ref()),
-                _ => {
-                    corruption = true;
-                    None
-                }
-            }
-        } else if let Some(OpenWriteError::IoError { io_error, .. }) =
-            cause.downcast_ref::<OpenWriteError>()
-        {
-            Some(io_error.as_ref())
-        } else if let Some(DeleteError::IoError { io_error, .. }) =
-            cause.downcast_ref::<DeleteError>()
-        {
-            Some(io_error.as_ref())
-        } else if let Some(LockError::IoError(error)) = cause.downcast_ref::<LockError>() {
-            Some(error.as_ref())
-        } else if let Some(error) = cause.downcast_ref::<tantivy::TantivyError>() {
-            match error {
-                tantivy::TantivyError::IoError(error) => Some(error.as_ref()),
-                tantivy::TantivyError::LockFailure(error, _) => Some(error),
-                tantivy::TantivyError::DataCorruption(_)
-                | tantivy::TantivyError::SchemaError(_)
-                | tantivy::TantivyError::IncompatibleIndex(_) => {
-                    corruption = true;
-                    None
-                }
-                _ => error.source(),
-            }
-        } else {
-            cause.source()
-        };
+        let (inner, damage) = inside(cause);
+        damaged |= damage;
+        current = inner;
     }
-    if corruption {
+    if damaged {
         invalid(&value.to_string())
     } else {
         PyRuntimeError::new_err(value.to_string())
     }
 }
 
-fn schema() -> Schema {
+/// The failure inside `cause`, and whether `cause` itself means damage. Tantivy's
+/// own errors do not all name the I/O error they hold as their source.
+fn inside<'a>(cause: &'a (dyn Error + 'static)) -> (Cause<'a>, bool) {
+    if let Some(error) = cause.downcast_ref::<io::Error>() {
+        let inner = error.get_ref().map(|inner| inner as &(dyn Error + 'static));
+        return (inner, error.kind() == io::ErrorKind::InvalidData);
+    }
+    if let Some(error) = cause.downcast_ref::<OpenReadError>() {
+        return match error {
+            OpenReadError::IoError { io_error, .. } => (Some(io_error.as_ref()), false),
+            _ => (None, true),
+        };
+    }
+    if let Some(error) = cause.downcast_ref::<TantivyError>() {
+        return match error {
+            TantivyError::IoError(error) => (Some(error.as_ref()), false),
+            TantivyError::LockFailure(error, _) => (Some(error), false),
+            TantivyError::DataCorruption(_) | TantivyError::SchemaError(_) | TantivyError::IncompatibleIndex(_) => {
+                (None, true)
+            }
+            _ => (error.source(), false),
+        };
+    }
+    (written(cause).or_else(|| cause.source()), false)
+}
+
+/// The I/O error of a failed write, delete or lock.
+fn written<'a>(cause: &'a (dyn Error + 'static)) -> Cause<'a> {
+    if let Some(OpenWriteError::IoError { io_error, .. }) = cause.downcast_ref::<OpenWriteError>() {
+        return Some(io_error.as_ref());
+    }
+    if let Some(DeleteError::IoError { io_error, .. }) = cause.downcast_ref::<DeleteError>() {
+        return Some(io_error.as_ref());
+    }
+    match cause.downcast_ref::<LockError>() {
+        Some(LockError::IoError(error)) => Some(error.as_ref()),
+        _ => None,
+    }
+}
+
+struct Layout {
+    schema: Schema,
+    content: Field,
+    atom: Field,
+    length: Field,
+    /// A four-byte prefix settles almost every comparison. Collisions use the
+    /// full hash, preserving the order while keeping large readers bounded.
+    prefix: Field,
+}
+
+fn layout() -> Layout {
     let mut builder = Schema::builder();
-    builder.add_text_field(
-        "content",
-        TextOptions::default().set_indexing_options(
-            TextFieldIndexing::default()
-                .set_index_option(IndexRecordOption::WithFreqs)
-                .set_fieldnorms(false),
-        ),
-    );
-    builder.add_u64_field("atom", FAST | INDEXED);
-    builder.add_u64_field("length", FAST);
-    // A four-byte prefix settles almost every comparison. Collisions use the
-    // full hash, preserving the order while keeping large readers bounded.
-    builder.add_u64_field("hash_prefix32", FAST);
-    builder.build()
+    let words = TextFieldIndexing::default().set_index_option(IndexRecordOption::WithFreqs).set_fieldnorms(false);
+    let content = builder.add_text_field("content", TextOptions::default().set_indexing_options(words));
+    let atom = builder.add_u64_field("atom", FAST | INDEXED);
+    let length = builder.add_u64_field("length", FAST);
+    let prefix = builder.add_u64_field("hash_prefix32", FAST);
+    Layout { schema: builder.build(), content, atom, length, prefix }
 }
 
 #[derive(Deserialize)]
@@ -98,6 +115,35 @@ struct Document {
     hash: String,
     content: String,
     tokens: Vec<(String, usize, usize)>,
+}
+
+impl Document {
+    fn has_canonical_hash(&self) -> bool {
+        self.hash.len() == 64 && self.hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    fn into_tantivy(self, layout: &Layout) -> PyResult<TantivyDocument> {
+        if !self.has_canonical_hash() {
+            return Err(PyValueError::new_err("invalid canonical text hash"));
+        }
+        if self.tokens.iter().any(|&(_, start, end)| start > end || end > self.content.len()) {
+            return Err(PyValueError::new_err("invalid token offsets"));
+        }
+        let mut document = TantivyDocument::default();
+        document.add_u64(layout.atom, self.atom);
+        document.add_u64(layout.length, self.tokens.len() as u64);
+        document.add_u64(layout.prefix, u64::from_str_radix(&self.hash[..8], 16).map_err(error)?);
+        let words = self.tokens.into_iter().enumerate().map(|(position, (text, offset_from, offset_to))| Token {
+            offset_from,
+            offset_to,
+            position,
+            text,
+            position_length: 1,
+        });
+        let text = PreTokenizedString { tokens: words.collect(), text: self.content };
+        document.add_pre_tokenized_text(layout.content, text);
+        Ok(document)
+    }
 }
 
 /// One publication owns its directory cache across every bounded batch.
@@ -119,8 +165,12 @@ impl Writer {
     }
 
     fn apply(&self, py: Python<'_>, documents: &str, deleted: Vec<u64>) -> PyResult<()> {
-        let directory = self.directory.as_ref().ok_or_else(|| invalid("lexical writer is closed"))?;
-        apply(py, directory.clone(), documents, deleted, self.writer_bytes)
+        let directory = self.directory.as_ref().ok_or_else(|| invalid("lexical writer is closed"))?.clone();
+        let layout = layout();
+        let documents: Vec<Document> = serde_json::from_str(documents).map_err(error)?;
+        let documents = documents.into_iter().map(|document| document.into_tantivy(&layout)).collect::<PyResult<_>>()?;
+        let deleted = deleted.into_iter().map(|atom| Term::from_field_u64(layout.atom, atom)).collect();
+        py.detach(|| publish(&open_or_create(directory, layout.schema)?, self.writer_bytes, documents, deleted))
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -135,88 +185,34 @@ impl Writer {
     }
 }
 
-fn apply(
-    py: Python<'_>,
-    directory: SqlDirectory,
-    documents: &str,
-    deleted: Vec<u64>,
-    writer_bytes: usize,
-) -> PyResult<()> {
-    let documents: Vec<Document> = serde_json::from_str(documents).map_err(error)?;
-    let schema = schema();
-    let content = schema.get_field("content").map_err(error)?;
-    let atom = schema.get_field("atom").map_err(error)?;
-    let length = schema.get_field("length").map_err(error)?;
-    let hash = schema.get_field("hash_prefix32").map_err(error)?;
-    let mut ready = Vec::with_capacity(documents.len());
-    for input in documents {
-        if input.hash.len() != 64
-            || !input
-                .hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(PyValueError::new_err("invalid canonical text hash"));
-        }
-        let mut doc = TantivyDocument::default();
-        doc.add_u64(atom, input.atom);
-        doc.add_u64(length, input.tokens.len() as u64);
-        doc.add_u64(
-            hash,
-            u64::from_str_radix(&input.hash[..8], 16).map_err(error)?,
-        );
-        let mut tokens = Vec::with_capacity(input.tokens.len());
-        for (position, (text, start, end)) in input.tokens.into_iter().enumerate() {
-            if start > end || end > input.content.len() {
-                return Err(PyValueError::new_err("invalid token offsets"));
-            }
-            tokens.push(Token {
-                offset_from: start,
-                offset_to: end,
-                position,
-                text,
-                position_length: 1,
-            });
-        }
-        doc.add_pre_tokenized_text(
-            content,
-            PreTokenizedString {
-                text: input.content,
-                tokens,
-            },
-        );
-        ready.push(doc);
+fn open_or_create(directory: SqlDirectory, schema: Schema) -> PyResult<Index> {
+    if !Index::exists(&directory).map_err(error)? {
+        return Index::create(directory, schema, IndexSettings::default()).map_err(error);
     }
-    py.detach(move || {
-        let index = if Index::exists(&directory).map_err(error)? {
-            let index = Index::open(directory).map_err(error)?;
-            if index.schema() != schema {
-                return Err(invalid("lexical schema mismatch"));
-            }
-            index
-        } else {
-            Index::create(directory, schema, IndexSettings::default()).map_err(error)?
-        };
-        let mut writer = index
-            .writer_with_num_threads(1, writer_bytes)
-            .map_err(error)?;
-        let changed = (|| -> tantivy::Result<()> {
-            for id in deleted {
-                writer.delete_term(Term::from_field_u64(atom, id));
-            }
-            for doc in ready {
-                writer.add_document(doc)?;
-            }
-            writer.commit()?;
-            Ok(())
-        })();
-        // Even on failure, every worker must finish before Python can roll the
-        // transaction back or hand its connection to another operation.
-        let drained = writer.wait_merging_threads();
-        changed.map_err(error)?;
-        drained.map_err(error)?;
+    let index = Index::open(directory).map_err(error)?;
+    if index.schema() != schema {
+        return Err(invalid("lexical schema mismatch"));
+    }
+    Ok(index)
+}
+
+fn publish(index: &Index, writer_bytes: usize, documents: Vec<TantivyDocument>, deleted: Vec<Term>) -> PyResult<()> {
+    let mut writer = index.writer_with_num_threads(1, writer_bytes).map_err(error)?;
+    let changed = (|| -> tantivy::Result<()> {
+        for atom in deleted {
+            writer.delete_term(atom);
+        }
+        for document in documents {
+            writer.add_document(document)?;
+        }
+        writer.commit()?;
         Ok(())
-    })
+    })();
+    // Even on failure, every worker must finish before Python can roll the
+    // transaction back or hand its connection to another operation.
+    let drained = writer.wait_merging_threads();
+    changed.map_err(error)?;
+    drained.map_err(error)
 }
 
 pub struct Fields {
@@ -245,11 +241,22 @@ impl State {
         hash.try_into()
             .map_err(|_| invalid("invalid canonical text hash"))
     }
+
+    /// Let Python compare stored documents with its own records.
+    fn verify(&self, documents: &[(u64, u64, u64)]) -> PyResult<()> {
+        Python::attach(|py| self.directory.io.bind(py).call_method1("verify_documents", (documents,)).map(|_| ()))
+    }
 }
 
 #[pyclass]
 pub struct Reader {
     state: Option<State>,
+}
+
+impl Reader {
+    fn open(&self) -> PyResult<&State> {
+        self.state.as_ref().ok_or_else(|| invalid("lexical reader is closed"))
+    }
 }
 
 #[pymethods]
@@ -264,7 +271,8 @@ impl Reader {
         py.detach(|| {
             let directory = SqlDirectory::new(io, cache_bytes);
             let index = Index::open(directory.clone()).map_err(error)?;
-            if index.schema() != schema() {
+            let layout = layout();
+            if index.schema() != layout.schema {
                 return Err(invalid("lexical schema mismatch"));
             }
             let reader: IndexReader = index
@@ -276,7 +284,6 @@ impl Reader {
             if searcher.num_docs() != expected_documents {
                 return Err(invalid("lexical document count mismatch"));
             }
-            let content = index.schema().get_field("content").map_err(error)?;
             let fields = searcher
                 .segment_readers()
                 .iter()
@@ -286,7 +293,7 @@ impl Reader {
                         atom: fast.u64("atom")?,
                         length: fast.u64("length")?,
                         prefix: fast.u64("hash_prefix32")?,
-                        inverted: segment.inverted_index(content)?,
+                        inverted: segment.inverted_index(layout.content)?,
                     })
                 })
                 .collect::<tantivy::Result<Vec<_>>>()
@@ -314,10 +321,7 @@ impl Reader {
 
     #[getter]
     fn resident_bytes(&self) -> PyResult<usize> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        let state = self.open()?;
         // Bytes Tantivy retains beyond the page cache; cached pages report
         // separately so a cache bound can be reserved once.
         Ok(state.directory.uncached_bytes() + state.fields.len() * 4096 + 4096)
@@ -325,28 +329,19 @@ impl Reader {
 
     #[getter]
     fn cached_bytes(&self) -> PyResult<usize> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        let state = self.open()?;
         Ok(state.directory.cached_bytes())
     }
 
     #[getter]
     fn cache_capacity(&self) -> PyResult<usize> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        let state = self.open()?;
         Ok(state.directory.cache_capacity())
     }
 
     #[getter]
     fn peak_bytes(&self) -> PyResult<usize> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("lexical reader is closed"))?;
+        let state = self.open()?;
         Ok(state.directory.buffers.peak_bytes() + state.fields.len() * 4096 + 4096)
     }
 
@@ -359,12 +354,9 @@ impl Reader {
         block_rows: u64,
         limit: usize,
         watched: Vec<u64>,
-    ) -> PyResult<Vec<Vec<(u64, f64, f64)>>> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| invalid("lexical reader is closed"))?;
-        py.detach(|| scoring::rank(state, forms, average, masks, block_rows, limit, watched))
+    ) -> PyResult<Vec<Vec<scoring::Ranked>>> {
+        let state = self.open()?;
+        py.detach(|| scoring::rank(state, scoring::Search { forms, average, masks, block_rows, limit, watched }))
     }
 
     fn matching(
@@ -373,64 +365,28 @@ impl Reader {
         terms: Vec<String>,
         block_rows: u64,
     ) -> PyResult<Vec<(u64, Vec<u8>)>> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        let state = self.open()?;
         py.detach(|| scoring::matching(state, terms, block_rows))
     }
 
     fn verify(&self, py: Python<'_>) -> PyResult<()> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        let state = self.open()?;
         py.detach(|| {
             let index = Index::open(state.directory.clone()).map_err(error)?;
             if !index.validate_checksum().map_err(error)?.is_empty() {
                 return Err(invalid("lexical component checksum mismatch"));
             }
-            let mut batch = Vec::with_capacity(1024);
-            for (segment, fields) in state.searcher.segment_readers().iter().zip(&state.fields) {
-                for doc in segment.doc_ids_alive() {
-                    batch.push((
-                        fields
-                            .atom
-                            .first(doc)
-                            .ok_or_else(|| invalid("lexical atom identity is missing"))?,
-                        fields
-                            .length
-                            .first(doc)
-                            .ok_or_else(|| invalid("lexical length is missing"))?,
-                        fields
-                            .prefix
-                            .first(doc)
-                            .ok_or_else(|| invalid("lexical hash prefix is missing"))?,
-                    ));
-                    if batch.len() == 1024 {
-                        Python::attach(|py| {
-                            state
-                                .directory
-                                .io
-                                .bind(py)
-                                .call_method1("verify_documents", (&batch,))
-                                .map(|_| ())
-                        })?;
+            let mut batch = Vec::with_capacity(VERIFY_BATCH);
+            for segment in segments(state) {
+                for doc in (0..segment.docs).filter(|&doc| segment.is_alive(doc)) {
+                    batch.push((segment.atom(doc)?, segment.length(doc)?, segment.prefix(doc)?));
+                    if batch.len() == VERIFY_BATCH {
+                        state.verify(&batch)?;
                         batch.clear();
                     }
                 }
             }
-            if !batch.is_empty() {
-                Python::attach(|py| {
-                    state
-                        .directory
-                        .io
-                        .bind(py)
-                        .call_method1("verify_documents", (&batch,))
-                        .map(|_| ())
-                })?;
-            }
-            Ok(())
+            if batch.is_empty() { Ok(()) } else { state.verify(&batch) }
         })
     }
 }

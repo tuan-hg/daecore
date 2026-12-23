@@ -14,6 +14,7 @@ mod hamming;
 mod index;
 mod membership;
 mod scoring;
+mod segment;
 mod tokenizer;
 mod vocabulary;
 
