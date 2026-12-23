@@ -35,7 +35,7 @@ _MACHINE_FAULTS = frozenset({
 })
 
 
-def _is_machine_fault(exc: BaseException | None) -> bool:
+def is_machine_fault(exc: BaseException | None) -> bool:
     """Whether SQLite blamed the machine, in this error or the one it wraps."""
     while exc is not None:
         if (getattr(exc, 'sqlite_errorcode', 0) or 0) & 0xff in _MACHINE_FAULTS:
@@ -46,7 +46,7 @@ def _is_machine_fault(exc: BaseException | None) -> bool:
 
 def _is_breach_exception(exc: BaseException) -> bool:
     message = str(exc).lower()
-    return not _is_machine_fault(exc) and any(marker in message for marker in _BREACH_MARKERS)
+    return not is_machine_fault(exc) and any(marker in message for marker in _BREACH_MARKERS)
 
 
 def _page_seals_hold(path: Path, key: bytes) -> bool:
@@ -79,7 +79,7 @@ def _readers_see_damage(path: Path, key: bytes) -> bool:
         try:
             require_database_integrity(connection)
         except (DatabaseIntegrityError, *DB_ERRORS) as exc:
-            if is_database_interruption(exc) or _is_machine_fault(exc):
+            if is_database_interruption(exc) or is_machine_fault(exc):
                 raise
             return True
     return False
@@ -212,6 +212,7 @@ __all__ = [
     "PageIntegrityReport",
     "content_bearing_state",
     "inspect_page_integrity",
+    "is_machine_fault",
     "pages_proven_intact",
     "serving_index_encryption_probe",
 ]

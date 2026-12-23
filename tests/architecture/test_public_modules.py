@@ -270,6 +270,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.context_composer',
         'daecore.retrieval.contracts',
         'daecore.retrieval.corpus_date',
+        'daecore.retrieval.damaged_index',
         'daecore.retrieval.dense',
         'daecore.retrieval.due_files',
         'daecore.retrieval.embedders',

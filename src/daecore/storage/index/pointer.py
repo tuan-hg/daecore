@@ -171,6 +171,16 @@ def read_pointer(base: str | Path, *, read_metadata=None) -> Pointer | None:
     )
 
 
+def unselect_generation(base: str | Path) -> None:
+    """Serve no generation until a build publishes one. The activation marker stays, so reads refuse meanwhile
+    instead of opening the base file. The caller holds the generation lease."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+    pointer_path(base).unlink(missing_ok=True)
+
+
 def resolve_index_path(base: str | Path) -> Path:
     """The file to OPEN for the index logically located at ``base``.
 

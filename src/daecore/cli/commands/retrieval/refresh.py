@@ -7,7 +7,7 @@ from pathlib import Path
 
 from daecore import config as configuration
 from daecore import envconf, exit_codes, term
-from daecore.retrieval import rebuild
+from daecore.retrieval import damaged_index, rebuild
 from daecore.retrieval.build.results import PublicationStatus
 
 from . import refresh_offline as offline
@@ -160,10 +160,27 @@ class _RefreshExecution:
                 flow=self.flow,
                 finish_flow=self.finish_flow,
             )
+        # A cold build is slow enough that reading the whole old index first costs little. Any other build looks that
+        # closely only when it fails.
+        self._replace_damaged_index(every_page=self.cold)
+        return damaged_index.build_past_damage(
+            self._build_live, lambda: self._replace_damaged_index(every_page=True))
+
+    def _build_live(self):
         recovered = self._recover_publication()
         if recovered is not None:
             return recovered
         return self._run_live()
+
+    def _replace_damaged_index(self, *, every_page: bool) -> bool:
+        if not damaged_index.unselect_if_damaged(self.config, every_page=every_page):
+            return False
+        term.step(
+            'warn', 'The search index is damaged',
+            detail='building a new one from your files and memories; searches wait until it is ready',
+            stream=sys.stderr,
+        )
+        return True
 
     def _resolve_configuration(self):
         self.cold = bool(getattr(self.args, 'cold', False))
@@ -300,6 +317,8 @@ class _RefreshExecution:
         if recovery is None:
             return None
         recovery_rc, note = recovery
+        if recovery_rc != exit_codes.OK and self._replace_damaged_index(every_page=True):
+            return None
         if self.flow is not None:
             self.flow.stage('verify', 'Completing interrupted publication', detail=note)
         if self.flow is not None and self.finish_flow:

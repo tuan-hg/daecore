@@ -1,0 +1,184 @@
+"""`daecore refresh` replaces a search index that is proven damaged, and no other.
+
+Real: adding a folder, saving a memory, the encrypted index files, the refresh command and Doctor's index check.
+The embedding model is a double.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from argparse import Namespace
+from contextlib import closing
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.retrieval import damaged_index, rebuild
+from daecore.storage.index import connections
+from daecore.storage.index.pointer import pointer_path
+
+pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'controlled_embedder', 'index_and_store_write_authority')
+
+PAGE = 4096
+
+
+def _refresh(folder=None, **options):
+    from daecore.cli.commands.retrieval.refresh import cmd_refresh
+
+    return cmd_refresh(Namespace(workspace_root=folder and str(folder), rebuild_global=folder is None, **options))
+
+
+@pytest.fixture
+def index(tmp_path, isolated_daecore_home):
+    """An index over one file and one saved memory, with what a test needs to damage and read it."""
+    from daecore.cli.commands.add import cmd_add
+    from daecore.config import load_config
+    from daecore.memory.store import MemoryStore
+
+    folder = tmp_path / 'repo'
+    (folder / 'docs').mkdir(parents=True)
+    (folder / 'docs' / 'note.md').write_text('# Note\n\nOne lesson worth finding.\n', encoding='utf-8')
+    isolated_daecore_home.mkdir(exist_ok=True)
+    assert cmd_add(Namespace(path=str(folder), yes=True)) == 0
+    config = load_config()
+    with closing(MemoryStore(config)) as store:
+        memory = store.remember('A lesson about turbines that must survive.').record
+    assert _refresh() == 0
+    pointer = pointer_path(config.index_path)
+    served = config.index_path.with_name(json.loads(pointer.read_text(encoding='utf-8'))['filename'])
+    for suffix in ('-wal', '-shm'):
+        served.with_name(served.name + suffix).unlink(missing_ok=True)
+    return SimpleNamespace(config=config, folder=folder, memory=memory.id, pointer=pointer, served=served)
+
+
+def _verdict(index) -> str | None:
+    from daecore.retrieval.assurance_provider.full_inspection import (
+        inspect_retrieval_generation_full,
+    )
+    from daecore.security.key_material import resolve_master
+
+    found = inspect_retrieval_generation_full(index.config, resolve_master(config=index.config).key)
+    return None if found.present and not found.index_faults and not found.consistency_faults else 'faulty'
+
+
+def _rows(index) -> list[tuple[str | None, int]]:
+    with closing(connections.open_db_readonly(index.config.index_path, allow_wal=True)) as conn:
+        return [tuple(row) for row in conn.execute('SELECT memory_id, COUNT(*) FROM chunks GROUP BY memory_id')]
+
+
+def _overwrite(path) -> None:
+    path.write_bytes(b'not a database ' * PAGE)
+
+
+def _cut_short(path) -> None:
+    path.write_bytes(path.read_bytes()[:path.stat().st_size // 2])
+
+
+def _lose_one_page(path) -> None:
+    """The file still opens, so only a read of that page finds the damage."""
+    content = bytearray(path.read_bytes())
+    content[2 * PAGE:3 * PAGE] = bytes(PAGE)
+    path.write_bytes(content)
+
+
+@pytest.mark.parametrize('damage', [
+    _overwrite, _cut_short, _lose_one_page, lambda path: path.write_bytes(b''), lambda path: path.unlink(),
+], ids=['overwritten', 'cut short', 'one page lost', 'emptied', 'deleted'])
+def test_one_refresh_builds_a_new_index_from_the_files_and_memories(index, capsys, damage):
+    before = _rows(index)
+    damage(index.served)
+    assert _refresh() == 0
+    assert 'The search index is damaged' in capsys.readouterr().err
+    assert _rows(index) == before == [(None, 1), (index.memory, 1)]
+    assert _verdict(index) is None
+
+
+@pytest.mark.parametrize('how', ['cold', 'one folder'])
+def test_every_kind_of_refresh_repairs_a_page_the_index_lost(index, how):
+    _lose_one_page(index.served)
+    assert (_refresh(cold=True) if how == 'cold' else _refresh(index.folder)) == 0
+    assert _rows(index) == [(None, 1), (index.memory, 1)] and _verdict(index) is None
+
+
+def test_a_reader_that_still_holds_the_damaged_file_does_not_stop_the_repair(index):
+    """As a running service does; on Windows the open file cannot be deleted."""
+    _lose_one_page(index.served)
+    with closing(connections.open_db_readonly(index.served, allow_wal=True, metadata_only=True)):
+        assert _refresh() == 0
+    assert _verdict(index) is None
+
+
+def test_a_healthy_index_is_never_called_damaged(index, capsys):
+    selected = index.pointer.read_bytes()
+    assert not damaged_index.unselect_if_damaged(index.config, every_page=True)
+    assert index.pointer.read_bytes() == selected
+    assert _refresh() == 0 and 'damaged' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('code', ['SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_IOERR', 'SQLITE_NOMEM', 'SQLITE_CANTOPEN'])
+def test_a_busy_file_or_a_failing_machine_is_no_damage(index, monkeypatch, code):
+    from daecore.storage.database import DB_ERRORS
+
+    fault = DB_ERRORS[0](code)
+    fault.sqlite_errorcode = getattr(sqlite3, code)
+
+    def fails(_connection):
+        raise fault
+
+    monkeypatch.setattr('daecore.sqlite_identity.require_database_integrity', fails)
+    assert not damaged_index.is_damaged(index.config, every_page=True)
+
+
+def test_a_wrong_key_leaves_the_index_alone(index, monkeypatch):
+    """To the database a wrong key looks just like a damaged file; the memory store tells them apart."""
+    from daecore.security import key_material
+    from daecore.storage.index.key import clear_index_key_cache
+
+    selected, resolve = index.pointer.read_bytes(), key_material.resolve_master
+    with monkeypatch.context() as wrong:
+        wrong.setattr(key_material, 'resolve_master', lambda **given: replace(resolve(**given), key=b'x' * 32))
+        clear_index_key_cache()
+        assert not damaged_index.unselect_if_damaged(index.config, every_page=True)
+    clear_index_key_cache()
+    assert index.pointer.read_bytes() == selected and _verdict(index) is None
+
+
+def test_another_failure_of_the_build_keeps_the_index_and_its_own_error(index, monkeypatch):
+    from daecore.storage.database import DB_ERRORS
+
+    selected, builds = index.pointer.read_bytes(), []
+
+    def fails(*_args, **_options):
+        builds.append(1)
+        raise DB_ERRORS[0]('the new index could not be written')
+
+    monkeypatch.setattr(rebuild, 'rebuild_index', fails)
+    with pytest.raises(DB_ERRORS[0], match='could not be written'):
+        _refresh()
+    assert builds == [1] and index.pointer.read_bytes() == selected
+
+
+def test_the_service_never_replaces_a_damaged_index_by_itself(index):
+    """It must show the fault; only a command a person runs repairs it."""
+    from daecore.storage.index.generations import generation_lease
+    from daecore.workspace.registry import load_registry
+
+    _overwrite(index.served)
+    selected = index.pointer.read_bytes()
+    with generation_lease(index.config.index_path):
+        assert rebuild.rebuild_while_leased(index.config, load_registry())['publication_incomplete']
+    assert index.pointer.read_bytes() == selected
+
+
+@pytest.mark.parametrize('damage', [lambda index: _lose_one_page(index.served), lambda index: index.pointer.unlink()],
+                         ids=['one page lost', 'no pointer'])
+def test_a_refresh_that_needs_daecore_stopped_says_why_it_cannot_repair(index, capsys, monkeypatch, damage):
+    from daecore.inference.residency import ResidencyMode
+
+    monkeypatch.setattr('daecore.daemon.refresh.refresh_offline', lambda *_args, **_options: pytest.fail('it paused'))
+    damage(index)
+    stopped = SimpleNamespace(mode=ResidencyMode.OFFLINE_REQUIRED)
+    assert _refresh(_daecore_residency_decision=stopped) != 0
+    said = capsys.readouterr().err
+    assert 'needs more free memory' in said and 'close other programs' in said

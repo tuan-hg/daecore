@@ -160,7 +160,7 @@ class TestRefreshSurfaces:
         'floored', [_floor_decision, _ram_escalated_offline_decision],
     )
     def test_the_offline_surface_has_nowhere_left_to_send_the_operator(
-        self, floored, monkeypatch, capsys,
+        self, floored, tmp_path, monkeypatch, capsys,
     ):
         # This scope runs after the fence re-measured a host with its daemon
         # stopped, so repeating the command returns the identical refusal.
@@ -172,7 +172,7 @@ class TestRefreshSurfaces:
         monkeypatch.setattr(operations_runtime, 'domain_operation_scope', _refuse)
 
         rc = refresh_offline.run(
-            SimpleNamespace(),
+            SimpleNamespace(index_path=tmp_path / 'index.db'),
             _routable_decision(),
         )
 
@@ -185,7 +185,7 @@ class TestRefreshSurfaces:
         assert 'Traceback' not in err
 
     def test_the_offline_surface_still_enters_the_fence_for_a_floor(
-        self, monkeypatch, capsys,
+        self, tmp_path, monkeypatch, capsys,
     ):
         # The pre-fence verdict measured a host the daemon was still resident
         # on. Refusing on it would skip the one re-measurement that can clear
@@ -201,7 +201,7 @@ class TestRefreshSurfaces:
         monkeypatch.setattr(operations_runtime, 'domain_operation_scope', _entering)
 
         rc = refresh_offline.run(
-            SimpleNamespace(),
+            SimpleNamespace(index_path=tmp_path / 'index.db'),
             _floor_decision(),
         )
 
@@ -210,7 +210,7 @@ class TestRefreshSurfaces:
         assert 'The refresh with Daecore stopped did not finish' in capsys.readouterr().err
 
     def test_a_generic_offline_failure_keeps_the_neutral_refusal(
-        self, monkeypatch, capsys,
+        self, tmp_path, monkeypatch, capsys,
     ):
         from daecore.operations import runtime as operations_runtime
 
@@ -220,7 +220,7 @@ class TestRefreshSurfaces:
         monkeypatch.setattr(operations_runtime, 'domain_operation_scope', _break)
 
         rc = refresh_offline.run(
-            SimpleNamespace(),
+            SimpleNamespace(index_path=tmp_path / 'index.db'),
             _routable_decision(),
         )
 

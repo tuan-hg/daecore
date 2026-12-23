@@ -383,6 +383,11 @@ under maintenance, while an automatic background rebuild is deferred and reports
 the action to take. A deferred rebuild leaves the old results available, not
 current results proved fresh.
 
+If the index itself is damaged, `daecore refresh` says so and builds a new one
+from your files and saved memories. Neither is changed. Searches wait until the
+new index is ready. A computer short of memory may refuse this rebuild; close
+other programs and run it again.
+
 ### A file is missing or refresh finds no passages
 
 ```bash

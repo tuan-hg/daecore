@@ -82,7 +82,7 @@ __all__ = [
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
     'GLOBAL_MEMORY_STORE_ID',
-    '_resolve_memory_store_key',
+    'resolve_store_key',
 ]
 
 
@@ -96,10 +96,10 @@ class StoreNotProvisionedError(RuntimeError):
 
 def ensure_master_key_provisioned(config) -> None:
     """Resolve or create the shared master key before the first index open can cache a fallback."""
-    _resolve_memory_store_key(config, create=True)
+    resolve_store_key(config, create=True)
 
 
-def _resolve_memory_store_key(
+def resolve_store_key(
     config, *, create: bool = True,
 ) -> tuple[Path, bytes]:
     """Select the installation's memory key, without provisioning for reads or existing stores."""
@@ -176,7 +176,7 @@ class MemoryStore:
             ensure_active_store_fs(location.home, ack_present=read_virtualization_ack() is not None)
         store_dir = location.store_dir
         if encryption_key is None:
-            store_dir, encryption_key = _resolve_memory_store_key(config, create=create and not recovery_ro)
+            store_dir, encryption_key = resolve_store_key(config, create=create and not recovery_ro)
         elif not create and not file_probe.path_exists(store_dir / 'store.enc'):
             raise StoreNotProvisionedError(str(store_dir))
         stopped = None
