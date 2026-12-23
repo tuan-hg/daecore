@@ -1,0 +1,1 @@
+Improved the protection around the process that reads documents on Windows. It now also refuses extensions from other programs, fonts that are not installed, and libraries from another computer or an untrusted program.

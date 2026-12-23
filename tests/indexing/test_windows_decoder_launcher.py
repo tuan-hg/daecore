@@ -196,6 +196,7 @@ def test_denied_operations_and_inherited_handles_have_working_plain_controls(run
                     outcome = json.loads(reply['document']['text'])
                     environment = outcome.pop('environment')
                     job = outcome.pop('job')
+                    protections = outcome.pop('protections')
                 listener.settimeout(.5)
                 if confined:
                     required = (win32job.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
@@ -204,6 +205,8 @@ def test_denied_operations_and_inherited_handles_have_working_plain_controls(run
                     assert job is not None, 'the confined decoder must run in its launcher job'
                     count, memory, flags = job
                     assert (count, memory, flags & required) == (1, limits.WORKER_BYTES, required)
+                    # The library bits refuse another computer and untrusted writers, and prefer System32.
+                    assert protections == {'handles': 3, 'extensions': 1, 'fonts': 1, 'libraries': 7}
                     assert 'DECODER_ENV_CANARY' not in environment
                     assert outcome['outside'] == 10013
                     assert outcome['loopback'] in (10013, 'timeout')
@@ -216,6 +219,7 @@ def test_denied_operations_and_inherited_handles_have_working_plain_controls(run
                     assert win32event.WaitForSingleObject(event, 0) == win32event.WAIT_TIMEOUT
                 else:
                     assert set(outcome.values()) == {'allowed'}, outcome
+                    assert protections == dict.fromkeys(protections, 0)
                     connection, _ = listener.accept()
                     connection.close()
                     assert win32event.WaitForSingleObject(event, 0) == win32event.WAIT_OBJECT_0

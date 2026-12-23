@@ -20,6 +20,17 @@ def attempt(operation):
         return error.winerror or error.errno
 
 
+def protection(policy):
+    """What Windows itself reports for one protection of this process, as its flag bits."""
+    flags = ctypes.c_uint32()
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    if not kernel.GetProcessMitigationPolicy(ctypes.c_void_p(kernel.GetCurrentProcess()), policy, ctypes.byref(flags),
+                                             ctypes.c_size_t(ctypes.sizeof(flags))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return flags.value
+
+
 def probe_reader(original, request):
     from daecore.document_extraction import frames, limits
 
@@ -70,6 +81,9 @@ def probe_reader(original, request):
         'child': attempt(lambda: subprocess.run([plan['cmd'], '/d', '/c', 'exit', '0'], check=True, timeout=10)),
         'event': attempt(signal_event),
         'environment': sorted(os.environ),
+        # Wrong handles, extensions, fonts and library sources, by Windows' own numbers.
+        'protections': {name: protection(number) for name, number in
+                        (('handles', 3), ('extensions', 6), ('fonts', 9), ('libraries', 10))},
         'job': [job['BasicLimitInformation']['ActiveProcessLimit'], job['JobMemoryLimit'],
                 job['BasicLimitInformation']['LimitFlags']] if job else None,
     }

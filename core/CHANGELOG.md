@@ -22,6 +22,10 @@ requires one exact version of it, so most readers want
 - Comparing a question with the stored passages uses wider processor
   instructions where the processor has them. On an x86-64 test machine the
   comparison took about half the time, with equal results.
+- On Windows, the process that reads documents now refuses extensions from other
+  programs, fonts that are not installed, wrong handles, and libraries from
+  another computer or an untrusted program. It looks for libraries in System32
+  first.
 - The Windows code uses Microsoft's own `windows-sys` package. It used `winapi`,
   which is no longer maintained.
 - Updated Rust packages: `libsqlite3-sys` 0.41.0, the interface to SQLite that

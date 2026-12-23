@@ -309,6 +309,17 @@ fn inherit_pipes(audit: &Audit, pipes: [usize; 3]) -> PyResult<[OwnedHandle; 3]>
     Ok([input, output, errors])
 }
 
+/// Protections that hold for the whole life of the decoder. It loads its
+/// libraries only from its own folders and from System32, so it never needs what
+/// they refuse. The values are Microsoft's, from WinBase.h. Python does not start
+/// without the window system (bit 28) or without new code at run time (bit 36).
+const PROTECTIONS: u64 = 1 << 24 // A wrong handle ends the process.
+    | 1 << 32 // No extensions that other programs add to every process.
+    | 1 << 48 // No fonts except the installed ones.
+    | 1 << 52 // No libraries from another computer.
+    | 1 << 56 // No libraries that an untrusted process could write.
+    | 1 << 60; // System32 before the program's own folder.
+
 /// What to start, in the form Windows takes it.
 struct Launch {
     executable: Vec<u16>,
@@ -326,7 +337,7 @@ impl Launch {
         let capabilities = SECURITY_CAPABILITIES {
             AppContainerSid: self.sid.0, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0,
         };
-        let mut attributes = Attributes::new(3)?;
+        let mut attributes = Attributes::new(4)?;
         audit.stage("attributes", 0)?;
         unsafe { attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles) }?;
         audit.stage("handle_list", 0)?;
@@ -334,6 +345,8 @@ impl Launch {
         audit.stage("capabilities", 0)?;
         unsafe { attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job) }?;
         audit.stage("job_list", 0)?;
+        unsafe { attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &PROTECTIONS) }?;
+        audit.stage("protections", 0)?;
         let mut start = information(|start: &mut STARTUPINFOEXW| {
             start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;

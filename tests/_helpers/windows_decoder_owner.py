@@ -14,7 +14,7 @@ from daecore.document_extraction import frames
 from daecore.document_extraction.windows_launcher import spawn_decoder
 
 STAGES = ('sid', 'job', 'limits', 'stdin', 'stdout', 'stderr', 'attributes', 'handle_list',
-          'capabilities', 'job_list', 'suspended', 'assigned', 'resumed')
+          'capabilities', 'job_list', 'protections', 'suspended', 'assigned', 'resumed')
 
 
 def wait_for_parent(pid, marker):
