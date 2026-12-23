@@ -7,13 +7,17 @@ requires one exact version of it, so most readers want
 
 ## 0.3.2
 
+- The bundled storage engine is now SQLCipher 4.22.0, built on SQLite 3.55.0.
+  It was SQLCipher 4.21.0, built on SQLite 3.54.1. The encrypted file format is
+  unchanged. Checking every page of a store takes about a quarter less time.
+- The database driver is now sqlcipher3 0.7.0. Its errors carry SQLite's
+  detailed code, for example which kind of lock stopped a write.
 - New: the package can split text into the pieces that Daecore's search model
   reads, from the model's own `tokenizer.json`. It gives the same pieces as the
   `tokenizers` library and keeps about 6 MiB in memory, where the library keeps
   about 70. It refuses a file whose rules it does not follow.
 - Updated Rust packages: `libsqlite3-sys` 0.41.0, the interface to SQLite that
   keyword search uses, `serde` 1.0.230 and, for Linux and macOS, `libc` 0.2.192.
-  The bundled storage engine and the encrypted file format are unchanged.
 - Fixed: building the package from source on Windows stopped with "'jimsh0.exe'
   is not recognized" in a shell that does not start programs from the current
   folder.

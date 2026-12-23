@@ -31,12 +31,12 @@ from maturin import prepare_metadata_for_build_wheel as prepare_metadata_for_bui
 
 ROOT = Path(__file__).resolve().parent
 WRAPPER = (
-    'https://files.pythonhosted.org/packages/8b/89/6f67a4ea4e837f32b837808665c03b9caca82b3df699c870676b362d6df5/sqlcipher3-0.6.5.tar.gz',
-    '368a77f1bc8f6a5b88a7b0774bcf681dc8127511948727a359223629efd9d634',
+    'https://files.pythonhosted.org/packages/40/cf/5ea192a45c79e93a1a05fed799e502ceb1bd728479d3dfeb7bd5cc7a661c/sqlcipher3-0.7.0.tar.gz',
+    '715dca2516237cd0511b0ba1e14ec2091cb32bf7f0b5988b04115b4f908d4b66',
 )
 CIPHER = (
-    'https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/367f8d64f4252a7c1dd478a56ebe4b31c66b1867',
-    'caa05dc47d87800af28ae83c7185d4adbcb9406ec3f66b8e4c9110b6687a11ca',
+    'https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/9c847bda1c2a24f1fdec634399529253163766fc',
+    '9ca10e518ce6e8fec5e08b0db172893b4464f67af014698248a44d5130c112b9',
 )
 OPENSSL = 'openssl/3.5.10#da9860195189fb3a5812dc3243ec7869'
 JOM = 'jom/1.1.4'
@@ -246,7 +246,9 @@ def _driver_module(sources, crypto):
     )]
     macros.extend([
         ('MODULE_NAME', '"daecore_core.sqlcipher.dbapi2"'), ('SQLITE_TEMP_STORE', '2'),
-        ('SQLITE_EXTRA_INIT', 'sqlcipher_extra_init'), ('SQLITE_EXTRA_SHUTDOWN', 'sqlcipher_extra_shutdown'),
+        # SQLCipher needs both init hooks. The mutexed one finishes its setup before any connection can open.
+        ('SQLITE_EXTRA_INIT', 'sqlcipher_extra_init'), ('SQLITE_EXTRA_INIT_MUTEXED', 'sqlcipher_extra_init'),
+        ('SQLITE_EXTRA_SHUTDOWN', 'sqlcipher_extra_shutdown'),
         ('SQLITE_MAX_VARIABLE_NUMBER', '250000'), ('SQLITE_DEFAULT_PAGE_SIZE', '4096'),
         ('SQLITE_DEFAULT_CACHE_SIZE', '-8000'), ('inline', '__inline'),
     ])
@@ -608,7 +610,7 @@ def _prepare(timings=None):
         probe = (
             'from daecore_core import sqlcipher; '
             'c=sqlcipher.connect(":memory:"); '
-            'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.21.0"), "unexpected SQLCipher"; '
+            'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.22.0"), "unexpected SQLCipher"; '
             'assert sqlcipher.Connection.__module__.startswith("daecore_core.sqlcipher"); c.close()'
         )
         subprocess.run([sys.executable, '-c', probe], cwd=root, env=env, check=True)
