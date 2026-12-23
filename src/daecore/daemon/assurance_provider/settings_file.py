@@ -1,11 +1,10 @@
 """The settings file: whether every consumer can use it, and the port it gives the service."""
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import exception_text, file_probe
+from daecore import file_probe
 from daecore.assurance.campaign import SubjectWatch
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ObservationVerdict, ProviderResult
@@ -31,27 +30,6 @@ def _load_settings_document(path: Path):
     document = load_authority_document(path)
     resolve_authority_values(document, Registry())
     return document
-
-
-def _invalid_setting(exc: Exception, path: Path) -> tuple[str, ...]:
-    """The file, key and rule a settings error names, as a Doctor detail.
-
-    The full path and the echoed value stay out: a value is always the message's trailing `` (got ...)``, so
-    the rule before it is structure. A TOML syntax error keeps only its position, since the decoder may quote
-    what was written.
-    """
-    from daecore.config import AuthorityConfigError
-
-    prefix = ' '.join(str(path).split()) + ': '
-    text = exception_text.reason(exc)
-    if not isinstance(exc, AuthorityConfigError) or not text.startswith(prefix):
-        return ()
-    rule = text[len(prefix):].split(' (got ', 1)[0]
-    if rule.startswith('invalid TOML'):
-        position = re.search(r'\((at line \d+, column \d+|at end of document)\)$', rule)
-        rule = 'invalid TOML' + (f' {position.group(0)}' if position else '')
-    rule = ''.join(char if char.isprintable() else '?' for char in rule)
-    return (f'{path.name}: {rule}'[:512],)
 
 
 def _unreadable(path: Path) -> tuple[str, int] | None:
@@ -102,7 +80,10 @@ class SettingsFileProvider(Check):
         try:
             ignored_keys = self._document_loader(self._path).unknown_keys
         except Exception as exc:  # noqa: BLE001 - an invalid file is the evidence
-            return self._failed("configuration_authority_invalid", 1, _invalid_setting(exc, self._path))
+            from daecore.config import setting_at_fault
+
+            fault = setting_at_fault(exc, self._path)
+            return self._failed("configuration_authority_invalid", 1, (fault,) if fault else ())
         if not ignored_keys:
             return self._result(ObservationVerdict.PASS, "settings_file_verified", {"configuration_files": 1})
         # Names only, never values: a key path is structure, not content.

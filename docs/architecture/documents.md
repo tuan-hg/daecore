@@ -424,7 +424,8 @@ it may not open reads `unresolved`. A file gets half a second to answer. One tha
 does not, such as a file on a network drive that is asleep, leaves its citation
 unjudged, never `gone`, and no other reply waits for that workspace until the
 drive answers. A drive that answers slowly holds one reply for about a second;
-the citations it did not get to wait for a later one.
+the citations it did not get to wait for a later one. While `daecore.toml` is
+invalid no such file is opened, since that file holds the ignore rules.
 
 ## Following one edited guide
 

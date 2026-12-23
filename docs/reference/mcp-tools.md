@@ -1994,6 +1994,7 @@ Every refusal and error carries a code, a message, the next step and who takes i
 | `response_limit` | Narrow the request so its reply fits. | agent | no |
 | `retry_window_closed` | Nothing was written: retry the identical call, which now runs as a new action. | agent | yes |
 | `self_citation` | Cite other evidence: a memory cannot cite itself. | agent | no |
+| `settings_invalid` | The operator corrects the setting the error names in `daecore.toml`; then retry the identical call. | operator | no |
 | `source_disconnected` | Its source is disconnected: use other evidence, or ask the operator to reconnect the source. | agent | no |
 | `stale_id` | Nothing current has this id: what it named changed since it was read. Run recall again for a current id. | agent | no |
 | `target_retired` | Act on the current memory instead; `retirement` names its replacement when one exists. | agent | no |

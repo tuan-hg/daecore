@@ -125,6 +125,8 @@ _STEPS: dict[str, NextStep] = {
     'citation_revert_conflict': NextStep('Make a new correction instead: this undo cannot take back its citations '
                                          'safely.', _AGENT),
     'citation_lookup_failed': _later(_RETRY_THEN_HEALTH),
+    'settings_invalid': NextStep('The operator corrects the setting the error names in `daecore.toml`; then retry the '
+                                 'identical call.', _OPERATOR),
     # Reads.
     'invalid_cursor': NextStep(_RESTART, _AGENT),
     'cursor_stale': NextStep(_RESTART, _AGENT),

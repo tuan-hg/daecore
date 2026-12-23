@@ -134,7 +134,25 @@ def test_an_ignored_file_names_the_rule_that_leaves_it_out(tmp_path, path, words
     for _asked in range(2):
         with pytest.raises(FileUnread) as unread:
             opened.read('ws-app', path)
-        assert unread.value.closed and unread.value.ignored_by == words
+        assert unread.value.closed and unread.value.detail == words
+
+
+def test_a_settings_mistake_is_named_and_keeps_every_file_closed(tmp_path) -> None:
+    """The invalid file may add a rule, so the last accepted copy cannot say which files stay closed."""
+    root = _project(tmp_path)
+    _write(root, 'src/client.py', 'MAX_RETRIES = 3\n')
+    settings = home() / 'daecore.toml'
+    accepted = settings.read_bytes()
+    (home() / 'daecore.toml.last-valid').write_bytes(accepted)
+    settings.write_bytes(accepted + b'\n[daemon]\nkeep_runing = true\n')
+    opened = ProjectFiles({'ws-app': str(root)})
+    for _asked in range(2):
+        with pytest.raises(FileUnread) as unread:
+            opened.read('ws-app', 'src/client.py')
+        assert not unread.value.closed and (unread.value.reason, unread.value.detail) == (
+            'settings_invalid', 'daecore.toml: daemon.keep_runing is not a known setting; did you mean daemon.keep_running?')
+    settings.write_bytes(accepted)
+    assert ProjectFiles({'ws-app': str(root)}).read('ws-app', 'src/client.py').text == 'MAX_RETRIES = 3\n'
 
 
 def test_a_reader_of_a_whole_store_keeps_few_files(tmp_path, monkeypatch) -> None:

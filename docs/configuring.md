@@ -281,6 +281,9 @@ and reason.
 - Ordinary reads keep using the last accepted settings, from
   `daecore.toml.last-valid`; they never substitute defaults that could reverse a
   choice.
+- An agent cannot quote a project file in a memory, and earlier quotes stay
+  unchecked, because the invalid file may hold a new ignore rule for a file that
+  agents must not see. The refusal names the setting to correct.
 - Setup, update, `add` and document builds need a valid file and refuse until it
   is fixed.
 - Saved-memory processing and sync of connected agent memory continue, without

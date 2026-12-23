@@ -167,6 +167,26 @@ def test_a_file_that_cannot_be_read_just_now_is_worth_a_retry(served, monkeypatc
     assert store.list_records() == []
 
 
+def test_a_settings_mistake_refuses_a_quote_and_names_the_setting_to_correct(served):
+    """The ignore rules are in that file, so an agent waits for the operator instead of retrying."""
+    tools, _base, store = served
+    memory = _cited(served)
+    settings = Path(os.environ['DAECORE_HOME']) / 'daecore.toml'
+    accepted = settings.read_bytes()
+    settings.write_bytes(accepted + b'\n[daemon]\nkeep_runing = true\n')
+    later = 'The upload client sends one block at a time.'
+
+    refused = _save(tools, content=later)
+
+    assert (refused['outcome'], refused['code'], refused['retryable'], refused['by']) == (
+        'error', 'settings_invalid', False, 'operator'), refused
+    assert 'daecore.toml: daemon.keep_runing is not a known setting' in refused['error']
+    assert str(settings.parent) not in refused['error'] and len(store.list_records()) == 1
+    assert _support(tools, memory) == {'status': 'unavailable'}
+    settings.write_bytes(accepted)
+    assert _save(tools, content=later)['ok'] and _support(tools, memory) is None
+
+
 # -- judging ------------------------------------------------------------------
 
 

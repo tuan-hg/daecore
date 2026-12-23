@@ -75,6 +75,7 @@ from daecore.config.schema import (
     build_setup_config,
     effective_embedder_max_seq,
 )
+from daecore.config.setting_errors import setting_at_fault
 from daecore.config.settings import (
     SETTINGS_APPLIES,
     SETTINGS_CATALOGUE,
@@ -137,6 +138,7 @@ __all__ = [
     "recovery_copy_path",
     "resolve_workspace_policy",
     "semantic_group_identities",
+    "setting_at_fault",
     "setup_identity",
     "validate_against_registry",
     "validate_authority_document",

@@ -30,15 +30,15 @@ KEPT_BYTES_MAX = 32 * 1024 * 1024
 """How much text of unchanged files a process keeps between replies, enough for about 1,500 source files."""
 _SETTLED_NS = 3_000_000_000
 
-Unread = Literal['private', 'ignored', 'too_large', 'not_text', 'unreadable', 'not_answering']
+Unread = Literal['private', 'ignored', 'too_large', 'not_text', 'unreadable', 'not_answering', 'settings_invalid']
 
 
 class FileUnread(Exception):
-    """A file's present text is not known; ``reason`` says why, and ``ignored_by`` which rule leaves an ignored file out."""
+    """A file's present text is not known; ``reason`` says why, and ``detail`` names the ignore rule or setting behind it."""
 
-    def __init__(self, reason: Unread, ignored_by: str = '') -> None:
+    def __init__(self, reason: Unread, detail: str = '') -> None:
         super().__init__(reason)
-        self.reason, self.ignored_by = reason, ignored_by
+        self.reason, self.detail = reason, detail
 
     @property
     def closed(self) -> bool:
@@ -154,7 +154,7 @@ class ProjectFiles:
         found = self._read[key]
         if isinstance(found, FileUnread):
             # A kept exception raised again would grow its traceback with every citation of the file.
-            raise FileUnread(found.reason, found.ignored_by)
+            raise FileUnread(found.reason, found.detail)
         return found
 
     def _open(self, workspace_id: str, path: str) -> FileText | None:
@@ -209,10 +209,20 @@ def _rule_words(rule: Mapping[str, str | None], root: Path) -> str:
 
 def _ignore_rules(workspace_id: str) -> Callable[[Path], WorkspaceIgnore]:
     """How to build a project's ignore rules from its folder and the patterns configured for it now."""
-    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.config import (
+        AuthorityConfigError,
+        authority_config_path,
+        load_authority_document,
+        resolve_workspace_policy,
+        setting_at_fault,
+    )
 
+    settings = authority_config_path()
     try:
-        patterns = resolve_workspace_policy(load_authority_document(), workspace_id).ignore_patterns
+        patterns = resolve_workspace_policy(load_authority_document(settings), workspace_id).ignore_patterns
+    except AuthorityConfigError as exc:
+        # The last accepted settings may lack a rule this file adds, so they cannot stand in for it here.
+        raise FileUnread('settings_invalid', setting_at_fault(exc, settings) or f'{settings.name} is not valid') from exc
     except (OSError, ValueError) as exc:
         # Without the rules nobody can say that the file may be read.
         raise FileUnread('unreadable') from exc

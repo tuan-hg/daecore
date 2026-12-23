@@ -87,8 +87,11 @@ class SourceFiles:
 
 def _unread(spec: str, exc: FileUnread) -> CitationError:
     if exc.closed:
-        why = exc.ignored_by or _CLOSED[exc.reason]
+        why = exc.detail or _CLOSED[exc.reason]
         return CitationError('invalid_request', f'{spec} cannot be quoted: {why}', field='target_path')
+    if exc.reason == 'settings_invalid':
+        return CitationError('settings_invalid', f'{spec} cannot be quoted while the settings file has a mistake, because '
+                             f'its ignore rules say which files agents may read. {exc.detail}')
     return CitationError('citation_lookup_failed', f'{spec} could not be read just now; retry', retryable=True)
 
 
