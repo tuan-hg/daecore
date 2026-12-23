@@ -166,8 +166,8 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             'fail',
             'Index control file uses an unsupported format',
             detail=(
-                f'{exc}; no index files were changed. Update Daecore if a '
-                'newer runtime wrote this state, then run `daecore doctor`'
+                f'{exc}; no index files were changed. Run `daecore doctor`, '
+                'which says how to repair the index'
             ),
             stream=sys.stderr,
         )

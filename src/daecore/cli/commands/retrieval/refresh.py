@@ -365,6 +365,8 @@ class _RefreshExecution:
             # WITHOUT entering the fence (never fence from a live scope) and tell
             # the operator to rerun — a rerun re-resolves residency and enters
             # offline maintenance automatically.
+            if damaged_index.is_damaged(self.config, every_page=True):
+                return offline.refuse_damaged_index()  # A rerun could not stop Daecore over a damaged index.
             return report.residency_refusal(exc)
         # A completed global rebuild proves this host had room for the build the
         # daemon may have deferred, so clear any durable residency-skip marker —

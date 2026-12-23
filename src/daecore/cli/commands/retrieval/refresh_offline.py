@@ -36,7 +36,7 @@ def run(
     from daecore.retrieval.damaged_index import is_damaged
 
     if is_damaged(config, every_page=True):
-        return _refuse_damaged_index()
+        return refuse_damaged_index()
     term.step(
         'info',
         'Refreshing with Daecore stopped',
@@ -62,7 +62,7 @@ def run(
     return _finish_build(result, config, connected, flow, finish_flow)
 
 
-def _refuse_damaged_index() -> int:
+def refuse_damaged_index() -> int:
     """The pause must first read the index it would replace, so only a refresh beside a running Daecore repairs one."""
     term.step(
         'fail', 'The search index is damaged, and building a new one needs more free memory',
