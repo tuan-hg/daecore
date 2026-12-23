@@ -5,7 +5,12 @@ from contextlib import contextmanager
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
-from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+from daecore.request_deadline import (
+    RequestDeadline,
+    RequestDeadlineExceeded,
+    bind_deadline,
+    read_budget,
+)
 from daecore.server.reads.exact import (
     PageLimits,
     Request,
@@ -144,7 +149,7 @@ def test_retries_release_leases_and_observe_the_original_deadline(exact_populati
     class CallerDeadline(RequestDeadline):
         def remaining(self):
             # A deterministic expiry after more reads than either pool can hold.
-            return 0 if len(writes) == 12 else super().remaining()
+            return 0 if len(writes) == 12 else self.timeout_sec
 
     def attach(reader, conn, **kwargs):
         assert len(writes) < 12, 'a retry renewed the expired caller budget'
@@ -155,7 +160,8 @@ def test_retries_release_leases_and_observe_the_original_deadline(exact_populati
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     deadline = CallerDeadline(time.perf_counter(), 5)
-    with bind_deadline(deadline), pytest.raises(RequestDeadlineExceeded):
+    # The read's own time stands still, so a slow machine cannot end the read before its caller does.
+    with bind_deadline(deadline), read_budget(clock=lambda: 0.0), pytest.raises(RequestDeadlineExceeded):
         if surface == 'page':
             read_exact_page(Request(words(_JOINED)), **deps)
         else:
