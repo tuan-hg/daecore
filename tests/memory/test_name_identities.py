@@ -4,15 +4,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from daecore.memory.name_state import (
-    AliasListing,
-    NameHistory,
-    NameTarget,
-    RoundRow,
-    assertion_basis,
-    disappearance_id,
-    ordered_path_digest,
-)
+from daecore.memory.code_references.decisions import NameHistory, RoundRow, disappearance_id
+from daecore.memory.code_references.listings import AliasListing, ordered_path_digest
+from daecore.memory.code_references.targets import NameTarget, assertion_basis
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference

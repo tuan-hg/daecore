@@ -111,7 +111,7 @@ def _code_references(store, options: dict):
 def _read_names(report: Report) -> None:
     """References awaiting a check, and references the last check of some project was inconclusive for,
     from a pass over every memory; the block is left out when there are none."""
-    from daecore.memory.name_support import read_names_upkeep
+    from daecore.memory.code_references.support import read_names_upkeep
     from daecore.time_utils import calendar, shown_epoch
 
     context = get_context()

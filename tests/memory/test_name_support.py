@@ -7,22 +7,17 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest
-from daecore.memory.name_state import (
-    ABSENCE_SECONDS,
-    NameReview,
-    outside_every_root,
-    root_parts,
-    target_key,
-)
-from daecore.memory.name_support import (
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS, NameReview
+from daecore.memory.code_references.support import (
     MissingName,
     MissingWorkspace,
     NameSupportRead,
     names_count,
     names_details,
 )
+from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
+from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.named_references import NamedReference
 from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry
@@ -108,7 +103,7 @@ def states(flagged=0, recently_missing=0, awaiting=0, inconclusive=0, not_tracke
 
 def acknowledge(state, missing):
     """Acknowledge each of ``missing``'s disappearances as the reader saw them."""
-    from daecore.memory.name_state import assertion_basis, current_targets
+    from daecore.memory.code_references.targets import assertion_basis, current_targets
 
     record = state.store.get(state.record.id)
     events = state.store.database.subject_events_for_record(record.id)
@@ -323,12 +318,12 @@ def test_a_project_removed_while_it_held_a_name_stops_tracking_it(observed, lost
 
 
 def test_a_round_stopped_partway_leaves_the_published_result_whole(observed, monkeypatch):
-    from daecore.memory import name_state
+    from daecore.memory.code_references import limits
 
     round_(observed, NOW.timestamp() + 1, True)
     published = observed.store.database.name_published_round()
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     checks = iter([False] * 4 + [True])
     with pytest.raises(InterruptedError):
         publish_round(observed.store, NOW.timestamp() + 100, False, workspaces=('ws-left', 'ws-right'),
@@ -420,7 +415,7 @@ def test_an_undo_dated_before_the_published_check_still_waits_for_a_fresh_one(ob
 
 @pytest.mark.parametrize('text', ['short_name', '界' * 2000, 'a' + '\u0301' * 2000, '\\"\n\t' * 2000])
 def test_a_listing_counts_names_and_the_details_keep_each_one_exactly(observed, text):
-    from daecore.memory.name_support import NamesCount
+    from daecore.memory.code_references.support import NamesCount
     from daecore.server.reply_contracts import validate_result
 
     seed(observed)

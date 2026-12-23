@@ -9,10 +9,10 @@ import pytest
 import daecore.memory.canonical.correction.reads as by_rows
 from daecore.memory.canonical.correction.row_data import read_rows
 from daecore.memory.canonical.correction.schema import CORRECTION_INDEXES, CORRECTION_TABLES
+from daecore.memory.code_references.targets import ASSERTION_BASIS_EVENT_TYPES
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
-from daecore.memory.name_state import ASSERTION_BASIS_EVENT_TYPES
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (

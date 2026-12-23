@@ -19,7 +19,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.memory.name_state import CheckRecord, UnfinishedReason
+from daecore.memory.code_references.check_record import CheckRecord, UnfinishedReason
 from daecore.time_utils import utc_now
 
 

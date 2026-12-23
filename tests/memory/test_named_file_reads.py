@@ -6,12 +6,12 @@ from itertools import count
 
 import pytest
 
-from daecore.memory import name_state
+from daecore.memory.code_references import limits
+from daecore.memory.code_references.files import NameFileError, NameFileRead
+from daecore.memory.code_references.published_round import NameRound
+from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.name_files import NameFileError, NameFileRead
-from daecore.memory.name_round import NameRound
-from daecore.memory.name_state import outside_every_root, root_parts, target_key
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -346,8 +346,8 @@ def test_unselected_unscanned_workspace_does_not_refuse_a_ready_selection(store)
 def test_a_round_stopped_partway_cannot_hide_an_unchecked_file_later_in_the_body(store, monkeypatch):
     _scan(store)
     record = store.remember('Call `aaa_function` before reading `z/file.py`.', now=NOW).record
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     checks = iter([False] * 4 + [True])
     with pytest.raises(InterruptedError):
         _scan(store, offset=20, cancelled=lambda: next(checks))

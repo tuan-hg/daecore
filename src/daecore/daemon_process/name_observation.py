@@ -16,7 +16,7 @@ def name_observation_task(config, *, stop_event=None):
     boot_id = current_observation_epoch() or ''
 
     def run():
-        from daecore.memory.name_state import CheckRecord, UnfinishedReason
+        from daecore.memory.code_references.check_record import CheckRecord, UnfinishedReason
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
         from daecore.retrieval.name_history import reconcile_name_history
         from daecore.workspace.registry import load_registry

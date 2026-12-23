@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, NotRequired, TypedDict
 
 from daecore.memory.canonical.recall_returns import RecallReturnFacts
-from daecore.memory.name_state import FileNameMatch
+from daecore.read_vocabulary import FileNameMatch
 from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.reads.pagination import encode_cursor
 from daecore.storage.index.text_match import MatchSpan

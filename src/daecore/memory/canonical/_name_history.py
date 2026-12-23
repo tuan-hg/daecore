@@ -8,14 +8,9 @@ from typing import NamedTuple
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.canonical.name_schema import FILE_KIND_SETS
-from daecore.memory.name_state import (
-    NameHistory,
-    NameResult,
-    NameReview,
-    NameTarget,
-    RoundRow,
-    ordered_path_digest,
-)
+from daecore.memory.code_references.decisions import NameHistory, NameResult, NameReview, RoundRow
+from daecore.memory.code_references.listings import ordered_path_digest
+from daecore.memory.code_references.targets import NameTarget
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 

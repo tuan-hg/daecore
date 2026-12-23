@@ -4,12 +4,13 @@ from datetime import timedelta
 
 import pytest
 
-from daecore.memory import name_state
 from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.code_references import decisions
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.targets import assertion_basis
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
-from daecore.memory.name_state import ABSENCE_SECONDS, assertion_basis
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore
 from daecore.name_coverage import NameCoverage
@@ -396,14 +397,14 @@ def test_a_name_blocked_through_24_published_checks_is_counted_until_a_check_con
     def blocked(offset, **options):
         return publish_round(store, START + offset, False, coverage=writing, coverage_hash=writing.digest, **options)
 
-    reports = [blocked(10 * index) for index in range(1, name_state.UNSTABLE_LIMIT + 1)]
+    reports = [blocked(10 * index) for index in range(1, decisions.UNSTABLE_LIMIT + 1)]
     # Only one name could be the file being written; the other was concluded missing each time.
     assert [report.stuck for report in reports[-2:]] == [{}, {'workspace': 1}]
     assert publish_round(store, START + 500, False, unchecked={'workspace': 'scan_incomplete'}).stuck == {
         'workspace': 1}
     assert blocked(600).stuck == {'workspace': 1}
     assert publish_round(store, START + 700, False, coverage=plain, coverage_hash=plain.digest).stuck == {}
-    for index in range(name_state.UNSTABLE_LIMIT):
+    for index in range(decisions.UNSTABLE_LIMIT):
         blocked(800 + 10 * index)
     assert publish_round(store, START + 1500, False, workspaces=('other',)).stuck == {}
     assert blocked(1600).stuck == {}
@@ -425,7 +426,7 @@ def test_an_undone_text_starts_its_run_of_blocked_checks_again(store):
     def blocked(offset):
         return publish_round(store, START + offset, False, coverage=writing, coverage_hash=writing.digest)
 
-    for index in range(1, name_state.UNSTABLE_LIMIT):
+    for index in range(1, decisions.UNSTABLE_LIMIT):
         blocked(10 * index)
     at = NOW + timedelta(days=1)
     # The reused winner is asserted afresh, so its earlier text is kept only for an undo.

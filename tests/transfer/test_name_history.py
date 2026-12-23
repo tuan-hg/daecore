@@ -2,7 +2,7 @@
 from contextlib import closing
 
 from daecore.config import load_config
-from daecore.memory.name_state import ABSENCE_SECONDS
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -42,7 +42,7 @@ def test_export_preserves_the_latest_authored_assertion_for_name_history(homes):
     from datetime import timedelta
 
     from daecore.config import load_config
-    from daecore.memory.name_state import assertion_basis
+    from daecore.memory.code_references.targets import assertion_basis
     from tests.memory.test_name_history import NOW
     from tests.transfer._harness import canonical_mutation
 

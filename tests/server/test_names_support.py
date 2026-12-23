@@ -8,8 +8,10 @@ from unittest.mock import ANY
 
 import pytest
 
-from daecore.memory import index_projection, name_state
-from daecore.memory.name_state import ABSENCE_SECONDS, outside_every_root, root_parts, target_key
+from daecore.memory import index_projection
+from daecore.memory.code_references import limits
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
 from daecore.storage.index import connections
 from daecore.time_utils import utc_now
 from daecore.workspace.registry import Registry, load_registry
@@ -181,7 +183,7 @@ def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
 
 def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(served, monkeypatch):
     from daecore.memory.annotation_writes import annotate_record
-    from daecore.memory.name_support import NameSupportRead
+    from daecore.memory.code_references.support import NameSupportRead
     from daecore.memory.records.annotations import MORE_NOTES_HINT
     from daecore.status.memory_health import build_memory_health
     from tests._helpers.memory_revisions import reviewed_revisions
@@ -253,8 +255,8 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
 
 
 def test_a_round_cut_short_changes_nothing_until_the_next_round_publishes(served, monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     tools, _, _ = served
     records = [remember(served, f'The installer uses `OldInstaller{number}.py`.') for number in range(2)]
     flag(served)
@@ -296,7 +298,7 @@ def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(serve
 
 
 def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(served, monkeypatch):
-    from daecore.memory import name_round
+    from daecore.memory.code_references import published_round
 
     tools, _, store = served
     expected = [f'old_name_{number:03}.py' for number in range(70)]
@@ -305,7 +307,7 @@ def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(s
     page = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert page['code_references']['total'] == 70 and len(page['code_references']['items']) == 32
     first_page, first_cursor = page['code_references'], page['cursor']
-    published = name_round.NameRound(store.database).published_at()
+    published = published_round.NameRound(store.database).published_at()
     found = [row['reference'] for row in page['code_references']['items']]
     while page.get('cursor'):
         page = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=page['cursor']))
@@ -313,7 +315,7 @@ def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(s
     assert found == expected
     # A check that could not check the project publishes the same details, even to the second it shows, yet a
     # page binds the check it came from.
-    monkeypatch.setattr(name_round.NameRound, 'published_at', lambda _round: published)
+    monkeypatch.setattr(published_round.NameRound, 'published_at', lambda _round: published)
     observe(served, unchecked={entry.workspace_id: 'scan_incomplete' for entry in load_registry().workspaces})
     assert rendered(tools['inspect'](id=record.id, include=['code_references']))['code_references'] == first_page
     stale = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=first_cursor))
@@ -572,7 +574,8 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
 
 
 def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting(served):
-    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
+    from daecore.memory.code_references.decisions import NameReview
+    from daecore.memory.code_references.targets import assertion_basis, current_targets
 
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller.py`.')
@@ -742,13 +745,13 @@ def test_acknowledged_names_page_after_missing_ones_within_the_budget(served):
 
 
 def test_inspect_reads_each_name_once_and_details_only_what_it_shows(served, monkeypatch):
-    from daecore.memory import name_support
+    from daecore.memory.code_references import support
 
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller.py` and `old.py`.')
     flag(served)
     calls = {'assess': 0, 'details': 0}
-    assess, details = name_support.NameSupportRead.assess, name_support.names_details
+    assess, details = support.NameSupportRead.assess, support.names_details
 
     def assessed(reader, *args, **kwargs):
         calls['assess'] += 1
@@ -758,8 +761,8 @@ def test_inspect_reads_each_name_once_and_details_only_what_it_shows(served, mon
         calls['details'] += 1
         return details(*args, **kwargs)
 
-    monkeypatch.setattr(name_support.NameSupportRead, 'assess', assessed)
-    monkeypatch.setattr(name_support, 'names_details', detailed)
+    monkeypatch.setattr(support.NameSupportRead, 'assess', assessed)
+    monkeypatch.setattr(support, 'names_details', detailed)
     default = rendered(tools['inspect'](id=record.id))
     # The warning counts the names; their details wait until asked for, and are still offered.
     assert default['support']['code_references'] == missing(2) and 'code_references' in default['more']
@@ -839,19 +842,19 @@ def test_the_flagged_condition_says_flags_are_unknown_until_a_check_publishes(se
 
 
 def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(served, monkeypatch):
-    from daecore.memory import name_support
+    from daecore.memory.code_references import support
 
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller.py`.')
     flag(served)
     reads = []
-    queue = name_support.NameSupportRead.queue
+    queue = support.NameSupportRead.queue
 
     def counted(view):
         reads.append(view)
         return queue(view)
 
-    monkeypatch.setattr(name_support.NameSupportRead, 'queue', counted)
+    monkeypatch.setattr(support.NameSupportRead, 'queue', counted)
     flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
 
     for _ in range(2):

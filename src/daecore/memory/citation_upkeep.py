@@ -249,7 +249,7 @@ def citation_facts(entry, judgment: CitationJudgment) -> CitationFacts:
 
 def citation_repair(observation, entry, judgment: CitationJudgment, *, more: bool = False) -> CitationRepair:
     """Bind the repair to the body citation it names, its paths cut to ``REPAIR_PATH_BYTES``."""
-    from daecore.memory.name_support import shorten_field
+    from daecore.memory.code_references.support import shorten_field
 
     record = observation.record
     facts = citation_facts(entry, judgment)

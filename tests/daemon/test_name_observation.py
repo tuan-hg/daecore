@@ -15,7 +15,8 @@ import pytest
 
 from daecore.config import UpdatesConfig, load_authority, load_config, resolve_workspace_policy
 from daecore.daemon_process import name_observation
-from daecore.memory.name_state import ABSENCE_SECONDS, assertion_basis, current_targets
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.targets import assertion_basis, current_targets
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -277,7 +278,7 @@ def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_
 @pytest.mark.parametrize('interruption', ['cancel', 'new scan', 'altered path', 'missing page'])
 def test_streamed_listing_changes_never_reach_readers(installed_workspace, canonical_store_authority,
                                                       monkeypatch, interruption, in_place):
-    from daecore.memory import name_state
+    from daecore.memory.code_references import limits
     from daecore.retrieval import name_history
     from daecore.storage.index.connections import open_db
     from daecore.workspace.registry import load_registry
@@ -285,10 +286,10 @@ def test_streamed_listing_changes_never_reach_readers(installed_workspace, canon
     config, _, entry = installed_workspace
     root = Path(entry.root_path)
     registry = load_registry()
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     if not in_place:
-        monkeypatch.setattr(name_state, 'LISTING_CHANGE_FILES', 0)
+        monkeypatch.setattr(limits, 'LISTING_CHANGE_FILES', 0)
     cancelled = False
 
     def publish(scans):

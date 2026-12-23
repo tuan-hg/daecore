@@ -341,7 +341,7 @@ def test_a_correction_carries_a_quote_that_stands_and_drops_one_that_does_not(se
 
 def _lost(world, *, kept=()):
     """The hourly checks find every file, then for a day none but ``kept``."""
-    from daecore.memory.name_state import ABSENCE_SECONDS
+    from daecore.memory.code_references.decisions import ABSENCE_SECONDS
     from daecore.time_utils import utc_now
     from tests._helpers.name_rounds import publish_round
 

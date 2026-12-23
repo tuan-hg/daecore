@@ -499,24 +499,24 @@ class MemoryStore:
 
     def capture_name_targets(self, *, cancelled=None):
         """Capture names and their previous witnesses from one committed snapshot."""
-        from daecore.memory._name_publication import capture_targets
+        from daecore.memory.code_references.publication import capture_targets
 
         with self._observation_snapshot() as reader:
             return capture_targets(reader, cancelled)
 
     def _name_turn(self, position: int, cancelled):
         """The lease for one step of a name round, after a pause that lets a waiting writer in."""
-        from daecore.memory import name_state
+        from daecore.memory.code_references import limits
 
         if position:
-            time.sleep(name_state.ROUND_BATCH_PAUSE_SECONDS)
+            time.sleep(limits.ROUND_BATCH_PAUSE_SECONDS)
         if cancelled is not None and cancelled():
             raise InterruptedError('name history publication cancelled')
         return self._locked()
 
     def _retire_name_rounds(self, cancelled) -> None:
         """Give waiting saves a turn between cleanup batches."""
-        from daecore.memory import name_state
+        from daecore.memory.code_references import limits
 
         position = 0
 
@@ -529,7 +529,7 @@ class MemoryStore:
         while True:
             if cancelled is not None and cancelled():
                 raise InterruptedError('name history publication cancelled')
-            if not self._database.retire_name_rounds(name_state.ROUND_BATCH_ROWS, take_turn=take_turn):
+            if not self._database.retire_name_rounds(limits.ROUND_BATCH_ROWS, take_turn=take_turn):
                 return
 
     def _return_empty_space(self) -> None:
@@ -553,9 +553,10 @@ class MemoryStore:
     def publish_name_round(self, capture, projects, observations, *, started_at: float, authorities: dict,
                            set_aside=frozenset(), still_valid=lambda: True, cancelled=None, clock=time.time):
         """Publish a complete check. Cleanup after publication cannot revoke the result."""
-        from daecore.memory._name_publication import NamePublication
         from daecore.memory.canonical.access_lock import StoreAccessBusyError
-        from daecore.memory.name_state import ListingChanged, RoundReport
+        from daecore.memory.code_references.listings import ListingChanged
+        from daecore.memory.code_references.publication import NamePublication
+        from daecore.memory.code_references.rounds import RoundReport
 
         try:
             with self._name_turn(0, cancelled):

@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from daecore.documents.resolution import fold_path
-from daecore.memory.name_round import NameRound
-from daecore.memory.name_state import (
+from daecore.memory.code_references.published_round import NameRound
+from daecore.memory.code_references.targets import (
     ASSERTION_BASIS_EVENT_TYPES,
     assertion_basis,
     current_targets,

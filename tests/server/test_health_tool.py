@@ -295,10 +295,10 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
     windows = health_windows()
     windows['rerank_attempts']['objective']['breached'] = True
     monkeypatch.setattr('daecore.observability.rolling.health_windows', lambda: windows)
-    from daecore.memory import name_support
+    from daecore.memory.code_references import support
 
-    reads, upkeep = [], name_support.read_names_upkeep
-    monkeypatch.setattr(name_support, 'read_names_upkeep',
+    reads, upkeep = [], support.read_names_upkeep
+    monkeypatch.setattr(support, 'read_names_upkeep',
                         lambda *args, **kwargs: reads.append('names') or upkeep(*args, **kwargs))
     default, _ = surfaces()
     full, _ = surfaces(include=['telemetry'])

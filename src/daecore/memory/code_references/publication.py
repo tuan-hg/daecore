@@ -5,15 +5,13 @@ from contextlib import closing
 from dataclasses import replace
 from itertools import batched
 
-from daecore.memory import name_state
-from daecore.memory.name_state import (
-    CHANGED,
-    NameCapture,
-    RoundReport,
+from daecore.memory.code_references import limits, listings
+from daecore.memory.code_references.check_record import CHANGED
+from daecore.memory.code_references.decisions import decide_result, decide_rows
+from daecore.memory.code_references.rounds import NameCapture, RoundReport
+from daecore.memory.code_references.targets import (
     assertion_basis,
     current_targets,
-    decide_result,
-    decide_rows,
     target_key,
     tracks_code_references,
 )
@@ -61,7 +59,8 @@ def _previous_listings(reader, before):
 
 def _round_entries(capture, decisions):
     """Pack decisions across read pages into short writes, including a header for assertions without names."""
-    from daecore.memory.name_state import ROUND_BATCH_ROWS, ROUND_RECORD_ROWS, round_batches
+    from daecore.memory.code_references.limits import ROUND_BATCH_ROWS, ROUND_RECORD_ROWS
+    from daecore.memory.code_references.rounds import round_batches
 
     written = set()
     for batch in round_batches(decisions):
@@ -135,8 +134,8 @@ class NamePublication:
                 return kept, None
             if identity != kept:
                 with closing(reader.name_alias_pairs(kept)) as pairs:
-                    change = name_state.ListingChange.between(
-                        kept, pairs, listing, limit=name_state.LISTING_CHANGE_FILES)
+                    change = listings.ListingChange.between(
+                        kept, pairs, listing, limit=limits.LISTING_CHANGE_FILES)
                 if change is not None:
                     return kept, change
         return listing.stored_as(project.workspace_id, self.round_id), None
@@ -176,7 +175,7 @@ class NamePublication:
 
     def _decisions(self, observations):
         descriptions = {}
-        for page in batched(self.capture.targets, name_state.ROUND_READ_NAMES):
+        for page in batched(self.capture.targets, limits.ROUND_READ_NAMES):
             with self.snapshot() as reader:
                 previous, results = reader.name_round_evidence(self.capture.predecessor, page, descriptions)
             for target in page:
@@ -212,7 +211,7 @@ class NamePublication:
         after, position = 0, 1
         while after is not None:
             with self.turn(position, self.cancelled):
-                after = self.database.copy_name_retained(*self.fence, after, max(1, name_state.ROUND_BATCH_ROWS // 4))
+                after = self.database.copy_name_retained(*self.fence, after, max(1, limits.ROUND_BATCH_ROWS // 4))
             if after is False:
                 return False
             position += 1
@@ -233,7 +232,7 @@ class NamePublication:
                       + len(staged.headers & staged.dropped) + inherited_unexpected + len(written - built))
         fresh = reader.name_outcome_counts(self.round_id)
         counts = {ws: {'eligible': 0, **fresh.get(ws, {})} for ws in self.checked}
-        for page in batched(self.capture.targets, name_state.ROUND_READ_NAMES):
+        for page in batched(self.capture.targets, limits.ROUND_READ_NAMES):
             if self.cancelled is not None and self.cancelled():
                 raise InterruptedError('name history verification cancelled')
             live = _live_page(page, staged.dropped, self.set_aside, counts)

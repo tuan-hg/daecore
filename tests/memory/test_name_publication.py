@@ -3,11 +3,12 @@ from datetime import timedelta
 
 import pytest
 
-from daecore.memory import name_state
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+from daecore.memory.code_references import limits
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.targets import target_key
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.name_state import ABSENCE_SECONDS, target_key
 from daecore.named_references import NamedReference
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.name_rounds import flags, name_view, publish_round
@@ -33,7 +34,7 @@ def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(s
     record = store.remember('Use `old.py` and `other.py`.', now=NOW).record
     seed_flag(store, record.id)
     before = published(store)
-    monkeypatch.setattr(name_state, 'ROUND_READ_NAMES', 1)
+    monkeypatch.setattr(limits, 'ROUND_READ_NAMES', 1)
     write = store.database.write_name_batch
 
     def planted(round_id, predecessor, removals, entries):
@@ -128,8 +129,8 @@ def test_cleanup_that_cannot_get_the_store_after_publishing_still_reports_the_ro
 
 
 def test_cleanup_between_alias_pieces_cannot_take_a_map_still_being_written(store, monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 2)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     store.remember('Read `src/a.py`.', now=NOW)
     listed = tuple((f'link/{index}.py', f'/workspace/src/{index}.py') for index in range(5))
     write = store.database.write_name_alias_pairs
@@ -178,8 +179,8 @@ def _damage_listing(store, monkeypatch, defect):
 def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(store, monkeypatch, defect):
     """The seal reads back each project's row and checks every listing it names is whole: a listing piece or a
     project row the round left out, or a project tied to the wrong listing, refuses the publication."""
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 2)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     store.remember('Read `src/a.py`.', now=NOW)
     listed = tuple((f'link/{index}.py', f'/workspace/src/{index}.py') for index in range(5))
     _damage_listing(store, monkeypatch, defect)

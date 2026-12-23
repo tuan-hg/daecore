@@ -3,13 +3,11 @@ from __future__ import annotations
 
 from itertools import batched
 
-from daecore.memory.name_state import (
-    AliasListing,
-    NameObservation,
-    RoundProject,
-    UncheckedReason,
-    target_key,
-)
+from daecore.memory.code_references.check_record import UncheckedReason
+from daecore.memory.code_references.decisions import NameObservation
+from daecore.memory.code_references.listings import AliasListing
+from daecore.memory.code_references.rounds import RoundProject
+from daecore.memory.code_references.targets import target_key
 
 
 def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='boot', coverage_hash='a' * 64,
@@ -62,7 +60,7 @@ def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='
 
 def name_view(store, *, workspaces=()):
     """A name support read of the published round, with ``workspaces`` registered and enabled."""
-    from daecore.memory.name_support import NameSupportRead
+    from daecore.memory.code_references.support import NameSupportRead
     from daecore.workspace.registry import Registry, WorkspaceEntry
 
     entries = tuple(WorkspaceEntry(workspace, workspace, f'/{workspace}') for workspace in workspaces)

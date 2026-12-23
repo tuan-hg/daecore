@@ -10,12 +10,12 @@ immutable and shared between rounds; acknowledgments are live.
 from itertools import combinations
 
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
-from daecore.memory.name_state import (
+from daecore.memory.code_references.check_record import UncheckedReason
+from daecore.memory.code_references.decisions import (
     CARRIED,
     FRESH_OUTCOMES,
     RESULT_STATES,
     RETAINED,
-    UncheckedReason,
 )
 
 _RECORD_CHECK = sql_reference_check('record_id', EvidenceKind.MEMORY)

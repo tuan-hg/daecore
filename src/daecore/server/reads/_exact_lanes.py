@@ -31,7 +31,7 @@ class MemoryLane:
     name = 'memory'
 
     def __init__(self, snapshot, request, selection, *, matcher, positions):
-        from daecore.memory.name_support import current_name_support
+        from daecore.memory.code_references.support import current_name_support
         from daecore.memory.policy import record_is_consented
         from daecore.memory.read_facts import MemoryRead
         from daecore.server.reads.links import support_view

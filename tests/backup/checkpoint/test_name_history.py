@@ -3,7 +3,7 @@
 from contextlib import closing
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-from daecore.memory.name_state import ABSENCE_SECONDS
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from daecore.security.key_material import bootstrap_master, derive_memory_key
 from tests._helpers.name_rounds import flags, histories, matched_files, publish_round

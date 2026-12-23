@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from daecore.memory.name_state import (
+from daecore.memory.code_references.decisions import (
     ABSENCE_SECONDS,
     CONCLUDED,
     HELD_BACK,
@@ -16,9 +16,8 @@ from daecore.memory.name_state import (
     decide_result,
     decide_rows,
     disappearance_id,
-    outside_every_root,
-    root_parts,
 )
+from daecore.memory.code_references.targets import outside_every_root, root_parts
 from daecore.name_coverage import NameCoverage
 from daecore.name_presence import NameMatcher
 from daecore.named_references import NamedReference

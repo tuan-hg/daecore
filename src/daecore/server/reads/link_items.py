@@ -84,7 +84,7 @@ class WalkItems:
             memory_targets=indexed_memory_selection(self.consent, current=False) if memory_available else memory_selection,
         )
         self.citations = IndexCitationView(conn, self.scopes, roots=roots, documents=self.view)
-        from daecore.memory.name_support import current_name_support
+        from daecore.memory.code_references.support import current_name_support
         from daecore.memory.read_facts import MemoryRead
 
         # With no memory store, nothing names code, so no check result is read.

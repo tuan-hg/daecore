@@ -108,7 +108,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
               if (facts := citation_facts(entry, judgment))}
     if stated:
         payload['citation_facts'] = stated
-    from daecore.memory.name_state import tracks_code_references
+    from daecore.memory.code_references.targets import tracks_code_references
 
     tracked = tracks_code_references(record)
     if view.reads('code_references') and tracked:
@@ -136,7 +136,7 @@ def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
     text whole, and a file only once its result was gathered under the text's current release. A path no enabled
     project's root held when that check ran, which no check looks for, is left out. The names are read, never
     extracted again here, so a long text costs one indexed read."""
-    from daecore.memory.name_state import assertion_basis
+    from daecore.memory.code_references.targets import assertion_basis
 
     basis = assertion_basis(record, events, undone)
     round_id = store.name_published_round()

@@ -9,9 +9,9 @@ import pytest
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.daemon_process.name_observation import observe_names
-from daecore.memory import name_state
-from daecore.memory.name_state import ABSENCE_SECONDS
-from daecore.memory.name_support import current_name_support, read_names_upkeep
+from daecore.memory.code_references import targets
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.support import current_name_support, read_names_upkeep
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -195,7 +195,7 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ch
         prepared_workspace, canonical_store_authority, monkeypatch):
 
     from daecore.daemon_process import name_observation
-    from daecore.memory.name_state import RoundReport
+    from daecore.memory.code_references.rounds import RoundReport
     from daecore.retrieval import name_history
 
     config, home, entry = prepared_workspace
@@ -466,7 +466,7 @@ def test_a_scanned_memory_is_assessed_without_extracting_its_names_again(
     config, _, _ = prepared_workspace
     with closing(MemoryStore(config)) as store:
         flagged_memory(config, store)
-        monkeypatch.setattr(name_state, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
+        monkeypatch.setattr(targets, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
         names = read_names_upkeep(store, config=config)
     assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
                      'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
@@ -489,7 +489,7 @@ def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
     with closing(MemoryStore(config)) as store:
         record = flagged_memory(config, store)
         assert histories(store, (record.id,))
-        monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
+        monkeypatch.setattr(targets, 'extract_names', lambda _text: ())
         assert roundtrip(config, store, record, 400 + ABSENCE_SECONDS) == []
         assert histories(store, (record.id,)) == {}
         staged = store.database.name_staged_round(store.database.name_published_round())

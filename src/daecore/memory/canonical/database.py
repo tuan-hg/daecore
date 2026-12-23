@@ -751,7 +751,7 @@ class CanonicalDatabase(StoreConnections):
         longer write; an erasure since the capture is one such case, so every memory the round captured still
         exists here.
         """
-        from daecore.memory.name_state import assertion_basis
+        from daecore.memory.code_references.targets import assertion_basis
 
         with self._worker_transaction() as conn:
             if not self._name_round_writes(conn, round_id, before, removals):

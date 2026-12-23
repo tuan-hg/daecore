@@ -249,7 +249,7 @@ class MemoryRead:
         return found
 
     def names_details(self, record):
-        from daecore.memory.name_support import names_details
+        from daecore.memory.code_references.support import names_details
 
         return names_details(()) if self.names is None else self.names.details(record)
 

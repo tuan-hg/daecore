@@ -12,11 +12,11 @@ from daecore.link_contract import (
 )
 from daecore.memory.canonical.recall_returns import RecallReturnFacts, RecallReturnSummary
 from daecore.memory.citation_upkeep import CitationFacts, CitationRepair
-from daecore.memory.name_state import FileNameMatch
-from daecore.memory.name_support import NamesDetails
+from daecore.memory.code_references.support import NamesDetails
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.memory.records.annotations import NoteDisclosure, NotePreview
 from daecore.memory.support import MemorySupport
+from daecore.read_vocabulary import FileNameMatch
 from daecore.retrieval.presentation import (
     PresentedEvidence,
 )

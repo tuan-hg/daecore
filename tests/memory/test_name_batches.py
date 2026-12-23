@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory import name_state
 from daecore.memory.canonical import access_lock
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
-from daecore.memory.name_state import ABSENCE_SECONDS, NameTarget, assertion_basis, target_key
+from daecore.memory.code_references import limits, rounds, targets
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
+from daecore.memory.code_references.targets import NameTarget, assertion_basis, target_key
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 from tests._helpers.name_rounds import flags, name_view, publish_round
@@ -36,11 +37,11 @@ def _targets(*values, record='a'):
 
 
 def _batches(targets, cost=1):
-    return list(name_state.round_batches((target.record_id, cost, target) for target in targets))
+    return list(rounds.round_batches((target.record_id, cost, target) for target in targets))
 
 
 def test_batches_split_a_long_record_by_the_rows_it_writes(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 4)
     targets = _targets(*'pqrst')
     batches = _batches(targets, cost=2)
     assert [len(batch) for batch in batches] == [2, 2, 1]
@@ -48,21 +49,21 @@ def test_batches_split_a_long_record_by_the_rows_it_writes(monkeypatch):
 
 
 def test_a_record_that_fits_a_batch_stays_whole(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
-    monkeypatch.setattr(name_state, 'ROUND_RECORD_ROWS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 4)
+    monkeypatch.setattr(limits, 'ROUND_RECORD_ROWS', 0)
     targets = (*_targets(*'pqr', record='a'), *_targets(*'stu', record='b'))
     assert [len(batch) for batch in _batches(targets)] == [3, 3]
 
 
 def test_each_record_costs_its_batch_the_reread_that_confirms_it():
     targets = [target for number in range(1000) for target in _targets('name.py', record=f'r{number}')]
-    per_record = 1 + name_state.ROUND_RECORD_ROWS
+    per_record = 1 + limits.ROUND_RECORD_ROWS
     batches = _batches(targets)
-    assert {len(batch) for batch in batches[:-1]} == {name_state.ROUND_BATCH_ROWS // per_record}
+    assert {len(batch) for batch in batches[:-1]} == {limits.ROUND_BATCH_ROWS // per_record}
 
 
 def test_every_name_counts_toward_its_batch(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 2)
     assert [len(batch) for batch in _batches(_targets(*'pqrst'))] == [2, 2, 1]
 
 
@@ -70,11 +71,11 @@ def test_the_real_limits_split_a_large_round_and_let_a_waiting_writer_in():
     targets = _targets(*(f'name{number}.py' for number in range(2500)))
     assert [len(batch) for batch in _batches(targets)] == [1024, 1024, 452]
     # A pause shorter than the writer's poll hands the store straight back to the job.
-    assert name_state.ROUND_BATCH_PAUSE_SECONDS > access_lock._RETRY_INTERVAL_SECONDS
+    assert limits.ROUND_BATCH_PAUSE_SECONDS > access_lock._RETRY_INTERVAL_SECONDS
 
 
 def test_a_long_assertion_can_start_writing_before_all_its_names_are_decided(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 4)
     requested = []
 
     def decisions():
@@ -82,7 +83,7 @@ def test_a_long_assertion_can_start_writing_before_all_its_names_are_decided(mon
             requested.append(i)
             yield 'record', 1, i
 
-    batches = name_state.round_batches(decisions())
+    batches = rounds.round_batches(decisions())
     assert next(batches) == [0, 1, 2, 3]
     assert len(requested) < 50
     assert [i for batch in batches for i in batch] == list(range(4, 50))
@@ -106,7 +107,7 @@ def test_predecessor_reads_and_staged_checks_page_even_one_assertion(store, monk
     assert publish_round(store, START + 1, True, coverage=coverage, coverage_hash=coverage.digest).published
     expected = {target_key(t) for t in store.capture_name_targets().targets}
     assert len(expected) == 9
-    monkeypatch.setattr(name_state, 'ROUND_READ_NAMES', 2)
+    monkeypatch.setattr(limits, 'ROUND_READ_NAMES', 2)
     reads, checks, scopes = [], [], []
     read, check = CanonicalDatabase.name_round_evidence, CanonicalDatabase.check_staged_names
 
@@ -148,7 +149,7 @@ def test_a_round_writes_without_extracting_names_again(store, monkeypatch):
     def refuse(_text):
         raise AssertionError('extraction ran while the round was writing')
 
-    monkeypatch.setattr(name_state, 'extract_names', refuse)
+    monkeypatch.setattr(targets, 'extract_names', refuse)
     assert publish_round(store, START + 1, True, capture=capture).published
     assert rows(store, (record.id,))
 
@@ -161,7 +162,7 @@ def test_a_round_accounts_for_names_whose_memory_moved_on_while_it_ran(store, mo
     store.remember('Use `kept.py`.', now=NOW)
     store.remember('Use `dropped.py`.', now=NOW)
     publish_round(store, START + 1, True)
-    monkeypatch.setattr(name_state, 'extract_names',
+    monkeypatch.setattr(targets, 'extract_names',
                         lambda text: tuple(item for item in extract_names(text) if item.value != 'dropped.py'))
     saved = store.remember('Use `saved.py`.', now=NOW + timedelta(seconds=10)).record
     capture = store.capture_name_targets()
@@ -174,7 +175,7 @@ def test_a_round_accounts_for_names_whose_memory_moved_on_while_it_ran(store, mo
 def test_a_name_the_rules_no_longer_find_leaves_with_its_history(store, monkeypatch):
     record = store.remember('Use `old.py`.', now=NOW).record
     publish_round(store, START + 1, True)
-    monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
+    monkeypatch.setattr(targets, 'extract_names', lambda _text: ())
     assert publish_round(store, START + 2, True).published
     assert rows(store, (record.id,)) == {}
     assert stored_names(store) == []
@@ -220,7 +221,8 @@ def test_erasure_between_batches_stops_the_round_and_leaves_nothing_of_that_memo
 def test_an_acknowledgment_between_batches_lets_the_round_publish(store, monkeypatch):
     """An acknowledgment changes the review queue, never a round's names: a round staging across it publishes,
     and the acknowledged disappearance, which the round did not change, stays acknowledged."""
-    from daecore.memory.name_state import NameReview, current_targets
+    from daecore.memory.code_references.decisions import NameReview
+    from daecore.memory.code_references.targets import current_targets
 
     one_name_per_batch(monkeypatch)
     record = store.remember('Use `old.py` and `other.py`.', now=NOW).record
@@ -310,7 +312,7 @@ def test_the_seal_counts_from_the_capture_not_from_what_the_round_built(store, m
 
 def test_another_process_gets_the_store_long_before_a_round_ends(store, tmp_path, monkeypatch):
     step = 'write_name_batch'
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
     names = ', '.join(f'`name{number}.py`' for number in range(24))
     store.remember(f'Use {names}.', now=NOW)
     publish_round(store, START + 1, True)

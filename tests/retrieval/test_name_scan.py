@@ -501,7 +501,7 @@ def git_case(root, value):
 def test_a_file_reached_through_an_alias_holds_back_both_spellings_while_it_changes(workspace, monkeypatch):
     """A file being written is left out under the path the scan listed and the one it resolves to."""
     from daecore.file_read import FileChangedError
-    from daecore.memory.name_state import UNSTABLE, NameObservation, decide_name
+    from daecore.memory.code_references.decisions import UNSTABLE, NameObservation, decide_name
     from tests.core.test_rooted_file_read import _alias
 
     root, _ = workspace

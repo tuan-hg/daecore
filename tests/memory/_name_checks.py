@@ -1,8 +1,8 @@
 """Shared fixtures and assertions for tests of stored name checks."""
 from datetime import UTC, datetime
 
-from daecore.memory import name_state
-from daecore.memory.name_state import ABSENCE_SECONDS
+from daecore.memory.code_references import limits
+from daecore.memory.code_references.decisions import ABSENCE_SECONDS
 from tests._helpers.name_rounds import flags, publish_round
 
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
@@ -36,5 +36,5 @@ def assert_erased_everywhere(store, record_id):
 
 
 def one_name_per_batch(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)

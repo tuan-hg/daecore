@@ -46,6 +46,7 @@ RETIRED_HOW = ('replaced', 'merged', 'retired_outright', 'unknown', INAPPLICABLE
 CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
                         'cited')
 NAME_MATCHES = ('clear', 'possible')
+FileNameMatch = Literal[NAME_MATCHES]
 RETURN_COUNTS = ('times_returned_by_recall', 'distinct_returns')
 RETURN_MONTH = 'last_returned_by_recall_month'
 RETURN_CLIENT = 'recall_returns_to_client'
@@ -209,5 +210,5 @@ __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GR
            'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'LINKED', 'LINK_GROUPS', 'MEASURES', 'MEMORY', 'NO_LINK',
            'LATEST_RETURN', 'LATEST_RETURN_FIRST', 'NAME_MATCHES', 'NO_RETURNS', 'NUMBERS', 'ORDERS',
            'RECORDED_WINDOWS', 'RECORDS', 'RETURN_CLIENT', 'RETURN_CLIENT_PREFIX', 'RETURN_COUNTS', 'RETURN_GROUPS',
-           'RETURN_MONTH', 'RETURN_WINDOWS', 'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape',
+           'RETURN_MONTH', 'RETURN_WINDOWS', 'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'FileNameMatch', 'Shape',
            'bucket', 'field', 'return_client_bucket']

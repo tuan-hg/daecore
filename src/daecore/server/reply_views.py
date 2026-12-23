@@ -16,7 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from daecore.memory.canonical.recall_returns import RecallReturnFacts
-from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
+from daecore.memory.code_references.support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
 from daecore.memory.records.origin_rights import (

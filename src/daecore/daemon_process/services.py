@@ -121,7 +121,7 @@ def start_scheduler(
         NAME_SCAN_STARTUP_DELAY,
         name_observation_task,
     )
-    from daecore.memory.name_state import NAME_SCAN_INTERVAL
+    from daecore.memory.code_references.limits import NAME_SCAN_INTERVAL
 
     scheduler.register('name_observation', NAME_SCAN_INTERVAL,
                        _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),

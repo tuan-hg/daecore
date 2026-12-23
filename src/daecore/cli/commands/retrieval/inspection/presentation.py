@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from daecore.evidence_identity import EvidenceIdentityError, abbreviate_many, parse_canonical
-from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
+from daecore.memory.code_references.support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS
 
 INSPECTION_TIMES = (

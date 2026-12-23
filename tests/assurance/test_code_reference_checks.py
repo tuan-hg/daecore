@@ -196,7 +196,11 @@ def test_a_project_both_held_back_and_then_unreadable_counts_as_both(tmp_path):
 
 
 def test_every_record_the_check_writes_reads_back_the_same():
-    from daecore.memory.name_state import CheckRecord, UncheckedReason, UnfinishedReason
+    from daecore.memory.code_references.check_record import (
+        CheckRecord,
+        UncheckedReason,
+        UnfinishedReason,
+    )
 
     counts = {'ws-a': {'eligible': 4, 'concluded': 1, 'unstable': 1, 'out_of_view': 1, 'changed': 1},
               'ws-empty': {'eligible': 0}}
@@ -215,7 +219,7 @@ def test_every_record_the_check_writes_reads_back_the_same():
 
 
 def test_every_way_a_check_can_end_unfinished_has_its_words(tmp_path):
-    from daecore.memory.name_state import UnfinishedReason
+    from daecore.memory.code_references.check_record import UnfinishedReason
 
     for reason in UnfinishedReason:
         _reason, _counts, details = assess(tmp_path, times(36, unfinished(str(reason))))
@@ -223,7 +227,11 @@ def test_every_way_a_check_can_end_unfinished_has_its_words(tmp_path):
 
 
 def test_no_corrupted_field_makes_doctor_fail(tmp_path):
-    from daecore.memory.name_state import CheckRecord, UncheckedReason, UnfinishedReason
+    from daecore.memory.code_references.check_record import (
+        CheckRecord,
+        UncheckedReason,
+        UnfinishedReason,
+    )
 
     skipped = [('ws-b', UncheckedReason.SCAN_INCOMPLETE, 'OSError')]
     bases = [CheckRecord.checked({'ws-a': {'eligible': 2, 'concluded': 1, 'unstable': 1}}, skipped),
@@ -266,7 +274,11 @@ def test_a_record_that_contradicts_itself_cannot_clear_a_stall(tmp_path):
 def test_no_caller_can_build_a_record_that_contradicts_itself():
     import pytest
 
-    from daecore.memory.name_state import CheckRecord, UncheckedReason, UnfinishedReason
+    from daecore.memory.code_references.check_record import (
+        CheckRecord,
+        UncheckedReason,
+        UnfinishedReason,
+    )
 
     unreadable = [('ws-a', UncheckedReason.WORKSPACE_UNAVAILABLE, None)]
     for build in (lambda: CheckRecord.checked({'ws-a': {'eligible': 1, 'concluded': 1}}, unreadable),

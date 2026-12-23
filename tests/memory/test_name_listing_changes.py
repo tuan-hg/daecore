@@ -8,8 +8,8 @@ from itertools import batched
 
 import pytest
 
-from daecore.memory import name_state
-from daecore.memory.name_state import AliasListing, ListingChange
+from daecore.memory.code_references import limits
+from daecore.memory.code_references.listings import AliasListing, ListingChange
 from daecore.storage.database import DB_ERRORS
 from tests._helpers.name_rounds import publish_round
 
@@ -91,7 +91,7 @@ def test_an_unchanged_project_writes_no_file(store, written):
 @pytest.mark.parametrize('differing, in_place', [(5, True), (6, False)])
 def test_a_large_change_writes_a_new_listing_outside_the_publishing_transaction(store, monkeypatch, differing,
                                                                                 in_place):
-    monkeypatch.setattr(name_state, 'LISTING_CHANGE_FILES', 5)
+    monkeypatch.setattr(limits, 'LISTING_CHANGE_FILES', 5)
     assert _publish(store, 0, TREE).published
     alias_map, _rows_before = _listing(store)
     # Files that went count against the limit as much as files that came.
@@ -105,7 +105,7 @@ def test_a_large_change_writes_a_new_listing_outside_the_publishing_transaction(
 
 def test_a_listing_that_returns_to_its_first_files_is_written_anew(store, monkeypatch):
     """The stored copy still carries the name its first files gave it, so a new copy of them needs another."""
-    monkeypatch.setattr(name_state, 'LISTING_CHANGE_FILES', 5)
+    monkeypatch.setattr(limits, 'LISTING_CHANGE_FILES', 5)
     for at, listed in enumerate((TREE, TREE[5:], TREE[10:])):
         assert _publish(store, at * 10, listed).published
     alias_map, _rows_before = _listing(store)

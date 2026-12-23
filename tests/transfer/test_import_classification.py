@@ -507,7 +507,7 @@ def test_another_devices_export_of_arrived_memory_finds_the_same_identity(homes,
 
 @pytest.mark.parametrize('reused', [False, True], ids=['created', 'reused'])
 def test_duplicate_audit_preserves_edit_name_and_undo(homes, reused):
-    from daecore.memory.name_state import assertion_basis
+    from daecore.memory.code_references.targets import assertion_basis
 
     homes.seed_source(imported=False, owned=0)
     homes.prepare_destination()

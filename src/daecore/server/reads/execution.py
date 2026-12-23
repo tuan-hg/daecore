@@ -631,8 +631,8 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
 
+    from daecore.memory.code_references.support import current_name_support
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
-    from daecore.memory.name_support import current_name_support
 
     reference = request.reference or ''
     kind = require_kind(

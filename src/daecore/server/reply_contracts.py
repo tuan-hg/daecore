@@ -13,10 +13,10 @@ from typing import Any, Literal, NotRequired, TypedDict, get_args
 
 from daecore.evidence_dates import ContentDate
 from daecore.memory.canonical.recall_returns import RecallReturnCounts, RecallReturnFacts
-from daecore.memory.name_state import FileNameMatch
-from daecore.memory.name_support import NamesDetails
+from daecore.memory.code_references.support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.memory.records.annotations import NoteDisclosure
+from daecore.read_vocabulary import FileNameMatch
 from daecore.server.next_calls import NextCall
 from daecore.server.packet_contracts import LinkRowItem, UndoBlockerView
 

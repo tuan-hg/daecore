@@ -93,7 +93,7 @@ def unhurried(monkeypatch):
         connection, directory, deadline=time.monotonic() + 30))
     monkeypatch.setattr(sqlite_space, 'reclaim_pages', lambda connection, **options: reclaim(
         connection, max_pages=64, **options))
-    monkeypatch.setattr('daecore.memory.name_state.ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr('daecore.memory.code_references.limits.ROUND_BATCH_PAUSE_SECONDS', 0)
 
 
 @pytest.fixture

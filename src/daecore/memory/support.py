@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TypedDict
 
 from daecore.memory.citation_upkeep import CitationRepair, CitationUnchecked, citation_support
-from daecore.memory.name_support import NamesCount, names_count
+from daecore.memory.code_references.support import NamesCount, names_count
 
 
 class CitationRepairSupport(CitationRepair, total=False):

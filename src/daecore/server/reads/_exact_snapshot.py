@@ -8,8 +8,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daecore import file_probe, read_posture
+from daecore.memory.code_references.published_round import NameRound
 from daecore.memory.filtering import Filters
-from daecore.memory.name_round import NameRound
 from daecore.request_deadline import current_deadline
 from daecore.server.reads.pagination import (
     PageError,
@@ -240,7 +240,7 @@ class Snapshot:
         return self._root_view
 
     def name_read(self, filters, *, grouped=False):
-        from daecore.memory.name_files import NameFileRead
+        from daecore.memory.code_references.files import NameFileRead
 
         if filters.named_file is None and not grouped:
             return None
@@ -261,7 +261,7 @@ class Snapshot:
 
     def flagged_names(self):
         """The memories a missing file flags, read once per snapshot and reused while unchanged."""
-        from daecore.memory.name_support import current_name_support, flagged_queue
+        from daecore.memory.code_references.support import current_name_support, flagged_queue
 
         if self._flagged is None:
             view = current_name_support(self.reader) if self.reader is not None else None

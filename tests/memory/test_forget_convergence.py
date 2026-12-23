@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory import name_state
 from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
 from daecore.memory.canonical.reference_index import rebuild_reference_index
+from daecore.memory.code_references import limits, rounds
 from daecore.memory.forget import (
     FORGET_DELAY,
     ForgetSweepPartialError,
@@ -106,14 +106,14 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path, 
 def test_a_forget_between_name_batches_leaves_nothing_behind(tmp_path, monkeypatch, staged):
     """A forget between a round's batches erases the memory's names and stops the round, to run again, whether
     or not it had staged them yet: it can write nothing about an erased memory."""
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(limits, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     config = _config(tmp_path)
     store = MemoryStore(config)
     for name in ('first', 'second'):
         _remember(store, f'Use `{name}.py`.')
     capture = store.capture_name_targets()
-    (written, *_), (reached_later, *_) = name_state.round_batches((t.record_id, 1, t) for t in capture.targets)
+    (written, *_), (reached_later, *_) = rounds.round_batches((t.record_id, 1, t) for t in capture.targets)
     erased = written if staged else reached_later
     _schedule(config, store.get(erased.record_id))
     # Each step of a round first asks whether to stop: the fifth, before the second batch, runs the forget.

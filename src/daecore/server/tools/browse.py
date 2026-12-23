@@ -10,7 +10,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore import read_posture
-from daecore.memory.name_files import NameFileError
+from daecore.memory.code_references.files import NameFileError
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context

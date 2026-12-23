@@ -94,7 +94,11 @@ def citation_queue(store, index_path, *, config, offset=0, limit=None) -> Review
 
 @read_budget()
 def code_reference_queue(store, *, config, offset=0, limit=None, recent=None) -> ReviewPage:
-    from daecore.memory.name_support import count_names, current_name_support, flagged_queue
+    from daecore.memory.code_references.support import (
+        count_names,
+        current_name_support,
+        flagged_queue,
+    )
 
     if store is None:
         counts = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive',

@@ -12,19 +12,12 @@ from pathlib import Path
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
-from daecore.memory.name_state import (
-    AliasListing,
-    ListingChanged,
-    NameCapture,
-    NameObservation,
-    RoundProject,
-    RoundReport,
-    UncheckedReason,
-    outside_every_root,
-    root_parts,
-    target_key,
-)
-from daecore.memory.name_support import current_name_support
+from daecore.memory.code_references.check_record import UncheckedReason
+from daecore.memory.code_references.decisions import NameObservation
+from daecore.memory.code_references.listings import AliasListing, ListingChanged
+from daecore.memory.code_references.rounds import NameCapture, RoundProject, RoundReport
+from daecore.memory.code_references.support import current_name_support
+from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.name_presence import NameMatcher
 from daecore.retrieval.corpus_date import GitState
@@ -349,7 +342,7 @@ def _coverage_unknown() -> NameReviewError:
 
 
 def _review_state(store, config, record_id, requested, withdraw):
-    from daecore.memory.name_state import assertion_basis, current_targets
+    from daecore.memory.code_references.targets import assertion_basis, current_targets
     from daecore.memory.support_reads import upkeep_snapshot
 
     with upkeep_snapshot(store, None, config=config) as (reader, _index):
@@ -417,7 +410,7 @@ def change_name_reviews(
 
 
 def _reviews(seen, reason, now, author):
-    from daecore.memory.name_state import NameReview
+    from daecore.memory.code_references.decisions import NameReview
 
     return {key: NameReview(disappearance, reason, now.timestamp(), author.client, author.model)
             for key, disappearance in seen.items()}
