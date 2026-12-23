@@ -81,7 +81,8 @@ def serving_daemon(tmp_path, monkeypatch):
     """A proven listener at the public process/HTTP boundaries; no daemon runs."""
     from daecore import lifecycle_gate
 
-    observed = SimpleNamespace(requests=[], stopped=[])
+    # ``bound_to`` holds, for each request, the process that had to prove itself first.
+    observed = SimpleNamespace(requests=[], stopped=[], bound_to=[])
     host, port = "127.0.0.1", 12348
     monkeypatch.setattr(trust, "resolve_endpoint", lambda: (f"https://{host}:{port}", host, port, False))
     monkeypatch.setattr(trust, "pidfile_path", lambda: tmp_path / "daemon.pid")
@@ -91,7 +92,12 @@ def serving_daemon(tmp_path, monkeypatch):
                         lambda _host, _port, pid, _start: observed.stopped.append(pid) or True)
     monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a, **_k: "fixture-secret")
+
+    def secret_for(_host, _port, *, expected_pid, timeout):
+        observed.bound_to.append(expected_pid)
+        return "fixture-secret"
+
+    monkeypatch.setattr(relay_identity, "daemon_secret_for", secret_for)
     monkeypatch.setattr(relay_identity, "credential_header_detail",
                         lambda *_a, **_k: ({"Authorization": "Ticket fixture"}, "ok"))
     process_identity = lifecycle_gate.process_start_identity
@@ -563,6 +569,7 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
                 from daecore.daemon.maintenance.status import read_maintenance_status
 
                 assert window_actions == ['open', 'close']
+                assert serving_daemon.bound_to == [101, 101, 101]
                 assert serving_daemon.stopped == [101]
                 assert handle.manifest.phase is MaintenancePhase.FENCED
                 assert read_maintenance_status().recovery_required is True
@@ -846,6 +853,8 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
     assert serving_daemon.stopped == []
     assert [request[0].rsplit("/", 1)[-1] for request in serving_daemon.requests] == ["quiesce", "reopen"]
     assert all(request[1]["intent_hash"] == intent.intent_hash for request in serving_daemon.requests)
+    # The pause is for the first process alone; whichever Daecore serves now may be told to resume.
+    assert serving_daemon.bound_to == [101, None]
 
 
 def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(

@@ -25,6 +25,17 @@ class MaintenanceIdentityError(RuntimeError):
     """The installation could not be represented by one stable identity."""
 
 
+class UnreadableIndexError(MaintenanceIdentityError):
+    """The record that selects the search index cannot be read.
+
+    ``repair`` stays out of the text, because a pending maintenance recovery refuses the commands it names.
+    """
+
+    def __init__(self, repair: str) -> None:
+        super().__init__("the record that selects the search index cannot be read")
+        self.repair = repair
+
+
 @dataclass(frozen=True)
 class StoreIdentitySnapshot:
     semantic_sha256: str
@@ -358,10 +369,19 @@ def _capture_index_identity(index_path: Path, read: _FileRead) -> IndexIdentityS
     from daecore.sqlite_identity import read_snapshot
     from daecore.storage.index import connections
     from daecore.storage.index.generations import capture_generation_snapshot, generation_token
-    from daecore.storage.index.pointer import pointer_path
+    from daecore.storage.index.pointer import (
+        GenerationActivationError,
+        GenerationSchemaError,
+        pointer_path,
+    )
 
     try:
         snapshot = capture_generation_snapshot(index_path)
+    except GenerationActivationError as exc:
+        raise UnreadableIndexError("run `daecore refresh --all`, then try again") from exc
+    except GenerationSchemaError as exc:
+        # A refresh refuses a record that another version may have written.
+        raise UnreadableIndexError("run `daecore doctor`, which names the repair") from exc
     except Exception as exc:
         raise MaintenanceIdentityError(
             "maintenance identity could not capture the serving generation"

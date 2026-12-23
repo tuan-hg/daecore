@@ -14,7 +14,11 @@ from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.frozen_read_window import FrozenReadWindow
 from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.events import emit_maintenance_event
-from daecore.daemon.maintenance.identity import HeldReads, capture_held_identity
+from daecore.daemon.maintenance.identity import (
+    HeldReads,
+    UnreadableIndexError,
+    capture_held_identity,
+)
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     begin_maintenance_intent,
@@ -621,7 +625,11 @@ class _MaintenanceEntry:
             )
 
     def _seal_frozen_identity(self) -> None:
-        identity, store_read = capture_held_identity(self.config)
+        try:
+            identity, store_read = capture_held_identity(self.config)
+        except UnreadableIndexError as exc:
+            # Leaving this entry clears its records, so the repair can run.
+            raise SafeMaintenanceEntryError(f"{exc}; {exc.repair}") from exc
         self.handle = OfflineMaintenanceFence(
             config=self.config, lease=self.lease, intent=self.intent, manifest=self.manifest,
             operation_context=self.operation_context, daemon_was_running=self.manifest.daemon_was_running,

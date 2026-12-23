@@ -1,0 +1,1 @@
+Fixed the advice `daecore update` gives when it cannot pause Daecore because the search index cannot be read or Daecore does not answer. It now names the step that lets the next update run. It used to say to run `daecore disable`, which helped in neither case.

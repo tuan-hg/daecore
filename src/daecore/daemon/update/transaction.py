@@ -26,6 +26,16 @@ from daecore.daemon.update import rollback as update_rollback
 from daecore.daemon.update.protocol import PROTOCOL_VERSION
 
 
+def _names_its_repair(exc: BaseException | None) -> bool:
+    """Whether a refused pause already says what cures it, which stopping Daecore does not."""
+    from daecore.daemon.maintenance.identity import UnreadableIndexError
+    from daecore.daemon.maintenance_client import UnprovenDaemonError
+
+    while exc is not None and not isinstance(exc, (UnprovenDaemonError, UnreadableIndexError)):
+        exc = exc.__cause__
+    return exc is not None
+
+
 def _refuse_unstarted(journal: update_journal.Journal, summary: str, exc: BaseException, *,
                       repair: str | None = None) -> None:
     """Record an update that failed before maintenance changed anything, and leave no pending update.
@@ -238,7 +248,7 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
             # Daecore refused to pause and nothing began: like a failure
             # before maintenance, report it and leave no pending update.
             _refuse_unstarted(journal, "Daecore could not be paused safely", exc,
-                              repair="daecore disable, then daecore update")
+                              repair=None if _names_its_repair(exc) else "daecore disable, then daecore update")
             return False
         fence.restart_on_reopen = False
         next_phase('checkpoint_revalidation' if journal.state.get('preimage_sha256')

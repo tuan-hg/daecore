@@ -23,6 +23,10 @@ class SafeMaintenanceEntryError(MaintenanceFenceError):
     """Entry failed while a clean provisional unwind is still proven safe."""
 
 
+class UnprovenDaemonError(SafeMaintenanceEntryError):
+    """Something holds the endpoint without proving it is Daecore. Its text names the repair."""
+
+
 @dataclass(frozen=True)
 class DaemonStopResult:
     was_running: bool
@@ -123,9 +127,10 @@ def reopen_abandoned_daemon(intent: MaintenanceIntent) -> bool:
         return False
     health = trust.proof_health(host, port)
     pid = trust.owned_daemon_pid(host, port, health=health)
-    if pid is None or (health is None and not _is_published_process(pid)):
+    silent = _is_silent_daemon(pid, health)
+    if not silent and (pid is None or health is None):
         return False
-    if health is None or not request_daemon_reopen(host, port, intent):
+    if silent or not request_daemon_reopen(host, port, intent):
         raise MaintenanceFenceError(
             f"Daecore (process {pid}) may still be paused by the interrupted operation and did not "
             f"confirm that it resumed; run the command again, and if this repeats, end process {pid} first"
@@ -133,11 +138,13 @@ def reopen_abandoned_daemon(intent: MaintenanceIntent) -> bool:
     return True
 
 
-def _is_published_process(pid: int) -> bool:
-    """Whether ``pid`` is still the process that published itself, and not a later one with its number."""
+def _is_silent_daemon(pid: int | None, health: dict | None) -> bool:
+    """Whether the daemon itself is up but gave no answer, and ``pid`` is not a later process with its number."""
     from daecore.daemon import trust
     from daecore.relay_support import processes
 
+    if pid is None or health is not None:
+        return False
     start = trust.published_start_token(pid)
     return start is not None and processes.process_start_token(pid) == start
 
@@ -172,11 +179,15 @@ def quiesce_daemon(
     if not identity.tcp_alive(host, port):
         return None
     health = trust.proof_health(host, port)
-    if not identity.health_identifies_daecore(health):
-        raise SafeMaintenanceEntryError(
-            f"{host}:{port} answers, but not as a proven Daecore"
-        )
     pid = trust.owned_daemon_pid(host, port, health=health)
+    if _is_silent_daemon(pid, health):
+        raise UnprovenDaemonError(
+            f"Daecore is running as process {pid} but did not answer; end that process, then try again"
+        )
+    if not identity.health_identifies_daecore(health):
+        raise UnprovenDaemonError(
+            f"{host}:{port} answers, but not as a proven Daecore; stop the program that uses it, then try again"
+        )
     if pid is None:
         raise SafeMaintenanceEntryError(
             "Daecore answered, but its process could not be identified"

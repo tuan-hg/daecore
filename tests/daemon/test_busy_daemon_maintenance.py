@@ -58,13 +58,17 @@ def busy_daemon(isolated_control):
 
 
 def _publish(port, certificate, *, started_earlier=0):
-    """Publish this test's process as the daemon, or a process that had its number before it."""
+    """Publish this test's process as the daemon, or a process that had its number before it.
+
+    With ``started_earlier=None`` the record does not say when its process started.
+    """
     boot, separator, ticks = processes.process_start_token(os.getpid()).rpartition(':')
+    start = None if started_earlier is None else f'{boot}{separator}{int(ticks) - started_earlier}'
     write_pidfile(home() / 'daemon.pid', running_record(
         pid=os.getpid(), host='127.0.0.1', port=port, started_at=1, version='test',
         runtime_fingerprint=runtime_fingerprint(), python_executable=sys.executable,
         config=str(authority_config_path()), attach_token='secret', tls_certificate=certificate,
-        process_start_token=f'{boot}{separator}{int(ticks) - started_earlier}',
+        process_start_token=start,
     ))
 
 
@@ -130,10 +134,11 @@ def test_a_silent_daemon_keeps_the_records_that_can_still_resume_it(silent_daemo
     assert read_maintenance_manifest() == manifest
 
 
-@pytest.mark.parametrize('published', [True, False], ids=['an earlier process with its number', 'nothing'])
-def test_a_silent_listener_that_is_not_the_published_daemon_never_blocks_recovery(silent_daemon, published):
-    if published:
-        _publish(silent_daemon.port, silent_daemon.certificate, started_earlier=1)
+@pytest.mark.parametrize('record', [{'started_earlier': 1}, {'started_earlier': None}, None],
+                         ids=['an earlier process with its number', 'a process of unknown start', 'nothing'])
+def test_a_silent_listener_not_proven_to_be_the_published_daemon_never_blocks_recovery(silent_daemon, record):
+    if record is not None:
+        _publish(silent_daemon.port, silent_daemon.certificate, **record)
     provisional_entry()
 
     recover_offline_maintenance(SimpleNamespace(), apply=True, restart_daemon=False)
@@ -141,8 +146,14 @@ def test_a_silent_listener_that_is_not_the_published_daemon_never_blocks_recover
     assert read_maintenance_manifest() is None
 
 
-def test_a_silent_listener_is_refused_the_pause_and_asked_nothing(silent_daemon):
-    _publish(silent_daemon.port, silent_daemon.certificate)
+@pytest.mark.parametrize(('started_earlier', 'refusal'), [
+    (0, f'running as process {os.getpid()} but did not answer; end that process'),
+    (1, 'not as a proven Daecore; stop the program that uses it'),
+], ids=['the published daemon', 'a later process with its number'])
+def test_a_silent_listener_is_named_as_daecore_only_when_it_is_the_published_process(
+    silent_daemon, started_earlier, refusal,
+):
+    _publish(silent_daemon.port, silent_daemon.certificate, started_earlier=started_earlier)
 
-    with pytest.raises(maintenance_client.SafeMaintenanceEntryError, match='not as a proven Daecore'):
+    with pytest.raises(maintenance_client.SafeMaintenanceEntryError, match=refusal):
         maintenance_client.quiesce_daemon(INTENT, timeout_sec=5)
