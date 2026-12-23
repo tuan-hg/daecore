@@ -16,6 +16,7 @@
   "tests/daemon/test_name_state_recovery.py": 52,
   "tests/daemon/test_relocation_retirement.py": 97,
   "tests/daemon/test_spawn_coordination.py": 30,
+  "tests/daemon/test_update_pause_advice.py": 60,
   "tests/daemon/test_update_transaction.py": 962,
   "tests/daemon/test_update_transaction_crashes.py": 277,
   "tests/e2e/test_crash_boundary_drills.py": 128,

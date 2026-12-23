@@ -182,7 +182,8 @@ def quiesce_daemon(
     pid = trust.owned_daemon_pid(host, port, health=health)
     if _is_silent_daemon(pid, health):
         raise UnprovenDaemonError(
-            f"Daecore is running as process {pid} but did not answer; end that process, then try again"
+            f"Daecore is running as process {pid} but did not answer; try again, and if this repeats, "
+            "end that process first"
         )
     if not identity.health_identifies_daecore(health):
         raise UnprovenDaemonError(

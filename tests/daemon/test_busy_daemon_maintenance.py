@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -20,10 +21,12 @@ from daecore.daemon.recovery import recover_offline_maintenance
 from daecore.daemon.tls import generate_identity
 from daecore.paths import home
 from daecore.relay_support import processes, protocol
+from tests._helpers.processes import kill_process_tree
 from tests.daemon._recovery_support import provisional_entry
 from tests.daemon.test_pinned_tls import listener, silent_listener
 
 QUIESCE, REOPEN = '/admin/maintenance/quiesce', '/admin/maintenance/reopen'
+THIS_PROCESS = os.getpid()
 INTENT = SimpleNamespace(intent_hash='a' * 64, correlation_id='b' * 32)
 
 
@@ -57,15 +60,15 @@ def busy_daemon(isolated_control):
         yield daemon
 
 
-def _publish(port, certificate, *, started_earlier=0):
+def _publish(port, certificate, *, pid=THIS_PROCESS, started_earlier=0):
     """Publish this test's process as the daemon, or a process that had its number before it.
 
     With ``started_earlier=None`` the record does not say when its process started.
     """
-    boot, separator, ticks = processes.process_start_token(os.getpid()).rpartition(':')
+    boot, separator, ticks = processes.process_start_token(pid).rpartition(':')
     start = None if started_earlier is None else f'{boot}{separator}{int(ticks) - started_earlier}'
     write_pidfile(home() / 'daemon.pid', running_record(
-        pid=os.getpid(), host='127.0.0.1', port=port, started_at=1, version='test',
+        pid=pid, host='127.0.0.1', port=port, started_at=1, version='test',
         runtime_fingerprint=runtime_fingerprint(), python_executable=sys.executable,
         config=str(authority_config_path()), attach_token='secret', tls_certificate=certificate,
         process_start_token=start,
@@ -134,6 +137,21 @@ def test_a_silent_daemon_keeps_the_records_that_can_still_resume_it(silent_daemo
     assert read_maintenance_manifest() == manifest
 
 
+def test_ending_the_silent_daemon_that_recovery_names_lets_it_finish(silent_daemon):
+    daemon = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
+    try:
+        _publish(silent_daemon.port, silent_daemon.certificate, pid=daemon.pid)
+        provisional_entry()
+        with pytest.raises(MaintenanceFenceError, match=f'end process {daemon.pid} first'):
+            recover_offline_maintenance(SimpleNamespace(), apply=True, restart_daemon=False)
+    finally:
+        kill_process_tree(daemon)
+
+    recover_offline_maintenance(SimpleNamespace(), apply=True, restart_daemon=False)
+
+    assert read_maintenance_manifest() is None
+
+
 @pytest.mark.parametrize('record', [{'started_earlier': 1}, {'started_earlier': None}, None],
                          ids=['an earlier process with its number', 'a process of unknown start', 'nothing'])
 def test_a_silent_listener_not_proven_to_be_the_published_daemon_never_blocks_recovery(silent_daemon, record):
@@ -147,7 +165,7 @@ def test_a_silent_listener_not_proven_to_be_the_published_daemon_never_blocks_re
 
 
 @pytest.mark.parametrize(('started_earlier', 'refusal'), [
-    (0, f'running as process {os.getpid()} but did not answer; end that process'),
+    (0, f'running as process {os.getpid()} but did not answer; try again, and if this repeats, end that process'),
     (1, 'not as a proven Daecore; stop the program that uses it'),
 ], ids=['the published daemon', 'a later process with its number'])
 def test_a_silent_listener_is_named_as_daecore_only_when_it_is_the_published_process(

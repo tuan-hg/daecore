@@ -129,7 +129,7 @@ def test_a_service_that_never_answers_is_named_and_ending_it_lets_the_update_thr
     assert refused['status'] == 'failed' and 'repair' not in refused
     assert refused['detail'] == (
         f'Daecore could not be paused safely: it is running as process {service.pid} but did not answer; '
-        'end that process, then try again'
+        'try again, and if this repeats, end that process first'
     )
     assert update()['status'] == 'committed'
 
