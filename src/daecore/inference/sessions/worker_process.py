@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import freed_memory
 from daecore.inference import execution
 from daecore.inference.execution import (
     NATIVE_OPERATION_SECONDS,
@@ -16,6 +17,8 @@ from daecore.inference.execution import (
 
 from ._session_interface import describe
 from ._worker_protocol import _decode_worker_admission, _worker_failure
+
+_IDLE_SECONDS = 1.
 
 
 @dataclass
@@ -46,6 +49,9 @@ def serve(connection) -> None:
 def _serve_next(connection, sessions) -> bool:
     """Answer one request. False once the service has closed the connection."""
     try:
+        # Only in a pause. Between two batches the next one would need the memory again.
+        if freed_memory.is_kept() and not connection.poll(_IDLE_SECONDS):
+            freed_memory.give_back()
         request = _Request(connection.recv())
     except (EOFError, OSError):
         return False

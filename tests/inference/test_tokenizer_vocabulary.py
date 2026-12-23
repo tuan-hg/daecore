@@ -18,7 +18,7 @@ from tokenizers import (
     processors,
 )
 
-from daecore import tokenizer_assets
+from daecore import freed_memory
 from daecore.tokenizer_assets import load_untruncated_tokenizer, query_tokenizer_for_bundle
 
 
@@ -125,8 +125,8 @@ def test_both_readers_return_freed_memory_on_linux_only(tmp_path, monkeypatch, p
     path, proof, _expected = _bundle(tmp_path)
     passage, calls = Tokenizer.from_file(str(path)), []
     system = SimpleNamespace(**({'malloc_trim': lambda pad: calls.append(pad)} if library == 'glibc' else {}))
-    monkeypatch.setattr(tokenizer_assets, 'sys', SimpleNamespace(platform=platform))
-    monkeypatch.setattr(tokenizer_assets, 'ctypes', SimpleNamespace(CDLL=lambda _name: system, c_size_t=ctypes.c_size_t))
+    monkeypatch.setattr(freed_memory, 'sys', SimpleNamespace(platform=platform))
+    monkeypatch.setattr(freed_memory, 'ctypes', SimpleNamespace(CDLL=lambda _name: system, c_size_t=ctypes.c_size_t))
     query = query_tokenizer_for_bundle(tmp_path, passage, verified_view=proof)
     assert load_untruncated_tokenizer(path)[0] is query
     assert calls == returned

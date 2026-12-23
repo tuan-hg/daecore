@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from daecore import freed_memory
 from daecore.inference import execution
 from daecore.inference.failures import AcceleratorError
-from daecore.inference.sessions import worker_process
+from daecore.inference.sessions import model_worker, worker_process
+from tests._helpers.model_workers import leaves_freed_memory
 
 
 def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatch):
@@ -99,6 +102,9 @@ def test_worker_exits_cleanly_when_parent_socket_is_reset(monkeypatch, disconnec
             if self.sends > 1:
                 raise ConnectionResetError('parent exited')
 
+        def poll(self, _seconds):
+            return True
+
         def recv(self):
             if disconnect_at == 'receive':
                 raise ConnectionResetError('parent exited')
@@ -119,6 +125,10 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
     class _Connection:
         def send(self, payload):
             calls.append(("send", payload))
+
+        @staticmethod
+        def poll(_seconds):
+            return True
 
         @staticmethod
         def recv():
@@ -152,6 +162,9 @@ def test_worker_refuses_native_work_without_an_admitted_ticket(monkeypatch, tick
     class Connection:
         def send(self, response):
             responses.append(response)
+
+        def poll(self, _seconds):
+            return True
 
         def recv(self):
             try:
@@ -348,3 +361,45 @@ def test_worker_loads_cuda_libraries_before_it_builds_a_cuda_session(monkeypatch
     }, sessions={})
 
     assert events == ['preload', 'construct']
+
+
+def test_freed_memory_goes_back_in_a_pause_and_not_between_two_batches(monkeypatch):
+    steps, arrived = [], iter([True, True, False, True, False])
+
+    class Connection:
+        def poll(self, seconds):
+            assert seconds == 1
+            return next(arrived)
+
+        def recv(self):
+            if steps.count('batch') == 4:
+                raise EOFError
+            return {}
+
+        def send(self, message):
+            steps.append(message.get('kind', 'batch'))
+
+        def close(self):
+            steps.append('closed')
+
+    monkeypatch.setattr(freed_memory, 'is_kept', lambda: True)
+    monkeypatch.setattr(freed_memory, 'give_back', lambda: steps.append('returned'))
+    worker_process.serve(Connection())
+    assert steps == ['ready', 'batch', 'batch', 'returned', 'batch', 'batch', 'returned', 'closed']
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Daecore returns freed memory on Linux only')
+def test_an_idle_model_process_gives_its_freed_memory_back():
+    import psutil
+
+    client = model_worker._WorkerClient(worker_main=leaves_freed_memory)
+    try:
+        client.request('run_session', {}, timeout_sec=5., start=True)
+        process = psutil.Process(client._process.pid)
+        held = process.memory_full_info().uss
+        until = time.monotonic() + 10
+        while process.memory_full_info().uss > held - (64 << 20):
+            assert time.monotonic() < until, 'the process still holds what its last batch freed'
+            time.sleep(.05)
+    finally:
+        client.shutdown()

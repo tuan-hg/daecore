@@ -50,3 +50,14 @@ def delayed_after_ready(connection, *, hold=None):
         time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
         connection.send({'request_id': message['request_id'],
                          'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
+
+
+def leaves_freed_memory(connection) -> None:
+    from daecore.inference.sessions import worker_process
+
+    def frees_all_but_the_last(_message, *, sessions):
+        blocks = [bytes(1000) for _ in range(100_000)]
+        sessions['held'] = blocks[-1]  # the C library can shrink a heap only behind its last block
+
+    worker_process.handle_request = frees_all_but_the_last
+    worker_process.serve(connection)
