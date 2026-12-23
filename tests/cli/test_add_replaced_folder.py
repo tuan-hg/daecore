@@ -26,14 +26,14 @@ def test_add_recreated_root_adopts_it_through_catchup(tmp_path):
     make_workspace(root, doc_name='old.md', body='# Old\n\nThe old checkout describes the retired deployment process.\n')
     assert add_folder(root) == 0
     original = workspace_at_root(load_registry(), str(root))
+    # Some file systems give a new folder the number of a removed one, which would make both the
+    # same folder to Daecore. So the new one exists before the old one goes.
+    recreated = tmp_path / 'recreated'
+    make_workspace(recreated, doc_name='new.md', body='# New\n\nThe new checkout describes the current deployment process.\n')
     (root / 'docs' / 'old.md').unlink()
     (root / 'docs').rmdir()
     root.rmdir()
-    # Some file systems give the next new folder the number the removed one had, and the
-    # recreated root would then be the same folder to Daecore. These take those numbers first.
-    for holder in ('holds-a-number', 'holds-another'):
-        (tmp_path / holder).mkdir()
-    make_workspace(root, doc_name='new.md', body='# New\n\nThe new checkout describes the current deployment process.\n')
+    recreated.rename(root)
     assert root_identity(root) != original.root_identity
     assert add_folder(root) == 0
     adopted = load_registry().get(original.workspace_id)

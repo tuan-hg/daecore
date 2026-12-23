@@ -279,13 +279,13 @@ def corpus(install_project):
 
 
 @pytest.fixture
-def indexed_corpus(corpus):
+def indexed_corpus(corpus, monkeypatch):
     from daecore.config import load_config
     from daecore.retrieval.rebuild import build_global_index
     from daecore.workspace.registry import load_registry
     from tests._helpers.model_stubs import model_free_release_stack
 
-    with model_free_release_stack():
+    with model_free_release_stack(monkeypatch=monkeypatch):
         config = load_config()
         build_global_index(config, load_registry())
         yield corpus, config

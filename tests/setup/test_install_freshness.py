@@ -43,7 +43,7 @@ def discovered_index(corpus, monkeypatch):
     )
     (corpus / "events.md").write_text("# Events\n\nThe service answered every health check.\n")
 
-    with model_free_release_stack():
+    with model_free_release_stack(monkeypatch=monkeypatch):
         config = load_config()
         build_global_index(config, load_registry())
         reader = connections.open_db_readonly(str(config.index_path), allow_wal=True)
