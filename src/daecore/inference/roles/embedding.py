@@ -54,6 +54,7 @@ class _RoleEncoder:
         bundle = Path(specific_model_path)
         # Prepare everything that can fail in the tokenizers before a native session takes its memory.
         self.tokenizer = _passage_tokenizer(bundle, spec, providers[0])
+        # Keep this read last. On Linux it also gives back the memory that the read above has freed.
         self._query = (query_tokenizer_for_bundle(bundle, self.tokenizer, verified_view=EMBEDDING_QUERY_VIEW),
                        self.tokenizer.padding)
         self.model_path = bundle / spec.onnx_file

@@ -1,7 +1,11 @@
 """Read-only tokenizer vocabularies shared by text counting and model inputs."""
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import functools
 import hashlib
+import sys
 import threading
 from pathlib import Path
 from weakref import WeakValueDictionary, ref
@@ -10,6 +14,27 @@ _untruncated_tokenizers = WeakValueDictionary()
 _tokenizer_lock = threading.Lock()
 
 
+def _return_freed_memory() -> None:
+    """Give Linux back what this process has freed. Its C library would keep that memory for the process."""
+    if not sys.platform.startswith('linux'):
+        return
+    with contextlib.suppress(OSError, AttributeError):  # another C library, such as musl, has no such call
+        trim = ctypes.CDLL(None).malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim(0)
+
+
+def _reads_whole_file(read):
+    """Reading a tokenizer file frees more memory than it keeps, over 200 MiB for the search model."""
+    @functools.wraps(read)
+    def reader(*args, **kwargs):
+        result = read(*args, **kwargs)
+        _return_freed_memory()
+        return result
+    return reader
+
+
+@_reads_whole_file
 def load_untruncated_tokenizer(path: Path):
     """Reuse an unpadded encoder while a consumer holds these exact artifact bytes."""
     raw = path.read_bytes()
@@ -67,6 +92,7 @@ def _query_view(configured, expected_digest):
     return None
 
 
+@_reads_whole_file
 def query_tokenizer_for_bundle(bundle: Path, configured, *, verified_view: tuple[str, str] | None = None):
     """The vocabulary for queries, shared with every counter of the same file, and never the caller's own reader."""
     raw = (bundle / "tokenizer.json").read_bytes()

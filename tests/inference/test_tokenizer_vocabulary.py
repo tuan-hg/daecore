@@ -1,8 +1,11 @@
 """A shared vocabulary must not share truncation, padding or changed preprocessing."""
+import ctypes
 import gc
 import hashlib
+import sys
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from tokenizers import (
@@ -15,6 +18,7 @@ from tokenizers import (
     processors,
 )
 
+from daecore import tokenizer_assets
 from daecore.tokenizer_assets import load_untruncated_tokenizer, query_tokenizer_for_bundle
 
 
@@ -112,3 +116,45 @@ def test_concurrent_construction_converges_on_one_vocabulary_across_paths(tmp_pa
     assert counter.to_str() == expected.to_str()
     counter.model.dropout = 0.125
     assert all(passage.model.dropout == 0.125 for _, passage in roles if passage is not None)
+
+
+@pytest.mark.parametrize('platform,library,returned', [
+    ('linux', 'glibc', [0, 0]), ('linux', 'musl', []), ('win32', 'glibc', []), ('darwin', 'glibc', []),
+])
+def test_both_readers_return_freed_memory_on_linux_only(tmp_path, monkeypatch, platform, library, returned):
+    path, proof, _expected = _bundle(tmp_path)
+    passage, calls = Tokenizer.from_file(str(path)), []
+    system = SimpleNamespace(**({'malloc_trim': lambda pad: calls.append(pad)} if library == 'glibc' else {}))
+    monkeypatch.setattr(tokenizer_assets, 'sys', SimpleNamespace(platform=platform))
+    monkeypatch.setattr(tokenizer_assets, 'ctypes', SimpleNamespace(CDLL=lambda _name: system, c_size_t=ctypes.c_size_t))
+    query = query_tokenizer_for_bundle(tmp_path, passage, verified_view=proof)
+    assert load_untruncated_tokenizer(path)[0] is query
+    assert calls == returned
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='only the C library on Linux keeps freed memory')
+def test_a_large_file_leaves_no_freed_memory_in_the_process(tmp_path):
+    import psutil
+
+    letters, merges = 'abcdefghijklmnopqrstuvwxyz', []
+    known = list(letters)
+    for left in known:  # grows while it is read
+        if len(merges) > 100_000:
+            break
+        merges += [(left, right) for right in letters]
+        known += [left + right for right in letters]
+    path = tmp_path / 'tokenizer.json'
+    Tokenizer(models.BPE({word: number for number, word in enumerate(known)}, merges)).save(str(path))
+    own, trim = psutil.Process(), ctypes.CDLL(None).malloc_trim
+
+    def still_held():
+        before = own.memory_full_info().uss
+        trim(0)
+        return before - own.memory_full_info().uss
+
+    plain = Tokenizer.from_file(str(path))
+    left_by_a_plain_read = still_held()
+    ours, _digest = load_untruncated_tokenizer(path)
+    assert left_by_a_plain_read > 16 << 20
+    assert still_held() < left_by_a_plain_read / 4
+    assert ours.encode('abcz').ids == plain.encode('abcz').ids
