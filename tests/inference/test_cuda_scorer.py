@@ -33,15 +33,15 @@ def test_packaged_operations_match_the_registered_build():
         assert b'pkg.torch.onnx.stack_trace' not in data
 
 
-def test_unsupported_chains_keep_the_original_session_arguments(tmp_path, monkeypatch):
+def test_unsupported_chains_keep_the_original_session_arguments_and_only_a_cpu_session_has_no_pool(tmp_path, monkeypatch):
     path = tmp_path / 'model.onnx'
-    options = object()
     monkeypatch.setattr(scoring, 'BUILD', replace(scoring.BUILD, package=tmp_path))
     runtime = SimpleNamespace(__version__=ONNX_RUNTIME_VERSION, InferenceSession=lambda path, **options: (path, options))
-    for providers in (['CPUExecutionProvider'], ['CUDAExecutionProvider']):
-        (original, arguments), implementation = create_session(runtime, path, providers, lambda: options, None)
+    for providers, pool in ((['CPUExecutionProvider'], False), (['CUDAExecutionProvider'], True)):
+        options = SimpleNamespace(enable_cpu_mem_arena=True)
+        (original, arguments), implementation = create_session(runtime, path, providers, lambda options=options: options, None)
         assert implementation is None and original == str(path)
-        assert arguments['sess_options'] is options
+        assert arguments['sess_options'] is options and options.enable_cpu_mem_arena is pool
     assert not scoring.eligible_model(path, CUDA, '1.25')
     assert not scoring.eligible_model(path.with_name('model.vulkan.onnx'), CUDA, ONNX_RUNTIME_VERSION)
 

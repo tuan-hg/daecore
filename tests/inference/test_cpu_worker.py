@@ -6,6 +6,7 @@ boundary, its watchdog and the shared model queue are what is under test.
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 import numpy as np
@@ -64,6 +65,37 @@ def test_a_cpu_worker_words_the_failure_of_a_call_that_names_no_provider():
         assert caught.value.provider == CPU and 'GPU' not in str(caught.value)
     finally:
         client.shutdown()
+
+
+@pytest.mark.skipif(sys.platform == 'darwin', reason='macOS decides itself when freed pages leave this count')
+def test_a_cpu_session_gives_back_the_memory_of_a_large_run(tmp_path):
+    import onnx
+    import onnxruntime
+    import psutil
+    from onnx import TensorProto, helper
+
+    from daecore.inference.providers import create_session, resident_session_options
+
+    graph = helper.make_graph(
+        [helper.make_node('Expand', ['one', 'size'], ['wide']),
+         helper.make_node('ReduceSum', ['wide'], ['sum'], keepdims=0)],
+        'wide', [helper.make_tensor_value_info('size', TensorProto.INT64, [1])],
+        [helper.make_tensor_value_info('sum', TensorProto.FLOAT, [])],
+        [helper.make_tensor('one', TensorProto.FLOAT, [1], [1.0])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
+    model.ir_version = 9
+    onnx.save(model, tmp_path / 'wide.onnx')
+    session, _scorer = create_session(onnxruntime, tmp_path / 'wide.onnx', [CPU], resident_session_options, None)
+
+    def run(size):
+        return float(session.run(None, {'size': np.array([size], dtype=np.int64)})[0])
+
+    assert run(1) == 1.
+    own = psutil.Process()
+    before = own.memory_full_info().uss
+    assert run(32 << 20) == 32 << 20  # 128 MiB of floats
+    assert own.memory_full_info().uss - before < 32 << 20
 
 
 def test_a_cpu_session_runs_and_accounts_its_memory_in_the_cpu_worker(counting_model):

@@ -241,7 +241,12 @@ def create_session(ort, path: Path, providers: list[str], make_options, memory_l
     def arguments():
         # Registering a custom library mutates the options even if session
         # creation subsequently fails. Never retry with those options.
-        return session_arguments(providers, options=make_options(), cuda_memory_limit_bytes=memory_limit)
+        options = make_options()
+        if options is not None and providers == ['CPUExecutionProvider']:
+            # The pool would keep the largest batch as long as the session lives. Without it a run takes its memory
+            # from the system and gives it back, in the same time.
+            options.enable_cpu_mem_arena = False
+        return session_arguments(providers, options=options, cuda_memory_limit_bytes=memory_limit)
 
     from daecore.runtime_contracts import WEBGPU_PROVIDER
 
