@@ -15,7 +15,7 @@ from itertools import accumulate
 from pathlib import Path
 from threading import Lock
 
-from daecore.tokenizer_assets import load_untruncated_tokenizer
+from daecore.tokenizer_assets import SearchTokenizer, load_untruncated_tokenizer
 
 TOKEN_COUNT_CACHE_SIZE = 32_768
 
@@ -73,6 +73,8 @@ def _encode_one_at_a_time(encoder, texts: Sequence[str]):
 
 
 def _supports_document_counts(encoder, tokenizer_type):
+    if type(encoder) is SearchTokenizer:
+        return True
     if type(encoder) is not tokenizer_type:
         return False
     if encoder.padding is not None or encoder.truncation is not None:

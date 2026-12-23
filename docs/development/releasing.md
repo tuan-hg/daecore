@@ -22,6 +22,11 @@ Keep the pin and hashes in place while developing Core. You can release Daecore
 with those wheels even if the checkout builds a newer Core. Change the
 app pin and hashes together when you decide to ship the new Core.
 
+If the app on `main` already needs the newer Core, `core.lock` holds the pin
+without hashes. CI then tests the app with the Core it builds from the
+checkout. No Daecore release can be built until the new Core is released and
+its hashes are back.
+
 A release candidate is spelled differently in each place:
 
 | Where | Spelling |
@@ -132,8 +137,9 @@ a new Core, rehearse it before tagging Daecore.
 
 2. Check that the version's entry in `core/CHANGELOG.md` covers every change to
    the package since the last tag (`git log core-v<last>..HEAD -- core`). Leave
-   the app's `daecore-core==` pin and `core.lock` intact. Check the current
-   locks.
+   the app's `daecore-core==` pin and `core.lock` intact. If `core.lock` has no
+   hashes, set the new version in both instead, because a pin without hashes
+   must match the Core in the checkout. Check the current locks.
 
    ```text
    python scripts/lock_runtime.py --check

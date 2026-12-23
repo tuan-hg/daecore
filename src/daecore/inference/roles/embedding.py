@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from tokenizers import Tokenizer
 
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.batch_geometry import (
@@ -21,17 +20,12 @@ from daecore.inference.batch_geometry import (
 )
 from daecore.inference.execution import inference_batch, request_lock
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
-from daecore.inference.model.registry import EMBEDDING_QUERY_VIEW, EmbedModelSpec
+from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.profile import ModelRole
 from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.locked_session import LockedSession
-from daecore.tokenizer_assets import query_tokenizer_for_bundle
-
-
-def _padded_width(length, padding):
-    multiple = padding['pad_to_multiple_of'] or 1
-    return ((padding['length'] or length) + multiple - 1) // multiple * multiple
+from daecore.tokenizer_assets import search_tokenizer
 
 
 class _InputRow(NamedTuple):
@@ -40,7 +34,7 @@ class _InputRow(NamedTuple):
 
 
 class _RoleEncoder:
-    """The search model: its tokenizers for passages and queries, and one session in the model worker.
+    """The search model: its vocabulary, and one session in the model worker.
 
     The graph pools and normalizes its own output, so a run returns one finished vector per text.
     """
@@ -52,11 +46,9 @@ class _RoleEncoder:
             raise ValueError('the embedding graph must pool and normalize its own output')
         self.input_spec = spec
         bundle = Path(specific_model_path)
-        # Prepare everything that can fail in the tokenizers before a native session takes its memory.
-        self.tokenizer = _passage_tokenizer(bundle, spec, providers[0])
-        # Keep this read last. On Linux it also gives back the memory that the read above has freed.
-        self._query = (query_tokenizer_for_bundle(bundle, self.tokenizer, verified_view=EMBEDDING_QUERY_VIEW),
-                       self.tokenizer.padding)
+        # Read the vocabulary first, so that a bad file fails before a native session takes its memory.
+        self.tokenizer = search_tokenizer(bundle / 'tokenizer.json')
+        self._width_step = PAD_MULTIPLE if providers[0] == 'WebGpuExecutionProvider' else 1
         self.model_path = bundle / spec.onnx_file
         self.model = LockedSession(create_resident_session(
             self.model_path, providers=list(providers), intra_op_threads=threads,
@@ -64,62 +56,34 @@ class _RoleEncoder:
         ))
 
     def tokenize(self, documents, *, input_role='passage'):
-        if input_role == 'passage':
-            return self.tokenizer.encode_batch([self.input_spec.document_prefix + text for text in documents])
-        if input_role == 'query':
-            return self._tokenize_queries(documents)
-        raise ValueError('embedding input_role must be passage or query')
+        read = {'passage': self._passage, 'query': self._question}.get(input_role)
+        if read is None:
+            raise ValueError('embedding input_role must be passage or query')
+        return [_InputRow(ids, [1] * len(ids)) for ids in map(read, documents)]
 
-    def _tokenize_queries(self, documents):
-        """Queries share the vocabulary but are read whole: one past its window is refused, never cut."""
-        tokenizer, padding = self._query
+    def _passage(self, text):
+        ids, window = self.tokenizer.encode(self.input_spec.document_prefix + text).ids, self.input_spec.max_seq_len
+        return ids if len(ids) <= window else [*ids[:window - 1], ids[-1]]
+
+    def _question(self, text):
+        """A question is read whole: one past its window is refused, never cut."""
+        ids = self.tokenizer.encode(self.input_spec.query_prefix + text).ids
         window = self.input_spec.query_max_seq_len or self.input_spec.max_seq_len
-        rows = []
-        for text in documents:
-            row = tokenizer.encode(self.input_spec.query_prefix + text)
-            if len(row) > window:
-                raise QueryWindowExceeded(model='embedder', tokens=len(row), limit=window)
-            rows.append(row)
-        width = _padded_width(max(map(len, rows), default=0), padding)
-        for row in rows:
-            row.pad(width, direction=padding['direction'], pad_id=padding['pad_id'],
-                    pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
-        return rows
-
-    def _fit(self, rows, longest):
-        """The rows with only the padding this group needs. The planner tokenized a whole window, and a group may
-        shrink again after a refusal."""
-        padding = self._query[1]
-        width, held = _padded_width(longest, padding), len(rows[0])
-        if width == held:
-            return rows
-        keep = slice(held - width, None) if padding['direction'] == 'left' else slice(width)
-        return [_InputRow(row.ids[keep], row.attention_mask[keep]) for row in rows]
+        if len(ids) > window:
+            raise QueryWindowExceeded(model='embedder', tokens=len(ids), limit=window)
+        return ids
 
     def embed(self, rows, longest):
         """One vector per row of ``tokenize``, in order. ``longest`` counts the tokens of the longest text."""
-        rows = self._fit(rows, longest)
-        vectors = self.model.run(None, {
-            'input_ids': np.array([row.ids for row in rows], dtype=np.int64),
-            'attention_mask': np.array([row.attention_mask for row in rows], dtype=np.int64),
-        })[0]
+        width = -(-longest // self._width_step) * self._width_step
+        ids = np.full((len(rows), width), self.tokenizer.fill, dtype=np.int64)
+        mask = np.zeros_like(ids)
+        for at, row in enumerate(rows):
+            ids[at, :len(row.ids)], mask[at, :len(row.ids)] = row
+        vectors = self.model.run(None, {'input_ids': ids, 'attention_mask': mask})[0]
         if vectors.ndim != 2:
             raise ValueError(f'the embedding graph returned shape {vectors.shape}, not one vector per text')
         return vectors
-
-
-def _passage_tokenizer(bundle: Path, spec: EmbedModelSpec, provider: str) -> Tokenizer:
-    """The bundle's tokenizer, which carries its own padding, cut to the passage limit.
-
-    Queries and chunk counts share its vocabulary. This view alone is mutable.
-    """
-    tokenizer = Tokenizer.from_file(str(bundle / 'tokenizer.json'))
-    if tokenizer.padding is None:
-        raise ValueError(f'the tokenizer in {bundle} names no padding')
-    tokenizer.enable_truncation(max_length=spec.max_seq_len)
-    if provider == 'WebGpuExecutionProvider':
-        tokenizer.enable_padding(**{**tokenizer.padding, 'pad_to_multiple_of': PAD_MULTIPLE})
-    return tokenizer
 
 
 class _EmbeddingSession:

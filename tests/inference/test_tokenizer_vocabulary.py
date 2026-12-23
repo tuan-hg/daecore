@@ -1,134 +1,87 @@
-"""A shared vocabulary must not share truncation, padding or changed preprocessing."""
+"""One reader for each tokenizer file, shared by everyone who holds the same bytes."""
 import ctypes
 import gc
-import hashlib
 import sys
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
-from tokenizers import (
-    AddedToken,
-    Tokenizer,
-    decoders,
-    models,
-    normalizers,
-    pre_tokenizers,
-    processors,
-)
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from daecore import freed_memory
-from daecore.tokenizer_assets import load_untruncated_tokenizer, query_tokenizer_for_bundle
+from daecore.tokenizer_assets import SearchTokenizer, load_untruncated_tokenizer, search_tokenizer
+from tests._helpers.search_vocabulary import SPACE, word_merges, write_vocabulary
 
 
-def _bundle(folder):
+def _search_file(folder):
     path = folder / 'tokenizer.json'
-    tokenizer = Tokenizer(models.BPE({'a': 0, 'b': 1, 'ab': 2, '[UNK]': 3}, [('a', 'b')], unk_token='[UNK]'))
-    tokenizer.normalizer = normalizers.NFC()
-    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    tokenizer.decoder = decoders.BPEDecoder()
-    tokenizer.add_special_tokens([AddedToken('[SEP]', normalized=False)])
-    tokenizer.add_tokens([AddedToken('a b', single_word=True, lstrip=True)])
-    tokenizer.post_processor = processors.TemplateProcessing(
-        single='$A [SEP]', special_tokens=[('[SEP]', 4)],
-    )
+    write_vocabulary(path, word_merges('ab', f'{SPACE}ab'), letters=f'abc{SPACE}', added=['<sep>'])
+    return path
+
+
+def _other_file(folder):
+    path = folder / 'tokenizer.json'
+    tokenizer = Tokenizer(models.WordLevel({'[UNK]': 0, 'ab': 1}, unk_token='[UNK]'))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     tokenizer.enable_truncation(max_length=3)
-    tokenizer.enable_padding(length=3, pad_id=3, pad_token='[UNK]')
+    tokenizer.enable_padding(length=3)
     tokenizer.save(str(path))
-    expected = Tokenizer.from_file(str(path))
-    expected.no_padding()
-    expected.no_truncation()
-    proof = hashlib.sha256(path.read_bytes()).hexdigest(), hashlib.sha256(expected.to_str().encode()).hexdigest()
-    return path, proof, expected
+    return path
 
 
-@pytest.mark.parametrize('counter_first', [False, True])
-def test_independent_role_settings_share_the_model_in_either_order(tmp_path, counter_first):
-    path, proof, expected = _bundle(tmp_path)
-    if counter_first:
-        counter, _ = load_untruncated_tokenizer(path)
-    passage = Tokenizer.from_file(str(path))
-    before = passage.to_str()
-    query = query_tokenizer_for_bundle(tmp_path, passage, verified_view=proof)
-    if not counter_first:
-        counter, _ = load_untruncated_tokenizer(path)
-    assert query is counter and query.to_str() == expected.to_str()
-    assert passage.to_str() == before
-    sample = 'ab ab ab ab ab [SEP] a b'
-    assert len(passage.encode(sample)) == 3 < len(query.encode(sample))
-    passage.enable_padding(length=7, direction='left')
-    passage.enable_truncation(max_length=5)
-    assert len(passage.encode(sample)) == 7
-    assert query.encode(sample).ids == expected.encode(sample).ids
-    assert query.padding is None and query.truncation is None
-    # An equivalent copy would also pass all the encoding checks. Probe the
-    # shared BPE model only after encoding, on this fixture's private handles.
-    passage.model.dropout = 0.25
-    assert query.model.dropout == 0.25
-    reference = weakref.ref(query)
-    del query, counter
-    gc.collect()
-    assert reference() is None
+def test_the_search_model_is_read_by_core_exactly_as_the_library_would(tmp_path):
+    path = _search_file(tmp_path)
+    ours, library = search_tokenizer(path), Tokenizer.from_file(str(path))
+    library.no_padding()
+    assert type(ours) is SearchTokenizer
+    for text in ('', 'ab ab<sep> c', '\u00e9 ab<eos>', 'x' * 70):
+        for special in (True, False):
+            mine, theirs = (reader.encode(text, add_special_tokens=special) for reader in (ours, library))
+            assert (mine.ids, mine.offsets, len(mine)) == (theirs.ids, theirs.offsets, len(theirs))
+            assert (mine.special_tokens_mask, mine.attention_mask) == (theirs.special_tokens_mask, theirs.attention_mask)
+    assert [len(row) for row in ours.encode_batch(['ab', 'ab ab'])] == [3, 5]
+    assert ours.num_special_tokens_to_add(False) == library.num_special_tokens_to_add(False)
 
 
-@pytest.mark.parametrize('change', ['bytes', 'proof', 'normalizer', 'model', 'special switch'])
-def test_unverified_pipeline_cannot_replace_the_counter(tmp_path, change):
-    path, proof, expected = _bundle(tmp_path)
-    passage = Tokenizer.from_file(str(path))
-    if change == 'bytes':
-        path.write_bytes(path.read_bytes() + b'\n')
-    elif change == 'proof':
-        proof = proof[0], '0' * 64
-    elif change == 'normalizer':
-        passage.normalizer = normalizers.Lowercase()
-    elif change == 'model':
-        passage.model.dropout = 0.5
-    elif change == 'special switch':
-        passage.encode_special_tokens = True
-    before = passage.to_str()
-    query = query_tokenizer_for_bundle(tmp_path, passage, verified_view=proof)
-    counter, _ = load_untruncated_tokenizer(path)
-    assert counter.to_str() == expected.to_str() and counter.model.dropout is None
-    assert passage.to_str() == before
-    assert query is counter
-    passage.model.dropout = 0.75
-    assert counter.model.dropout is None
+def test_a_file_with_other_rules_goes_to_the_library_without_its_limits(tmp_path):
+    path = _other_file(tmp_path)
+    tokenizer, _digest = load_untruncated_tokenizer(path)
+    assert type(tokenizer) is Tokenizer
+    assert tokenizer.encode('ab ab ab ab').ids == [1] * 4 and len(tokenizer.encode('ab')) == 1
+    with pytest.raises(ValueError, match='not the vocabulary of a search model'):
+        search_tokenizer(path)
 
 
-def test_concurrent_construction_converges_on_one_vocabulary_across_paths(tmp_path):
-    path, proof, expected = _bundle(tmp_path)
+@pytest.mark.parametrize('write', [_search_file, _other_file])
+def test_everyone_with_the_same_bytes_shares_one_reader_until_the_last_lets_go(tmp_path, write):
+    path = write(tmp_path)
     other = tmp_path / 'staged'
     other.mkdir()
     (other / path.name).write_bytes(path.read_bytes())
-
-    def open_role(i):
-        folder = other if i % 2 else tmp_path
-        if i % 3 == 0:
-            return load_untruncated_tokenizer(folder / path.name)[0], None
-        passage = Tokenizer.from_file(str(folder / path.name))
-        return query_tokenizer_for_bundle(folder, passage, verified_view=proof), passage
-
     with ThreadPoolExecutor(max_workers=6) as pool:
-        roles = list(pool.map(open_role, range(12)))
-    counter = roles[0][0]
-    assert all(query is counter for query, _ in roles)
-    assert counter.to_str() == expected.to_str()
-    counter.model.dropout = 0.125
-    assert all(passage.model.dropout == 0.125 for _, passage in roles if passage is not None)
+        loaded = list(pool.map(load_untruncated_tokenizer, [path, other / path.name] * 6))
+    readers = {id(reader) for reader, _digest in loaded}
+    assert len(readers) == 1 and len({digest for _reader, digest in loaded}) == 1
+    held = weakref.ref(loaded[0][0])
+    path.write_bytes(path.read_bytes() + b'\n')
+    changed, digest = load_untruncated_tokenizer(path)
+    assert changed is not held() and digest != loaded[0][1]
+    del loaded
+    gc.collect()
+    assert held() is None
 
 
 @pytest.mark.parametrize('platform,library,returned', [
-    ('linux', 'glibc', [0, 0]), ('linux', 'musl', []), ('win32', 'glibc', []), ('darwin', 'glibc', []),
+    ('linux', 'glibc', [0]), ('linux', 'musl', []), ('win32', 'glibc', []), ('darwin', 'glibc', []),
 ])
-def test_both_readers_return_freed_memory_on_linux_only(tmp_path, monkeypatch, platform, library, returned):
-    path, proof, _expected = _bundle(tmp_path)
-    passage, calls = Tokenizer.from_file(str(path)), []
+def test_reading_a_file_returns_freed_memory_once_and_on_linux_only(tmp_path, monkeypatch, platform, library, returned):
+    path, calls = _search_file(tmp_path), []
     system = SimpleNamespace(**({'malloc_trim': lambda pad: calls.append(pad)} if library == 'glibc' else {}))
     monkeypatch.setattr(freed_memory, 'sys', SimpleNamespace(platform=platform))
     monkeypatch.setattr(freed_memory, 'ctypes', SimpleNamespace(CDLL=lambda _name: system, c_size_t=ctypes.c_size_t))
-    query = query_tokenizer_for_bundle(tmp_path, passage, verified_view=proof)
-    assert load_untruncated_tokenizer(path)[0] is query
+    first = load_untruncated_tokenizer(path)
+    assert load_untruncated_tokenizer(path)[0] is first[0]
     assert calls == returned
 
 

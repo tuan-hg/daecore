@@ -39,6 +39,11 @@ def write_vocabulary(path: Path, merges, *, letters: str, added=()) -> dict[str,
     return ids
 
 
+def word_merges(*words: str) -> list[tuple[str, str]]:
+    """The pairs that make each word one piece, letter by letter."""
+    return list(dict.fromkeys((word[:end], word[end]) for word in words for end in range(1, len(word))))
+
+
 def random_merges(draw: random.Random, letters: str, count: int) -> list[tuple[str, str]]:
     """Pairs of letters and of earlier pairs, so that merges overlap, nest and make the same piece in several ways."""
     known, merges = list(letters), {}

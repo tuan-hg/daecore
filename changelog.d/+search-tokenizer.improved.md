@@ -1,0 +1,1 @@
+Reduced the RAM of the Daecore service by about 95 MiB after a start, and by 150 MiB or more once it has indexed many files. Its first answer after a start comes sooner, it splits files into passages faster, and it no longer installs FastEmbed.

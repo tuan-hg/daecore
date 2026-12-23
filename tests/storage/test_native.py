@@ -35,8 +35,6 @@ def test_load_refuses_incompatible_or_incomplete_companions(monkeypatch, attribu
 def test_the_vocabulary_splits_every_text_as_the_library_does(tmp_path, seed):
     from tokenizers import Tokenizer
 
-    if not hasattr(native.load(), 'Vocabulary'):
-        pytest.skip('the published Core cannot read a vocabulary yet')
     draw, letters, path = random.Random(seed), f'abc\u00e9\n{SPACE}', tmp_path / 'tokenizer.json'
     added = ('\n\n', '\n\n\n', '<ab>', '<abc>', f'{SPACE}{SPACE}')
     ids = write_vocabulary(path, random_merges(draw, letters, 150), letters=letters, added=added)

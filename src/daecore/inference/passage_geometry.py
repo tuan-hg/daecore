@@ -16,12 +16,12 @@ class PassageGeometryError(ValueError):
 
 def document_tokenizer_digests() -> frozenset[str]:
     """Artifact identities qualified for exact document counts without character positions."""
-    from daecore.inference.model.registry import EMBEDDING_QUERY_VIEW
+    from daecore.inference.model.registry import SEARCH_TOKENIZER_SHA256
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.model_ids import RERANKER_MODEL_ID
 
     spec = RERANK_BUNDLE_SPECS.get(RERANKER_MODEL_ID)
-    hashes = {EMBEDDING_QUERY_VIEW[0]}
+    hashes = {SEARCH_TOKENIZER_SHA256}
     if spec is not None:
         hashes.update(a.installed_sha256 or a.source_sha256 for a in spec.artifacts if a.local_path == 'tokenizer.json')
     return frozenset(hashes)

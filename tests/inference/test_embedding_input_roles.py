@@ -1,5 +1,4 @@
 """Native inference keeps role prefixes and limits isolated on one session."""
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -13,43 +12,30 @@ from daecore.inference.model.registry import (
 )
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from tests._helpers.model_memory import held_sessions, wait_until_released
+from tests._helpers.search_vocabulary import SPACE, word_merges, write_vocabulary
+
+X = f'{SPACE}x'
 
 
-def test_queries_and_memory_validation_share_one_vocabulary_without_the_passage_limits(tmp_path, monkeypatch):
-    from tokenizers import Tokenizer, models, pre_tokenizers
-
+def test_queries_passages_and_memory_validation_share_one_vocabulary(embedding, tmp_path, monkeypatch):
     from daecore.inference import passage_geometry
-    from daecore.tokenizer_assets import query_tokenizer_for_bundle
 
-    passage = Tokenizer(models.WordLevel({'[UNK]': 0, 'two': 1, 'words': 2}, unk_token='[UNK]'))
-    passage.pre_tokenizer = pre_tokenizers.Whitespace()
-    passage.save(str(tmp_path / 'tokenizer.json'))
-    passage.enable_padding(length=8)
-    passage.enable_truncation(max_length=4)
     monkeypatch.setattr(passage_geometry, 'resolve_staged_embedder_bundle', lambda _model: tmp_path)
     counting = passage_geometry.prepared_retrieval_tokenizer('fixture')
-    assert query_tokenizer_for_bundle(tmp_path, passage) is counting
-    assert counting.encode('two words').ids == [1, 2]
-    assert passage.padding['length'] == 8 and passage.truncation['max_length'] == 4
+    assert embedding.model.tokenizer is counting
+    assert len(counting.encode('x' * 100)) == 102, 'the counter knows no window'
 
 
 @pytest.fixture
 def embedding(tmp_path, request):
     import onnx
     from onnx import TensorProto, helper
-    from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
     from daecore.inference.model.registry import RealizationGeometry
     from daecore.inference.roles.embedding import ManagedTextEmbedding
 
-    tokenizer = Tokenizer(models.WordLevel({'[UNK]': 0, '[CLS]': 1, '[SEP]': 2,
-                                           'query': 3, 'passage': 4, 'x': 5}, unk_token='[UNK]'))
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer.post_processor = processors.TemplateProcessing(
-        single='[CLS] $A [SEP]', special_tokens=[('[CLS]', 1), ('[SEP]', 2)],
-    )
-    tokenizer.enable_padding(pad_id=0, pad_token='[UNK]')
-    tokenizer.save(str(tmp_path / 'tokenizer.json'))
+    ids = write_vocabulary(tmp_path / 'tokenizer.json', word_merges('query', 'passage', f'{SPACE}x'),
+                           letters=''.join(sorted(set(f'querypassage{SPACE}x'))))
     graph = helper.make_graph([
         helper.make_node('Cast', ['input_ids'], ['floats'], to=TensorProto.FLOAT),
         helper.make_node('ReduceSum', ['floats', 'axis'], ['embeddings'], keepdims=1),
@@ -69,7 +55,9 @@ def embedding(tmp_path, request):
                           batch_geometry=(('CPUExecutionProvider', RealizationGeometry(
                               max_tokens=passage_limit, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=1,
                           )),))
-    return ManagedTextEmbedding(spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path))
+    embedding = ManagedTextEmbedding(spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path))
+    embedding.row = lambda *words: [ids['<bos>'], *(ids[word] for word in words), ids['<eos>']]
+    return embedding
 
 
 def test_managed_close_releases_native_memory_before_another_model_runs(embedding):
@@ -92,84 +80,35 @@ def test_managed_close_releases_native_memory_before_another_model_runs(embeddin
 def test_role_inputs_include_prefix_and_special_tokens_in_total_budget(embedding):
     text = ' '.join(['x'] * 20)
     # A query that fits its window, counting prefix and special tokens, is read whole.
-    assert embedding.model.tokenize(['x x'], input_role='query')[0].ids == [1, 3, 5, 5, 2]
-    np.testing.assert_array_equal(list(embedding.embed(['x x'], input_role='query')), [[16.0]])
+    question = embedding.row('query', X, X)
+    assert embedding.model.tokenize(['x x'], input_role='query')[0].ids == question
+    np.testing.assert_array_equal(list(embedding.embed(['x x'], input_role='query')), [[sum(question)]])
     # A longer one is refused, never cut; a passage is still bounded by its own window.
     with pytest.raises(QueryWindowExceeded) as caught:
         embedding.model.tokenize([text], input_role='query')
     assert (caught.value.model, caught.value.tokens, caught.value.limit) == ('embedder', 23, 5)
     with pytest.raises(QueryWindowExceeded):
         list(embedding.embed([text], input_role='query'))
-    assert embedding.model.tokenize([text], input_role='passage')[0].ids == [1, 4, 5, 5, 5, 5, 5, 5, 2]
-    np.testing.assert_array_equal(list(embedding.embed([text])), [[37.0]])
+    passage = embedding.row('passage', *[X] * 6)
+    assert embedding.model.tokenize([text], input_role='passage')[0].ids == passage
+    np.testing.assert_array_equal(list(embedding.embed([text])), [[sum(passage)]])
 
 
-def test_managed_encoder_shares_the_verified_counter_but_keeps_its_own_limits(embedding, tmp_path, monkeypatch):
-    from tokenizers import Tokenizer
-
-    from daecore.inference.roles import embedding as roles
-    from daecore.tokenizer_assets import load_untruncated_tokenizer
-
-    spec = embedding.input_spec
-    text = ' '.join(['x'] * 20)
-    baseline = list(embedding.embed([text]))
-    embedding.close()
-
-    path = tmp_path / 'tokenizer.json'
-    tokenizer = Tokenizer.from_file(str(path))
-    tokenizer.add_special_tokens(['[UNK]', '[CLS]', '[SEP]'])
-    tokenizer.save(str(path))
-    counter, digest = load_untruncated_tokenizer(path)
-    proof = digest, hashlib.sha256(counter.to_str().encode()).hexdigest()
-    monkeypatch.setattr(roles, 'EMBEDDING_QUERY_VIEW', proof)
-    shared = roles.ManagedTextEmbedding(
-        spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path),
-    )
-    try:
-        np.testing.assert_array_equal(list(shared.embed([text])), baseline)
-        with pytest.raises(QueryWindowExceeded) as caught:
-            list(shared.embed([text], input_role='query'))
-        assert (caught.value.tokens, caught.value.limit) == (23, 5)
-        assert len(counter.encode(text)) == 22
-        # Detect a loader that silently allocated another equivalent vocabulary.
-        shared.model.tokenizer.model.unk_token = 'x'
-        assert counter.model.unk_token == 'x'
-    finally:
-        shared.close()
-
-
-@pytest.mark.parametrize('direction,multiple', [('right', None), ('left', 4)])
+@pytest.mark.parametrize('step', [1, 4])
 @pytest.mark.parametrize('role', ['passage', 'query'])
 @pytest.mark.parametrize('embedding', [(8, 8)], indirect=True)
-def test_retry_uses_each_text_once_and_preserves_the_smaller_batches(embedding, role, direction, multiple, monkeypatch):
+def test_retry_uses_each_text_once_and_preserves_the_smaller_batches(embedding, role, step, monkeypatch):
     from tests.inference._batch_support import warm_background_holds
 
     encoder = embedding.model
-    tokenizer = encoder.tokenizer
-    tokenizer.enable_padding(direction=direction, pad_id=6, pad_to_multiple_of=multiple)
-    query, _ = encoder._query
-    encoder._query = query, tokenizer.padding
+    encoder._width_step = step  # the graphics card's row widths come in steps
     texts = ['x', 'x x x x x', '', 'x x x']
     if role == 'passage':
         texts[1] += ' x' * 10  # The longest passage is truncated before the retry.
-    groups = [[texts[i] for i in indexes] for indexes in ((1, 3, 0, 2), (1, 3), (0, 2))]
-    expected = [encoder.tokenize(group, input_role=role) for group in groups]
+    rows = [row.ids for row in encoder.tokenize(texts, input_role=role)]
     calls, attempted = [], []
-
-    class Counted:
-        def encode_batch(self, values):
-            calls.extend(values)
-            return tokenizer.encode_batch(values)
-
-        def encode(self, value):
-            calls.append(value)
-            return query.encode(value)
-
-        def __getattr__(self, name):
-            return getattr(tokenizer, name)
-
-    monkeypatch.setattr(encoder, 'tokenizer', Counted())
-    monkeypatch.setattr(encoder, '_query', (Counted(), tokenizer.padding))
+    encode = encoder.tokenizer.encode
+    monkeypatch.setattr(encoder.tokenizer, 'encode', lambda text: calls.append(text) or encode(text))
     run = encoder.model.run
 
     def observe(names, feeds, *args, **kwargs):
@@ -183,11 +122,12 @@ def test_retry_uses_each_text_once_and_preserves_the_smaller_batches(embedding, 
     # A slow machine would otherwise split the second half once more.
     monkeypatch.setattr(embedding._geometry, 'observe_hold', lambda *_measured: None)
     result = list(embedding.embed(texts, batch_size=4, input_role=role))
-    assert len(attempted) == len(expected)
-    for feeds, rows in zip(attempted, expected, strict=True):
-        np.testing.assert_array_equal(feeds['input_ids'], [row.ids for row in rows])
-        np.testing.assert_array_equal(feeds['attention_mask'], [row.attention_mask for row in rows])
-    assert [row[0] for row in result] == [sum(expected[n][i].ids) for n, i in ((2, 0), (1, 0), (2, 1), (1, 1))]
+    for feeds, group in zip(attempted, ((1, 3, 0, 2), (1, 3), (0, 2)), strict=True):
+        width = -(-max(len(rows[index]) for index in group) // step) * step
+        filled = [rows[index] + [encoder.tokenizer.fill] * (width - len(rows[index])) for index in group]
+        np.testing.assert_array_equal(feeds['input_ids'], filled)
+        np.testing.assert_array_equal(feeds['attention_mask'], [[int(at < len(rows[index])) for at in range(width)] for index in group])
+    assert [row[0] for row in result] == [sum(ids) for ids in rows]
     prefix = embedding.input_spec.document_prefix if role == 'passage' else embedding.input_spec.query_prefix
     assert calls == [prefix + text for text in texts]
 
@@ -203,9 +143,9 @@ def test_concurrent_query_and_passage_calls_share_session_without_tokenizer_muta
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         results = list(executor.map(run, roles))
-    assert results == [16.0, 37.0] * 20
+    sums = [sum(embedding.row('query', X, X)), sum(embedding.row('passage', *[X] * 6))]
+    assert results == sums * 20
     assert embedding.model.model is session
-    assert embedding.model.tokenizer.truncation['max_length'] == 9
 
 
 def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding):
@@ -222,7 +162,7 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     assert watcher.model.model.execution_identity == original_session.execution_identity
     assert held_sessions() == before
     assert watcher._geometry is not embedding._geometry
-    texts = {'passage': ['x', 'x ' * 20, 'x ' * 2], 'query': ['x', 'x ' * 2]}
+    texts = {'passage': ['x', 'x ' * 20, 'x x'], 'query': ['x', 'x x']}
     for role in ('passage', 'query'):
         np.testing.assert_array_equal(list(watcher.embed(texts[role], input_role=role)),
                                       list(embedding.embed(texts[role], input_role=role)))
@@ -230,10 +170,11 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     with ThreadPoolExecutor(max_workers=2) as pool:
         calls = [pool.submit(lambda view, role: list(view.embed([inputs[role]], input_role=role)), view, role)
                  for view, role in [(watcher, 'passage'), (embedding, 'query')] * 10]
-        assert [float(call.result(timeout=5)[0][0]) for call in calls] == [37.0, 16.0] * 10
+        sums = [sum(embedding.row('passage', *[X] * 6)), sum(embedding.row('query', X, X))]
+        assert [float(call.result(timeout=5)[0][0]) for call in calls] == sums * 10
     watcher.close()
     assert held_sessions() == before
-    np.testing.assert_array_equal(list(embedding.embed(['x'])), [[12.0]])
+    np.testing.assert_array_equal(list(embedding.embed(['x'])), [[sum(embedding.row('passage', X))]])
     embedding.close()
     assert original_session.execution_identity is None
     wait_until_released(before)

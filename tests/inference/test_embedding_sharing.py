@@ -112,7 +112,7 @@ def test_native_replacement_during_a_probe_preserves_both_borrowers(factory, mon
 
 
 @pytest.mark.parametrize('spec,problem', [
-    ({}, 'names no padding'), ({'normalize': True}, 'normalize its own output'), ({'pooling': 'MEAN'}, 'pool and normalize'),
+    ({}, 'not the vocabulary of a search model'), ({'normalize': True}, 'normalize its own output'), ({'pooling': 'MEAN'}, 'pool and normalize'),
 ])
 def test_a_bundle_the_encoder_cannot_serve_allocates_no_session(monkeypatch, tmp_path, spec, problem):
     from tokenizers import Tokenizer, models

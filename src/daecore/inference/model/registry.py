@@ -81,13 +81,7 @@ _GEMMA_TOKENIZER = ArtifactFile(
     '216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503', 33385262,
 )
 
-# Optional shortcut only. The second digest is SHA-256 of the pinned file's
-# Tokenizer.to_str() in UTF-8 after no_padding() and no_truncation(). A new
-# serialization or a different artifact takes the ordinary loading path.
-EMBEDDING_QUERY_VIEW = (
-    _GEMMA_TOKENIZER.source_sha256,
-    'c9db8dce004da967b5b6d5afd17e47c354c4b1944df07b8aa7c6d66519fa17e0',
-)
+SEARCH_TOKENIZER_SHA256 = _GEMMA_TOKENIZER.source_sha256
 
 
 EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {

@@ -1,102 +1,112 @@
-"""Read-only tokenizer vocabularies shared by text counting and model inputs."""
+"""Read-only tokenizers shared by text counting and model inputs."""
 from __future__ import annotations
 
-import functools
 import hashlib
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from weakref import WeakValueDictionary, ref
 
-_untruncated_tokenizers = WeakValueDictionary()
-_tokenizer_lock = threading.Lock()
+_loaded = WeakValueDictionary()
+_lock = threading.Lock()
 
 
-def _reads_whole_file(read):
-    """Reading a tokenizer file frees more memory than it keeps, over 200 MiB for the search model."""
-    @functools.wraps(read)
-    def reader(*args, **kwargs):
-        from daecore import freed_memory
+class Encoding:
+    """One text in pieces, as Core returns it. Only what a caller asks for becomes Python objects."""
 
-        result = read(*args, **kwargs)
-        freed_memory.give_back()
-        return result
-    return reader
+    __slots__ = ('_after', '_before', '_ids', '_spans')
+
+    def __init__(self, ids: bytes, spans: bytes, before: list[int], after: list[int]):
+        self._ids, self._spans, self._before, self._after = ids, spans, before, after
+
+    def __len__(self) -> int:
+        return len(self._before) + len(self._ids) // 4 + len(self._after)
+
+    @property
+    def ids(self) -> list[int]:
+        return [*self._before, *memoryview(self._ids).cast('I'), *self._after]
+
+    @property
+    def offsets(self) -> list[tuple[int, int]]:
+        """The characters each piece covers. The template's pieces cover none."""
+        numbers = memoryview(self._spans).cast('I')
+        return [*[(0, 0)] * len(self._before), *zip(numbers[::2], numbers[1::2], strict=True),
+                *[(0, 0)] * len(self._after)]
+
+    @property
+    def special_tokens_mask(self) -> list[int]:
+        return [1] * len(self._before) + [0] * (len(self._ids) // 4) + [1] * len(self._after)
+
+    @property
+    def attention_mask(self) -> list[int]:
+        return [1] * len(self)
 
 
-@_reads_whole_file
+class SearchTokenizer:
+    """The search model's tokenizer, in Core. It answers what Daecore asks of a tokenizer from the library.
+
+    It knows no window and fills no rows, because each caller has its own.
+    """
+
+    padding = truncation = None
+
+    def __init__(self, tokenizer_json: bytes):
+        """Raises ValueError for a file whose rules Core does not follow."""
+        from daecore_core import _native
+
+        self._vocabulary = _native.Vocabulary(tokenizer_json)
+        start, end, self.fill = self._vocabulary.template
+        self._template = [start], [end]
+
+    def num_special_tokens_to_add(self, _is_pair: bool) -> int:
+        return 2
+
+    def encode(self, text: str, *, add_special_tokens: bool = True) -> Encoding:
+        return Encoding(*self._vocabulary.split(text), *(self._template if add_special_tokens else ([], [])))
+
+    def encode_batch(self, texts: Iterable[str], *, add_special_tokens: bool = True) -> list[Encoding]:
+        return [self.encode(text, add_special_tokens=add_special_tokens) for text in texts]
+
+    encode_batch_fast = encode_batch
+
+
 def load_untruncated_tokenizer(path: Path):
-    """Reuse an unpadded encoder while a consumer holds these exact artifact bytes."""
+    """The tokenizer of a file and the digest of its bytes. All who hold the same file share one."""
+    from daecore import freed_memory
+
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    with _tokenizer_lock:
-        return _from_artifact(raw, digest), digest
+    with _lock:
+        tokenizer = _loaded.get(digest)
+        if tokenizer is None:
+            tokenizer = _loaded[digest] = _read(raw)
+            # Reading a file frees more memory than it keeps.
+            freed_memory.give_back()
+    return tokenizer, digest
 
 
-def _remember(tokenizer, digest):
-    try:
-        ref(tokenizer)
-    except TypeError:
-        # The 0.22 evaluation binding cannot be weakly referenced.
-        # Share its Python owner without copying the native vocabulary.
-        from tokenizers.implementations import BaseTokenizer
-
-        tokenizer = BaseTokenizer(tokenizer)
-    _untruncated_tokenizers[digest] = tokenizer
+def search_tokenizer(path: Path) -> SearchTokenizer:
+    tokenizer, _digest = load_untruncated_tokenizer(path)
+    if not isinstance(tokenizer, SearchTokenizer):
+        raise ValueError(f'{path} is not the vocabulary of a search model')
     return tokenizer
 
 
-def _from_artifact(raw, digest):
+def _read(raw: bytes):
+    try:
+        return SearchTokenizer(raw)
+    except ValueError:
+        pass  # Core follows the rules of the search model alone. The library follows those of every model.
     from tokenizers import Tokenizer
 
-    tokenizer = _untruncated_tokenizers.get(digest)
-    if tokenizer is not None:
-        return tokenizer
     tokenizer = Tokenizer.from_buffer(raw)
     tokenizer.no_padding()
     tokenizer.no_truncation()
-    return _remember(tokenizer, digest)
-
-
-def _query_view(configured, expected_digest):
-    """Keep the native vocabulary, giving queries their own length and padding policy."""
-    from tokenizers import Tokenizer
-
-    # The native serialization omits this run-time switch. A freshly loaded
-    # artifact treats special tokens as such, so do not copy a changed switch.
-    if getattr(configured, 'encode_special_tokens', None) is not False:
-        return None
     try:
-        view = Tokenizer(configured.model)
-        for field in ('normalizer', 'pre_tokenizer', 'post_processor', 'decoder'):
-            value = getattr(configured, field)
-            if value is not None:
-                setattr(view, field, value)
-        view.add_tokens([token for _, token in sorted(configured.get_added_tokens_decoder().items())])
-    except (AttributeError, TypeError, ValueError):
-        return None
-    # Check the complete pipeline, including token IDs, special-token flags and
-    # post-processing, before letting this view supply counts for the disk file.
-    if hashlib.sha256(view.to_str().encode('utf-8')).hexdigest() == expected_digest:
-        return view
-    return None
+        ref(tokenizer)
+    except TypeError:
+        # The 0.22 evaluation binding cannot be weakly referenced. Share its Python owner without copying the vocabulary.
+        from tokenizers.implementations import BaseTokenizer
 
-
-@_reads_whole_file
-def query_tokenizer_for_bundle(bundle: Path, configured, *, verified_view: tuple[str, str] | None = None):
-    """The vocabulary for queries, shared with every counter of the same file, and never the caller's own reader."""
-    raw = (bundle / "tokenizer.json").read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    if verified_view is not None and digest == verified_view[0]:
-        view = _query_view(configured, verified_view[1])
-        if view is not None:
-            with _tokenizer_lock:
-                existing = _untruncated_tokenizers.get(digest)
-                if existing is None:
-                    return _remember(view, digest)
-                # A counter or another session loaded first. Only the private,
-                # not-yet-published passage encoder may change its model handle.
-                configured.model = existing.model
-                return existing
-
-    with _tokenizer_lock:
-        return _from_artifact(raw, digest)
+        return BaseTokenizer(tokenizer)
+    return tokenizer
