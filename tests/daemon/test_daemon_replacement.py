@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -283,9 +283,8 @@ class ReplacementRequestTests:
         def spend(seconds):
             now[0] += seconds
 
-        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=spend)
-        monkeypatch.setattr(identity, "time", clock)
-        monkeypatch.setattr(replacement.admin_request, "time", clock)
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(time, "sleep", spend)
         monkeypatch.setattr(identity, "tcp_alive", lambda *a, **kw: True)
 
         def health(host, port, *, timeout):
