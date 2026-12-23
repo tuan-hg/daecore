@@ -1,6 +1,7 @@
 """Canonical-memory projection into the served index under its writer lease."""
 from __future__ import annotations
 
+from daecore.server import search_upkeep
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import connections
 
@@ -83,6 +84,7 @@ class MemoryProjection:
                     conn.close()
                 except DB_ERRORS:  # nothing is left to undo after the commit
                     pass
+        search_upkeep.index_written()
 
     def links(self, record) -> None:
         """Outbox consumer: refresh one record's links after its citations or
@@ -134,6 +136,7 @@ class MemoryProjection:
                     conn.close()
                 except DB_ERRORS:  # nothing is left to undo after the commit
                     pass
+        search_upkeep.index_written()
 
     def publish_file(self, publication, database) -> None:
         """Outbox consumer: publish one imported file whole from its canonical record, read through ``database``, the
@@ -141,6 +144,7 @@ class MemoryProjection:
         from daecore.memory.mirrored_documents import publish_queued_file
 
         publish_queued_file(self.config().index_path, database, publication)
+        search_upkeep.index_written()
 
     def project(self, record) -> None:
         """Keep current memory projected for query-time filtering."""

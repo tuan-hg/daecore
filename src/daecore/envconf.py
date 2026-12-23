@@ -224,8 +224,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_SEARCH_PRELOAD': EnvVar(
         'DAECORE_SEARCH_PRELOAD', bool, True,
-        'Warm sign codes, the keyword reader and resident vector rows in the background after the '
-        'daemon starts, so the first recall does not pay their load',
+        'Load sign codes, the keyword reader and resident vector rows in the background after the '
+        'daemon starts and after the index changes, so the next search does not wait for them',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_EMBED_BATCH_SIZE': EnvVar(

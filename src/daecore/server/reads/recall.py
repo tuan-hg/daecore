@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.retrieval.evidence import attach_evidence, served_pipeline
+from daecore.server import search_upkeep
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.degradation import optional_observation
 from daecore.server.scoping import resolve_workspace_selection
@@ -110,6 +111,8 @@ def search_channels(
                     # The requested kinds, unless the canonical store cannot be read.
                     kinds = ChunkSelection.none() if memory_unavailable else ChunkSelection.memory(memory_prefixes)
                     channels.append(RerankChannel(name='memory', selection=dated(kinds)))
+                if period is None:
+                    search_upkeep.searched(get_context(), channels, with_memory=memory_database is not None)
                 ranked = searcher.fused_channel_search(
                     query_text, query_embedding, channels=channels,
                     query_variants=query_pairs,

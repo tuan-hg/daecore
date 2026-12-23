@@ -1,0 +1,1 @@
+Improved how fast the next search answers after a memory is saved or a file changes. Daecore now reloads the search data that the change made outdated in the background, so the search no longer waits for it.

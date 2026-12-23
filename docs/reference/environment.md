@@ -49,7 +49,7 @@ boolean to use its default. Empty values of other types are treated as unset.
 | `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| sequential \| offline. This overrides planning; every native batch still passes live admission. |
 | `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probes for model admission and build planning: auto (default; probe VRAM/RAM) \| off (no memory probes; attempt one row on the selected device). |
 | `DAECORE_SEARCH_CACHE_MB` | int | `0` | Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor |
-| `DAECORE_SEARCH_PRELOAD` | bool | `true` | Warm sign codes, the keyword reader and resident vector rows in the background after the daemon starts, so the first recall does not pay their load |
+| `DAECORE_SEARCH_PRELOAD` | bool | `true` | Load sign codes, the keyword reader and resident vector rows in the background after the daemon starts and after the index changes, so the next search does not wait for them |
 | `DAECORE_SEARCH_THREADS` | int | `0` | Worker threads for the native sign-code sweep; 0 = auto (half the physical cores, at least one) |
 | `DAECORE_SPAWN_TIMEOUT` | float | `60.0` | Seconds a spawner waits for a new daemon to answer /health, and the daemon waits for its own listener before publishing its pidfile; an ONNX cold start can take 30-60s on first daemon spawn |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `false` | Skip rebuild during warmup (debug) |

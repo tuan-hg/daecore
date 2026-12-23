@@ -11,6 +11,7 @@ from pathlib import Path
 from daecore.config import Config
 from daecore.filesystem_walk import logical_path, logical_relative_path
 from daecore.retrieval.file_turns import MarkedEdit, NextStep, Walked
+from daecore.server import search_upkeep
 from daecore.server.watch import event_log, relevance, update_policy
 from daecore.server.watch.workspaces import WatchedWorkspaces
 from daecore.stage_timings import FILE_OPEN_DETAILS, FILE_UPDATE_STAGES, CallTimings, bind_timings
@@ -112,6 +113,7 @@ class CorpusMutation:
         if action in {'deferred', 'no-index'}:
             return None
         _turn_record(key, action, timings, replay=replay)
+        search_upkeep.index_written()
         return action not in {'retry_read', 'unexamined'}
 
     def _walk_comes_back(self, config: Config) -> bool:
@@ -206,6 +208,8 @@ class CorpusMutation:
                     self._put_off_sweep(config, started)
                 done = turns.drain_ready(config, embed=self._embed, run=run, watch=watch)
                 replayed += sum(done.counts.values())
+        if replayed:
+            search_upkeep.index_written()
         if checked.listed or (trigger == 'startup' and checked.kind.compared):
             _walk_record(trigger, checked, started, replayed=replayed)
         return Walked.COMPLETE if checked.kind is Walked.CURRENT else checked.kind
