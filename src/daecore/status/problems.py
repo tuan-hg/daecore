@@ -67,7 +67,8 @@ PROBLEMS: dict[str, Problem] = {
         'DAECORE_HOME names a different folder than the recorded location', doctor=('home_location_override_disagrees',)),
     'workspace_registry_unreadable': Problem(
         'the workspace list cannot be read',
-        doctor=('workspace_registry_unavailable', 'workspace_registry_rename_required')),
+        doctor=('code_reference_records_unavailable', 'workspace_registry_unavailable',
+                'workspace_registry_rename_required')),
     'sync_policy_unreadable': Problem(
         'the sync setting cannot be read', lambda s: bool(s.sync.error),
         fix='choose it again with `daecore sync --auto` or `daecore sync --off`'),
@@ -90,8 +91,8 @@ PROBLEMS: dict[str, Problem] = {
         "this workspace's on/off state cannot be read",
         lambda s: s.workspace.workspace_sentinel_state == 'indeterminate',
         fix="give your account access to `disabled-workspaces` in Daecore's folder"),
-    'index_generation_unreadable': Problem(
-        'the index cannot be read', doctor=('retrieval_index_unusable', 'retrieval_generation_missing')),
+    # Doctor cannot plan its index check without the pointer this read needs, so it would have no fix to give.
+    'index_generation_unreadable': Problem('the index cannot be read', fix='daecore refresh --all'),
     'runtime_state_unreadable': Problem(
         'the runtime state cannot be read', state='runtime repair required',
         doctor=('runtime_pointer_broken', 'provider_crashed')),
