@@ -61,3 +61,20 @@ def leaves_freed_memory(connection) -> None:
 
     worker_process.handle_request = frees_all_but_the_last
     worker_process.serve(connection)
+
+
+def loads_a_gpu_model(connection) -> None:
+    """Its first request fills 100 MiB that no later one reads, and each answer is the RAM it holds at that moment."""
+    import psutil
+
+    from daecore import freed_memory
+    from daecore.inference.sessions import worker_process
+
+    def load_or_run(_message, *, sessions):
+        if not sessions:
+            freed_memory.expect_unused_pages()
+            sessions['only the load read this'] = b'x' * (100 << 20)
+        return psutil.Process().memory_full_info().uss
+
+    worker_process.handle_request = load_or_run
+    worker_process.serve(connection)

@@ -1,6 +1,7 @@
 """The program inside a model process, called directly: what it refuses, reports and hands to the runtime."""
 from __future__ import annotations
 
+import ctypes
 import sys
 import time
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from daecore import freed_memory
 from daecore.inference import execution
 from daecore.inference.failures import AcceleratorError
 from daecore.inference.sessions import model_worker, worker_process
-from tests._helpers.model_workers import leaves_freed_memory
+from tests._helpers.model_workers import leaves_freed_memory, loads_a_gpu_model
 
 
 def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatch):
@@ -265,7 +266,7 @@ def test_worker_applies_the_required_final_batch_marker_before_native_execution(
         run=lambda *_args: seen.append(final_inference_batch()) or ['scores'],
         last_run_seconds=.01,
     )
-    sessions = {'session': SimpleNamespace(session=session, provider='CUDAExecutionProvider', plan=None)}
+    sessions = {'session': SimpleNamespace(session=session, plan=None, on_gpu=True)}
     message = {'request_id': 1, 'operation': 'run_session',
                'session_id': 'session', 'output_names': None, 'feeds': {}}
     with pytest.raises(ValueError, match='unexpected fields'):
@@ -401,5 +402,95 @@ def test_an_idle_model_process_gives_its_freed_memory_back():
         while process.memory_full_info().uss > held - (64 << 20):
             assert time.monotonic() < until, 'the process still holds what its last batch freed'
             time.sleep(.05)
+    finally:
+        client.shutdown()
+
+
+@pytest.fixture
+def unloads(monkeypatch):
+    """A Windows process and what it was asked to take out of RAM."""
+    calls = []
+    system = SimpleNamespace(K32EmptyWorkingSet=lambda process: calls.append(ctypes.c_ssize_t(process.value).value))
+    monkeypatch.setattr(freed_memory, 'sys', SimpleNamespace(platform='win32'))
+    monkeypatch.setattr(freed_memory, 'ctypes', SimpleNamespace(c_void_p=ctypes.c_void_p, WinDLL=lambda _name: system))
+    freed_memory.give_back()  # what an earlier test in this process left
+    calls.clear()
+    return calls
+
+
+def _sessions_on(monkeypatch, tmp_path, provider):
+    """Requests to one process whose models all run on ``provider``."""
+    import onnxruntime as ort
+
+    model, sessions = tmp_path / 'model.onnx', {}
+    model.touch()
+    monkeypatch.setattr('daecore.inference.providers.ensure_cuda_ready', lambda _providers: None)
+    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ort, 'InferenceSession', lambda *_args, **_kwargs: SimpleNamespace(
+        get_providers=lambda: [provider], get_provider_options=lambda: {}, get_inputs=lambda: [],
+        get_outputs=lambda: [], disable_fallback=lambda: None, run=lambda *_args, **_kwargs: []))
+
+    def create(name):
+        worker_process.handle_request({
+            'request_id': 1, 'operation': 'create_session', 'session_id': name, 'model_path': str(model),
+            'providers': [provider], 'options': {'disable_cpu_fallback': False, 'intra_op_threads': 1},
+            'geometry': None}, sessions=sessions)
+
+    def run(name):
+        worker_process.handle_request({
+            'request_id': 2, 'operation': 'run_session', 'session_id': name, 'output_names': None, 'feeds': {},
+            'final_batch': True}, sessions=sessions)
+
+    return create, run
+
+
+def test_each_model_on_a_graphics_card_leaves_unused_pages_once(monkeypatch, tmp_path, unloads):
+    # One model is enough: with a full card the other runs on the CPU, and may move to the card later.
+    create, run = _sessions_on(monkeypatch, tmp_path, 'CUDAExecutionProvider')
+    kept = []
+    for work, name in ((create, 'a'), (run, 'a'), (run, 'a'), (create, 'b'), (run, 'b'), (run, 'a'), (run, 'b')):
+        work(name)
+        kept.append(freed_memory.is_kept())
+        freed_memory.give_back()
+    assert kept == [False, True, False, False, True, False, False]
+    assert unloads == [-1, -1]
+
+
+def test_a_model_on_the_cpu_keeps_its_pages(monkeypatch, tmp_path, unloads):
+    create, run = _sessions_on(monkeypatch, tmp_path, 'CPUExecutionProvider')
+    create('a')
+    run('a')
+    assert not freed_memory.is_kept()
+    freed_memory.give_back()
+    assert unloads == []
+
+
+def test_a_refused_unload_is_not_tried_again(monkeypatch, unloads):
+    def refused(_process):
+        unloads.append('refused')
+        raise OSError('access denied')
+
+    monkeypatch.setattr(freed_memory.ctypes, 'WinDLL', lambda _name: SimpleNamespace(K32EmptyWorkingSet=refused))
+    freed_memory.expect_unused_pages()
+    freed_memory.give_back()
+    assert not freed_memory.is_kept()
+    freed_memory.give_back()
+    assert unloads == ['refused']
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Only Windows takes unused pages out of RAM on request')
+def test_an_idle_model_process_gives_back_what_a_gpu_load_left_and_still_answers():
+    import psutil
+
+    client = model_worker._WorkerClient(worker_main=loads_a_gpu_model)
+    try:
+        held, generation = client.request('run_session', {}, timeout_sec=5., start=True)
+        process = psutil.Process(client._process.pid)
+        until = time.monotonic() + 10
+        while process.memory_full_info().uss > held - (64 << 20):
+            assert time.monotonic() < until, 'the process still holds what only the load needed'
+            time.sleep(.05)
+        after, same = client.request('run_session', {}, timeout_sec=5., start=False)
+        assert same == generation and after < held - (64 << 20)
     finally:
         client.shutdown()

@@ -1,15 +1,10 @@
-"""Plan build residency and reclaim startup RAM from warm GPU workers."""
+"""Whether an index build fits in memory, and how it loads its model."""
 from __future__ import annotations
 
-import ctypes
-import sys
 from dataclasses import asdict, dataclass
 from enum import Enum
 
-from daecore.inference.hardware import CUDA_PROVIDER
 from daecore.inference.memory_budget import Capacity
-from daecore.inference.profile import ModelRole, profile_for_mode
-from daecore.inference.role_health import ROLE_HEALTH, RoleSuccess
 
 
 class BuildClass(str, Enum):
@@ -123,53 +118,3 @@ def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> Re
         host_shortfall_mb=shortfall, capacity_unknown=unknown,
         pressure=unknown or short,
     )
-
-
-def empty_working_set(handle: int) -> bool:
-    """Use the owned Windows process handle, never a potentially recycled PID."""
-    trim = ctypes.WinDLL('kernel32').K32EmptyWorkingSet
-    trim.argtypes = [ctypes.c_void_p]
-    trim.restype = ctypes.c_int
-    return bool(trim(handle))
-
-
-def _warm_session(role: ModelRole) -> RoleSuccess | None:
-    evidence = ROLE_HEALTH.evidence(role)
-    success = evidence.success
-    if success is None or success.session is None:
-        return None
-    return success if evidence.failure_on(success.provider) is None else None
-
-
-def _startup_mode(query: RoleSuccess, reranker: RoleSuccess) -> str | None:
-    if query.provider == reranker.provider == CUDA_PROVIDER:
-        return 'cuda' if query.session[1] == reranker.session[1] else None
-
-    vulkan = profile_for_mode('vulkan')
-    for role, success in ((ModelRole.QUERY_EMBEDDING, query), (ModelRole.RERANKING, reranker)):
-        placement = vulkan.placement(role)
-        if (success.provider, success.realization) != (placement.provider, placement.realization):
-            return None
-    return vulkan.mode
-
-
-def trim_warmed_gpu_worker() -> str | None:
-    """Return the trimmed backend only when both search roles proved their placement."""
-    if sys.platform != 'win32':
-        return None
-    query = _warm_session(ModelRole.QUERY_EMBEDDING)
-    reranker = _warm_session(ModelRole.RERANKING)
-    if query is None or reranker is None:
-        return None
-
-    mode = _startup_mode(query, reranker)
-    if mode is None:
-        return None
-
-    from daecore.inference.sessions.startup_trim import trim_idle_worker
-
-    # Vulkan queries use a separate CPU worker with its own generation counter.
-    cpu_generation = query.session[1] if mode == 'vulkan' else None
-    if trim_idle_worker(reranker.provider, reranker.session[1], empty_working_set, cpu_generation=cpu_generation):
-        return mode
-    return None

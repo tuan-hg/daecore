@@ -215,13 +215,6 @@ def _upward(package: str, edges) -> list[str]:
     return sorted(problems)
 
 
-def test_residency_can_only_reach_the_idle_trim_in_sessions():
-    targets = _import_graph.import_graph().edges['daecore.inference.residency']
-    package = 'daecore.inference.sessions'
-    reached = {name: kinds for name, kinds in targets.items() if _within(package, name)}
-    assert reached == {package: {'deferred'}, f'{package}.startup_trim': {'deferred'}}
-
-
 @pytest.mark.parametrize('package', sorted(LAYERS))
 def test_every_module_has_a_layer(package):
     modules = {module for module in _import_graph.import_graph().modules if _within(package, module)}
@@ -308,7 +301,6 @@ def test_imports_point_down_the_layers(package):
         ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
         ('daecore.inference.model.cache', 'daecore.inference.sessions.model_worker', 'deferred'),
-        ('daecore.inference.sessions.startup_trim', 'daecore.inference.residency', 'deferred'),
         ('daecore.inference.roles.embedding', 'daecore.inference.model_status', 'string'),
         ('daecore.storage.native', 'daecore.storage.index.lexical', 'deferred'),
         ('daecore.storage.database.fs_probe', 'daecore.storage.index.errors', 'module'),

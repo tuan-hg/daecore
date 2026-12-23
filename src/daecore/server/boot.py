@@ -146,11 +146,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     except Exception as exc:  # noqa: BLE001 — quieting is best-effort
         stderr_note(f"daecore: staging progress not suppressed ({exc})")
 
-    readiness = get_context().readiness
-    if start_lifecycle_services:
-        readiness.begin(daemon=True)
-    else:
-        readiness.begin()
+    get_context().readiness.begin()
     try:
         get_context().run_background(
             'daecore-boot',

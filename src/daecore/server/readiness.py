@@ -211,15 +211,14 @@ class ReadinessCoordinator:
 
     # -------------------------------------------------------------- driver
 
-    def begin(self, *, locked_reason: str | None = None, daemon: bool = False) -> None:
-        """Start warm-up once. A repaired index may retry without repeating daemon startup work."""
+    def begin(self, *, locked_reason: str | None = None) -> None:
+        """Start warm-up once, and again after a repaired index."""
         with self._lock:
             if self._stopped:
                 return
             if self._begun:
                 if not self._failed_index_replaced():
                     return
-                daemon = False
                 self._complete.clear()
                 self._phase = PHASE_PENDING
                 self._posture = self._failure_class = self._detail = self._repair = None
@@ -244,7 +243,7 @@ class ReadinessCoordinator:
             self._phase = PHASE_WARMING
 
         try:
-            started = self._serving.run_background('daecore-readiness-warm', lambda: self._warm(daemon))
+            started = self._serving.run_background('daecore-readiness-warm', self._warm)
         except Exception as exc:  # noqa: BLE001 - settle readiness even if the worker cannot start
             self._finish(
                 PHASE_FAILED, failure_class=FAILURE_STARTUP,
@@ -274,13 +273,13 @@ class ReadinessCoordinator:
             return False
         return True
 
-    def _warm(self, daemon: bool) -> None:
+    def _warm(self) -> None:
         try:
             # Hashing a bundle on a cache miss must stay off the listener thread.
             if not self._bundles_ready():
                 return
             self._serving.warm()
-            self._settle_warmup(daemon)
+            self._settle_warmup()
         except IndexUnavailable as exc:
             with self._lock:
                 self._index_failure_token = exc.generation_token
@@ -327,7 +326,7 @@ class ReadinessCoordinator:
             detail=f'warm-up failed: {exception_text.reason(exc)}', repair='daecore doctor',
         )
 
-    def _settle_warmup(self, daemon: bool) -> None:
+    def _settle_warmup(self) -> None:
         cold = self._serving.cold_component()
         if cold == 'recall-path':
             self._models_missing('recall path failed to open after warm-up')
@@ -337,26 +336,7 @@ class ReadinessCoordinator:
                 detail='reranker unprimed after warm-up; serving fusion-only',
             )
         else:
-            posture = self._serving.warmed_posture()
-            if daemon and posture == POSTURE_FULL and not self._complete.is_set():
-                self._trim_idle_worker()
-            self._finish(PHASE_READY, posture=posture)
-
-    def _trim_idle_worker(self) -> None:
-        try:
-            from daecore.daemon.drain import get_controller
-            from daecore.inference.residency import trim_warmed_gpu_worker
-            from daecore.server import boot_profile
-
-            drain = get_controller()
-            if self._stopped or drain.active_request_count or not drain.is_accepting_requests():
-                return
-            started = time.perf_counter()
-            mode = trim_warmed_gpu_worker()
-            if mode:
-                boot_profile.stage(f'{mode}_startup_trim', (time.perf_counter() - started) * 1000)
-        except Exception:  # noqa: BLE001 - optional reclamation cannot change a proven serving posture
-            return
+            self._finish(PHASE_READY, posture=self._serving.warmed_posture())
 
 
 def _required_model_posture() -> tuple[bool, str | None]:

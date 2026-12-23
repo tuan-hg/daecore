@@ -14,6 +14,7 @@ from daecore.inference.execution import (
     inference_wait,
     request_scope,
 )
+from daecore.inference.hardware import CPU_PROVIDER
 
 from ._session_interface import describe
 from ._worker_protocol import _decode_worker_admission, _worker_failure
@@ -25,6 +26,7 @@ _IDLE_SECONDS = 1.
 class _Resident:
     session: Any
     plan: Any
+    on_gpu: bool
 
 
 def serve(connection) -> None:
@@ -205,7 +207,8 @@ def _build(model_path, providers, options, geometry) -> tuple[_Resident, dict[st
     if plan is not None:
         plan.session_started()
     description = describe(session, scorer)
-    return _Resident(LockedSession(session, memory=memory, plan=plan), plan), description
+    resident = _Resident(LockedSession(session, memory=memory, plan=plan), plan, on_gpu=providers[0] != CPU_PROVIDER)
+    return resident, description
 
 
 def _held(message, sessions) -> _Resident:
@@ -223,6 +226,9 @@ def _run_session(message, sessions):
     _require(isinstance(feeds, dict) and _is_text_list(list(feeds)), 'Model worker feeds must be a string-keyed object')
     _require(resident.plan is None or _is_batch(feeds.get('input_ids')),
              'registered geometry requires nonempty two-dimensional input_ids')
+    # A model on the CPU works from RAM, so its pages stay.
+    if resident.on_gpu and resident.session.last_run_seconds is None:
+        freed_memory.expect_unused_pages()
     with inference_batch(final=message['final_batch']):
         outputs = resident.session.run(names, feeds)
     return {'outputs': outputs, 'native_seconds': resident.session.last_run_seconds}
