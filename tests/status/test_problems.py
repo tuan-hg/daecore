@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli.commands.status.screen import render_status
-from daecore.status.problems import PROBLEMS
+from daecore.doctor.findings import FINDINGS
+from daecore.status.problems import PROBLEMS, find_problems
 from daecore.status.snapshot import build_status_snapshot
 from tests._helpers.status import status_snapshot
 
@@ -142,11 +143,102 @@ def test_a_leftover_service_record_is_no_problem_of_its_own_while_daecore_cannot
     assert snapshot.runtime.state == 'orphan' and snapshot.degradation == codes
 
 
+def _damaged_sync_setting(_home):
+    from daecore.daemon.sync_policy import sync_policy_path
+
+    sync_policy_path().parent.mkdir(parents=True, exist_ok=True)
+    sync_policy_path().write_text('{', encoding='utf-8')
+
+
+def _choose_sync_again(_installed):
+    from daecore.daemon.sync_policy import replace_sync_policy
+
+    replace_sync_policy(automatic=False)
+
+
+def _deferred_rebuild(_home):
+    from daecore.retrieval.resource_posture import record_daemon_residency_skip
+
+    record_daemon_residency_skip(None, SimpleNamespace(to_payload=lambda: {'mode': 'offline_required'}))
+
+
+def _damaged_rollback_marker(home):
+    (home / 'runtime').mkdir()
+    (home / 'runtime' / 'current.rollback').write_bytes(b'')
+
+
+def _switch_runtime(installed):
+    """What the update that Daecore names does to the marker: it writes a new one as it switches programs."""
+    from daecore.daemon.runtime import flip_to
+
+    for name in ('daecore-1', 'daecore-2'):
+        (installed.home / 'runtime' / name).mkdir()
+        flip_to(installed.home / 'runtime' / name)
+
+
+@pytest.mark.usefixtures('runtime_replacement_authority')
+@pytest.mark.parametrize(('plant', 'code', 'words', 'fix', 'follow'), [
+    (_damaged_sync_setting, 'sync_policy_unreadable', 'The sync setting cannot be read', '`daecore sync --auto`',
+     _choose_sync_again),
+    (_damaged_rollback_marker, 'runtime_rollback_unreadable', 'Rollback evidence unavailable', 'daecore update',
+     _switch_runtime),
+    (_deferred_rebuild, 'index_rebuild_deferred', 'An index rebuild is pending', 'daecore refresh --all', None),
+])
+def test_a_problem_doctor_never_checks_names_its_own_fix(installed, plant, code, words, fix, follow):
+    """Doctor reads none of these, so sending the reader there would end with nothing to do."""
+    plant(installed.home)
+    snapshot = installed.status()
+    text, closing = _screen(snapshot)
+    assert code in snapshot.degradation and closing.startswith('▲')
+    assert words in text and fix in text
+    assert 'Needs attention' not in text and 'daecore doctor' not in text
+    if follow is not None:
+        follow(installed)
+        assert code not in installed.status().degradation
+
+
+@pytest.mark.parametrize(('scope', 'code', 'where'), [
+    ({'user_sentinel_state': 'indeterminate'}, 'user_disable_state_unreadable', '`disabled`'),
+    ({'workspace_sentinel_state': 'indeterminate'}, 'workspace_disable_state_unreadable', '`disabled-workspaces`'),
+])
+def test_an_unreadable_switch_says_which_file_to_open(monkeypatch, scope, code, where):
+    """Commands that refuse for it send the reader to status, so status has to say what to do."""
+    monkeypatch.setenv('COLUMNS', '200')
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, workspace=replace(snapshot.workspace, **scope))
+    assert code in find_problems(snapshot, ())
+    text, closing = _screen(replace(snapshot, degradation=(code,)))
+    assert where in text and 'daecore doctor' not in text and closing.startswith('▲')
+
+
+def test_a_failed_background_task_is_not_sent_round_to_doctor(monkeypatch):
+    """Doctor's fix for one is to run status, whose own row names the task and its retry."""
+    monkeypatch.setenv('COLUMNS', '200')
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, background_tasks={
+        **snapshot.background_tasks, 'failed_tasks': {'artifact_prune': {'failed_at': 1, 'retry_at': 2}}})
+    snapshot = replace(snapshot, degradation=find_problems(snapshot, ()))
+    text, closing = _screen(snapshot)
+    assert 'artifact prune' in text and 'automatic retry planned' in text and closing.startswith('▲')
+    assert 'Needs attention' not in text and 'daecore doctor' not in text
+
+
+@pytest.mark.parametrize('code', PROBLEMS)
+def test_every_problem_names_one_next_step(code):
+    """Its own fix, a row of the screen that gives one, or Doctor, which must then have something to report."""
+    problem = PROBLEMS[code]
+    assert (problem.fix is not None) + bool(problem.doctor) + problem.own_row == 1
+    assert set(problem.doctor) <= FINDINGS.keys()
+    assert all(FINDINGS[reason].fix for reason in problem.doctor)
+
+
 @pytest.mark.parametrize('code', PROBLEMS)
 def test_every_problem_closes_on_a_warning_in_words(monkeypatch, code):
     monkeypatch.setenv('COLUMNS', '200')
     snapshot = replace(status_snapshot(), degradation=(code,),
                        startup_block={'status': 'uninstalled', 'detail': 'Daecore is uninstalled.'})
     text, closing = _screen(snapshot)
+    problem = PROBLEMS[code]
     assert closing.startswith('▲') and code not in text
-    assert PROBLEMS[code].own_row or PROBLEMS[code].words in text
+    assert problem.own_row or problem.words in text or problem.words[:1].upper() + problem.words[1:] in text
+    assert ('daecore doctor' in text) == bool(problem.doctor)

@@ -72,7 +72,7 @@ def _unexplained(snapshot) -> list[str]:
 
 
 def render_attention(snapshot, stream):
-    """The listed problems no row above explains, then the command that looks into them."""
+    """The listed problems no row above explains, each with its fix or together with Doctor, which explains them."""
     if 'home_unsafe' in snapshot.degradation:
         # Its own row, before setup as well: setup repairs a home your account owns.
         from daecore.private_files import control_refusal
@@ -85,10 +85,14 @@ def render_attention(snapshot, stream):
         term.step('warn', NOT_SET_UP, stream=stream)
         term.fix_hint('daecore setup', stream=stream)
         return
-    others = _unexplained(snapshot)
-    if others:
-        term.step('warn', 'Needs attention', detail='; '.join(PROBLEMS[code].words for code in others), stream=stream)
-    if others or not only_interrupted(snapshot):
+    others = [PROBLEMS[code] for code in _unexplained(snapshot)]
+    for problem in others:
+        if problem.fix is not None:
+            term.step('warn', problem.words[:1].upper() + problem.words[1:], fix=problem.fix, stream=stream)
+    for_doctor = [problem.words for problem in others if problem.doctor]
+    if for_doctor:
+        term.step('warn', 'Needs attention', detail='; '.join(for_doctor), stream=stream)
+    if for_doctor or not only_interrupted(snapshot):
         term.fix_hint('daecore doctor', stream=stream)
 
 

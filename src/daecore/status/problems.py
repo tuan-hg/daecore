@@ -15,15 +15,20 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Problem:
-    """One problem in the words a person would use; JSON keeps its code."""
+    """One problem in the words a person would use; JSON keeps its code.
+
+    Each names one next step: its own fix, the Doctor findings that explain it, or the screen row that does both.
+    """
 
     words: str
     # Whether a snapshot holds it. Without one, only the read that met the problem can name it.
     found: Callable[[SystemStatusSnapshot], bool] | None = None
     # What the state row says needs attention.
     state: str | None = None
-    # The command that clears it, shown beneath the state row, where Doctor would have nothing to say.
+    # What clears it, where Doctor would have nothing to say.
     fix: str | None = None
+    # What Doctor reports for it, each with its own fix; status sends its reader there.
+    doctor: tuple[str, ...] = ()
     # The screen explains it in a row of its own, so ``Needs attention`` does not repeat it.
     own_row: bool = False
 
@@ -56,46 +61,63 @@ PROBLEMS: dict[str, Problem] = {
     'settings_invalid': Problem(
         'the settings file is invalid', lambda s: bool(s.settings.get('error')), own_row=True),
     'home_unsafe': Problem("other accounts can change Daecore's folder", own_row=True),
-    'home_location_record_damaged': Problem("the record of Daecore's location is damaged"),
+    'home_location_record_damaged': Problem(
+        "the record of Daecore's location is damaged", doctor=('home_location_record_damaged',)),
     'home_location_override_disagrees': Problem(
-        'DAECORE_HOME names a different folder than the recorded location'),
-    'workspace_registry_unreadable': Problem('the workspace list cannot be read'),
-    'sync_policy_unreadable': Problem('the sync setting cannot be read', lambda s: bool(s.sync.error)),
+        'DAECORE_HOME names a different folder than the recorded location', doctor=('home_location_override_disagrees',)),
+    'workspace_registry_unreadable': Problem(
+        'the workspace list cannot be read',
+        doctor=('workspace_registry_unavailable', 'workspace_registry_rename_required')),
+    'sync_policy_unreadable': Problem(
+        'the sync setting cannot be read', lambda s: bool(s.sync.error),
+        fix='choose it again with `daecore sync --auto` or `daecore sync --off`'),
     'background_task_status_unreadable': Problem(
-        'background task status cannot be read', lambda s: bool(s.background_tasks['error'])),
+        'background task status cannot be read', lambda s: bool(s.background_tasks['error']),
+        doctor=('background_state_invalid', 'background_state_unavailable')),
     'background_tasks_failed': Problem(
         'a background task failed',
-        lambda s: not s.background_tasks['error'] and bool(s.background_tasks['failed_tasks'])),
-    'store_locked': Problem('memory is locked', lambda s: s.daemon.locked),
-    'daemon_identity_mismatch': Problem('another process answers on the Daecore port'),
-    'daemon_health_unavailable': Problem('Daecore did not report its health'),
+        lambda s: not s.background_tasks['error'] and bool(s.background_tasks['failed_tasks']), own_row=True),
+    'store_locked': Problem(
+        'memory is locked', lambda s: s.daemon.locked, doctor=('store_locked', 'storage_external_block')),
+    'daemon_identity_mismatch': Problem(
+        'another process answers on the Daecore port', doctor=('service_unresponsive', 'transport_credential_unproven')),
+    'daemon_health_unavailable': Problem(
+        'Daecore did not report its health', doctor=('service_unresponsive', 'service_busy')),
     'user_disable_state_unreadable': Problem(
-        'the on/off state cannot be read', lambda s: s.workspace.user_sentinel_state == 'indeterminate'),
+        'the on/off state cannot be read', lambda s: s.workspace.user_sentinel_state == 'indeterminate',
+        fix="give your account access to the file `disabled` in Daecore's folder"),
     'workspace_disable_state_unreadable': Problem(
         "this workspace's on/off state cannot be read",
-        lambda s: s.workspace.workspace_sentinel_state == 'indeterminate'),
-    'index_generation_unreadable': Problem('the index cannot be read'),
-    'runtime_state_unreadable': Problem('the runtime state cannot be read', state='runtime repair required'),
+        lambda s: s.workspace.workspace_sentinel_state == 'indeterminate',
+        fix="give your account access to `disabled-workspaces` in Daecore's folder"),
+    'index_generation_unreadable': Problem(
+        'the index cannot be read', doctor=('retrieval_index_unusable', 'retrieval_generation_missing')),
+    'runtime_state_unreadable': Problem(
+        'the runtime state cannot be read', state='runtime repair required',
+        doctor=('runtime_pointer_broken', 'provider_crashed')),
     'runtime_pointer_broken': Problem(
-        'the active runtime is missing', lambda s: s.runtime.state == 'broken', state='runtime repair required'),
+        'the active runtime is missing', lambda s: s.runtime.state == 'broken', state='runtime repair required',
+        doctor=('runtime_pointer_broken',)),
     'runtime_ownership_unresolved': Problem(
         "the service's record does not match what is running", _leftover_record,
         state='runtime ownership unresolved', fix='daecore restart'),
     'runtime_rollback_unreadable': Problem(
-        'rollback evidence cannot be read', lambda s: bool(s.runtime.rollback_error)),
-    'index_rebuild_deferred': Problem('an index rebuild is pending', lambda s: s.index.rebuild_deferred),
+        'rollback evidence cannot be read', lambda s: bool(s.runtime.rollback_error), own_row=True),
+    'index_rebuild_deferred': Problem(
+        'an index rebuild is pending', lambda s: s.index.rebuild_deferred, fix='daecore refresh --all'),
     'control_unsafe': Problem(
         'other accounts can change the maintenance records',
         lambda s: s.maintenance.get('integrity') == 'control_unsafe', own_row=True),
     'maintenance_evidence_invalid': Problem(
         'maintenance records need attention',
-        lambda s: s.maintenance.get('integrity') not in {None, 'ok', 'control_unsafe'}),
+        lambda s: s.maintenance.get('integrity') not in {None, 'ok', 'control_unsafe'}, own_row=True),
     'maintenance_recovery_required': Problem(
         'an operation stopped part way', _stopped_operation, own_row=True),
     'setup_unfinished': Problem(
         'setup has not prepared the models', _setup_unfinished, state='setup not finished', fix='daecore setup'),
     'models_unavailable': Problem(
-        'local models are unavailable', lambda s: s.models is None or s.models.posture == 'unavailable'),
+        'local models are unavailable', lambda s: s.models is None or s.models.posture == 'unavailable',
+        doctor=('required_model_missing', 'model_functional_probe_failed')),
 }
 
 

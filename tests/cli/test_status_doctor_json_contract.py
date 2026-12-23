@@ -241,7 +241,7 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
     text = ' '.join(output.split())
     assert code == exit_codes.OK
     assert "scope unavailable" in text and "repo · on/off state unknown" in text
-    assert "the on/off state cannot be read" in output
+    assert "The on/off state cannot be read" in output
     assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is None
 

@@ -55,7 +55,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         _render_verbose(snapshot, dot, stream)
     if snapshot.runtime.rollback_error:
         term.step('warn', 'Rollback evidence unavailable',
-                  detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', stream=stream)
+                  detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', fix='daecore update', stream=stream)
     render_work(snapshot, stream)
     render_settings(snapshot.settings, stream)
     _render_background(snapshot, stream)
