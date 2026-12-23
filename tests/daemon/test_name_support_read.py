@@ -3,7 +3,7 @@ import subprocess
 from contextlib import closing
 from dataclasses import replace
 
-from daecore.daemon_process import name_observation
+from daecore.daemon_process import project_scans
 from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.support import current_name_support
 from daecore.memory.store import MemoryStore
@@ -37,7 +37,7 @@ def test_a_read_shows_the_published_result_until_a_round_decides_again(installed
             capture = store.capture_name_targets()
             with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'],
                                  initiator=Initiator.SCHEDULER):
-                scans = name_observation.observe_names(config, boot_id=boot, registry=registry, clock=lambda: at)
+                scans = project_scans.observe_names(config, boot_id=boot, registry=registry, clock=lambda: at)
                 assert all(scan.complete for scan in scans)
                 assert reconcile_name_history(store, config, scans, registry=registry, boot_id=boot,
                                               capture=capture).published

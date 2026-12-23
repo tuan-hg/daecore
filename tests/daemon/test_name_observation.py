@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import UpdatesConfig, load_authority, load_config, resolve_workspace_policy
-from daecore.daemon_process import name_observation
+from daecore.daemon_process import name_observation, project_scans
 from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.targets import assertion_basis, current_targets
 from daecore.memory.store import MemoryStore
@@ -57,7 +57,7 @@ def installed_workspace(tmp_path, monkeypatch, absorb_authority, model_free_rele
 
 def run(config, **options):
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
-        return name_observation.observe_names(config, boot_id='test-boot', **options)
+        return project_scans.observe_names(config, boot_id='test-boot', **options)
 
 
 def test_scan_reuses_published_policy_below_document_eligibility(installed_workspace, monkeypatch):
@@ -139,7 +139,7 @@ def test_cancelled_observation_checks_nothing_and_keeps_the_last_scan(installed_
     stop.set()
     # A cancelled round yields no scan to check names with, and the finished one stays current.
     with pytest.raises(InterruptedError):
-        run(config, stop_event=stop)
+        run(config, cancelled=stop.is_set)
     assert last_scan() == finished
 
 
@@ -262,7 +262,7 @@ def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_
     with closing(MemoryStore(config)) as store:
         with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
             registry = load_registry()
-            scans = name_observation.observe_names(config, boot_id='empty-store', registry=registry)
+            scans = project_scans.observe_names(config, boot_id='empty-store', registry=registry)
             assert scans[0].complete
             report = reconcile_name_history(store, config, scans, registry=registry, boot_id='empty-store')
         assert report.published
@@ -297,7 +297,7 @@ def test_streamed_listing_changes_never_reach_readers(installed_workspace, canon
                                                    cancelled=lambda: cancelled)
 
     def scan():
-        return name_observation.observe_names(config, boot_id='listing', registry=registry)
+        return project_scans.observe_names(config, boot_id='listing', registry=registry)
 
     pages = name_history.inventory_path_pages
 
@@ -371,7 +371,7 @@ def test_inventory_paths_preserve_logical_matches_and_physical_witnesses(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER,
     ):
         record = store.remember('Read `docs/guide.md`.').record
-        scans = name_observation.observe_names(config, boot_id='spelling')
+        scans = project_scans.observe_names(config, boot_id='spelling')
         with closing(open_db(config.index_path)) as conn, conn:
             signature = json.dumps(['recipe', str(physical) if physical else None, []])
             assert conn.execute('UPDATE name_files SET path=?,signature=? WHERE path=?',
@@ -409,7 +409,7 @@ def test_scan_keeps_every_file_a_bare_name_matches(
         ambiguous = store.remember('Read `config.py`.', now=at).record
         with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
             registry = load_registry()
-            scans = name_observation.observe_names(config, boot_id='possible-files', registry=registry)
+            scans = project_scans.observe_names(config, boot_id='possible-files', registry=registry)
             assert scans[0].complete
             assert reconcile_name_history(store, config, scans, registry=registry, boot_id='possible-files').published
         published = store.database.name_published_round()
@@ -465,8 +465,8 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
         def observe(at):
             with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
                 registry = load_registry()
-                scans = name_observation.observe_names(config, boot_id='integration-boot', registry=registry,
-                                                       clock=lambda: instant.timestamp() + at)
+                scans = project_scans.observe_names(config, boot_id='integration-boot', registry=registry,
+                                                    clock=lambda: instant.timestamp() + at)
                 assert scans[0].complete
                 if change in {'alias_only', 'many_aliases', 'shadowed'} and 100 <= at <= 100 + ABSENCE_SECONDS:
                     scans = [_move_listing(config, root, entry, change)]

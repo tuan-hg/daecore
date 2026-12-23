@@ -120,6 +120,7 @@ PUBLIC_MODULES = {
         'daecore.daemon_process.database_observation',
         'daecore.daemon_process.name_observation',
         'daecore.daemon_process.notes',
+        'daecore.daemon_process.project_scans',
         'daecore.daemon_process.resource_observation',
         'daecore.daemon_process.serve',
         'daecore.daemon_process.services',

@@ -98,6 +98,7 @@ LAYERS = {
             'daecore.daemon_process.convergence',
             'daecore.daemon_process.database_observation',
             'daecore.daemon_process.name_observation',
+            'daecore.daemon_process.project_scans',
             'daecore.daemon_process.resource_observation',
         ),
         'services': ('daecore.daemon_process.services',),

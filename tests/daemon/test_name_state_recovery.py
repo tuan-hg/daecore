@@ -8,7 +8,7 @@ from unittest.mock import ANY
 import pytest
 
 from daecore.config import load_authority, resolve_workspace_policy
-from daecore.daemon_process.name_observation import observe_names
+from daecore.daemon_process import project_scans
 from daecore.memory.code_references import targets
 from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.support import current_name_support, read_names_upkeep
@@ -55,8 +55,8 @@ def git_root(root):
 def roundtrip(config, store, record, offset, *, incomplete=(), unchecked=None):
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         registry = load_registry()
-        scans = observe_names(config, boot_id='scan-boot', registry=registry,
-                              clock=lambda: NOW.timestamp() + offset)
+        scans = project_scans.observe_names(config, boot_id='scan-boot', registry=registry,
+                                            clock=lambda: NOW.timestamp() + offset)
         assert {scan.workspace_id for scan in scans if not scan.complete} == set(incomplete)
         report = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot',
                                         unchecked=unchecked)
@@ -206,7 +206,7 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ch
         unchecked.append((entry.workspace_id, 'registry_changed', None))
         return RoundReport(False)  # The round published nothing and asks to run again.
 
-    monkeypatch.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: ())
+    monkeypatch.setattr(project_scans, 'observe_names', lambda *_args, **_kwargs: ())
     monkeypatch.setattr(name_history, 'reconcile_name_history', registry_changed)
     task = name_observation.name_observation_task(config)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
@@ -319,14 +319,14 @@ def test_a_round_that_ends_unfinished_says_why(prepared_workspace, canonical_sto
         patched.setattr(name_scan, 'walk_shared', stop_once_walking)
         assert attempt(stop_event=stop) == 300.0
     with monkeypatch.context() as patched:
-        patched.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: None)
+        patched.setattr(project_scans, 'observe_names', lambda *_args, **_kwargs: None)
         assert attempt() == 300.0
 
     def broken(*_args, **_kwargs):
         raise OSError('the index could not be read')
 
     with monkeypatch.context() as patched:
-        patched.setattr(name_observation, 'observe_names', broken)
+        patched.setattr(project_scans, 'observe_names', broken)
         with pytest.raises(OSError):
             attempt()
 

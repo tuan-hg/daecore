@@ -203,7 +203,7 @@ def test_an_unreadable_index_goes_to_the_full_pass(work):
 
 
 def test_the_hourly_scan_clears_its_write_log_beside_the_kept_reader(work):
-    from daecore.daemon_process.name_observation import observe_names
+    from daecore.daemon_process.project_scans import observe_names
 
     with _settled(work) as (serving, timer):
         assert timer() == {'ws-a': 'complete'}

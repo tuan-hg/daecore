@@ -168,9 +168,12 @@ ALLOWED: dict[str, set[str]] = {
         "(root)",  # Startup and shutdown record the package version.
         "config",
         "daemon",  # Startup and shutdown identify the runtime that serves.
+        "document_extraction",  # The hourly listing of project files also checks the document reader.
+        "operations",  # That listing writes to the index under an admitted operation.
         "retrieval",  # Name observation follows the name history's epoch.
         "security",
         "storage",
+        "workspace",  # The same listing covers every registered project.
     },
     # Doctor owns the backup-backed proof session. Feature-specific probes
     # are function-scoped so importing Doctor stays neutral.
