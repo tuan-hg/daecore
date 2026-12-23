@@ -56,7 +56,30 @@ class Directory:
             return hashlib.sha256(text.encode()).digest()
 
 
+def vocabulary_file():
+    """The smallest file with the rules of the search model's vocabulary: two letters, every byte and one merge."""
+    ids = {piece: number for number, piece in enumerate(
+        ['<pad>', '<eos>', '<bos>', 'a', 'b', 'ab', *(f'<0x{byte:02X}>' for byte in range(256))])}
+    return json.dumps({
+        'padding': {'direction': 'Right', 'pad_id': 0},
+        'added_tokens': [{'id': number, 'content': piece, 'single_word': False, 'lstrip': False, 'rstrip': False,
+                          'normalized': False} for piece, number in list(ids.items())[:3]],
+        'normalizer': {'type': 'Replace', 'pattern': {'String': ' '}, 'content': '\u2581'},
+        'pre_tokenizer': None,
+        'post_processor': {
+            'single': [{'SpecialToken': {'id': '<bos>'}}, {'Sequence': {'id': 'A'}}, {'SpecialToken': {'id': '<eos>'}}],
+            'special_tokens': {'<bos>': {'ids': [2]}, '<eos>': {'ids': [1]}}},
+        'model': {'type': 'BPE', 'dropout': None, 'continuing_subword_prefix': None, 'end_of_word_suffix': None,
+                  'byte_fallback': True, 'ignore_merges': False, 'vocab': ids, 'merges': [['a', 'b']]},
+    }).encode()
+
+
 def main():
+    vocabulary = _native.Vocabulary(vocabulary_file())
+    ids, spans = vocabulary.split('ab<eos>\u00e9')
+    assert vocabulary.template == (2, 1, 0)
+    assert struct.unpack('4I', ids) == (5, 1, 6 + 0xC3, 6 + 0xA9)
+    assert struct.unpack('8I', spans) == (0, 2, 2, 7, 7, 8, 7, 8)
     policy = json.loads(_native.ranking_policy())
     assert policy['engine'] == 'tantivy-exact-bm25'
     assert policy['query_term_limit'] == 32 and policy['repeated_terms'] == 'once'
@@ -119,7 +142,7 @@ def main():
                 raise AssertionError('the encrypted database was readable without its key')
         finally:
             plain.close()
-    print('Native encryption, keyword round trip and Hamming sweep passed.')
+    print('Native encryption, keyword round trip, Hamming sweep and vocabulary passed.')
 
 
 if __name__ == '__main__':

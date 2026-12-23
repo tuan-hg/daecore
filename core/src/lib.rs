@@ -15,6 +15,7 @@ mod index;
 mod membership;
 mod scoring;
 mod tokenizer;
+mod vocabulary;
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -34,6 +35,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add_class::<tokenizer::Tokenizer>()?;
     module.add_function(wrap_pyfunction!(tokenizer::open_tokenizer, module)?)?;
+    module.add_class::<vocabulary::Vocabulary>()?;
     module.add_class::<index::Reader>()?;
     module.add_class::<index::Writer>()?;
     module.add_function(wrap_pyfunction!(scoring::ranking_policy, module)?)?;

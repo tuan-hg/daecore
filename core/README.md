@@ -2,7 +2,8 @@
 
 This guide covers building, testing and releasing `daecore-core`, the compiled
 core that supplies Daecore's encrypted storage, keyword search, semantic search
-kernel, in-database filters and the document decoder's sandbox.
+kernel, in-database filters, the search model's tokenizer and the document
+decoder's sandbox.
 [PYPI.md](PYPI.md) describes what it supplies;
 that file is the package's PyPI description.
 
@@ -79,15 +80,18 @@ script should finish without errors.
 
 - **The smoke script** (`core/smoke.py`) checks encryption, reopening with the
   key, refusal without a key, the keyword tokenizer, keyword write, read and
-  ranking, and serial and parallel Hamming distances. It does not replace
-  Daecore's transaction, recovery, ranking or scale checks.
+  ranking, serial and parallel Hamming distances, and the search model's
+  tokenizer. It does not replace Daecore's transaction, recovery, ranking or
+  scale checks.
 - **Daecore's storage, retrieval and decoder tests** run from the source tree
   after the wheel is installed.
+- **`tests/storage/test_native.py`** compares the search model's tokenizer with
+  the `tokenizers` library on random text and random vocabularies.
 - **The crate's own unit tests**, for the sign-code kernel, the scorer's
-  seek-or-scan rule and the page cache, run with `cargo test --locked` from
-  `core/`. Set `PYO3_PYTHON` to the development interpreter and keep
-  `CARGO_TARGET_DIR` apart from the wheel's build folder; only Maturin enables
-  `extension-module`.
+  seek-or-scan rule, the page cache and the search model's tokenizer, run with
+  `cargo test --locked` from `core/`. Set `PYO3_PYTHON` to the development
+  interpreter and keep `CARGO_TARGET_DIR` apart from the wheel's build folder;
+  only Maturin enables `extension-module`.
 
 ## Update Daecore from source
 

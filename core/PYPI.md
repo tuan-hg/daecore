@@ -13,6 +13,9 @@ It supplies, in one Python wheel:
 - **The semantic search kernel:** exact Hamming distances over packed sign codes.
   Daecore scans the codes of every passage in a search's scope, then rescores the
   closest with more precise vectors.
+- **The search model's tokenizer:** splits text into the word pieces the model
+  reads. It gives the same pieces as the `tokenizers` library, in a few megabytes
+  of memory.
 - **Filters inside the database:** a read-only SQL table over compact match bits,
   so selection runs in SQL without a Python call per row.
 - **The document decoder's sandbox:** starts the process that reads PDF, Word,
