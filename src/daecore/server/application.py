@@ -12,12 +12,12 @@ from daecore.server._utils import _resource_json
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory, write_audit_tools
 from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tools import (
-    admin,
     annotation,
     browse,
     citations,
     correction,
     explore,
+    health,
     inspect,
     memory,
     recall,
@@ -248,7 +248,7 @@ def create_application() -> _DaemonServer:
 
     # Implementations never import this application.
     for tool in (
-        admin.health, browse.browse, browse.fetch_stats,
+        health.health, browse.browse, browse.fetch_stats,
         correction.correct_memory,
         correction.revert_correction, annotation.annotate_memory,
         explore.explore_link, inspect.inspect, memory.remember, citations.update_citations,

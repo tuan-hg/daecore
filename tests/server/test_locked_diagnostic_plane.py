@@ -57,7 +57,7 @@ def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch, tmp_path
 def test_locked_health_reads_no_review_queue_and_says_why(monkeypatch):
     import json
 
-    from daecore.server.tools.admin import health
+    from daecore.server.tools.health import health
     from tests._server_test_helpers import text_of
 
     monkeypatch.setattr(serving_context(), 'inspection_store',

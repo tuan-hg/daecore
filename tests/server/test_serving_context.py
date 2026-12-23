@@ -396,7 +396,7 @@ def test_failed_resource_close_keeps_the_handle_for_an_explicit_retry(tmp_path, 
 
 def test_health_observation_does_not_initialize_a_store(tmp_path, monkeypatch):
     from daecore import paths
-    from daecore.server.tools.admin import health
+    from daecore.server.tools.health import health
     from tests._server_test_helpers import text_of
 
     home = paths.home()

@@ -21,7 +21,7 @@ from tests.server.test_recall_support import served as served
 
 
 def test_document_reply_contracts_describe_workspace_counts_other_files_and_reader_notes():
-    from daecore.server.tools.admin import health
+    from daecore.server.tools.health import health
     from daecore.server.tools.inspect import inspect
     from daecore.server.tools.recall import recall
 

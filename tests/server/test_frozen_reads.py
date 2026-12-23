@@ -212,10 +212,10 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
 
         monkeypatch.setattr(world.view, 'check', delayed)
     else:
-        from daecore.server.tools import admin
+        from daecore.server.tools import health
 
         # The health tool copies its window's report, inside the worker.
-        copy = admin.deepcopy
+        copy = health.deepcopy
 
         def delayed(value):
             result = copy(value)
@@ -223,7 +223,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
                 offset[0] += 60
             return result
 
-        monkeypatch.setattr(admin, 'deepcopy', delayed)
+        monkeypatch.setattr(health, 'deepcopy', delayed)
     tool = 'health' if late_stage == 'health' else 'recall'
     with pytest.raises(MCPError) as caught:
         world.view.call(tool, **arguments(world, tool))
@@ -615,7 +615,7 @@ def test_health_upkeep_is_read_once_when_the_window_is_first_asked(frozen_world)
 
 
 def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen_world):
-    from daecore.server.tools.admin import TELEMETRY
+    from daecore.server.tools.health import TELEMETRY
 
     world = frozen_world
     default = internal_packet(world.view.call('health'))

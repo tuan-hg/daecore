@@ -30,11 +30,11 @@ from daecore.request_deadline import bind_deadline, current_deadline
 from daecore.server import content_access, tool_audit
 from daecore.server.reads.pagination import access_binding
 from daecore.server.scoping import load_registry_or_none
-from daecore.server.tools import admin, browse, inspect, recall
+from daecore.server.tools import browse, health, inspect, recall
 from daecore.time_utils import utc_now
 
 _HANDLERS = {'browse': browse.browse, 'inspect': inspect.inspect,
-             'health': admin.health, 'recall': recall.recall}
+             'health': health.health, 'recall': recall.recall}
 
 
 class _SnapshotDatabase:

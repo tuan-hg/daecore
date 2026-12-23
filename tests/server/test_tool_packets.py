@@ -11,7 +11,7 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
-import daecore.server.tools.admin as server_tools_admin
+import daecore.server.tools.health as server_tools_health
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.retrieval.presentation import OPTIONAL_METADATA
 from daecore.server import packet_contracts
@@ -1252,8 +1252,8 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
                        'STORE_LEASE_HOLDS'):
             monkeypatch.setattr(rolling, window, rolling.RollingWindow())
         monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
-        result = server_tools_admin.health(include=['telemetry'])
-        packet = _checked(server_tools_admin.health, result, tool='health')
+        result = server_tools_health.health(include=['telemetry'])
+        packet = _checked(server_tools_health.health, result, tool='health')
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['ok'] is True and result.is_error is False
         assert packet['readiness'] == {'memory': 'ready', 'index': readiness.index}
@@ -1288,8 +1288,8 @@ def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
     server, toml_path = _health_server(True)
     try:
         monkeypatch.setattr(lock_state, 'snapshot', lambda: lock_state.LockSnapshot(True, 'keychain unavailable'))
-        result = server_tools_admin.health()
-        packet = _checked(server_tools_admin.health, result, tool='health')
+        result = server_tools_health.health()
+        packet = _checked(server_tools_health.health, result, tool='health')
         assert packet['ok'] is True and packet['outcome'] == 'unavailable'
         assert packet['models'] == {} and 'index' not in packet
         assert packet['readiness'] == {'memory': 'locked', 'index': 'unavailable'}

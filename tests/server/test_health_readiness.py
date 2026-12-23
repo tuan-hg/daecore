@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-import daecore.server.tools.admin as server_tools_admin
+import daecore.server.tools.health as server_tools_health
 from daecore.health_readiness import (
     HEALTH_READINESS_META_KEY,
     HEALTH_READINESS_SCHEMA,
@@ -124,7 +124,7 @@ class TestProducer:
             yield SimpleNamespace(database=SimpleNamespace(health_counts=counts))
 
         monkeypatch.setattr(get_context(), 'inspection_store', inspection_store)
-        return server_tools_admin.health(), calls
+        return server_tools_health.health(), calls
 
     def test_the_memory_plane_is_observed_exactly_once_per_call(self, monkeypatch):
         """Two probes could race and disagree; there must be only one."""
@@ -171,7 +171,7 @@ class TestProducer:
             lock_state, 'snapshot',
             lambda: lock_state.LockSnapshot(locked=True, reason='no master key'),
         )
-        result = server_tools_admin.health()
+        result = server_tools_health.health()
         block = result.meta[HEALTH_READINESS_META_KEY]
         assert block['memory'] == 'locked'
         assert block['index'] == 'unavailable'

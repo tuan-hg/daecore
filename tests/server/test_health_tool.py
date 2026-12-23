@@ -13,7 +13,7 @@ from daecore.inference import profile
 from daecore.inference.profile import FLOOR_PROFILE, ActiveProfile
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
-from daecore.server.tools.admin import health
+from daecore.server.tools.health import TELEMETRY, health
 from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
 from daecore.storage.index.model_policy import EMBED_DIM
 from tests._helpers.serving_index import create_index
@@ -291,7 +291,6 @@ def measured(indexed, monkeypatch):
 
 def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(measured, monkeypatch):
     from daecore.observability.rolling import health_windows
-    from daecore.server.tools import admin
 
     windows = health_windows()
     windows['rerank_attempts']['objective']['breached'] = True
@@ -303,12 +302,12 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
                         lambda *args, **kwargs: reads.append('names') or upkeep(*args, **kwargs))
     default, _ = surfaces()
     full, _ = surfaces(include=['telemetry'])
-    assert not set(admin.TELEMETRY) & default.keys()
-    assert {'storage', 'capacity', 'index', 'recall_returns'} <= full.keys() <= {*default, *admin.TELEMETRY}
+    assert not set(TELEMETRY) & default.keys()
+    assert {'storage', 'capacity', 'index', 'recall_returns'} <= full.keys() <= {*default, *TELEMETRY}
     # The names figures come from a pass over every memory, so only a request for them reads it. Nothing
     # awaits a check and no check was inconclusive, so they leave the reply.
     assert reads == ['names'] and 'code_references' not in full
-    assert {key: value for key, value in full.items() if key not in (*admin.TELEMETRY, 'duration_ms')} == {
+    assert {key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')} == {
         key: value for key, value in default.items() if key != 'duration_ms'}
     # A problem the figures reveal is still named without them.
     assert 'rerank_degradation_objective_breached' in {notice['code'] for notice in default['notices']}
