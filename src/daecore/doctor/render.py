@@ -129,6 +129,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
     ),
+    "memory_record_unreadable": (
+        ("holds", "unreadable memory", "unreadable memories", False),
+        ("records", "record", "records", False),
+    ),
     "memory_word_index_mismatch": (
         ("word_index_faults", "memory missing from or left over in the word index",
          "memories missing from or left over in the word index", False),
@@ -281,6 +285,7 @@ _REASON_MESSAGES = {
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
     "memory_not_initialized": "The memory store has not been created yet.",
     "memory_projection_pending": "Some memory changes are not searchable yet.",
+    "memory_record_unreadable": "Daecore cannot read some memories, so it keeps them but leaves them out of results.",
     "memory_word_index_mismatch": (
         "The word index that exact-word search reads lists different memories than the store holds."
     ),

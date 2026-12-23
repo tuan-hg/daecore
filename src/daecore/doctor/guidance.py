@@ -154,6 +154,11 @@ _REASON_ACTIONS = {
         "Keep a copy of the affected memory store, and restore a verified backup if it needs repair."
     ),
     "memory_projection_pending": "Run `daecore sync`.",
+    # Forgetting takes only saved memories: syncing again does not repair an imported one.
+    "memory_record_unreadable": (
+        "To remove one whose ID starts with `mem_`, run `daecore forget` with that ID. To get one back, restore a "
+        "backup from before the damage with `daecore memory restore`; that also undoes everything saved since the backup."
+    ),
     "memory_word_index_mismatch": "Run `daecore memory rebuild-word-index`, then run `daecore doctor` again.",
     "missing_intent": "Run `daecore setup`.",
     "model_functional_probe_failed": _MODEL_REPAIR_ACTION,

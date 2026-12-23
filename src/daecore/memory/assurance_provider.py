@@ -30,7 +30,8 @@ class MemoryInspection:
     search_update_backlog: int = 0
     consistency_faults: int = 0
     event_count: int = 0
-    hold_count: int = 0
+    # The memories set aside because they could not be read.
+    held_records: tuple[str, ...] = ()
     payload_faults: int = 0
     event_faults: int = 0
     projection_faults: int = 0
@@ -95,7 +96,7 @@ def inspect_memory_connection(
         search_update_backlog=search_update_backlog,
         consistency_faults=total_faults,
         event_count=len(parsed_events),
-        hold_count=len(holds),
+        held_records=tuple(sorted(holds)),
         payload_faults=payload_faults,
         event_faults=event_faults,
         projection_faults=projection_faults,
@@ -130,6 +131,8 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
             search_update_backlog=_search_update_backlog(connection),
             consistency_faults=missing_superseders,
+            held_records=tuple(str(row[0]) for row in connection.execute(
+                'SELECT record_id FROM record_holds ORDER BY record_id')),
             retirement_repairs=repair_count(connection),
             word_index_faults=word_index.entry_faults(connection),
         )
@@ -237,10 +240,14 @@ class _MemoryCheck:
             counts=counts,
             observed_at=self._clock(),
             measures=self._measures(inspection),
+            details=self._details(inspection, reason),
         )
 
     def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
         raise NotImplementedError
+
+    def _details(self, inspection: MemoryInspection, reason: str) -> tuple[str, ...]:
+        return ()
 
     def _measures(self, inspection: MemoryInspection) -> dict[str, int]:
         return {"records": inspection.record_count}
@@ -254,11 +261,11 @@ class _MemoryCheck:
 
 
 class MemoryLifecycleProvider(_MemoryCheck):
-    """Memory links: each record agrees with its events, holds and corrections, and every reference resolves."""
+    """Memory links: each record can be read and agrees with its events and corrections, and every reference resolves."""
 
     provider_id = "memory.lifecycle.provider"
-    # Check each retirement and its closing key against the decisions retained by the store.
-    provider_version = "9"
+    # 10: an unreadable memory stays reported after a read has set it aside.
+    provider_version = "10"
 
     def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
         return {
@@ -267,7 +274,7 @@ class MemoryLifecycleProvider(_MemoryCheck):
             "consistency_faults": inspection.consistency_faults,
             "event_faults": inspection.event_faults,
             "hold_faults": inspection.hold_faults,
-            "holds": inspection.hold_count,
+            "holds": len(inspection.held_records),
             "payload_faults": inspection.payload_faults,
             "projection_faults": inspection.projection_faults,
         }
@@ -279,7 +286,12 @@ class MemoryLifecycleProvider(_MemoryCheck):
     def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
         if inspection.consistency_faults:
             return ObservationVerdict.FAIL, "memory_consistency_failed"
+        if inspection.held_records:
+            return ObservationVerdict.WARN, "memory_record_unreadable"
         return ObservationVerdict.PASS, "memory_lifecycle_verified"
+
+    def _details(self, inspection: MemoryInspection, reason: str) -> tuple[str, ...]:
+        return inspection.held_records[:20] if reason == "memory_record_unreadable" else ()
 
 
 class MemoryWordIndexProvider(_MemoryCheck):
