@@ -7,6 +7,8 @@ into hashed lists under ``src/daecore/_release``:
 
 - ``runtime.lock``: every third-party package, for every platform.
 - ``overlay-<mode>.lock``: what one accelerator mode adds, at the base list's versions.
+- ``overlay-cuda.records``: for each large NVIDIA package that a runtime uses only in part,
+  the digest of the package's own list of files. An install can then fetch and check single files.
 - ``tools.lock``: the uv that builds the runtime.
 - ``handover.lock``: what the rest of an install imports before a runtime exists. Its
   entries are copied from ``runtime.lock``, so the two can never name different files.
@@ -30,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import importlib.util
 import os
@@ -47,6 +50,7 @@ RUNTIME_LOCK = RELEASE / 'runtime.lock'
 TOOLS_LOCK = RELEASE / 'tools.lock'
 HANDOVER_LOCK = RELEASE / 'handover.lock'
 CORE_LOCK = RELEASE / 'core.lock'
+CUDA_LOCK = RELEASE / 'overlay-cuda.lock'
 CORE = 'daecore-core'
 #: Third-party packages ``release_install`` and what it imports need; pywin32 on Windows only.
 HANDOVER_PACKAGES = ('packaging', 'psutil', 'pywin32')
@@ -72,6 +76,8 @@ OVERLAYS = {
     'x86_64-unknown-linux-gnu': ('overlay-cuda.lock', 'overlay-vulkan.lock'),
     'aarch64-apple-darwin': ('overlay-metal.lock',),
 }
+#: What Python calls each platform that installs the CUDA overlay.
+_PYTHON_NAMES = {'x86_64-pc-windows-msvc': 'win32', 'x86_64-unknown-linux-gnu': 'linux'}
 #: Every platform the release supports, each with its lists; a platform without lists is refused at import.
 PLATFORMS = {name: OVERLAYS[name] for name in _RELEASE.PLATFORMS}
 if set(OVERLAYS) != set(PLATFORMS):
@@ -211,6 +217,66 @@ def compiled_lists(python_version: str, *, upgrade: bool = False) -> dict[Path, 
                 list(requirements), python_version=python_version, previous=kept(overlay), constraints=constraints,
             )
     return lists
+
+
+def partly_used(overlay: Path, platform: str) -> dict[str, str]:
+    """The packages in ``overlay`` that a runtime on ``platform`` takes only some files from, with their versions."""
+    sys.path.insert(0, str(ROOT / 'src'))
+    from daecore.runtime_contracts import unused_package_files
+
+    unused = unused_package_files(platform=_PYTHON_NAMES[platform])
+    locked = locked_versions(overlay.read_text(encoding='utf-8'))
+    # The base list's packages are small, so they are downloaded whole.
+    base = locked_versions(RUNTIME_LOCK.read_text(encoding='utf-8'))
+    return {name: version for name, version in sorted(locked.items()) if name in unused and name not in base}
+
+
+def overlay_records(overlay: Path, python_version: str) -> str:
+    """The digest of RECORD, a package's own list of files, for each package a runtime takes only some files from.
+
+    An install then checks single files against that list. It is read from the index without downloading the package.
+    """
+    lines = []
+    for platform in _PYTHON_NAMES:
+        for name, address in _addresses(overlay, partly_used(overlay, platform), platform, python_version).items():
+            lines.append(f'{_record_digest(name, address)}  {address.rpartition("/")[2]}\n')
+    return ''.join(lines)
+
+
+def _addresses(overlay: Path, packages: dict[str, str], platform: str, python_version: str) -> dict[str, str]:
+    with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
+        wanted = Path(directory) / 'wanted.txt'
+        wanted.write_text(locked_subset(overlay.read_text(encoding='utf-8'), tuple(packages), overlay.name),
+                          encoding='utf-8')
+        done = subprocess.run(
+            [sys.executable, '-m', 'uv', 'pip', 'compile', '--no-config', '--quiet', '--no-deps', '--no-header',
+             '--format', 'pylock.toml', '--python-platform', platform, '--python-version', python_version, str(wanted)],
+            capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False)
+    if done.returncode:
+        raise LockError(f'uv could not find the packages of {overlay.name}: {done.stderr.strip()}')
+    return {package['name']: package['wheels'][0]['url'] for package in tomllib.loads(done.stdout)['packages']}
+
+
+def _record_digest(name: str, address: str) -> str:
+    from daecore.partial_packages import open_archive
+
+    _remote, archive = open_archive(address)
+    with archive:
+        listing = next(member for member in archive.namelist() if member.endswith('.dist-info/RECORD'))
+        text = archive.read(listing)
+        listed = {row[0] for row in csv.reader(text.decode('utf-8').splitlines()) if row[1].startswith('sha256=')}
+        if unlisted := set(archive.namelist()) - listed - {listing}:
+            raise LockError(f'{name} does not list a digest for {sorted(unlisted)[0]}')
+    return hashlib.sha256(text).hexdigest()
+
+
+def record_problems(overlay: Path) -> list[str]:
+    """Why the pinned lists of files do not fit ``overlay``; empty when they do."""
+    pinned = [tuple(line.split()[1].split('-')[:2])
+              for line in overlay.with_suffix('.records').read_text(encoding='utf-8').splitlines()]
+    used = [(name.replace('-', '_'), version) for platform in _PYTHON_NAMES
+            for name, version in partly_used(overlay, platform).items()]
+    return [] if pinned == used else [f'{overlay.stem}.records no longer matches {overlay.name}']
 
 
 def problems_with_lock(runtime: str, group: list[str]) -> list[str]:
@@ -369,7 +435,14 @@ def _lock_problems(requirement: str) -> list[str]:
     problems += core_lock_problems(CORE_LOCK.read_text(encoding='utf-8'), requirement, require_hashes=False)
     if HANDOVER_LOCK.read_text(encoding='utf-8') != handover_list(runtime):
         problems.append('handover.lock no longer matches runtime.lock')
-    return problems
+    return problems + record_problems(CUDA_LOCK)
+
+
+def _index_problems(python_version: str) -> list[str]:
+    records = CUDA_LOCK.with_suffix('.records')
+    served = overlay_records(CUDA_LOCK, python_version)
+    changed = [] if served == records.read_text(encoding='utf-8') else [f'the index serves other files than {records.name}']
+    return platform_problems(python_version) + changed
 
 
 def _print_core_state() -> int:
@@ -383,6 +456,7 @@ def _print_core_state() -> int:
 def _write_lists(python_version: str, requirement: str, *, upgrade: bool) -> int:
     for path, text in compiled_lists(python_version, upgrade=upgrade).items():
         _write(path, text)
+    _write(CUDA_LOCK.with_suffix('.records'), overlay_records(CUDA_LOCK, python_version))
     if not CORE_LOCK.exists():
         _write(CORE_LOCK, requirement + '\n')
     return 0
@@ -400,7 +474,7 @@ def _run(args: argparse.Namespace) -> int:
         return _report(_lock_problems(requirement))
     python_version = PYTHON_VERSION.read_text(encoding='utf-8').strip()
     if args.check_platforms:
-        return _report(platform_problems(python_version))
+        return _report(_index_problems(python_version))
     return _write_lists(python_version, requirement, upgrade=args.upgrade)
 
 

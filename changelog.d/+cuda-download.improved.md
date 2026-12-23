@@ -1,0 +1,1 @@
+Reduced the download for CUDA by about 0.7 GiB on a first setup and whenever an update brings new CUDA packages: Daecore now fetches only the files it uses from NVIDIA's packages, and checks each one.

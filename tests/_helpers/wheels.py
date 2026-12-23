@@ -7,7 +7,8 @@ import zipfile
 from pathlib import Path
 
 
-def minimal_wheel(folder: Path, name: str, version: str, *, files: dict[str, str] | None = None) -> Path:
+def minimal_wheel(folder: Path, name: str, version: str, *, files: dict[str, str] | None = None,
+                  compression: int = zipfile.ZIP_STORED) -> Path:
     """Write a one-package wheel holding ``files`` beside its version."""
     folder.mkdir(parents=True, exist_ok=True)
     info = f'{name}-{version}.dist-info'
@@ -23,7 +24,7 @@ def minimal_wheel(folder: Path, name: str, version: str, *, files: dict[str, str
         record.append(f'{path},sha256={digest},{len(text.encode())}')
     contents[f'{info}/RECORD'] = '\n'.join([*record, f'{info}/RECORD,,']) + '\n'
     wheel = folder / f'{name}-{version}-py3-none-any.whl'
-    with zipfile.ZipFile(wheel, 'w') as archive:
+    with zipfile.ZipFile(wheel, 'w', compression) as archive:
         for path, text in contents.items():
             archive.writestr(path, text)
     return wheel

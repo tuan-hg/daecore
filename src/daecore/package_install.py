@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -20,6 +21,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from daecore import file_probe, runtime_enrollment, runtime_use
 from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.private_files import control_directory, create_private_directory
+from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
 from daecore.relay_support.runtime_selection import installed_sites
 from daecore.relay_support.spawn_broker import find_executable
@@ -38,6 +40,8 @@ _UNUSED_CACHE_BUDGET = 2 * 1024 ** 3
 _CACHE_CLEAN_SECONDS = 300
 # The packages whose cached copies cleanup has taken unused files from, and which files.
 _CACHED_LEFT_OUT = 'daecore-left-out.json'
+# Files Daecore fetched from inside packages itself, in the same cache, so that its cleanup covers them.
+_FETCHED_FILES = 'daecore-files'
 _RESTORE_SECONDS = 900
 _OWN_BUILD = re.compile(r'daecore(_core)?-[^-]+\.dist-info')
 
@@ -109,13 +113,61 @@ def install_overlay(python_executable: str, mode: str, *, timeout: float | None 
     """Add one accelerator mode's locked packages to a runtime that holds the base list.
 
     The base list is already what CPU mode needs. A managed runtime leaves out the files
-    this release never loads, as in :func:`install_runtime`.
+    this release never loads, as in :func:`install_runtime`, and does not download the large ones.
     """
     runtime = Path(python_executable).parent.parent
     _fetch_whole_again(runtime)
-    name = 'runtime.lock' if mode == 'cpu' else f'overlay-{mode}.lock'
-    install_packages(python_executable, ('--require-hashes', '-r', str(RELEASE_LISTS / name)), timeout=timeout)
+    lock = RELEASE_LISTS / ('runtime.lock' if mode == 'cpu' else f'overlay-{mode}.lock')
+    try:
+        _install_in_part(python_executable, lock.with_suffix('.records'), seconds=timeout or _RESTORE_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - uv installs the whole packages next, whatever went wrong here
+        stderr_note(f'daecore: could not fetch single package files, so whole packages are downloaded: {exc}')
+    install_packages(python_executable, ('--require-hashes', '-r', str(lock)), timeout=timeout)
     _leave_out_unused_files(runtime)
+
+
+def _install_in_part(python_executable: str, pins: Path, *, seconds: float) -> None:
+    """Install the packages of which this release uses little, so that uv finds them and downloads nothing for them."""
+    runtime = Path(python_executable).parent.parent
+    cache = package_cache(runtime)
+    if cache is None or not file_probe.path_is_file(pins):
+        return
+    from daecore import partial_packages
+
+    site = next(site for site in installed_sites(runtime) if file_probe.path_is_dir(site))
+    packages = [package for package in partial_packages.pinned(pins, unused_package_files())
+                if not file_probe.path_exists(site / package.info)]
+    wanted = _locked_entries({package.name for package in packages})
+    partial_packages.install(
+        packages, cache / _FETCHED_FILES, site, seconds=seconds,
+        from_cache=lambda: _installed_from_cache(python_executable, wanted),
+        addresses=lambda: _package_addresses(python_executable, wanted))
+
+
+def _installed_from_cache(python_executable: str, wanted: str) -> bool:
+    """Whether uv could install the ``wanted`` lock entries from its cache alone."""
+    with private_uv_project() as project:
+        entries = project / 'wanted.txt'
+        entries.write_text(wanted, encoding='utf-8')
+        try:
+            install_packages(python_executable, ('--offline', '--no-deps', '--require-hashes', '-r', str(entries)))
+        except RuntimeError:
+            return False
+        return True
+
+
+def _package_addresses(python_executable: str, wanted: str) -> dict[str, str]:
+    """Where the index that uv is set up with has each package for this machine, by the package's file name."""
+    runtime = Path(python_executable).parent.parent
+    command = [require_uv(python_executable), 'pip', 'compile', '--quiet', '--no-deps', '--no-header',
+               '--format', 'pylock.toml', '--python', python_executable, 'wanted.txt']
+    with private_uv_project() as project:
+        (project / 'wanted.txt').write_text(wanted, encoding='utf-8')
+        done = runtime_use.runtime_run(command, capture_output=True, runtime_roots=(runtime,), cwd=project, check=True,
+                                       env=_installer_environment(runtime), **no_window_kwargs())
+    packages = tomllib.loads(done.stdout.decode('utf-8'))['packages']
+    addresses = [wheel['url'] for package in packages for wheel in package['wheels']]
+    return {address.rpartition('/')[2]: address for address in addresses}
 
 
 def _unused_in(site: Path) -> list[tuple[str, str]]:

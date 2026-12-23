@@ -134,6 +134,7 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/_release/handover.lock',
     'daecore/_release/core.lock',
     'daecore/_release/overlay-cuda.lock',
+    'daecore/_release/overlay-cuda.records',
     'daecore/_release/overlay-vulkan.lock',
     'daecore/_release/overlay-metal.lock',
 )

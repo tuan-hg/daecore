@@ -84,6 +84,22 @@ tests stop a bump that skips this:
 > [!WARNING]
 > Never update those identities only to make the test pass.
 
+### NVIDIA's CUDA packages
+
+Daecore loads only some files from four of NVIDIA's packages, so an install
+fetches only those files from inside the packages. `unused_package_files` in
+`src/daecore/runtime_contracts.py` lists what it leaves out.
+`src/daecore/_release/overlay-cuda.records` pins the digest of each package's
+own list of files, and the install checks every file against that list. If any
+part of this fails, the install downloads the whole packages.
+
+After a change to these versions or to the left-out files, write the locked
+lists again. This needs the package index:
+
+```text
+python scripts/lock_runtime.py
+```
+
 ### Rust crates
 
 Update each project's `Cargo.lock` in its own directory. When a dependency

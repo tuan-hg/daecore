@@ -1,14 +1,20 @@
 """The locked lists a release builds its runtime from, and the tool that writes them."""
 from __future__ import annotations
 
+import hashlib
 import os
+import random
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import ci_policy
 import lock_runtime
 import pytest
+
+from tests._helpers.package_index import package_index
+from tests._helpers.wheels import minimal_wheel
 
 RUNTIME = lock_runtime.RUNTIME_LOCK.read_text(encoding='utf-8')
 REQUIREMENT = 'daecore-core==1.2.3'
@@ -121,6 +127,60 @@ def test_one_overlay_list_serves_windows_too() -> None:
 
     overlay = (lock_runtime.RELEASE / 'overlay-cuda.lock').read_text(encoding='utf-8')
     assert Version(lock_runtime.locked_versions(overlay)['nvidia-cublas-cu12']) < Version('12.9.3')
+
+
+# --- The lists of the files inside packages a runtime takes only in part --------
+
+def test_the_committed_lists_of_files_fit_the_cuda_lock() -> None:
+    assert lock_runtime.record_problems(lock_runtime.CUDA_LOCK) == []
+
+
+@pytest.mark.parametrize('damage', ['another version', 'a missing package'])
+def test_lists_of_files_that_do_not_fit_the_lock_are_named(tmp_path, damage) -> None:
+    overlay = tmp_path / 'overlay-cuda.lock'
+    overlay.write_bytes(lock_runtime.CUDA_LOCK.read_bytes())
+    first, *others = lock_runtime.CUDA_LOCK.with_suffix('.records').read_text(encoding='utf-8').splitlines(keepends=True)
+    version = first.split()[1].split('-')[1]
+    kept = [first.replace(version, f'{version}.1')] if damage == 'another version' else []
+    overlay.with_suffix('.records').write_text(''.join([*kept, *others]), encoding='utf-8')
+
+    assert lock_runtime.record_problems(overlay) == ['overlay-cuda.records no longer matches overlay-cuda.lock']
+
+
+@pytest.fixture
+def partly_used_package(tmp_path, monkeypatch):
+    """An overlay with one package of which both platforms use a part, on an index of its own."""
+    monkeypatch.setattr('daecore.runtime_contracts.unused_package_files', lambda *, platform: {'large': ('large/',)})
+    wheel = minimal_wheel(tmp_path / 'wheels', 'large', '1.0',
+                          files={'large/data.txt': random.Random(1223).randbytes(100_000).hex()})
+    overlay = tmp_path / 'overlay-cuda.lock'
+
+    def records() -> str:
+        overlay.write_text(f'large==1.0 \\\n    --hash=sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}\n',
+                           encoding='utf-8')
+        return lock_runtime.overlay_records(overlay, '3.14')
+
+    with package_index(wheel.parent) as index:
+        monkeypatch.setenv('UV_DEFAULT_INDEX', index.url)
+        yield wheel, index, records
+
+
+def test_a_package_list_of_files_is_pinned_without_downloading_the_package(partly_used_package) -> None:
+    wheel, index, records = partly_used_package
+    with zipfile.ZipFile(wheel) as archive:
+        digest = hashlib.sha256(archive.read('large-1.0.dist-info/RECORD')).hexdigest()
+
+    assert records().splitlines() == [f'{digest}  {wheel.name}'] * 2, 'one for Windows and one for Linux'
+    assert index.sent[wheel.name] < wheel.stat().st_size / 10
+
+
+def test_a_package_that_lists_no_digest_for_a_file_cannot_be_pinned(partly_used_package) -> None:
+    wheel, _index, records = partly_used_package
+    with zipfile.ZipFile(wheel, 'a') as archive:
+        archive.writestr('large/unlisted.txt', 'nobody could check this file')
+
+    with pytest.raises(lock_runtime.LockError, match='large/unlisted.txt'):
+        records()
 
 
 # --- Whether the tree's core is the released core the lock names ----------------

@@ -54,6 +54,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/_release/handover.lock': b'psutil==1\n',
     'daecore/_release/core.lock': b'daecore-core==1\n',
     'daecore/_release/overlay-cuda.lock': b'onnxruntime-gpu==1\n',
+    'daecore/_release/overlay-cuda.records': b'0  nvidia-1-py3-none-any.whl\n',
     'daecore/_release/overlay-vulkan.lock': b'onnxruntime-ep-webgpu==1\n',
     'daecore/_release/overlay-metal.lock': b'onnxruntime-ep-webgpu==1\n',
 }

@@ -1,0 +1,7 @@
+305c2e0f5b3d7da46544765362824240426039f000947f4b4f0b35066a8acf46  nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl
+d60e391164f880c7764e8034baff86b9338d56ddf6653315d80185fdecb9ab8f  nvidia_cudnn_cu12-9.28.1.4-py3-none-win_amd64.whl
+61d8eb20ecd3cf2777566b3f812b5e572d0131477d4ab4b433cbcdf3564525f1  nvidia_curand_cu12-10.3.10.19-py3-none-win_amd64.whl
+3e708cdaa7b39191ef913af5088df15dd6d79c98a38015ec92be388cc6480823  nvidia_nvjitlink_cu12-12.9.86-py3-none-win_amd64.whl
+8e4e747451dd5fb2779e79735e3223a468839818a9e2cbc94951ef9302d86b18  nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl
+61d65f8405e0d1b437a0ef98d1736d1c91f47e6003758f698719551154a827f0  nvidia_cudnn_cu12-9.28.1.4-py3-none-manylinux_2_27_x86_64.whl
+0afff8803f0149eb5828034631d0a74115dc1d533693e0d5c1f5586004d0f3d9  nvidia_nvjitlink_cu12-12.9.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl
