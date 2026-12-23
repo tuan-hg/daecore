@@ -10,10 +10,13 @@ from pathlib import Path
 def test_linux_floor(pytestconfig):
     binary = Path(pytestconfig.getoption('--native-relay')).resolve(strict=True)
     launcher = Path(__file__).resolve().parents[3] / 'src/daecore/relay.py'
+    image = os.environ['RELAY_LINUX_IMAGE']
+    # Download first, so a slow registry cannot use up the probe's time.
+    subprocess.run(['docker', 'pull', '--quiet', image], check=True, timeout=600)
     subprocess.run([
-        'docker', 'run', '--rm', '--network=none',
+        'docker', 'run', '--rm', '--pull=never', '--network=none',
         '-v', f'{binary}:/relay:ro', '-v', f'{launcher}:/launcher.py:ro',
-        '-v', f'{Path(__file__).resolve()}:/probe.py:ro', os.environ['RELAY_LINUX_IMAGE'],
+        '-v', f'{Path(__file__).resolve()}:/probe.py:ro', image,
         'python3.14', '-I', '-S', '/probe.py',
     ], check=True, timeout=60)
 
