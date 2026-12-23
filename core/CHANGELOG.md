@@ -16,6 +16,9 @@ requires one exact version of it, so most readers want
   reads, from the model's own `tokenizer.json`. It gives the same pieces as the
   `tokenizers` library and keeps about 6 MiB in memory, where the library keeps
   about 70. It refuses a file whose rules it does not follow.
+- Writing the keyword index cuts and counts the words inside the package. They
+  no longer pass through Python one by one, so a large group of passages takes
+  about a third less time to write.
 - Comparing a question with the stored passages uses wider processor
   instructions where the processor has them. On an x86-64 test machine the
   comparison took about half the time, with equal results.

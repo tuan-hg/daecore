@@ -1,8 +1,8 @@
 """Check that a keyword index written by one core build reopens in another.
 
-Run ``write DIR`` with the previous core installed: it builds an encrypted store
-with a keyword index and records its rankings. Then run ``read DIR`` with the
-new core: it reopens that index, ranks the same queries, ranks a fresh index of
+Run ``write DIR`` with the previous core and the copy of this script in its tag:
+it builds an encrypted store with a keyword index and records its rankings. Then
+run ``read DIR`` with the new core: it reopens that index, ranks the same queries, ranks a fresh index of
 the same texts, and fails unless all three agree.
 """
 from __future__ import annotations
@@ -43,12 +43,10 @@ def _build(path: Path) -> None:
         connection.execute('CREATE TABLE files(name TEXT PRIMARY KEY, data BLOB NOT NULL)')
         connection.executemany('INSERT INTO evidence VALUES(?)', [(text,) for text in TEXTS])
         words = _native.open_tokenizer(connection, _native.__file__)
-        documents = [{'atom': atom, 'hash': hashlib.sha256(text.encode()).hexdigest(), 'content': text,
-                      'tokens': words.tokens(text)} for atom, text in enumerate(TEXTS, 1)]
-        del words  # The tokenizer is connection-owned and must close before it.
         writer = _native.Writer(Directory(connection), 15_000_000, 65_536)
-        writer.apply(json.dumps(documents), [])
-        del writer
+        writer.apply(words, [(atom, hashlib.sha256(text.encode()).hexdigest(), text, None)
+                             for atom, text in enumerate(TEXTS, 1)], [])
+        del words, writer  # The tokenizer is connection-owned and must close before it.
         connection.commit()
     finally:
         connection.close()

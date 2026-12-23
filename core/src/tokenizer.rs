@@ -13,7 +13,8 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::{PyTraverseError, PyVisit};
 
-type Tokens = Vec<(String, usize, usize)>;
+/// Each word with the bytes of the text it stands for.
+pub type Tokens = Vec<(String, usize, usize)>;
 
 struct Context {
     tokenizer: *mut sql::Fts5Tokenizer,
@@ -136,33 +137,31 @@ impl Tokenizer {
         self.connection = None;
     }
 
-    fn tokens(&self, py: Python<'_>, text: String) -> PyResult<Tokens> {
-        py.detach(|| {
-            let guard = self
-                .context
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("tokenizer lock poisoned"))?;
-            let context = guard
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("tokenizer is closed"))?;
-            let mut tokens = Tokens::new();
-            let length = c_int::try_from(text.len())
-                .map_err(|_| PyRuntimeError::new_err("text exceeds tokenizer limit"))?;
-            let result = unsafe {
-                context.methods.xTokenize.unwrap()(
-                    context.tokenizer,
-                    (&mut tokens as *mut Tokens).cast(),
-                    sql::FTS5_TOKENIZE_DOCUMENT as c_int,
-                    text.as_ptr().cast(),
-                    length,
-                    Some(collect),
-                )
-            };
-            if result != sql::SQLITE_OK {
-                return Err(PyRuntimeError::new_err("unicode61 tokenization failed"));
-            }
-            Ok(tokens)
-        })
+    fn tokens(&self, py: Python<'_>, text: &str) -> PyResult<Tokens> {
+        py.detach(|| self.split(text))
+    }
+}
+
+impl Tokenizer {
+    pub fn split(&self, text: &str) -> PyResult<Tokens> {
+        let guard = self.context.lock().map_err(|_| PyRuntimeError::new_err("tokenizer lock poisoned"))?;
+        let context = guard.as_ref().ok_or_else(|| PyRuntimeError::new_err("tokenizer is closed"))?;
+        let length = c_int::try_from(text.len()).map_err(|_| PyRuntimeError::new_err("text exceeds tokenizer limit"))?;
+        let mut tokens = Tokens::new();
+        let result = unsafe {
+            context.methods.xTokenize.unwrap()(
+                context.tokenizer,
+                (&mut tokens as *mut Tokens).cast(),
+                sql::FTS5_TOKENIZE_DOCUMENT as c_int,
+                text.as_ptr().cast(),
+                length,
+                Some(collect),
+            )
+        };
+        if result != sql::SQLITE_OK {
+            return Err(PyRuntimeError::new_err("unicode61 tokenization failed"));
+        }
+        Ok(tokens)
     }
 }
 

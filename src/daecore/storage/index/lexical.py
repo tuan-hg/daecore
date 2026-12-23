@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
 from contextlib import contextmanager, nullcontext
 from functools import cache
 from threading import RLock
@@ -353,7 +352,7 @@ def prepare_commit(conn) -> None:
             changed = True
         conn.executemany('DELETE FROM lexical_pending WHERE atom_id=?', ((row[0],) for row in queued))
     if directory.size('meta.json') is None:
-        writer.apply('[]', [])
+        writer.apply(words, [], [])
         changed = True
     if changed:
         conn.execute('UPDATE lexical_state SET revision=revision+1 WHERE id=1')
@@ -389,28 +388,30 @@ def _net_changes(queued) -> list[tuple]:
     return changes
 
 
+def _own_words(words, text: str) -> list[tuple[str, int, int]] | None:
+    """The words of a text that ``split_word`` cuts further. Core cuts every other text itself."""
+    return None if _UNSPACED.search(text) is None else index_tokens(words, text)
+
+
 def _apply_changes(conn, words, writer, changes) -> None:
     """Move one batch of texts into or out of the native index, its counts included."""
     from daecore.storage.index.payloads import read_texts
 
-    added, removed, frequencies, token_delta = [], [], Counter(), 0
+    added, removed, token_delta = [], [], 0
     texts = read_texts(conn, (digest for _atom, digest, _deleted, _tokens in changes))
-    for (atom, digest, deleted, previous_tokens), content in zip(changes, texts, strict=True):
-        tokens = index_tokens(words, content)
-        terms = {word for word, _, _ in tokens}
+    for (atom, digest, deleted, previous_tokens), text in zip(changes, texts, strict=True):
         if deleted:
-            removed.append(atom)
+            removed.append((atom, text, _own_words(words, text)))
             token_delta -= previous_tokens
-            frequencies.subtract(terms)
-            _forget_document(conn, atom)
         else:
-            added.append({'atom': atom, 'hash': digest, 'content': content, 'tokens': tokens})
-            token_delta += len(tokens)
-            frequencies.update(terms)
-            _record_document(conn, atom, len(tokens))
-    for term, delta in frequencies.items():
-        _count_term(conn, term, delta)
-    writer.apply(json.dumps(added, ensure_ascii=False), removed)
+            added.append((atom, digest, text, _own_words(words, text)))
+    lengths, terms = writer.apply(words, added, removed)
+    token_delta += sum(lengths)
+    for (atom, *_), length in zip(added, lengths, strict=True):
+        _record_document(conn, atom, length)
+    for atom, *_ in removed:
+        _forget_document(conn, atom)
+    _count_terms(conn, terms)
     conn.execute('UPDATE lexical_state SET documents=documents+?,tokens=tokens+? WHERE id=1',
                  (len(added) - len(removed), token_delta))
 
@@ -428,18 +429,23 @@ def _forget_document(conn, atom: int) -> None:
     conn.execute('UPDATE lexical_blocks SET documents=documents-1 WHERE block=?', (block,))
 
 
-def _count_term(conn, term: str, delta: int) -> None:
-    """Change how many texts hold one word, and forget a word no text holds any more."""
-    if delta > 0:
-        conn.execute('INSERT INTO lexical_terms VALUES(?,?) ON CONFLICT(term) DO UPDATE SET documents=documents+excluded.documents', (term, delta))
-    elif delta < 0:
-        previous = conn.execute('SELECT documents FROM lexical_terms WHERE term=?', (term,)).fetchone()
-        if previous is None or previous[0] < -delta:
-            raise SchemaMismatchError('Lexical term counts do not match their texts; run `daecore refresh --all`.')
-        if previous[0] == -delta:
-            conn.execute('DELETE FROM lexical_terms WHERE term=?', (term,))
-        else:
-            conn.execute('UPDATE lexical_terms SET documents=documents+? WHERE term=?', (delta, term))
+def _count_terms(conn, terms: list[tuple[str, int]]) -> None:
+    """Change how many texts hold each word, and forget the words no text holds any more."""
+    conn.executemany('INSERT INTO lexical_terms VALUES(?,?) ON CONFLICT(term) DO UPDATE SET documents=documents+excluded.documents',
+                     [term for term in terms if term[1] > 0])
+    for term, delta in terms:
+        if delta < 0:
+            _lower_count(conn, term, -delta)
+
+
+def _lower_count(conn, term: str, by: int) -> None:
+    previous = conn.execute('SELECT documents FROM lexical_terms WHERE term=?', (term,)).fetchone()
+    if previous is None or previous[0] < by:
+        raise SchemaMismatchError('Lexical term counts do not match their texts; run `daecore refresh --all`.')
+    if previous[0] == by:
+        conn.execute('DELETE FROM lexical_terms WHERE term=?', (term,))
+    else:
+        conn.execute('UPDATE lexical_terms SET documents=documents-? WHERE term=?', (by, term))
 
 
 class _PublishingConnection:

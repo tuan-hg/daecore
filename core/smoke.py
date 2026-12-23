@@ -104,15 +104,14 @@ def main():
             conn.executemany('INSERT INTO evidence VALUES(?)', [(text,) for text in texts])
             words = _native.open_tokenizer(conn, _native.__file__)
             assert [row[0] for row in words.tokens('CAFÉ Straße')] == ['cafe', 'straße']
-            documents = [
-                {'atom': atom, 'hash': hashlib.sha256(text.encode()).hexdigest(),
-                 'content': text, 'tokens': words.tokens(text)}
-                for atom, text in enumerate(texts, 1)
-            ]
-            del words  # The tokenizer is connection-owned and must close before it.
             writer = _native.Writer(Directory(conn), 15_000_000, 65_536)
-            writer.apply(json.dumps(documents), [])
-            del writer
+            # Core cuts the words of a text unless the caller hands over its own.
+            lengths, terms = writer.apply(words, [
+                (atom, hashlib.sha256(text.encode()).hexdigest(), text, words.tokens(text) if atom == 3 else None)
+                for atom, text in enumerate(texts, 1)], [])
+            assert lengths == [1, 2, 2]
+            assert terms == [('anchor', 2), ('other', 1), ('privatenativesmokesentinel', 1)]
+            del words, writer  # The tokenizer is connection-owned and must close before it.
             conn.commit()
             assert not conn.execute('PRAGMA cipher_integrity_check').fetchall()
         finally:

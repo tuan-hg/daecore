@@ -101,7 +101,9 @@ versions keeps the old build. Rebuild the core from source, as in
 [step 1 below](#keep-your-environment-in-step). Then check that an index written
 by the previous core still reopens and ranks the same:
 
-1. With the previous core installed, run `python core/reopen_check.py write <dir>`.
+1. With the previous core installed, run `python reopen_check.py write <dir>`
+   with the copies of `core/reopen_check.py` and `core/smoke.py` in that core's
+   tag.
 2. With the rebuilt core, run `python core/reopen_check.py read <dir>`.
 
 Then run `core/smoke.py` and the storage, retrieval and indexing suites.

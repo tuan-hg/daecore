@@ -2,7 +2,7 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::{PyTraverseError, PyVisit};
-use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::{error::Error, io};
 use tantivy::columnar::Column;
@@ -18,6 +18,7 @@ use tantivy::{
 use crate::directory::SqlDirectory;
 use crate::scoring;
 use crate::segment::segments;
+use crate::tokenizer::{Tokenizer, Tokens};
 
 /// Documents that Python compares with its records in one call.
 const VERIFY_BATCH: usize = 1024;
@@ -109,41 +110,60 @@ fn layout() -> Layout {
     Layout { schema: builder.build(), content, atom, length, prefix }
 }
 
-#[derive(Deserialize)]
-struct Document {
-    atom: u64,
-    hash: String,
-    content: String,
-    tokens: Vec<(String, usize, usize)>,
+/// A passage entering the index: its atom, the hash of its text, the text, and
+/// its words where the caller cuts them by a rule of its own.
+type Added = (u64, String, String, Option<Tokens>);
+/// A passage leaving the index: its atom, its text and, as above, its words.
+type Removed = (u64, String, Option<Tokens>);
+/// The number of words in each added passage, and by how many passages each word's count changes, in word order.
+type Changes = (Vec<usize>, Vec<(String, i64)>);
+
+/// How many more or fewer passages hold each word.
+#[derive(Default)]
+struct Counts(HashMap<String, i64>);
+
+impl Counts {
+    fn change(&mut self, tokens: &Tokens, by: i64) {
+        let words: HashSet<&str> = tokens.iter().map(|(word, ..)| word.as_str()).collect();
+        for word in words {
+            match self.0.get_mut(word) {
+                Some(count) => *count += by,
+                None => _ = self.0.insert(word.to_owned(), by),
+            }
+        }
+    }
+
+    fn sorted(self) -> Vec<(String, i64)> {
+        let mut counts: Vec<_> = self.0.into_iter().filter(|(_, change)| *change != 0).collect();
+        counts.sort_unstable();
+        counts
+    }
 }
 
-impl Document {
-    fn has_canonical_hash(&self) -> bool {
-        self.hash.len() == 64 && self.hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    }
+fn is_canonical_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
-    fn into_tantivy(self, layout: &Layout) -> PyResult<TantivyDocument> {
-        if !self.has_canonical_hash() {
-            return Err(PyValueError::new_err("invalid canonical text hash"));
-        }
-        if self.tokens.iter().any(|&(_, start, end)| start > end || end > self.content.len()) {
-            return Err(PyValueError::new_err("invalid token offsets"));
-        }
-        let mut document = TantivyDocument::default();
-        document.add_u64(layout.atom, self.atom);
-        document.add_u64(layout.length, self.tokens.len() as u64);
-        document.add_u64(layout.prefix, u64::from_str_radix(&self.hash[..8], 16).map_err(error)?);
-        let words = self.tokens.into_iter().enumerate().map(|(position, (text, offset_from, offset_to))| Token {
-            offset_from,
-            offset_to,
-            position,
-            text,
-            position_length: 1,
-        });
-        let text = PreTokenizedString { tokens: words.collect(), text: self.content };
-        document.add_pre_tokenized_text(layout.content, text);
-        Ok(document)
+fn document(layout: &Layout, atom: u64, hash: &str, text: String, words: Tokens) -> PyResult<TantivyDocument> {
+    if !is_canonical_hash(hash) {
+        return Err(PyValueError::new_err("invalid canonical text hash"));
     }
+    if words.iter().any(|&(_, start, end)| start > end || end > text.len()) {
+        return Err(PyValueError::new_err("invalid token offsets"));
+    }
+    let mut document = TantivyDocument::default();
+    document.add_u64(layout.atom, atom);
+    document.add_u64(layout.length, words.len() as u64);
+    document.add_u64(layout.prefix, u64::from_str_radix(&hash[..8], 16).map_err(error)?);
+    let tokens = words.into_iter().enumerate().map(|(position, (text, offset_from, offset_to))| Token {
+        offset_from,
+        offset_to,
+        position,
+        text,
+        position_length: 1,
+    });
+    document.add_pre_tokenized_text(layout.content, PreTokenizedString { tokens: tokens.collect(), text });
+    Ok(document)
 }
 
 /// One publication owns its directory cache across every bounded batch.
@@ -164,13 +184,35 @@ impl Writer {
         Ok(Self { directory: Some(SqlDirectory::new(io, cache_bytes)), writer_bytes })
     }
 
-    fn apply(&self, py: Python<'_>, documents: &str, deleted: Vec<u64>) -> PyResult<()> {
+    /// Move passages into and out of the index. Words are cut and counted here,
+    /// so they never pass through Python one by one.
+    fn apply(
+        &self,
+        py: Python<'_>,
+        tokenizer: &Tokenizer,
+        added: Vec<Added>,
+        removed: Vec<Removed>,
+    ) -> PyResult<Changes> {
         let directory = self.directory.as_ref().ok_or_else(|| invalid("lexical writer is closed"))?.clone();
-        let layout = layout();
-        let documents: Vec<Document> = serde_json::from_str(documents).map_err(error)?;
-        let documents = documents.into_iter().map(|document| document.into_tantivy(&layout)).collect::<PyResult<_>>()?;
-        let deleted = deleted.into_iter().map(|atom| Term::from_field_u64(layout.atom, atom)).collect();
-        py.detach(|| publish(&open_or_create(directory, layout.schema)?, self.writer_bytes, documents, deleted))
+        py.detach(|| {
+            let layout = layout();
+            let words = |text: &str, own: Option<Tokens>| own.map_or_else(|| tokenizer.split(text), Ok);
+            let (mut documents, mut lengths) = (Vec::with_capacity(added.len()), Vec::with_capacity(added.len()));
+            let mut counts = Counts::default();
+            for (atom, hash, text, own) in added {
+                let words = words(&text, own)?;
+                counts.change(&words, 1);
+                lengths.push(words.len());
+                documents.push(document(&layout, atom, &hash, text, words)?);
+            }
+            let mut deleted = Vec::with_capacity(removed.len());
+            for (atom, text, own) in removed {
+                counts.change(&words(&text, own)?, -1);
+                deleted.push(Term::from_field_u64(layout.atom, atom));
+            }
+            publish(&open_or_create(directory, layout.schema)?, self.writer_bytes, documents, deleted)?;
+            Ok((lengths, counts.sorted()))
+        })
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -345,6 +387,7 @@ impl Reader {
         Ok(state.directory.buffers.peak_bytes() + state.fields.len() * 4096 + 4096)
     }
 
+    #[allow(clippy::too_many_arguments)] // Python's one call, by position.
     fn rank(
         &self,
         py: Python<'_>,
