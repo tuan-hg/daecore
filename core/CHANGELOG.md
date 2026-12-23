@@ -16,6 +16,9 @@ requires one exact version of it, so most readers want
   reads, from the model's own `tokenizer.json`. It gives the same pieces as the
   `tokenizers` library and keeps about 6 MiB in memory, where the library keeps
   about 70. It refuses a file whose rules it does not follow.
+- Comparing a question with the stored passages uses wider processor
+  instructions where the processor has them. On an x86-64 test machine the
+  comparison took about half the time, with equal results.
 - Updated Rust packages: `libsqlite3-sys` 0.41.0, the interface to SQLite that
   keyword search uses, `serde` 1.0.230 and, for Linux and macOS, `libc` 0.2.192.
 - Fixed: building the package from source on Windows stopped with "'jimsh0.exe'

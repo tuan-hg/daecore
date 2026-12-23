@@ -10,21 +10,25 @@ use std::sync::{Arc, Mutex, OnceLock};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use rayon::ThreadPool;
 use rayon::prelude::*;
 
 /// Rows per parallel task: large enough to amortize scheduling, small enough
 /// that a 65,536-row block splits across every worker. A block with no more
 /// cells than one task runs on the calling thread.
 const CHUNK_ROWS: usize = 2048;
+const WORD: usize = size_of::<u64>();
 /// Exported to Python, which clamps its sweep width to the same cap.
 pub const MAX_THREADS: usize = 64;
 
-static POOL: OnceLock<Mutex<Option<(usize, Arc<rayon::ThreadPool>)>>> = OnceLock::new();
+/// The last pool and its size.
+type Pool = Mutex<Option<(usize, Arc<ThreadPool>)>>;
+static POOL: OnceLock<Pool> = OnceLock::new();
 
 /// The shared pool sized for `threads`, rebuilt when the size changes. The
 /// lock guards only the handle, so concurrent sweeps share the pool instead
 /// of queueing on it, and a poisoned lock still yields its usable handle.
-fn pool(threads: usize) -> PyResult<Arc<rayon::ThreadPool>> {
+fn pool(threads: usize) -> PyResult<Arc<ThreadPool>> {
     let cell = POOL.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((size, pool)) = guard.as_ref()
@@ -43,48 +47,81 @@ fn pool(threads: usize) -> PyResult<Arc<rayon::ThreadPool>> {
     Ok(pool)
 }
 
-#[inline]
-fn row_distance(row: &[u8], query: &[u64]) -> u64 {
-    let mut total = 0u64;
-    for (bytes, q) in row.chunks_exact(8).zip(query) {
-        let word = u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]);
-        total += (word ^ q).count_ones() as u64;
-    }
-    total
+fn words(bytes: &[u8]) -> impl Iterator<Item = u64> {
+    bytes.as_chunks::<WORD>().0.iter().map(|word| u64::from_le_bytes(*word))
 }
 
-/// Distances for the cells `first..` of the form-major result, one
-/// little-endian u64 per eight bytes of `out`.
-fn task(codes: &[u8], width: usize, queries: &[Vec<u64>], first: usize, out: &mut [u8]) {
-    let rows = codes.len() / width;
-    // A task may cross a form boundary. Divide once at its start, then
-    // advance counters instead of dividing for every scored row.
-    let (mut form, mut row) = (first / rows, first % rows);
-    for slot in out.chunks_exact_mut(8) {
-        let distance = row_distance(&codes[row * width..(row + 1) * width], &queries[form]);
-        slot.copy_from_slice(&distance.to_le_bytes());
-        row += 1;
-        if row == rows {
-            row = 0;
-            form += 1;
+/// One block of codes against every form of a query.
+struct Sweep<'a> {
+    codes: &'a [u8],
+    width: usize,
+    queries: Vec<Vec<u64>>,
+}
+
+impl<'a> Sweep<'a> {
+    fn new(codes: &'a [u8], width: usize, queries: &[u8]) -> PyResult<Self> {
+        if width == 0 || !width.is_multiple_of(WORD) {
+            return Err(PyValueError::new_err("sign-code width must be a positive multiple of eight bytes"));
+        }
+        let whole = |bytes: &[u8]| bytes.len().is_multiple_of(width);
+        if queries.is_empty() || !whole(codes) || !whole(queries) {
+            return Err(PyValueError::new_err("sign codes and queries must be whole rows of the same width"));
+        }
+        Ok(Self { codes, width, queries: queries.chunks_exact(width).map(|form| words(form).collect()).collect() })
+    }
+
+    /// One little-endian u64 per form and row, form-major.
+    fn output_bytes(&self) -> PyResult<usize> {
+        (self.codes.len() / self.width)
+            .checked_mul(self.queries.len())
+            .and_then(|cells| cells.checked_mul(WORD))
+            .ok_or_else(|| PyValueError::new_err("sign-code result is too large"))
+    }
+
+    /// Distances for the cells `first..` of the result.
+    #[inline(always)]
+    fn count(&self, first: usize, out: &mut [u8]) {
+        let rows = self.codes.len() / self.width;
+        // A task may cross a form boundary. Divide once at its start, then
+        // advance counters instead of dividing for every scored row.
+        let (mut form, mut row) = (first / rows, first % rows);
+        for slot in out.as_chunks_mut::<WORD>().0 {
+            let codes = &self.codes[row * self.width..(row + 1) * self.width];
+            let differing = words(codes).zip(&self.queries[form]).map(|(code, query)| (code ^ query).count_ones() as u64);
+            *slot = differing.sum::<u64>().to_le_bytes();
+            row += 1;
+            if row == rows {
+                row = 0;
+                form += 1;
+            }
         }
     }
-}
 
-fn distances_into(codes: &[u8], width: usize, queries: &[Vec<u64>], output: &mut [u8], parallel: bool) {
-    let bytes = CHUNK_ROWS * 8;
-    if parallel {
-        output
-            .par_chunks_mut(bytes)
-            .enumerate()
-            .for_each(|(chunk, out)| task(codes, width, queries, chunk * CHUNK_ROWS, out));
-    } else {
-        output
-            .chunks_mut(bytes)
-            .enumerate()
-            .for_each(|(chunk, out)| task(codes, width, queries, chunk * CHUNK_ROWS, out));
+    /// The same loop with wider vectors. Core is built for the oldest x86-64
+    /// processors, so the compiler may not assume them anywhere else.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,popcnt")]
+    fn count_wide(&self, first: usize, out: &mut [u8]) {
+        self.count(first, out);
+    }
+
+    fn task(&self, chunk: usize, out: &mut [u8]) {
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("popcnt") {
+            // SAFETY: this processor has both features.
+            return unsafe { self.count_wide(chunk * CHUNK_ROWS, out) };
+        }
+        self.count(chunk * CHUNK_ROWS, out);
+    }
+
+    fn run(&self, pool: Option<&ThreadPool>, output: &mut [u8]) {
+        let bytes = CHUNK_ROWS * WORD;
+        match pool {
+            Some(pool) => pool.install(|| {
+                output.par_chunks_mut(bytes).enumerate().for_each(|(chunk, out)| self.task(chunk, out));
+            }),
+            None => output.chunks_mut(bytes).enumerate().for_each(|(chunk, out)| self.task(chunk, out)),
+        }
     }
 }
 
@@ -101,49 +138,22 @@ pub fn hamming_distances<'py>(
     queries: &[u8],
     threads: usize,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    if width == 0 || width % 8 != 0 {
-        return Err(PyValueError::new_err("sign-code width must be a positive multiple of eight bytes"));
+    let sweep = Sweep::new(codes, width, queries)?;
+    if !(1..=MAX_THREADS).contains(&threads) {
+        return Err(PyValueError::new_err(format!("sign-code threads must be between one and {MAX_THREADS}")));
     }
-    let total = codes.len();
-    if total % width != 0 || queries.is_empty() || queries.len() % width != 0 {
-        return Err(PyValueError::new_err("sign codes and queries must be whole rows of the same width"));
-    }
-    if threads == 0 || threads > MAX_THREADS {
-        return Err(PyValueError::new_err(format!(
-            "sign-code threads must be between one and {MAX_THREADS}"
-        )));
-    }
-    let rows = total / width;
-    let forms = queries.len() / width;
-    let query_words: Vec<Vec<u64>> = queries
-        .chunks_exact(width)
-        .map(|form| {
-            form.chunks_exact(8)
-                .map(|bytes| {
-                    u64::from_le_bytes([
-                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                    ])
-                })
-                .collect()
-        })
-        .collect();
-    let cells = rows.checked_mul(forms)
-        .ok_or_else(|| PyValueError::new_err("sign-code result is too large"))?;
-    let output_bytes = cells.checked_mul(8)
-        .ok_or_else(|| PyValueError::new_err("sign-code result is too large"))?;
-    if cells == 0 {
+    let output_bytes = sweep.output_bytes()?;
+    if output_bytes == 0 {
         return Ok(PyBytes::new(py, &[]));
     }
     // PyO3 borrows &[u8] only from immutable Python bytes, which remain alive
     // through this call. No mutable buffer can race a detached worker.
-    let pool = if cells > CHUNK_ROWS && threads > 1 { Some(pool(threads)?) } else { None };
+    let several = threads > 1 && output_bytes > CHUNK_ROWS * WORD;
+    let pool = several.then(|| pool(threads)).transpose()?;
     // The result is computed in the bytes object itself: one allocation, no
     // copy, and the interpreter released while the sweep runs.
     PyBytes::new_with(py, output_bytes, |output| {
-        py.detach(|| match &pool {
-            Some(pool) => pool.install(|| distances_into(codes, width, &query_words, output, true)),
-            None => distances_into(codes, width, &query_words, output, false),
-        });
+        py.detach(|| sweep.run(pool.as_deref(), output));
         Ok(())
     })
 }
@@ -152,36 +162,32 @@ pub fn hamming_distances<'py>(
 mod tests {
     use super::*;
 
-    fn cell(output: &[u8], index: usize) -> u64 {
-        u64::from_le_bytes(output[index * 8..index * 8 + 8].try_into().unwrap())
-    }
-
+    /// Every kernel and thread choice against a plain bit-by-bit count.
     #[test]
-    fn matches_a_scalar_count_on_both_paths() {
-        let width = 96;
-        let rows = 5000;
-        let mut codes = vec![0u8; rows * width];
-        for (index, byte) in codes.iter_mut().enumerate() {
-            *byte = (index as u32).wrapping_mul(2654435761).to_le_bytes()[1];
-        }
-        let queries: Vec<Vec<u64>> = (0..3)
-            .map(|form| (0..width / 8).map(|word| (form as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15) ^ word as u64).collect())
-            .collect();
-        let mut serial = vec![0u8; rows * 3 * 8];
-        distances_into(&codes, width, &queries, &mut serial, false);
-        let mut parallel = vec![0u8; rows * 3 * 8];
-        distances_into(&codes, width, &queries, &mut parallel, true);
-        for form in 0..3 {
-            for row in 0..rows {
-                let mut expected = 0u64;
-                for word in 0..width / 8 {
-                    let mut bytes = [0u8; 8];
-                    bytes.copy_from_slice(&codes[row * width + word * 8..row * width + word * 8 + 8]);
-                    expected += (u64::from_le_bytes(bytes) ^ queries[form][word]).count_ones() as u64;
-                }
-                assert_eq!(cell(&serial, form * rows + row), expected);
-                assert_eq!(cell(&parallel, form * rows + row), expected);
-            }
+    fn every_kernel_matches_a_plain_count() {
+        let bytes = |count: usize, seed: u32| -> Vec<u8> {
+            (0..count as u32).map(|index| (index ^ seed).wrapping_mul(2654435761).to_le_bytes()[1]).collect()
+        };
+        for (rows, width) in [(5000, 96), (2049, 40), (3, 8)] {
+            let (codes, queries) = (bytes(rows * width, 0), bytes(3 * width, 77));
+            let expected: Vec<u8> = queries
+                .chunks(width)
+                .flat_map(|query| codes.chunks(width).map(move |code| (code, query)))
+                .flat_map(|(code, query)| {
+                    let bits = code.iter().zip(query).map(|(a, b)| (0..8).filter(|bit| (a ^ b) >> bit & 1 == 1).count());
+                    (bits.sum::<usize>() as u64).to_le_bytes()
+                })
+                .collect();
+            let sweep = Sweep::new(&codes, width, &queries).unwrap();
+            let mut output = vec![0u8; expected.len()];
+            sweep.run(None, &mut output);
+            assert_eq!(output, expected);
+            output.fill(0);
+            sweep.run(Some(&*pool(3).unwrap()), &mut output);
+            assert_eq!(output, expected);
+            output.fill(0);
+            sweep.count(0, &mut output);
+            assert_eq!(output, expected);
         }
     }
 }
