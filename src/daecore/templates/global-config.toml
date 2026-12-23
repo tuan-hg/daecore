@@ -50,12 +50,8 @@ patterns = [
     # Virtualenvs.
     ".venv/",
     "venv/",
-    "env/",
-    # Build/dist and framework outputs.
-    "dist/",
-    "build/",
-    "target/",
-    "out/",
+    # Framework and tool outputs. A general name such as build/ or dist/ can hold
+    # a project's own files, so its .gitignore decides about that folder.
     ".next/",
     ".nuxt/",
     ".turbo/",

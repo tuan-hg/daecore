@@ -121,7 +121,7 @@ def test_the_shipped_defaults_leave_evaluation_folders_alone():
 
 def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
     """A build-tool convention is not proof that every same-named tree is output."""
-    ambiguous = ("coverage", "_build", "Pods", "lcov-report")
+    ambiguous = ("coverage", "_build", "Pods", "lcov-report", "build", "dist", "out", "target", "env")
     _seed(
         tmp_path,
         {
@@ -138,6 +138,18 @@ def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
     }
     assert not (set(ambiguous) & INTRINSIC_SKIP_DIRS)
     assert not ({f"{name}/" for name in ambiguous} & set(packaged_default_ignore_patterns()))
+
+
+def test_a_repository_decides_about_its_own_build_folder(tmp_path):
+    _seed(tmp_path, {
+        ".git/HEAD": "ref: refs/heads/main",
+        ".gitignore": "/build/",
+        "build/generated.md": "# generated",
+        "src/build/decision.md": "# why we build this way",
+        "src/build/report.html": "<h1>12 tests passed</h1>",
+    })
+    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
+    assert {c.rel_path for c in cands} == {"src/build/decision.md"}
 
 
 def test_takes_a_large_changelog_like_any_document(tmp_path):

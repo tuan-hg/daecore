@@ -26,8 +26,8 @@ from daecore.ignore_policy import WorkspaceIgnore
     '.stryker-tmp', '.history', '.ipynb_checkpoints', 'htmlcov', '.nyc_output',
     # Vendored third-party payloads that ship their own documentation.
     'node_modules', 'bower_components', '.yarn', '.terraform',
-    # Build/cache outputs, including generated documentation.
-    'dist', 'build', '.docusaurus', '.svelte-kit', 'storybook-static',
+    # Tool outputs, including generated documentation.
+    '.docusaurus', '.svelte-kit', 'storybook-static',
 ])
 def test_known_noise_directories_default_to_excluded(name):
     assert f'{name}/' in packaged_default_ignore_patterns()
@@ -52,7 +52,7 @@ def test_knowledge_directory_names_are_not_skipped(name):
     assert f'{name}/' not in packaged_default_ignore_patterns()
 
 
-@pytest.mark.parametrize('name', ['coverage', '_build', 'Pods', 'lcov-report'])
+@pytest.mark.parametrize('name', ['coverage', '_build', 'Pods', 'lcov-report', 'build', 'dist', 'out', 'target', 'env'])
 def test_ambiguous_directory_name_is_not_assumed_to_be_generated_output(name):
     """A generic basename cannot prove that a directory is generated."""
     assert name not in INTRINSIC_SKIP_DIRS

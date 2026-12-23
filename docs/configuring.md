@@ -154,7 +154,9 @@ Discovery applies ignore rules in this order, with the last match winning:
    (`core.excludesFile`, by default `~/.config/git/ignore`), the repository's
    `.git/info/exclude`, and the `.gitignore` files from the top of the
    repository down to each folder.
-2. The shipped defaults that exclude common non-document files and directories.
+2. The shipped defaults that exclude dependencies, caches and tool folders.
+   Folders with general names, such as `build` or `dist`, are left to your
+   own rules.
 3. Installation-wide `[ignore].patterns`.
 4. The workspace's `ignore.patterns`.
 

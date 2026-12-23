@@ -196,6 +196,8 @@ def test_the_survey_finds_each_file_a_build_keeps_a_row_for_with_its_owner(tmp_p
     (root / 'docs' / 'data.txt').write_text('a declared file of any suffix\n', encoding='utf-8')
     (root / 'docs' / 'empty.md').write_bytes(b'')
     (root / 'notes' / 'empty.md').write_bytes(b'')
+    (root / '.git').mkdir()
+    (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
     (root / '.gitignore').write_text('build/\n', encoding='utf-8')
     sync_authority_with_registry({'ws-a': '[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
                                           '[[workspace."ws-a".sources]]\nname = "again"\npath = "docs"\n'
@@ -216,7 +218,7 @@ def test_the_survey_finds_each_file_a_build_keeps_a_row_for_with_its_owner(tmp_p
     info = (root / 'notes' / 'plan.md').stat()
     assert (survey.files['notes/plan.md'].size, survey.files['notes/plan.md'].mtime_ns) == (
         info.st_size, info.st_mtime_ns)
-    assert (survey.pruned, survey.unexamined, survey.unlisted, survey.complete) == (('notes/build',), {}, {}, True)
+    assert (survey.pruned, survey.unexamined, survey.unlisted, survey.complete) == (('.git', 'notes/build'), {}, {}, True)
 
 
 def test_a_file_whose_details_cannot_be_read_is_unexamined_and_leaves_the_survey_incomplete(tmp_path, monkeypatch):
