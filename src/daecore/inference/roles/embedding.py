@@ -75,35 +75,39 @@ class _RoleEncoder(CustomTextEmbedding):
 
     def tokenize(self, documents, *, input_role="passage", prepared=None, **kwargs):
         if prepared is not None:
-            # The planner encoded a whole window. FastEmbed needs only the
-            # padding for this group, which may shrink again after a refusal.
-            rows, longest = prepared
-            padding = self._query[1]
-            if not padding:
-                return rows
-            width = _padded_width(longest, padding)
-            if width == len(rows[0]):
-                return rows
-            keep = slice(len(rows[0]) - width, None) if padding['direction'] == 'left' else slice(width)
-            return [_InputRow(row.ids[keep], row.attention_mask[keep]) for row in rows]
+            return self._fit(*prepared)
         if input_role == "passage":
             return self.tokenizer.encode_batch([self.input_spec.document_prefix + text for text in documents])
-        if input_role != "query":
-            raise ValueError("embedding input_role must be passage or query")
+        if input_role == "query":
+            return self._tokenize_queries(documents)
+        raise ValueError("embedding input_role must be passage or query")
+
+    def _fit(self, rows, longest):
+        """The rows with only the padding this group needs. The planner encoded a whole window, and a group may shrink
+        again after a refusal."""
+        padding = self._query[1]
+        width, held = _padded_width(longest, padding) if padding else 0, len(rows[0])
+        if not padding or width == held:
+            return rows
+        keep = slice(held - width, None) if padding['direction'] == 'left' else slice(width)
+        return [_InputRow(row.ids[keep], row.attention_mask[keep]) for row in rows]
+
+    def _tokenize_queries(self, documents):
+        """Queries share the vocabulary but are read whole: one past its window is refused, never cut."""
         tokenizer, padding = self._query
         window = self.input_spec.query_max_seq_len or self.input_spec.max_seq_len
-        encodings = []
+        rows = []
         for text in documents:
-            item = tokenizer.encode(self.input_spec.query_prefix + text)
-            if len(item) > window:
-                raise QueryWindowExceeded(model='embedder', tokens=len(item), limit=window)
-            encodings.append(item)
-        if padding and encodings:
-            length = _padded_width(max(map(len, encodings)), padding)
-            for item in encodings:
-                item.pad(length, direction=padding['direction'], pad_id=padding['pad_id'],
-                         pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
-        return encodings
+            row = tokenizer.encode(self.input_spec.query_prefix + text)
+            if len(row) > window:
+                raise QueryWindowExceeded(model='embedder', tokens=len(row), limit=window)
+            rows.append(row)
+        if padding and rows:
+            width = _padded_width(max(map(len, rows)), padding)
+            for row in rows:
+                row.pad(width, direction=padding['direction'], pad_id=padding['pad_id'],
+                        pad_type_id=padding['pad_type_id'], pad_token=padding['pad_token'])
+        return rows
 
 
 class _EmbeddingSession:
@@ -152,6 +156,42 @@ def _session_contract(spec, providers, threads, path, batch_limit):
             batch_limit, onnxruntime.__version__)
 
 
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+class _CallLimits:
+    """How many rows one embed call may batch. What a refusal lowers stays lowered for the rest of the call, so no
+    limit grows back within the call that lowered it."""
+
+    def __init__(self, rows: int):
+        self._rows = rows
+        self._lowered: dict[int, int] = {}
+
+    def rows_for(self, plan: SessionGeometry, tokens: int) -> int:
+        return min(self._rows, plan.batch_rows(tokens), self._lowered.get(tokens, self._rows))
+
+    def lower(self, tokens: int, rows: int, *, every_length: bool) -> None:
+        self._lowered[tokens] = min(self._lowered.get(tokens, rows), rows)
+        if every_length:
+            self._rows = min(self._rows, rows)
+
+
+class _Window:
+    """A bounded run of texts with their rows, which wait longest first, and the vectors they receive."""
+
+    def __init__(self, texts, rows):
+        self.texts, self.rows = texts, rows
+        self.lengths = [sum(row.attention_mask) for row in rows]
+        self.pending = sorted(range(len(texts)), key=self.lengths.__getitem__, reverse=True)
+        self.results = [None] * len(texts)
+
+    def finish(self, group, vectors) -> None:
+        for index, vector in zip(group, vectors, strict=True):
+            self.results[index] = vector
+        del self.pending[:len(group)]
+
+
 class ManagedTextEmbedding:
     """An independent batch plan over one explicitly owned native session.
 
@@ -171,7 +211,7 @@ class ManagedTextEmbedding:
         geometry = dict(spec.batch_geometry).get(providers[0])
         if geometry is None:
             raise ValueError("embedding needs a qualified batch geometry for its provider")
-        if batch_limit is not None and (isinstance(batch_limit, bool) or not isinstance(batch_limit, int) or batch_limit < 1):
+        if batch_limit is not None and not _is_count(batch_limit):
             raise ValueError('embedding batch limit must be positive')
         self._provider = providers[0]
         self._role = role
@@ -179,13 +219,7 @@ class ManagedTextEmbedding:
         self._geometry = SessionGeometry(geometry, None)
         self._contract = _session_contract(spec, providers, threads, specific_model_path, self._batch_limit)
         self._closed = False
-        self._native = None
-        if isinstance(share_with, ManagedTextEmbedding) and self._contract == share_with._contract:
-            candidate = share_with._native
-            with candidate.lock:
-                if not share_with._closed and not candidate.closed:
-                    self._native = candidate
-                    candidate.views.add(self)
+        self._native = self._session_of(share_with)
         if self._native is None:
             encoder = _RoleEncoder(
                 spec, geometry=self._geometry, providers=providers, threads=threads,
@@ -199,6 +233,17 @@ class ManagedTextEmbedding:
         session = self._native.encoder.model
         self._seen_generation = getattr(session, 'execution_identity', id(session))
         self._geometry.session_started()
+
+    def _session_of(self, other) -> _EmbeddingSession | None:
+        """The open native session of a view with the same contract, joined, or None."""
+        if not isinstance(other, ManagedTextEmbedding) or self._contract != other._contract:
+            return None
+        native = other._native
+        with native.lock:
+            if other._closed or native.closed:
+                return None
+            native.views.add(self)
+            return native
 
     @property
     def model(self):
@@ -238,85 +283,75 @@ class ManagedTextEmbedding:
             self._geometry.observe_budget(reading)
             self._budget_observed_at = time.monotonic()
 
+    def _follow_session(self, generation) -> None:
+        """Start the batch plan over once the native session has been replaced."""
+        if generation != self._seen_generation:
+            self._geometry.session_started()
+            self._budget_observed_at = 0.0
+            self._seen_generation = generation
+
     def _planned_embed(self, texts, batch_size, input_role):
-        plan = self._geometry
         iterator = iter([texts] if isinstance(texts, str) else texts)
         # Bound tokenization and saved outputs even for a streaming full build.
-        window_size = min(batch_size, plan.geometry.max_rows)
-        # A bucket this call lowered stays lowered for the rest of the call,
-        # so no ceiling grows back within the call that lowered it.
-        lowered: dict[int, int] = {}
-        while window := list(islice(iterator, window_size)):
-            encodings = self.model.tokenize(window, input_role=input_role)
-            lengths = [sum(encoding.attention_mask) for encoding in encodings]
-            pending = sorted(range(len(window)), key=lengths.__getitem__, reverse=True)
-            results = [None] * len(window)
-            while pending:
+        window_size = min(batch_size, self._geometry.geometry.max_rows)
+        limits = _CallLimits(batch_size)
+        while taken := list(islice(iterator, window_size)):
+            window = _Window(taken, self.model.tokenize(taken, input_role=input_role))
+            while window.pending:
                 # Release the model-local lock too between GPU batches, so a
                 # queued interactive use of this same model can make progress.
                 with request_lock(self._batch_lock, provider=self._provider):
-                    if self._closed:
-                        raise ValueError('embedding view is closed')
-                    encoder, generation = self._native.snapshot()
-                    if generation != self._seen_generation:
-                        plan.session_started()
-                        self._budget_observed_at = 0.0
-                        self._seen_generation = generation
-                    self._observe_budget()
-                    tokens = padded_length(lengths[pending[0]])
-                    group = pending[:min(batch_size, plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
-                    tick = time.perf_counter()
-                    try:
-                        # Each bounded window is an inference unit. Its last
-                        # batch releases the arena without reading ahead from
-                        # a lazy input or delaying already-complete outputs.
-                        with inference_batch(final=len(group) == len(pending), plan=plan,
-                                             rows=len(group), tokens=tokens):
-                            values = list(
-                                encoder.embed(
-                                    [window[index] for index in group],
-                                    batch_size=len(group),
-                                    parallel=None,
-                                    input_role=input_role,
-                                    prepared=([encodings[i] for i in group], lengths[group[0]]),
-                                )
-                            )
-                    except Exception as exc:
-                        if isinstance(exc, ExecutionQueueLockError):
-                            raise
-                        if (retry_rows := plan.retry_rows(exc, len(group), tokens)) is not None:
-                            lowered[tokens] = min(lowered.get(tokens, retry_rows), retry_rows)
-                            if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
-                                batch_size = min(batch_size, retry_rows)
-                        elif is_capacity_refusal(exc):
-                            if isinstance(exc, AcceleratorError):
-                                raise
-                            raise AcceleratorError('gpu_allocation_failed', provider=self._provider,
-                                                   operation=f'{input_role} embedding', detail=str(exc)) from exc
-                        else:
-                            # Caller expiry and unrelated input errors do not
-                            # invalidate a healthy shared native session.
-                            raise
-                        self._budget_observed_at = 0.0
-                        continue
-                    actual = getattr(encoder.model, 'execution_identity', id(encoder.model))
-                    if actual != generation:
-                        plan.session_started()
-                        self._seen_generation = actual
-                        self._budget_observed_at = 0.0
-                    elapsed = getattr(self.model.model, 'last_run_seconds', None)
-                    seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - tick
-                    if len(values) != len(group):
-                        raise RuntimeError("embedding batch returned the wrong number of vectors")
-                    if self._role is not None:
-                        ROLE_HEALTH.succeeded(self._role, self._provider, model=getattr(encoder, 'model_path', None),
-                                              realization=self._realization_of(encoder.model),
-                                              session=session_identity(encoder.model))
-                    plan.observe_completed(len(group), tokens, seconds)
-                    for index, value in zip(group, values, strict=True):
-                        results[index] = value
-                    del pending[:len(group)]
-            yield from results
+                    self._embed_group(window, limits, input_role)
+            yield from window.results
+
+    def _embed_group(self, window: _Window, limits: _CallLimits, input_role: str) -> None:
+        """Embed the longest waiting texts that fit one batch. A refusal leaves them waiting under a lower limit."""
+        if self._closed:
+            raise ValueError('embedding view is closed')
+        encoder, generation = self._native.snapshot()
+        self._follow_session(generation)
+        self._observe_budget()
+        tokens = padded_length(window.lengths[window.pending[0]])
+        group = window.pending[:limits.rows_for(self._geometry, tokens)]
+        started = time.perf_counter()
+        try:
+            # A window is one unit of work. Its last batch releases the arena without reading ahead from a lazy input
+            # or holding back finished outputs.
+            with inference_batch(final=len(group) == len(window.pending), plan=self._geometry,
+                                 rows=len(group), tokens=tokens):
+                vectors = list(encoder.embed(
+                    [window.texts[index] for index in group], batch_size=len(group), parallel=None, input_role=input_role,
+                    prepared=([window.rows[index] for index in group], window.lengths[group[0]])))
+        except Exception as exc:
+            if not self._can_retry(exc, limits, len(group), tokens, input_role):
+                raise
+            self._budget_observed_at = 0.0
+            return
+        self._follow_session(getattr(encoder.model, 'execution_identity', id(encoder.model)))
+        elapsed = getattr(encoder.model, 'last_run_seconds', None)
+        seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - started
+        if len(vectors) != len(group):
+            raise RuntimeError("embedding batch returned the wrong number of vectors")
+        if self._role is not None:
+            ROLE_HEALTH.succeeded(self._role, self._provider, model=getattr(encoder, 'model_path', None),
+                                  realization=self._realization_of(encoder.model),
+                                  session=session_identity(encoder.model))
+        self._geometry.observe_completed(len(group), tokens, seconds)
+        window.finish(group, vectors)
+
+    def _can_retry(self, exc: Exception, limits: _CallLimits, rows: int, tokens: int, input_role: str) -> bool:
+        """Lower the call's limits when a smaller batch can still pass. False for a fault no batch size changes, such
+        as caller expiry or a bad input, which does not invalidate a healthy shared native session."""
+        if isinstance(exc, ExecutionQueueLockError):
+            return False
+        fewer = self._geometry.retry_rows(exc, rows, tokens)
+        if fewer is not None:
+            limits.lower(tokens, fewer, every_length=isinstance(exc, AcceleratorError) and exc.preflight_refusal)
+            return True
+        if is_capacity_refusal(exc) and not isinstance(exc, AcceleratorError):
+            raise AcceleratorError('gpu_allocation_failed', provider=self._provider,
+                                   operation=f'{input_role} embedding', detail=str(exc)) from exc
+        return False
 
     def embed(self, texts, batch_size=64, parallel=None, *, input_role="passage"):
         if self._closed:
@@ -325,7 +360,7 @@ class ManagedTextEmbedding:
             raise ValueError("managed embedding does not use nested model workers")
         if input_role not in ("passage", "query"):
             raise ValueError("embedding input_role must be passage or query")
-        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        if not _is_count(batch_size):
             raise ValueError("embedding batch size must be positive")
         yield from self._planned_embed(texts, min(batch_size, self._batch_limit), input_role)
 
