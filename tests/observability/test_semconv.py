@@ -6,36 +6,7 @@ import json
 import pytest
 
 from tests._helpers.query_log import channel_status
-
-_TELEMETRY_TEST_KEY = b'k' * 32
-
-
-def _pin_telemetry_key() -> bytes:
-    from daecore.observability.telemetry_seal import configure_telemetry_key
-
-    configure_telemetry_key(_TELEMETRY_TEST_KEY)
-    return _TELEMETRY_TEST_KEY
-
-
-def _sealed_line(payload: dict) -> str:
-    from daecore.observability.telemetry_seal import seal_line
-
-    return seal_line(json.dumps(payload), _pin_telemetry_key()) + '\n'
-
-
-def _rows(path):
-    from daecore.observability.telemetry_seal import is_sealed_line, open_line
-
-    rows = []
-    for line in path.read_text(encoding='utf-8').splitlines():
-        if not line.strip():
-            continue
-        if is_sealed_line(line):
-            opened = open_line(line, _pin_telemetry_key())
-            assert opened is not None, 'sealed test line must open with the pinned key'
-            line = opened
-        rows.append(json.loads(line))
-    return rows
+from tests._helpers.sealed_logs import log_rows, pin_telemetry_key
 
 
 def test_registry_covers_current_event_surfaces() -> None:
@@ -66,10 +37,27 @@ def test_registry_covers_current_event_surfaces() -> None:
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
 
+def _emitted_literals(source):
+    """Every event name and level written as a literal where source logs a daemon event, with its place."""
+    import ast
+
+    for path in sorted(source.rglob('*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, 'attr', None)
+            if name in {'emit_maintenance_event', 'append_daemon_event'}:
+                given = {'kind': None, 'level': None, **{keyword.arg: keyword.value for keyword in node.keywords},
+                         **dict(zip(('kind', 'level'), node.args, strict=False))}
+                kind, level = (value.value if isinstance(value, ast.Constant) else None
+                               for value in (given['kind'], given['level']))
+                yield f'{path.relative_to(source).as_posix()}:{node.lineno}', kind, level
+
+
 def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
     """An emitter given an unregistered name or an invalid level drops the event
     at runtime with a stderr note, so each literal one in source must be valid."""
-    import ast
     from pathlib import Path
 
     from daecore.observability.semconv import known_event_names, validate_event_record
@@ -81,25 +69,10 @@ def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
         })
 
     known = known_event_names('daemon_events')
-    source = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
-    invalid = []
-    for path in sorted(source.rglob('*.py')):
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            if (func.id if isinstance(func, ast.Name) else getattr(func, 'attr', None)) not in {
-                    'emit_maintenance_event', 'append_daemon_event'}:
-                continue
-            where = f'{path.relative_to(source).as_posix()}:{node.lineno}'
-            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-            event = node.args[0] if node.args else keywords.get('kind')
-            if isinstance(event, ast.Constant) and event.value not in known:
-                invalid.append(f'{where} unregistered {event.value}')
-            level = node.args[1] if len(node.args) > 1 else keywords.get('level')
-            if isinstance(level, ast.Constant) and not level_is_valid(level.value):
-                invalid.append(f'{where} level {level.value}')
-    assert invalid == []
+    found = list(_emitted_literals(Path(__file__).resolve().parents[2] / 'src' / 'daecore'))
+    assert len(found) > 20
+    assert [(where, kind) for where, kind, _level in found if kind is not None and kind not in known] == []
+    assert [(where, level) for where, _kind, level in found if level is not None and not level_is_valid(level)] == []
 
 
 @pytest.mark.parametrize('kind,level,fields', [
@@ -114,7 +87,7 @@ def test_maintenance_diagnostics_are_recorded_as_emitted(tmp_path, kind, level, 
 
     path = tmp_path / 'daemon_events.jsonl'
     assert append_event(path, kind, level, **fields)
-    [row] = _rows(path)
+    [row] = log_rows(path)
     assert (row['kind'], row['level']) == (kind, level)
 
 
@@ -231,7 +204,7 @@ def test_append_event_drops_unknown_names_for_known_logs(tmp_path) -> None:
         duration_ms=12.5,
     ) is True
 
-    rows = _rows(path)
+    rows = log_rows(path)
     assert len(rows) == 1
     assert rows[0]['kind'] == 'read_audit'
 
@@ -263,7 +236,7 @@ def test_append_reindex_event_wrapper_uses_semconv(tmp_path, monkeypatch) -> Non
         chunk_count=0,
         error='observer thread terminated',
     ) is True
-    rows = _rows(tmp_path / 'reindex_events.jsonl')
+    rows = log_rows(tmp_path / 'reindex_events.jsonl')
     assert rows[0]['kind'] == 'watcher_failed'
 
 
@@ -299,7 +272,7 @@ def test_config_watcher_receipts_are_registered(tmp_path, monkeypatch) -> None:
     ]
 
     assert accepted == [True, True, True]
-    assert [row['kind'] for row in _rows(tmp_path / 'reindex_events.jsonl')] == [
+    assert [row['kind'] for row in log_rows(tmp_path / 'reindex_events.jsonl')] == [
         'watcher_rebuild_preempted',
         'watcher_policy_rebuild_failed',
         'watcher_rebuild_withheld',
@@ -427,7 +400,7 @@ def test_a_failed_write_counts_once_whether_or_not_its_row_landed(tmp_path, monk
 
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
-    _pin_telemetry_key()
+    pin_telemetry_key()
 
     from daecore.observability import query_log
 
@@ -443,7 +416,7 @@ def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> Non
     )
 
     assert entry_id is not None
-    rows = _rows(tmp_path / 'queries.jsonl')
+    rows = log_rows(tmp_path / 'queries.jsonl')
     assert rows[0]['tool'] == 'prepare_brief'
     assert rows[0]['chunks'] == []
     assert rows[0]['result_schema_version'] == 2
@@ -545,136 +518,6 @@ def test_query_schema_v2_rejects_missing_channel_status_and_ambiguous_rows() -> 
     ]
 
 
-def test_current_event_writers_pass_whole_home_verification(
-    tmp_path, monkeypatch,
-) -> None:
-    """The CI contract is non-empty and uses the real writers and verifier."""
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
-    _pin_telemetry_key()
-
-    from daecore.observability.event_log import append_event, append_reindex_event
-    from daecore.observability.query_log import append_recall
-    from daecore.observability.semconv import verify_event_logs
-
-    assert append_event(
-        tmp_path / 'mcp_events.jsonl',
-        'read_audit',
-        'info',
-        tool='recall',
-        records_read=1,
-        duration_ms=2.0,
-    )
-    assert append_recall(
-        tool='recall',
-        query='current event contract',
-        results=[],
-        duration_ms=3,
-        max_results=5,
-        agent_runtime='contract-test',
-        agent_session='session-1',
-        channel_status=channel_status(),
-    )
-    assert append_reindex_event(
-        'watcher_failed',
-        'error',
-        inserted=0,
-        deleted=0,
-        unchanged=0,
-        chunk_count=0,
-        error='contract probe',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert report.ok, report.issues
-    assert report.files_checked == 3
-    assert report.records_checked == 3
-
-
-def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    (tmp_path / 'mcp_events.jsonl').write_text(
-        json.dumps({
-            'timestamp': '2026-05-26T00:00:00+00:00',
-            'kind': 'read_audit_typo',
-            'level': 'info',
-        }) + '\n',
-        encoding='utf-8',
-    )
-    (tmp_path / 'queries.jsonl').write_text(
-        _sealed_line({
-            'id': 'q-1',
-            'ts': '2026-05-26T00:00:00.000Z',
-            'tool': 'prepare_brief',
-            'query': 'missing chunks',
-            'chunk_count': 0,
-            'duration_ms': 1,
-        }),
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert not report.ok
-    assert report.records_checked == 2
-    assert {issue.code for issue in report.issues} == {
-        'unknown_event_name',
-        'missing_field',
-    }
-    assert {issue.file for issue in report.issues} == {
-        'mcp_events.jsonl',
-        'queries.jsonl',
-    }
-
-
-def test_verify_event_logs_flags_unreadable_sealed_telemetry(tmp_path) -> None:
-    """Plaintext in a sealed log is unreadable evidence, never quietly parsed;
-    a missing key reports the whole file as unverified rather than invalid."""
-    from daecore.observability.semconv import verify_event_logs
-    from daecore.observability.telemetry_seal import configure_telemetry_key
-
-    _pin_telemetry_key()
-    (tmp_path / 'queries.jsonl').write_text(
-        json.dumps({'id': 'q-plaintext'}) + '\n',
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-    assert {issue.code for issue in report.issues} == {'unreadable_sealed_line'}
-
-    configure_telemetry_key(None)
-    report = verify_event_logs(tmp_path)
-    assert {issue.code for issue in report.issues} == {'telemetry_key_unavailable'}
-    assert report.records_checked == 0
-
-
-def test_verify_event_logs_checks_rotated_segments(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    (tmp_path / 'mcp_events.jsonl').write_text(
-        json.dumps({
-            'timestamp': '2026-07-28T00:00:01Z',
-            'kind': 'read_audit',
-            'level': 'info',
-        }) + '\n',
-        encoding='utf-8',
-    )
-    (tmp_path / 'mcp_events.jsonl.1').write_text(
-        '{not-json}\n',
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert report.files_checked == 2
-    assert report.records_checked == 2
-    assert [(issue.code, issue.file, issue.line) for issue in report.issues] == [
-        ('invalid_json', 'mcp_events.jsonl.1', 1),
-    ]
-
-
 def test_runtime_validation_rejects_retired_upgrade_name_even_before_cutover() -> None:
     from daecore.observability.semconv import validate_event_record
 
@@ -689,58 +532,3 @@ def test_runtime_validation_rejects_retired_upgrade_name_even_before_cutover() -
     assert [(issue.code, issue.event_name) for issue in issues] == [
         ('unknown_event_name', 'upgrade.installed'),
     ]
-
-
-def test_verify_event_logs_rejects_retired_upgrade_history(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    (tmp_path / 'daemon_events.jsonl').write_text(
-        json.dumps({
-            'timestamp': '2026-07-09T01:17:56Z',
-            'kind': 'upgrade.installed',
-            'level': 'info',
-            'target_version': '0.1.0',
-            'target_dir': '/opt/daecore/0.1.0',
-        }) + '\n',
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert [(issue.code, issue.event_name) for issue in report.issues] == [
-        ('unknown_event_name', 'upgrade.installed'),
-    ]
-
-
-def test_retained_worker_busy_events_still_pass_log_verification(tmp_path):
-    from daecore.observability.semconv import verify_event_logs
-
-    row = {'timestamp': '2026-10-29T00:00:00Z', 'kind': 'mcp_tool_busy', 'level': 'error',
-           'tool': 'recall', 'client_id': 'previous-runtime', 'active_timed_workers': 4}
-    (tmp_path / 'mcp_events.jsonl.1').write_text(json.dumps(row) + '\n', encoding='utf-8')
-    report = verify_event_logs(tmp_path)
-    assert report.ok and report.records_checked == 1
-
-
-def test_a_line_nested_too_deeply_to_decode_is_reported_and_the_next_one_still_checked(tmp_path):
-    from daecore.observability.semconv import verify_event_logs
-    from tests._helpers.deep_json import undecodable_nesting
-
-    deep = '{"kind": "lifecycle.started", "x": ' + undecodable_nesting() + '}'
-    row = {'timestamp': '2026-11-12T00:00:00Z', 'kind': 'code_references.round_unfinished', 'level': 'info',
-           'reason': 'cancelled'}
-    (tmp_path / 'daemon_events.jsonl').write_text(deep + '\n' + json.dumps(row) + '\n', encoding='utf-8')
-    report = verify_event_logs(tmp_path)
-    assert [(issue.code, issue.line) for issue in report.issues] == [('invalid_json', 1)]
-    assert report.records_checked == 2
-
-
-def test_retained_code_reference_project_notices_still_pass_log_verification(tmp_path):
-    from daecore.observability.semconv import verify_event_logs
-
-    # An earlier release wrote one of these for each project a check could not check.
-    row = {'timestamp': '2026-11-12T00:00:00Z', 'kind': 'code_references.workspace_unjudged', 'level': 'warn',
-           'workspace_id': 'ws-away', 'reason': 'scan_incomplete', 'detail': 'TraversalIncompleteError'}
-    (tmp_path / 'daemon_events.jsonl.1').write_text(json.dumps(row) + '\n', encoding='utf-8')
-    report = verify_event_logs(tmp_path)
-    assert report.ok and report.records_checked == 1

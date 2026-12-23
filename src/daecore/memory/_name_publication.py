@@ -35,7 +35,7 @@ def _capture_batch(reader, records, assertions):
 def capture_targets(reader, cancelled):
     """Include retired memories so file filters can still find their current names."""
     removals = reader.name_removal_revision()
-    before = reader.name_predecessor_round()
+    before = reader.name_published_round()
     assertions, targets, witnesses = {}, [], {}
     for batch in reader.iter_record_batches(batch_size=256):
         if cancelled is not None and cancelled():

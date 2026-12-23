@@ -2,10 +2,9 @@
 
 A check (a round) writes a complete result under its own id while readers keep
 the published one; one short transaction then moves the published pointer
-(``runtime_state`` key ``name_published_round``). Only the published round,
-the one being staged and, before the first publication, the converted
-baseline are kept: a replaced or abandoned round is retired at once and its
-rows deleted in short batches. Targets, file match sets and alias maps are
+(``runtime_state`` key ``name_published_round``). Only the published round
+and the one being staged are kept: a replaced or abandoned round is retired
+at once and its rows deleted in short batches. Targets, file match sets and alias maps are
 immutable and shared between rounds; acknowledgments are live.
 """
 from itertools import combinations
@@ -31,6 +30,7 @@ _HIDING = ','.join(map(repr, ('root_changed', 'discovery_off', 'declarations_unp
                               'entry_excluded', 'entry_hidden', 'scope_unknown')))
 _UNCHECKED = ','.join(repr(str(reason)) for reason in UncheckedReason)
 ROW_OUTCOMES = (*sorted(FRESH_OUTCOMES), CARRIED, RETAINED)
+# As layout 41 spells them; no release writes a 'baseline' round.
 ROUND_STATES = ('baseline', 'staging', 'sealed', 'published', 'retired')
 _MAX_UNSTABLE_RUN = 24
 

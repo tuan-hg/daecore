@@ -110,22 +110,13 @@ def assertion_revision(conn) -> int:
 # A round's life: begin, stage, seal, publish, retire
 
 
-def predecessor(conn) -> int | None:
-    """The round a new one builds from: the published round, or the converted baseline before the first."""
-    published = published_round(conn)
-    if published is not None:
-        return published
-    row = conn.execute("SELECT round_id FROM name_rounds WHERE state='baseline'").fetchone()
-    return None if row is None else row[0]
-
-
 def begin_round(conn, *, started_at: float, authorities: dict) -> tuple[int, int | None]:
     """Start a round under a new id, retiring any earlier round left unfinished; its id and predecessor."""
     conn.execute("UPDATE name_rounds SET state='retired' WHERE state IN ('staging','sealed')")
     newest = conn.execute('SELECT max(round_id) FROM name_rounds').fetchone()[0] or 0
     round_id = max(_number(conn, _COUNTER_KEY), newest) + 1
     _set_number(conn, _COUNTER_KEY, round_id)
-    before = predecessor(conn)
+    before = published_round(conn)
     conn.execute("INSERT INTO name_rounds(round_id,predecessor,state,started_at,published_at,authorities) "
                  "VALUES(?,?,'staging',?,NULL,?)",
                  (round_id, before, started_at, json.dumps(authorities, sort_keys=True, separators=(',', ':'))))
@@ -136,7 +127,7 @@ def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
     """Whether round ``round_id`` may still write: it is being staged, nothing replaced its predecessor, and no
     memory's names left the store since it captured them (``removals``)."""
     row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
-    return (row is not None and row[0] == 'staging' and predecessor(conn) == before
+    return (row is not None and row[0] == 'staging' and published_round(conn) == before
             and removal_revision(conn) == removals)
 
 
@@ -283,7 +274,7 @@ def publish(conn, round_id: int, before: int | None, removals: int, *, published
     row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
     if row is None or row[0] != 'sealed':
         return False
-    if predecessor(conn) != before or removal_revision(conn) != removals:
+    if published_round(conn) != before or removal_revision(conn) != removals:
         return False
     for change in listing_changes:
         conn.executemany('DELETE FROM name_alias_maps WHERE alias_map=? AND logical=?',
@@ -291,7 +282,7 @@ def publish(conn, round_id: int, before: int | None, removals: int, *, published
         conn.executemany('INSERT INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?) '
                          'ON CONFLICT(alias_map,logical) DO UPDATE SET physical=excluded.physical',
                          ((change.alias_map, logical, physical) for logical, physical in change.written))
-    conn.execute("UPDATE name_rounds SET state='retired' WHERE state IN ('published','baseline')")
+    conn.execute("UPDATE name_rounds SET state='retired' WHERE state='published'")
     conn.execute("UPDATE name_rounds SET state='published',published_at=? WHERE round_id=?", (published_at, round_id))
     _set_number(conn, _PUBLISHED_KEY, round_id)
     return True

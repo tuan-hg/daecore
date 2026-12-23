@@ -218,16 +218,12 @@ _DAEMON_EVENTS = {
     }, {
         'seed_newer_version': NULLABLE_STR,
     }),
-    # Earlier runtimes recorded incomplete workspaces in a separate event.
-    'code_references.workspace_unjudged': _schema({
-        'workspace_id': STR,
-        'reason': STR,
-    }, {'detail': STR}),
-    # Doctor checks nested counts and still accepts the earlier unaccounted count.
+    # Doctor checks the nested counts.
     'code_references.round_checked': _schema({
         'workspaces': DICT,
         'unchecked': DICT,
-    }, {'unaccounted': INT, 'stuck_unstable': DICT}),
+        'stuck_unstable': DICT,
+    }),
     # An interrupted check may still have evidence of missing or unexpected names.
     'code_references.round_unfinished': _schema({'reason': STR}, {
         'detail': STR, 'unchecked': DICT, 'missing': INT, 'unexpected': INT}),

@@ -317,8 +317,8 @@ class RoundProject:
 class NameCapture:
     """What a round starts from, read in one store snapshot.
 
-    ``predecessor`` is the published round, or the converted baseline before
-    the first publication; ``assertions`` maps each current assertion of a
+    ``predecessor`` is the published round, None before the first
+    publication; ``assertions`` maps each current assertion of a
     tracked memory, one with no names included, to the release its results
     must follow; ``targets`` holds their names; ``witnesses`` the predecessor's
     Git witnesses used to recognize moves. Full histories are read in batches
@@ -401,10 +401,8 @@ AWAITING = 'awaiting'  # the scan started before the memory's text was asserted
 # changed, while it ran. An erasure, or a rewrite that removes names already stored, stops the round instead.
 CHANGED = 'changed'
 # A finished round's counts for each project it checked: the names it set out to check there, then each way it
-# treated them. Records written before release 2 also counted names held back, unchecked, no longer found or
-# erased; Doctor reads those until the log rotates them away.
+# treated them.
 TALLY_KEYS = ('eligible', 'concluded', 'unstable', 'out_of_view', 'awaiting', CHANGED)
-_RETIRED_TALLY_KEYS = ('held_back', 'unchecked', 'retired', 'erased')
 
 
 class UncheckedReason(StrEnum):
@@ -438,21 +436,19 @@ class UnfinishedReason(StrEnum):
 @dataclass(frozen=True, slots=True)
 class CheckRecord:
     """The one record a round leaves in the daemon's log when it ends. The round writes it with ``checked`` or
-    ``unfinished`` and Doctor reads it with ``parse``, which accepts the shapes those can write, and those earlier
-    releases wrote, and no record whose parts contradict each other; a zero count written out is the only
-    difference it lets through.
+    ``unfinished`` and Doctor reads it with ``parse``, which accepts the shapes those can write and no record whose
+    parts contradict each other; a zero count written out is the only difference it lets through.
 
     A finished round names each project it checked, with its counts, and each enabled project it could not
     check, with the reason, and counts per project the names a file being written blocked through
     ``UNSTABLE_LIMIT`` published checks in a row (``stuck``); an unfinished one names its reason and, when it
-    must run again, the projects it could not check. A failed round's ``detail`` names the error; an unaccounted one counts the results missing
-    and those it did not expect. ``unaccounted`` is the net count discrepancy records before release 2 carried.
+    must run again, the projects it could not check. A failed round's ``detail`` names the error; an unaccounted one
+    counts the results missing and those it did not expect.
     """
 
     finished: bool
     workspaces: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
     unchecked: Mapping[str, tuple[UncheckedReason, str | None]] = field(default_factory=dict)
-    unaccounted: int = 0
     reason: UnfinishedReason | None = None
     detail: str | None = None
     missing: int = 0
@@ -470,7 +466,7 @@ class CheckRecord:
                     or not self.stuck.keys() <= self.workspaces.keys() | self.unchecked.keys()):
                 raise ValueError('a finished check names no end reason, no workspace both checked and not, and '
                                  'blocked names only in a workspace it names')
-        elif (self.workspaces or self.unaccounted or self.stuck or self.reason is None
+        elif (self.workspaces or self.stuck or self.reason is None
               or (self.unchecked and self.reason is not UnfinishedReason.MUST_RUN_AGAIN)
               or (self.detail is not None and self.reason is not UnfinishedReason.FAILED)
               or ((self.missing or self.unexpected) and self.reason is not UnfinishedReason.UNACCOUNTED)
@@ -501,7 +497,7 @@ class CheckRecord:
     @property
     def miscounted(self) -> bool:
         """Whether the round's results did not match the names it set out to check."""
-        return bool(self.unaccounted) or self.reason is UnfinishedReason.UNACCOUNTED
+        return self.reason is UnfinishedReason.UNACCOUNTED
 
     @property
     def level(self) -> str:
@@ -522,14 +518,13 @@ class CheckRecord:
 
     @classmethod
     def parse(cls, kind: str, row: Mapping) -> CheckRecord:
-        """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write, now or before
-        release 2."""
+        """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write."""
         if kind == cls.UNFINISHED:
             reason, detail = row.get('reason'), row.get('detail')
             rerun = reason == UnfinishedReason.MUST_RUN_AGAIN
             counted = reason == UnfinishedReason.UNACCOUNTED
             if not (isinstance(reason, str) and reason in _UNFINISHED_REASONS and _detail(row)
-                    and not row.keys() & {'workspaces', 'unaccounted'} and ('unchecked' in row) == rerun
+                    and 'workspaces' not in row and ('unchecked' in row) == rerun
                     and (counted == ('missing' in row) == ('unexpected' in row))
                     and (not counted or (_count(row['missing']) and _count(row['unexpected'])))):
                 raise ValueError('an unfinished code reference check left a record that cannot be read')
@@ -540,15 +535,14 @@ class CheckRecord:
             raise ValueError(f'{kind!r} is not a code reference check record')
         if row.keys() & {'reason', 'detail', 'missing', 'unexpected'}:
             raise ValueError('a finished code reference check left a record that cannot be read')
-        # A record from before release 2 counts no blocked names.
-        workspaces, unaccounted, stuck = row.get('workspaces'), row.get('unaccounted', 0), row.get('stuck_unstable', {})
+        workspaces, stuck = row.get('workspaces'), row.get('stuck_unstable')
         unchecked = _parse_unchecked(row.get('unchecked'))
-        if not (isinstance(workspaces, dict) and _count(unaccounted) and not workspaces.keys() & unchecked.keys()
+        if not (isinstance(workspaces, dict) and not workspaces.keys() & unchecked.keys()
                 and all(_tally(counts) for counts in workspaces.values())
                 and isinstance(stuck, dict) and all(_count(count) for count in stuck.values())
                 and stuck.keys() <= workspaces.keys() | unchecked.keys()):
             raise ValueError('a finished code reference check left a record that cannot be read')
-        return cls(True, workspaces=workspaces, unchecked=unchecked, unaccounted=unaccounted,
+        return cls(True, workspaces=workspaces, unchecked=unchecked,
                    stuck={key: value for key, value in stuck.items() if value})
 
 
@@ -571,7 +565,7 @@ def _detail(fields: Mapping) -> bool:
 
 def _tally(counts: object) -> bool:
     return (isinstance(counts, dict) and 'eligible' in counts
-            and all(key in (*TALLY_KEYS, *_RETIRED_TALLY_KEYS) and _count(value) for key, value in counts.items()))
+            and all(key in TALLY_KEYS and _count(value) for key, value in counts.items()))
 
 
 def _parse_unchecked(value: object) -> dict[str, tuple[UncheckedReason, str | None]]:

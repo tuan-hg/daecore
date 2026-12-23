@@ -22,12 +22,11 @@ UNSTABLE = 'code_reference_files_unstable'
 pytest_plugins = ('tests.daemon.test_name_observation',)
 
 
-def checked(*, unaccounted=None, unchecked=(), stuck=None, **workspaces):
+def checked(*, unchecked=(), stuck=None, **workspaces):
     """A finished check's record: the workspaces it checked, those it could not, and per workspace the names a
-    file being written blocked through 24 published checks in a row (``stuck``). Given ``unaccounted``, the net
-    count discrepancy, it is a record written before release 2, which counted no blocked names."""
+    file being written blocked through 24 published checks in a row (``stuck``)."""
     return {'kind': 'code_references.round_checked', 'level': 'info',
-            **({'stuck_unstable': stuck or {}} if unaccounted is None else {'unaccounted': unaccounted}),
+            'stuck_unstable': stuck or {},
             'unchecked': {workspace: {'reason': 'workspace_unavailable'} for workspace in unchecked},
             'workspaces': {key.replace('_', '-'): value for key, value in workspaces.items()}}
 
@@ -95,10 +94,6 @@ def test_a_refused_publication_warns_while_it_is_one_of_the_last_24_checks(tmp_p
     # The next hourly check runs again, and any 24 checks since leave it behind, finished or not.
     assert assess(tmp_path, [refused(), *times(24, checked(**BOTH))])[0] == CURRENT
     assert assess(tmp_path, [refused(), *times(24, unfinished())])[0] == CURRENT
-    # A record from before release 2 whose counts did not add up warns the same way.
-    legacy = checked(unaccounted=1, ws_a={'eligible': 3, 'concluded': 2}, ws_b=CLEAN)
-    assert assess(tmp_path, [legacy, *times(23, checked(**BOTH))])[0] == 'code_reference_round_unaccounted'
-    assert assess(tmp_path, [legacy, *times(24, checked(**BOTH))])[0] == CURRENT
 
 
 def test_checks_that_stop_finishing_warn_after_36_in_a_row(tmp_path):
@@ -163,11 +158,9 @@ def test_a_name_blocked_through_24_published_checks_warns_until_a_check_reports_
     assert assess(tmp_path, [stuck, checked(**BOTH)])[0] == CURRENT
 
 
-def test_names_blocked_in_turn_and_records_before_release_2_do_not_warn(tmp_path):
+def test_names_blocked_in_turn_do_not_warn(tmp_path):
     # Every check blocks some name, but never the same one 24 times in a row.
     assert assess(tmp_path, times(48, checked(ws_a=BLOCKED, ws_b=CLEAN)))[0] == CURRENT
-    # Records written before release 2 counted held-back checks, not blocked names, and seed no count.
-    assert assess(tmp_path, times(48, checked(unaccounted=0, ws_a=BLOCKED, ws_b=CLEAN)))[0] == CURRENT
 
 
 def test_a_project_enabled_again_starts_without_a_blocked_name(tmp_path):
@@ -294,7 +287,7 @@ def test_doctor_names_which_file_it_could_not_read(tmp_path):
     result = CodeReferenceChecksProvider(tmp_path, workspaces=unreadable).observe(health_contract())
     assert (result.reason_code, result.details) == (
         'code_reference_records_unavailable', ('The project list (workspaces.toml) could not be read.',))
-    write_log(tmp_path, [{**checked(**BOTH), 'unaccounted': -1}])
+    write_log(tmp_path, [{**checked(**BOTH), 'stuck_unstable': {'ws-a': -1}}])
     result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
     assert result.details[0].startswith('The daemon log could not be read, or holds a check record')
 
@@ -393,8 +386,9 @@ def test_a_check_record_that_cannot_be_read_makes_the_records_unavailable(tmp_pa
     good = checked(**BOTH)
     # The event schema checks only the outer types; anything else must not crash Doctor or be guessed at.
     for broken in ({**good, 'workspaces': {'ws-a': None}}, {**good, 'unchecked': ['ws-b']},
-                   {**good, 'unchecked': {'ws-b': 'workspace_unavailable'}}, {**good, 'unaccounted': -1},
+                   {**good, 'unchecked': {'ws-b': 'workspace_unavailable'}}, {**good, 'stuck_unstable': {'ws-a': -1}},
                    {key: value for key, value in good.items() if key != 'unchecked'},
+                   {key: value for key, value in good.items() if key != 'stuck_unstable'},
                    {key: value for key, value in unfinished().items() if key != 'reason'},
                    {**unfinished(), 'reason': 5}, {**unfinished(), 'reason': ''}, {**unfinished(), 'reason': 'paused'},
                    {**unfinished('failed'), 'detail': 7},

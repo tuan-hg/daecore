@@ -466,10 +466,6 @@ class RecordReads:
     def name_published_round(self) -> int | None:
         return _name_history.published_round(self._connection())
 
-    def name_predecessor_round(self) -> int | None:
-        """The round a new one builds from: the published round, or the converted baseline before the first."""
-        return _name_history.predecessor(self._connection())
-
     def name_review_revision(self) -> int:
         return _name_history.review_revision(self._connection())
 
