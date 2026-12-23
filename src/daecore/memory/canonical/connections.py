@@ -105,41 +105,47 @@ class StoreConnections(RecordReads, HistoryReads):
         invocation = current_invocation(self)
         if invocation is not None:
             return invocation.connection
-        if (self._conn is not None and not self._awaiting_check
-                and (not self._open_maintenance_pending or read_posture.active())):
+        if self._conn is not None and not self._awaiting_check and not self._maintenance_due():
             return self._conn
         with self._conn_lock:
-            if self._conn is not None:
-                if self._awaiting_check:
-                    if self._admission.vouched:
-                        return self._conn
-                    self.finish_check()  # Already passed, or it failed and fails here again.
-                    self._conn.execute('PRAGMA query_only=OFF')
-                    self._awaiting_check = False
-                if self._open_maintenance_pending and not read_posture.active():
-                    with self._private_writer() as maintenance:
-                        revalidate_stale_holds(maintenance)
-                        converge_reference_index(maintenance)
-                    self._open_maintenance_pending = False
-                return self._conn
-            store_existed = file_probe.path_exists(self.store_path)
-            if not store_existed and self._mode != 'recovery-ro':
-                # Materializing an empty encrypted store is provisioning,
-                # not a user-data mutation: escalate through the registered
-                # internal store-mutation coordinator so read-only
-                # operations on a fresh encrypted home provision the empty
-                # schema instead of crashing on the authority gate.
-                from daecore.operations.runtime import domain_authority_scope
-
-                with domain_authority_scope(
-                    internal_operation_type=_DIRECT_STORE_MUTATION,
-                    authority=Authority.CANONICAL_STORE,
-                    effect=Effect.MUTATE,
-                ):
-                    self._conn = self._open_validated(store_existed)
+            if self._conn is None:
+                self._open_shared()
             else:
-                self._conn = self._open_validated(store_existed)
+                self._finish_open()
         return self._conn
+
+    def _maintenance_due(self) -> bool:
+        return self._open_maintenance_pending and not read_posture.active()
+
+    def _finish_open(self) -> None:
+        """Settle what the first open left owed, unless the store is still served before its check."""
+        if self._awaiting_check:
+            if self._admission.vouched:
+                return
+            self.finish_check()  # Already passed, or it failed and fails here again.
+            self._conn.execute('PRAGMA query_only=OFF')
+            self._awaiting_check = False
+        if self._maintenance_due():
+            with self._private_writer() as maintenance:
+                revalidate_stale_holds(maintenance)
+                converge_reference_index(maintenance)
+            self._open_maintenance_pending = False
+
+    def _open_shared(self) -> None:
+        store_existed = file_probe.path_exists(self.store_path)
+        if store_existed or self._mode == 'recovery-ro':
+            self._conn = self._open_validated(store_existed)
+            return
+        # Creating an empty encrypted store is provisioning, not a user's change. The registered internal
+        # operation lets a read on a fresh home create it instead of failing the authority check.
+        from daecore.operations.runtime import domain_authority_scope
+
+        with domain_authority_scope(
+            internal_operation_type=_DIRECT_STORE_MUTATION,
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            self._conn = self._open_validated(store_existed)
 
     @property
     def check_owed(self) -> bool:
@@ -273,18 +279,13 @@ class StoreConnections(RecordReads, HistoryReads):
 
     def _needs_provisioning(self, connection: Any, identity: Any) -> bool:
         """Prove the container before any write; True only when it is empty."""
-        from daecore.memory.canonical.admission import file_identity
-        from daecore.memory.canonical.errors import MemoryQueryChanged
-
         try:
             if identity is None:
                 validate_encrypted_schema(connection)
             else:
-                if file_identity(self.store_path) != identity:
-                    raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+                self._require_same_file(identity)
                 self._admission.admit_reader(connection, identity)
-                if file_identity(self.store_path) != identity:
-                    raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+                self._require_same_file(identity)
         except EncryptedSchemaMismatchError:
             # Only a genuinely empty container may be provisioned. A
             # partial or older schema must refuse before writable setup.
@@ -292,6 +293,13 @@ class StoreConnections(RecordReads, HistoryReads):
                 raise
             return True
         return False
+
+    def _require_same_file(self, identity: Any) -> None:
+        from daecore.memory.canonical.admission import file_identity
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
+        if file_identity(self.store_path) != identity:
+            raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
 
     def _finish_admission(self, conn: Any, identity: Any, *, provision: bool) -> None:
         """Prove what the opener could not, or provision an empty container."""
@@ -421,6 +429,18 @@ class StoreConnections(RecordReads, HistoryReads):
         worker._admission, worker._owns_admission = self._admission, False
         return worker
 
+    def _observed_revision(self, *, include_activity: bool, withdrawals_only: bool):
+        """The revision whose change would invalidate a snapshot of this kind."""
+        from daecore.memory.canonical.errors import MemoryStoreReadError
+        from daecore.storage.database import DB_ERRORS
+
+        try:
+            if withdrawals_only:
+                return self.withdrawal_revision()
+            return self.activity_revision() if include_activity else self.query_revision()
+        except (MemoryStoreIntegrityError, *DB_ERRORS) as exc:
+            raise MemoryStoreReadError('the canonical snapshot revision could not be read') from exc
+
     @contextmanager
     def query_snapshot(self, *, include_activity: bool = False, frozen: bool = False,
                        withdrawals_only: bool = False):
@@ -433,27 +453,18 @@ class StoreConnections(RecordReads, HistoryReads):
         live erasure/access checks itself; later revisions do not invalidate
         that deliberately retained snapshot when it closes.
         """
-        from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
-        from daecore.storage.database import DB_ERRORS
+        from daecore.memory.canonical.errors import MemoryQueryChanged
 
         if include_activity and withdrawals_only:
             raise ValueError('an activity snapshot cannot ignore activity changes')
+        observed = dict(include_activity=include_activity, withdrawals_only=withdrawals_only)
         changed = None
         with self._query_readers.acquire() as reader:
             connection = reader._connection()
-            revision = (reader.withdrawal_revision if withdrawals_only else
-                        reader.activity_revision if include_activity else reader.query_revision)
-
-            def observe_revision():
-                try:
-                    return revision()
-                except (MemoryStoreIntegrityError, *DB_ERRORS) as exc:
-                    raise MemoryStoreReadError('the canonical snapshot revision could not be read') from exc
-
             connection.execute('BEGIN')
             try:
                 reader._verify_pooled_reader(connection)
-                before = observe_revision()
+                before = reader._observed_revision(**observed)
                 # The exact revision this snapshot observed, for callers that
                 # bind cached work to it without a second revision read.
                 reader.snapshot_revision = before
@@ -462,7 +473,7 @@ class StoreConnections(RecordReads, HistoryReads):
                 changed = exc
             finally:
                 connection.rollback()
-            after = observe_revision()
+            after = reader._observed_revision(**observed)
             reader._check_reader_file()
         if changed is not None:
             raise changed
@@ -491,16 +502,21 @@ class StoreConnections(RecordReads, HistoryReads):
 
             if recall_returns.revision(connection, database='canonical_memory') != delivery_revision:
                 raise MemoryQueryChanged('recall deliveries changed before query attachment')
+        self._require_attached_records(connection, include_metadata=include_metadata)
+        if link_scopes is not None and _rows.links_revision(
+            connection, link_scopes, database='canonical_memory',
+        ) != self.links_revision(link_scopes):
+            raise MemoryQueryChanged('canonical links changed before query attachment')
+
+    def _require_attached_records(self, connection: Any, *, include_metadata: bool) -> None:
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
         revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
         if include_metadata:
             revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))
         for key, expected in revisions:
             if _attached_revision(connection, key) != expected:
                 raise MemoryQueryChanged('canonical memory changed before query attachment')
-        if link_scopes is not None and _rows.links_revision(
-            connection, link_scopes, database='canonical_memory',
-        ) != self.links_revision(link_scopes):
-            raise MemoryQueryChanged('canonical links changed before query attachment')
 
     def _require_read_only_pair(self, connection: Any) -> None:
         """Both sides must already hold the read-only snapshots being joined."""
