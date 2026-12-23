@@ -15,7 +15,7 @@ from tests.relay.contract._peer import serving
 from tests.relay.contract._qualification import install, run, write_hosts
 
 
-def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monkeypatch):
+def test_managed_installation_writes_real_host_files(released_trial, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
     from installation_verifier import (
         daemon_readiness,
@@ -32,9 +32,9 @@ def test_managed_installation_writes_real_host_files(wheel_trial, tmp_path, monk
     try:
         drive = runner.Runner(box, None)
         env = drive.child_environment()
-        python = install(wheel_trial, box, env)
+        python = install(released_trial, box, env)
         assert drive.active_runtime_python() == python
-        expected = ManagedRelay.for_install(wheel_trial.wheel, Path(sys._base_executable))
+        expected = ManagedRelay.for_install(released_trial.wheel, Path(sys._base_executable))
         with serving(SimpleNamespace(home=box.home)) as peer:
             target = replace(box, port=peer.port)
             env['DAECORE_DAEMON_PORT'] = str(peer.port)

@@ -79,11 +79,21 @@ def _using_wheel(config):
     return True
 
 
+def _trial(config, directory, **options):
+    if not _using_wheel(config):
+        raise pytest.UsageError('this drill requires a platform wheel')
+    return WheelInstall(config, directory, **options)
+
+
 @pytest.fixture
 def wheel_trial(pytestconfig, tmp_path):
-    if not _using_wheel(pytestconfig):
-        raise pytest.UsageError('this drill requires a platform wheel')
-    return WheelInstall(pytestconfig, tmp_path)
+    return _trial(pytestconfig, tmp_path)
+
+
+@pytest.fixture
+def released_trial(pytestconfig, tmp_path):
+    """For drills that provision a managed runtime from the app's own locked lists."""
+    return _trial(pytestconfig, tmp_path, released=True)
 
 
 def _checkout_commands(pytestconfig):

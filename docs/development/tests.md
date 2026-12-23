@@ -290,6 +290,10 @@ with that pin.
 | `changed` | Same pinned wheels | CI also tests the checkout's wheels with the app on all three systems. |
 | `pin-only` | No hashes. The source build cannot qualify an app release. | The build must match the declared version. |
 
+In the `pin-only` state, the managed installation tests install a copy of the
+app that lists the hash of the Core under test. The installer still requires
+every hash, as it does for a release.
+
 The separate Core compatibility jobs check the installed native libraries,
 encrypted storage, keyword search and vector data. A failure blocks
 `ci-gate`. A pass cannot substitute for verification of the pinned app.

@@ -22,15 +22,15 @@ from tests.relay.contract._process import WAIT, Relay, result
 
 
 @pytest.fixture
-def offline(wheel_trial, monkeypatch, tmp_path):
+def offline(released_trial, monkeypatch, tmp_path):
     """Never consult user settings or an index. A damaged test file must not touch the cache."""
     monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'cache'))
     monkeypatch.setenv('UV_OFFLINE', '1')
     monkeypatch.setenv('UV_NO_INDEX', '1')
     monkeypatch.setenv('UV_PYTHON_DOWNLOADS', 'never')
     monkeypatch.setenv('UV_LINK_MODE', 'copy')
-    monkeypatch.setenv('UV_FIND_LINKS', wheel_trial.tools.as_uri())
-    return wheel_trial
+    monkeypatch.setenv('UV_FIND_LINKS', released_trial.tools.as_uri())
+    return released_trial
 
 
 @pytest.fixture
@@ -105,7 +105,8 @@ def test_accelerator_reinstall_keeps_the_installed_relay_runnable(offline, tmp_p
     """Use the profile snapshot and actual uv installer before launching the resulting command."""
     offline.install()
     core, = offline.tools.glob('daecore_core-*.whl')
-    lock = (package_install.RELEASE_LISTS / 'core.lock').read_text(encoding='utf-8')
+    _, launcher = offline.wheel.installed(offline.python)
+    lock = (launcher.parent / '_release/core.lock').read_text(encoding='utf-8')
     assert '--hash=sha256:' + hashlib.sha256(core.read_bytes()).hexdigest() in lock.split()
     offline.run('pip', 'install', '--no-index', '--no-deps', '--link-mode', 'copy',
                 '--python', offline.python, core)

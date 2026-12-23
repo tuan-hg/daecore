@@ -87,7 +87,7 @@ with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
 
 
 @pytest.mark.e2e
-def test_readers_follow_the_installed_command_after_repair(wheel_trial, pytestconfig, tmp_path, monkeypatch):
+def test_readers_follow_the_installed_command_after_repair(released_trial, pytestconfig, tmp_path, monkeypatch):
     clients = _readers.programs(pytestconfig.getoption('--host-readers'))
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
     from installation_verifier import (
@@ -109,9 +109,9 @@ def test_readers_follow_the_installed_command_after_repair(wheel_trial, pytestco
         (box.home / 'memory').mkdir()
         (box.home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
         env = sandbox.child_env(box)
-        python = install(wheel_trial, box, env)
+        python = install(released_trial, box, env)
         write_hosts(box, env, python)
-        expected = ManagedRelay.for_install(wheel_trial.wheel, Path(sys._base_executable))
+        expected = ManagedRelay.for_install(released_trial.wheel, Path(sys._base_executable))
         drive = runner.Runner(box, None, managed_relay=expected)
         first = host_registrations.verify_all(drive)['selection']
         with _installed_service(box, python, env):
