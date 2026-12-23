@@ -5,36 +5,30 @@ from __future__ import annotations
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.server.attribution import InvalidModelDeclaration, declared_model
-from daecore.server.packets import PendingToolResult, exception_outcome, failure_text
+from daecore.server.packets import PendingToolResult, failure_text, write_outcome
 from daecore.server.refusals import next_step
 
 
 def finish(factory, *, outcome: str, code: str | None = None,
-           error: str | None = None, retryable: bool = False, retirement: dict | None = None, **fields):
+           error: str | None = None, retirement: dict | None = None, **fields):
     """One write's reply; ``isError`` when ``code`` is set. A refusal over a retired memory
     carries ``retirement``, saying how it was retired and what replaced it."""
-    packet = factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
-                     duration_ms=0, **fields)
+    packet = factory(outcome=outcome, ok=code is None, code=code, error=error, duration_ms=0, **fields)
     if retirement is not None:
         packet['retirement'] = retirement
     return PendingToolResult(packet)
 
 
-def failed(factory, code: str, message: str, *, refused: bool = True, **fields):
-    """A refused request, or with ``refused=False`` Daecore's own failure, its text unchanged."""
-    return finish(factory,
-                  outcome='refused' if refused else 'error', code=code, error=message, **fields)
+def failed(factory, code: str, message: str, *, refused: bool | None = None, **fields):
+    """A refused request or Daecore's own failure, as its code decides unless ``refused`` says. Its text is unchanged."""
+    outcome = write_outcome(code) if refused is None else 'refused' if refused else 'error'
+    return finish(factory, outcome=outcome, code=code, error=message, **fields)
 
 
 def failed_from(factory, exc, **fields):
-    """A domain exception's failure, refused or Daecore's own by ``exception_outcome``.
-
-    Its only shown time is in the clock refusal, so the reply takes the request
-    calendar here.
-    """
+    """A domain exception's failure. The clock refusal shows a time, so the reply takes the request calendar here."""
     from daecore.time_utils import calendar as process_calendar
 
-    retryable = bool(getattr(exc, 'retryable', False))
     fields.setdefault('field', getattr(exc, 'field', None))
     if exc.code == 'target_retired' and getattr(exc, 'memory_id', None) and fields.get('retirement') is None:
         fields['retirement'] = retirement_of(exc.memory_id)
@@ -52,10 +46,10 @@ def failed_from(factory, exc, **fields):
                             'or save different wording.' if retirement.get('current_id')
                             else next_step('readoption_ineligible').action)
     if isinstance(exc, CorrectionIsolationError):
-        return failed(factory, exc.code, str(exc), refused=False, retryable=retryable,
-                      action=str(exc), by='agent' if retryable else 'operator', **fields)
-    return failed(factory, exc.code, failure_text(exc, process_calendar()),
-                  refused=exception_outcome(exc) == 'refused', retryable=retryable, **fields)
+        # One code for a check that ran out of time and for one that met unreadable memory; the error says which.
+        return failed(factory, exc.code, str(exc), refused=False, retryable=exc.retryable,
+                      action=str(exc), by='agent' if exc.retryable else 'operator', **fields)
+    return failed(factory, exc.code, failure_text(exc, process_calendar()), **fields)
 
 
 def preflight_refusal(factory, refusal, **fields):

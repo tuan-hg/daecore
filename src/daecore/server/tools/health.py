@@ -107,7 +107,7 @@ def _queue_listing(queue: ReviewQueue | None, cursor: str | None, include) -> Pe
         return _report(frozenset((queue,)), page=QueuePage(listing=True, token=token))
     except PageError as exc:
         return PendingToolResult(envelope('health', outcome='refused', duration_ms=0, ok=False, code=exc.code,
-                                          error=str(exc), field=exc.field, retryable=exc.code == 'cursor_stale'))
+                                          error=str(exc), field=exc.field))
 
 
 def _report(blocks: frozenset[str], *, offer_cleanup: bool = False, page: QueuePage | None = None) -> PendingToolResult:

@@ -6,9 +6,8 @@ from ._packet_render import reply_excess
 from .packet_contracts import ExplorePacket, envelope, refusal
 
 
-def explore_refusal(code: str, error: str, *, duration_ms: float, retryable: bool = False, action: str | None = None,
-                    by: str | None = None, field: str | None = None) -> ExplorePacket:
-    return refusal('explore_link', code, error, duration_ms=duration_ms, retryable=retryable, action=action, by=by, field=field)
+def explore_refusal(code: str, error: str, *, duration_ms: float, **details) -> ExplorePacket:
+    return refusal('explore_link', code, error, duration_ms=duration_ms, **details)
 
 
 def explore_packet(page: dict, *, duration_ms: float, notices=(), first_page: bool = False,

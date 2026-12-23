@@ -230,13 +230,13 @@ from .packet_contracts import (
     envelope as envelope,
 )
 from .packet_contracts import (
-    exception_outcome as exception_outcome,
-)
-from .packet_contracts import (
     failure_outcome as failure_outcome,
 )
 from .packet_contracts import (
     failure_text as failure_text,
+)
+from .packet_contracts import (
+    write_outcome as write_outcome,
 )
 
 
@@ -272,11 +272,11 @@ class PendingToolResult:
 
         if self.packet.get('code') == 'correction_recovery_pending':
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='correction_recovery_pending',
-                                retryable=True, error='The cancellation was accepted and requires forward recovery.',
+                                error='The cancellation was accepted and requires forward recovery.',
                                 duration_ms=self.packet['duration_ms'])
         elif self.packet.get('outcome') == 'refused' and self.packet['tool'] in write_audit_tools():
             fallback = envelope(self.packet['tool'], outcome='refused', ok=False,
-                                code=self.packet.get('code'), retryable=self.packet.get('retryable', False),
+                                code=self.packet.get('code'), retryable=self.packet.get('retryable'),
                                 error='The request was refused. Its details are no longer available for publication.',
                                 action='Inspect current state before changing the request.',
                                 by=self.packet.get('by'), field=self.packet.get('field'),
@@ -288,11 +288,11 @@ class PendingToolResult:
             fallback['retry'] = {'replayed': self.packet['retry']['replayed'], 'result_availability': 'unavailable'}
         elif self.packet['tool'] in write_audit_tools():
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='mutation_outcome_unconfirmed',
-                                retryable=True, error='The prepared response cannot be disclosed. A write may have committed.',
+                                error='The prepared response cannot be disclosed. A write may have committed.',
                                 duration_ms=self.packet['duration_ms'])
         else:
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='content_publication_changed',
-                                retryable=True, error='The prepared evidence is no longer available for publication.',
+                                error='The prepared evidence is no longer available for publication.',
                                 duration_ms=self.packet['duration_ms'])
         ticket = issue_ticket(body, reply_body(fallback), stamp=publication,
                               replacement_is_error=not fallback['ok'])
@@ -303,17 +303,11 @@ class PendingToolResult:
         return result
 
 
-def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
-                      code: str | None = None, error: str | None = None, action: str | None = None,
-                      by: str | None = None, field: str | None = None, inspection: dict | None = None, notices=(),
-                      retryable: bool = False):
-    """One inspection package.
-
-    A served record object carries its own ``id``; the envelope does not
-    repeat it, and a failure never echoes what was asked.
-    """
-    packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error,
-                      retryable=retryable, action=action, by=by, field=field, duration_ms=duration_ms)
+def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True, inspection: dict | None = None,
+                      notices=(), **failure):
+    """One inspection package; ``failure`` is what the envelope says of a read that ended in one. A served record carries
+    its own ``id``, and a failure never echoes what was asked."""
+    packet = envelope('inspect', outcome=outcome, ok=ok, duration_ms=duration_ms, **failure)
     if notices:
         packet['notices'] = list(notices)
     if ok:
@@ -332,8 +326,9 @@ __all__ = [
     'RememberPacket', 'StatsPacket',
     'ToolPacket', 'activity_fits', 'activity_packet', 'activity_refusal', 'annotation_packet', 'browse_packet',
     'browse_refusal', 'citations_packet',
-    'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'explore_refusal', 'failure_text',
+    'correction_packet', 'envelope', 'explore_packet', 'explore_refusal', 'failure_text',
     'inspection_result',
     'memory_neighbors', 'recall_error_packet',
     'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'stats_refusal', 'PendingToolResult',
+    'write_outcome',
 ]

@@ -13,9 +13,8 @@ from .packet_contracts import ActivityItem, ActivityPacket, envelope, refusal
 _READ_FACTS = tuple(key for key in ActivityItem.__annotations__ if key not in {'id', 'content', 'shortened', 'original_chars'})
 
 
-def activity_refusal(code: str, error: str, *, duration_ms: float, retryable: bool = False,
-                     field: str | None = None) -> ActivityPacket:
-    return {**refusal('recent_context', code, error, duration_ms=duration_ms, retryable=retryable, field=field),
+def activity_refusal(code: str, error: str, *, duration_ms: float, field: str | None = None) -> ActivityPacket:
+    return {**refusal('recent_context', code, error, duration_ms=duration_ms, field=field),
             'items': [], 'count': 0}
 
 

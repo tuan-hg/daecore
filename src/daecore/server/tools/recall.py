@@ -38,9 +38,6 @@ if TYPE_CHECKING:
     from daecore.server.reads.execution import RetrievalExecution
     from daecore.time_utils import Calendar
 
-# Codes a caller can act on by retrying (after restarting without a cursor,
-# or once the busy reader frees up); validation and refusals are final.
-_RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_changed', 'activity_changed'})
 # Notices that leave a recall's evidence whole. The call log and the operator's recall window count any other as
 # degraded; the agent's outcome says only whether evidence came back.
 _WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'worktree_checkout', 'recall_limit_reached',
@@ -49,10 +46,10 @@ _WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'worktree_ch
                                      'ranked_results_exhausted'})
 
 
-def _recall_error(code: str, message: str, *, started: float, retryable: bool = False, field: str | None = None):
+def _recall_error(code: str, message: str, *, started: float, **details):
     """A typed error package with ``isError`` set."""
     elapsed = (time.perf_counter() - started) * 1000
-    return PendingToolResult(recall_error_packet(code, message, retryable=retryable, field=field, duration_ms=elapsed))
+    return PendingToolResult(recall_error_packet(code, message, duration_ms=elapsed, **details))
 
 
 def _invalid_request(message: str, *, field: str, started: float):
@@ -189,8 +186,9 @@ def recall(
     calendar = process_calendar()
     execution = _recall_read(request, cursor, calendar)
     if not execution.response.ok:
+        # Model work states whether its own fault can pass; every other cause has one answer.
         return _recall_error(str(execution.response.code), str(execution.response.error), started=started,
-                             retryable=bool(execution.response.retryable), field=execution.failure_field)
+                             retryable=execution.response.retryable, field=execution.failure_field)
     return _RecallReply(execution, started, calendar, cursor is not None).deliver(ctx)
 
 
@@ -536,7 +534,7 @@ def recent_context(
     calendar = process_calendar()
 
     def failed(code: str, message: str, field: str | None = None):
-        return PendingToolResult(activity_refusal(code, message, retryable=code in _RETRYABLE_CODES, field=field,
+        return PendingToolResult(activity_refusal(code, message, field=field,
                                                   duration_ms=(time.perf_counter() - started) * 1000))
 
     try:

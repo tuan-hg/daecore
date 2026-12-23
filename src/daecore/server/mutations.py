@@ -35,7 +35,7 @@ from daecore.server.attribution import (
     resolve_model_attribution,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.packets import PendingToolResult, envelope, exception_outcome
+from daecore.server.packets import PendingToolResult, envelope, write_outcome
 from daecore.server.rendering import ReplyView
 from daecore.server.scoping import resolve_request_workspace
 
@@ -70,11 +70,8 @@ def mutation_author(ctx, model: str | None) -> MemoryAuthor:
 
 
 def _relative_citation_field(arguments: dict) -> str | None:
-    """Check path authority before a checkout's successful retry can be replayed.
-
-    The tool still validates the full citation. Only a path needs a decision
-    here. Carried and renewed citations already identify their targets by id.
-    """
+    """Check path authority before a checkout's successful retry can be replayed. Only a path needs a decision here; the
+    tool still validates the full citation."""
     from daecore.documents.resolution import document_path
 
     for field in ('citations', 'add', 'edit'):
@@ -182,11 +179,8 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
 
 def _replayed_packet(tool_name: str, saved: dict, store, calendar) -> dict:
-    """The reply an identical earlier call left in the replay ledger.
-
-    It returns only the fields the ledger discloses now, so a reply saved
-    before an update retired one of its fields still replays.
-    """
+    """The reply an identical earlier call left in the replay ledger, with only the fields the ledger discloses now, so
+    one saved before an update retired a field still replays."""
     packet = envelope(tool_name, outcome=saved['outcome'], duration_ms=0.0)
     packet.update({key: value for key, value in saved.items() if key not in packet and key in _OUTCOME_FIELDS})
     return packet
@@ -236,8 +230,7 @@ def _projection_wakeup_deferred(*, early=False) -> bool:
 # The replies to a write that failed, by the kind of failure; the first kind that matches answers.
 
 def _cancellation_pending(tool_name: str, exc, _calendar) -> dict:
-    return envelope(tool_name, outcome='error', ok=False, code=exc.code, error=str(exc), retryable=True,
-                    duration_ms=0.0)
+    return envelope(tool_name, outcome='error', ok=False, code=exc.code, error=str(exc), duration_ms=0.0)
 
 
 def _revision_conflict(tool_name: str, exc, _calendar) -> dict:
@@ -256,15 +249,15 @@ def _history_refused(tool_name: str, exc, _calendar) -> dict:
 
 def _retry_refused(tool_name: str, exc, _calendar) -> dict:
     # A busy retry slot or a window that closed mid-call asks for the identical call again.
-    return envelope(tool_name, outcome=exception_outcome(exc), ok=False, code=exc.code,
-                    error=str(exc), retryable=exc.retryable, field=getattr(exc, 'field', None), duration_ms=0.0)
+    return envelope(tool_name, outcome=write_outcome(exc.code), ok=False, code=exc.code,
+                    error=str(exc), field=getattr(exc, 'field', None), duration_ms=0.0)
 
 
 def _store_lock_failed(tool_name: str, exc, _calendar) -> dict:
     # The reply names the fault's kind only; its message holds a local path.
     cause = errno.errorcode.get(exc.errno) if exc.errno is not None else None
     return envelope(
-        tool_name, outcome='error', ok=False, code='memory_store_lock_failed', retryable=False,
+        tool_name, outcome='error', ok=False, code='memory_store_lock_failed',
         error=('The memory store lock failed' + ('' if cause is None else f' ({cause})')
                + '. This attempt did not apply the requested change.'),
         duration_ms=0.0,
@@ -276,20 +269,19 @@ def _store_busy(tool_name: str, exc, calendar) -> dict:
     busy = 'The memory store is busy' + (
         '' if holder is None else f' (last recorded holder: {holder.describe(calendar.show)})')
     return envelope(
-        tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
+        tool_name, outcome='error', ok=False, code='memory_store_busy',
         error=f'{busy}. This attempt did not apply the requested change. Retry the identical call.',
         duration_ms=0.0,
     )
 
 
 def _recovery_required(tool_name: str, exc, _calendar) -> dict:
-    return envelope(tool_name, outcome='error', ok=False, code=exc.code, retryable=True, error=str(exc),
-                    duration_ms=0.0)
+    return envelope(tool_name, outcome='error', ok=False, code=exc.code, error=str(exc), duration_ms=0.0)
 
 
 def _outcome_unconfirmed(tool_name: str, _exc, _calendar) -> dict:
     return envelope(
-        tool_name, outcome='error', ok=False, code='mutation_outcome_unconfirmed', retryable=True,
+        tool_name, outcome='error', ok=False, code='mutation_outcome_unconfirmed',
         error='The write may or may not have committed. An identical retry within the hour is safe: it '
               'reports the earlier commit if there was one and never writes twice.',
         duration_ms=0.0,

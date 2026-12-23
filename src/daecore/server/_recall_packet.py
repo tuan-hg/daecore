@@ -36,10 +36,9 @@ def _recall_metadata_size(packet: dict, view: ReplyView | None) -> int:
     return serialized_size(recall_details(packet), view, automatic=False)
 
 
-def recall_error_packet(code: str, error: str, *, retryable: bool = False, field: str | None = None,
-                        duration_ms: float = 0.0) -> RecallPacket:
+def recall_error_packet(code: str, error: str, *, duration_ms: float = 0.0, **details) -> RecallPacket:
     return {
-        **refusal('recall', code, error, duration_ms=duration_ms, retryable=retryable, field=field),
+        **refusal('recall', code, error, duration_ms=duration_ms, **details),
         'returned': 0, 'items': [], 'notices': [],
     }
 

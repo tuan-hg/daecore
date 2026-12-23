@@ -542,13 +542,14 @@ def _acknowledge(tools, record, store, names, *, operation='acknowledge', conten
                                              memory_revision=store.observe(record.id).memory_revision, **arguments))
 
 
-def test_acknowledging_before_any_check_publishes_is_a_typed_refusal(served):
+def test_acknowledging_before_any_check_publishes_can_be_retried(served):
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller.py`.')
 
     reply = _acknowledge(tools, record, store, ['OldInstaller.py'])
 
-    assert (reply['outcome'], reply['error']['code']) == ('refused', 'code_references_unavailable')
+    assert (reply['outcome'], reply['error']['code'], reply['error']['retryable']) == (
+        'error', 'code_references_unavailable', True)
 
 
 def test_acknowledged_names_leave_every_view_until_withdrawn(served):
@@ -580,7 +581,7 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller.py`.')
     refused = _acknowledge(tools, record, store, ['NeverWritten'])
-    assert refused['outcome'] == 'refused' and refused['error']['code'] in {'code_references_not_flagged', 'code_references_unavailable'}
+    assert (refused['outcome'], refused['error']['code']) == ('error', 'code_references_unavailable')
     flag(served)
     refused = _acknowledge(tools, record, store, ['OldInstaller.py', 'NeverWritten'], operation='withdraw')
     assert refused['error']['code'] == 'code_references_not_flagged' and refused.get('references') == ['NeverWritten'], refused

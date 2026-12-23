@@ -52,11 +52,9 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
         except SnapshotRetired:
             return view.read()  # A second change in a row is the caller's to wait out.
     except SnapshotRetired:
-        raise LinkReadError(
-            'retrieval_changed', 'the index kept changing while the links were read; retry', retryable=True,
-        ) from None
+        raise LinkReadError('retrieval_changed', 'the index kept changing while the links were read; retry') from None
     except ReadBudgetExceeded:
-        raise LinkReadError('read_incomplete', 'the read deadline was reached; retry this page', retryable=True) from None
+        raise LinkReadError('read_incomplete', 'the read deadline was reached; retry this page') from None
 
 
 @dataclass(frozen=True, slots=True)

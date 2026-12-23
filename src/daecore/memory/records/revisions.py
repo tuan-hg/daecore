@@ -22,11 +22,8 @@ _BOOKKEEPING_METADATA = frozenset({'_daecore_imported_at'})
 
 @dataclass(frozen=True)
 class ObservedMemory:
-    """One canonical record and the exact state token read with it.
-
-    The token belongs to this observation, never to the persisted body or a
-    source's citation identity. It grants no mutation or disclosure authority.
-    """
+    """One canonical record and the exact state token read with it. The token belongs to this observation and grants no
+    authority to change or disclose."""
 
     record: MemoryRecord
     memory_revision: str
@@ -34,8 +31,6 @@ class ObservedMemory:
 
 class MemoryRevisionError(ValueError):
     """A reviewed-state token is missing, invalid or no longer matches."""
-
-    retryable = False
 
     def __init__(self, code: str, message: str, *, field: str | None = None):
         super().__init__(message)
@@ -83,12 +78,8 @@ def require_retirement_revision(value: Any) -> str:
 
 
 def retirement_revision(path: tuple[ObservedMemory, ...]) -> str:
-    """Bind one ordered retirement path, including every instance and state.
-
-    Each memory revision already binds its publication epoch. A restored store,
-    a changed intermediate record or a later save of the same body changes this
-    token even if the visible endpoint looks the same.
-    """
+    """Bind one ordered retirement path. A restored store, a changed record on the path or a later save of the same body
+    changes the token even when the visible endpoint looks the same."""
     encoded = json.dumps(
         ['daecore-retirement-revision-v1', [(item.record.id, item.memory_revision) for item in path]],
         separators=(',', ':'),
@@ -115,13 +106,8 @@ def require_observed_revision(actual: str | None, expected: str | None) -> None:
 
 
 def semantic_state(payload: dict[str, Any]) -> str:
-    """Canonical comparison of state an edit can depend on.
-
-    Bookkeeping times do not invalidate a reviewed body. Authored metadata,
-    notes, citations, origin, validity and source
-    identity do. Unknown fields remain included so adding state cannot
-    silently remove it from the concurrency check.
-    """
+    """The state an edit can depend on, which bookkeeping times are not. Unknown fields stay included, so new state
+    cannot silently leave the concurrency check."""
     state = {key: value for key, value in payload.items() if key not in _BOOKKEEPING_FIELDS}
     metadata = state.get('metadata')
     if isinstance(metadata, dict):
@@ -131,11 +117,8 @@ def semantic_state(payload: dict[str, Any]) -> str:
 
 
 def memory_revision(*, epoch: str, record_id: str, incarnation_id: str, state_revision: int) -> str:
-    """Bind an installation publication and a particular saved instance/state.
-
-    The token keeps the digest's first 128 bits: far more than two states
-    need to stay apart, and short enough to copy into every edit.
-    """
+    """Bind an installation publication and one saved instance and state. The digest's first 128 bits keep states apart
+    and stay short enough to copy into every edit."""
     encoded = json.dumps(
         ['daecore-memory-revision-v1', epoch, record_id, incarnation_id, state_revision],
         ensure_ascii=False, separators=(',', ':'),

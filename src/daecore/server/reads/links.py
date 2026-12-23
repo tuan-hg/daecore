@@ -20,10 +20,9 @@ from daecore.server.reads.pagination import digest
 class LinkReadError(RuntimeError):
     """A link read cannot be served as asked; ``code`` is stable."""
 
-    def __init__(self, code: str, message: str, *, retryable: bool = False, field: str | None = None) -> None:
+    def __init__(self, code: str, message: str, *, field: str | None = None) -> None:
         super().__init__(message)
         self.code = code
-        self.retryable = retryable
         self.field = field
 
 
@@ -120,7 +119,6 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
         registry = require_registry()
     except WorkspaceRegistryUnavailable as exc:
-        # An unreadable registry needs the operator, so retrying alone cannot help.
         raise LinkReadError(exc.code, str(exc)) from exc
     return link_access(selection.workspace_ids, registry, consent_state()), workspace_notices(selection)
 

@@ -30,7 +30,6 @@ from daecore.server.tools._arguments import BrowseQuery, ReadWorkspaces, StatsQu
 from daecore.server.tools._descriptions import described_by
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-_RETRYABLE_CODES = frozenset({'retrieval_changed', 'cursor_stale', 'links_unavailable', 'file_checks_unavailable', 'read_incomplete'})
 logger = logging.getLogger(__name__)
 
 
@@ -195,7 +194,7 @@ def browse(
     calendar = process_calendar()
 
     def failed(code: str, message: str, field: str | None = None):
-        return PendingToolResult(browse_refusal(code, message, retryable=code in _RETRYABLE_CODES, field=field,
+        return PendingToolResult(browse_refusal(code, message, field=field,
                                                 duration_ms=(time.perf_counter() - started) * 1000))
 
     try:
@@ -317,7 +316,7 @@ def fetch_stats(
     started = time.perf_counter()
 
     def failed(code: str, message: str, field: str | None = None):
-        return PendingToolResult(stats_refusal(code, message, retryable=code in _RETRYABLE_CODES, field=field,
+        return PendingToolResult(stats_refusal(code, message, field=field,
                                                duration_ms=(time.perf_counter() - started) * 1000))
 
     try:

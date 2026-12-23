@@ -123,7 +123,7 @@ def _read_evidence(asked: ItemRequest, request, pager, refused) -> PendingToolRe
     except MemoryRevisionError as exc:
         return refused(exc.code, str(exc), field=exc.field)
     except InspectionUnavailable as exc:
-        return refused('inspection_unavailable', str(exc), retryable=True)
+        return refused('inspection_unavailable', str(exc))
     except (WorkspaceRegistryUnavailable, InvalidContinuation, EvidenceIdentityError, StaleEvidenceReference) as exc:
         # Each cause carries its own code: malformed, unknown, ambiguous or no longer current.
         return refused(exc.code, str(exc))
@@ -176,17 +176,17 @@ def links_view(asked: ItemRequest, *, workspaces, ctx) -> PendingToolResult:
     except MemoryRevisionError as exc:
         return failed('refused', exc.code, str(exc), field=exc.field)
     except LinkReadError as exc:
-        return failed(failure_outcome(exc.code), exc.code, str(exc), field=exc.field, retryable=exc.retryable)
+        return failed(failure_outcome(exc.code), exc.code, str(exc), field=exc.field)
     except (WalkRootError, EvidenceIdentityError) as exc:
         return failed('refused', exc.code, str(exc))
     except ReadPoolRetired as exc:
-        return failed('error', 'retrieval_changed', str(exc), retryable=True)
+        return failed('error', 'retrieval_changed', str(exc))
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
         _log_unreadable('inspect link view failed')
         # Unlike an index that is briefly unavailable, an unexpected fault needs the operator.
-        return failed('error', 'links_unavailable', 'links could not be read', action=DOCTOR.action, by=DOCTOR.by)
+        return failed('error', 'links_unavailable', 'links could not be read', **DOCTOR._asdict())
     # A page's own notices are the reply's, beside those its access gave.
     notices = [*notices, *page.pop('notices', ())]
     result = asked.reply(outcome='served', notices=notices, records_read=len(page['items']),
@@ -207,7 +207,7 @@ def _link_page(asked: ItemRequest, access) -> dict:
                  operation='link inspection')
     searcher = get_context().searcher(allow_build=False)
     if searcher is None:
-        raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly', retryable=True)
+        raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly')
     page = inspect_links(reference, cursor=asked.cursor, searcher=searcher,
                          store=get_context().memory_store(prepare=False), access=access)
     asked.require_expected(page['of'].get('memory_revision'))

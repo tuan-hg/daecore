@@ -37,9 +37,8 @@ def _name_metadata(packet, source):
 # -- browse -------------------------------------------------------------------
 
 
-def browse_refusal(code: str, error: str, *, duration_ms: float, retryable: bool = False,
-                   field: str | None = None) -> BrowsePacket:
-    return {**refusal('browse', code, error, duration_ms=duration_ms, retryable=retryable, field=field),
+def browse_refusal(code: str, error: str, *, duration_ms: float, field: str | None = None) -> BrowsePacket:
+    return {**refusal('browse', code, error, duration_ms=duration_ms, field=field),
             'items': [], 'count': 0, 'cursor': None, 'order': None}
 
 
@@ -111,9 +110,8 @@ def _shorten_full_text(packet: BrowsePacket, view: ReplyView) -> None:
 # -- fetch_stats --------------------------------------------------------------
 
 
-def stats_refusal(code: str, error: str, *, duration_ms: float, retryable: bool = False,
-                  field: str | None = None) -> StatsPacket:
-    return refusal('fetch_stats', code, error, duration_ms=duration_ms, retryable=retryable, field=field)
+def stats_refusal(code: str, error: str, *, duration_ms: float, field: str | None = None) -> StatsPacket:
+    return refusal('fetch_stats', code, error, duration_ms=duration_ms, field=field)
 
 
 def stats_packet(result: dict, *, duration_ms: float, view: ReplyView | None = None,

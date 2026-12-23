@@ -68,6 +68,19 @@ def test_text_a_stored_memory_already_holds_makes_that_memory_the_replacement(st
     assert len(store.list_records(include_inactive=True)) == 2
 
 
+def test_text_an_unfinished_correction_holds_is_worth_another_try(store, capsys):
+    """The other correction finishes on its own, so the command advises what the agents' tool advises."""
+    owner = store.remember('The proxy listens on port 8080.').record
+    target = store.remember('The cache holds 256 entries.').record
+    held = store.remember('The cache holds 512 entries.', _pending_winner_for=owner.id).record
+
+    code, out = _run(capsys, _args(target.id, replace=held.content, json_mode=False))
+
+    assert code != exit_codes.OK and 'finish that correction' in out
+    assert 'retry the identical command' in out
+    assert store.get(target.id).is_current
+
+
 def test_the_notes_a_replaced_memory_keeps_are_read_again_on_every_run(store, capsys):
     from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
     from tests._helpers.memory_revisions import reviewed_revisions

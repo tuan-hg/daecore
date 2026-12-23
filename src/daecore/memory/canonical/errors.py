@@ -26,7 +26,6 @@ class MemoryRecoveryRequired(MemoryStoreWriteError):
     """This ordinary write was refused before an unfinished exclusion could race it."""
 
     code = 'memory_recovery_required'
-    retryable = True
 
     def __init__(self):
         super().__init__('Memory exclusion recovery is required before another write; this attempt changed no memory.')
@@ -36,7 +35,6 @@ class CancellationRecoveryPending(MemoryStoreWriteError):
     """A durable cancellation decision must finish before ordinary work resumes."""
 
     code = 'correction_recovery_pending'
-    retryable = True
 
     def __init__(self, correction_id: str, generation: int):
         super().__init__(
@@ -51,7 +49,6 @@ class MemoryWriteTimeError(ValueError):
     """A local change would precede the retained state it changes."""
 
     code = 'write_time_before_state'
-    retryable = False
 
     def __init__(self, message: str, *, record_id: str | None = None, at=None, latest=None):
         super().__init__(message)
@@ -79,7 +76,6 @@ class MemoryRetiredError(ValueError):
     """An exact-content write would revive a retired revision."""
 
     code = 'memory_retired'
-    retryable = False
 
     def __init__(self, message: str, *, retirement: dict | None = None):
         super().__init__(message)
@@ -112,11 +108,8 @@ class MemoryStoreLockTimeout(MemoryStoreWriteError, TimeoutError):
 
 
 class MemoryStoreLockError(OSError):
-    """Taking a canonical store lock failed for a reason other than another holder.
-
-    The acquisition admitted none of the work it guards; what ran before it is
-    the caller's to account for. Waiting cannot cure it, so it never reads as busy.
-    """
+    """Taking a canonical store lock failed for a reason other than another holder. Waiting cannot cure it, so it never
+    reads as busy. The work it guards did not run; what ran before it is the caller's to account for."""
 
     @classmethod
     def from_fault(cls, what: str, exc: OSError) -> MemoryStoreLockError:

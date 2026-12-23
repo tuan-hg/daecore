@@ -1,9 +1,7 @@
-"""Every code a tool's refusal or error can carry, with the step that follows it and who takes that step.
+"""Every code a tool's failure can carry: the step that follows, who takes it and whether the same call can succeed later.
 
-One cause has one code in every tool, and every failure says what to do next. This table is the only place a
-code's default next step and actor live. A reply built for a code missing here is refused when it is built, so
-no tool can return a failure that leaves its caller without a way forward. A failure site may name a more
-precise step for its own case; the actor comes from here unless the site knows better.
+This table is the only place those answers live, so two tools cannot give different ones, and a reply built for a code
+missing here is refused. A failure site states its own answer only where it knows its case better.
 """
 from __future__ import annotations
 
@@ -15,10 +13,18 @@ Actor = Literal['agent', 'operator']
 class NextStep(NamedTuple):
     action: str
     by: Actor
+    retryable: bool = False
 
 
 _AGENT: Actor = 'agent'
 _OPERATOR: Actor = 'operator'
+
+
+def _later(action: str, by: Actor = _AGENT) -> NextStep:
+    """The step after a cause that can pass, so the same call can succeed later."""
+    return NextStep(action, by, retryable=True)
+
+
 _RESTART = 'Call again without the cursor to start over.'
 _RETRY = 'Retry the identical call shortly.'
 _RETRY_THEN_HEALTH = 'Retry the call; if it fails again, run health to see what is unavailable.'
@@ -62,8 +68,8 @@ _STEPS: dict[str, NextStep] = {
                                    'replacement with its memory_revision, or change the wording.', _AGENT),
     'current_replacement_required': NextStep('Make the current replacement the error names a target of this '
                                              'correction.', _AGENT),
-    'pending_correction_collision': NextStep('Another correction holds this wording until it finishes: call again '
-                                             'shortly, or use different wording.', _AGENT),
+    'pending_correction_collision': _later('Another correction holds this wording until it finishes: retry shortly, '
+                                           'or use different wording.'),
     'correction_target_changed': NextStep('Inspect the replacement and its history; it cannot be reopened as '
                                           'asked.', _AGENT),
     'memory_retired': NextStep('Review `retirement`: pass readopt with its retirement_revision and a new reason, or '
@@ -76,33 +82,30 @@ _STEPS: dict[str, NextStep] = {
     'correction_has_dependents': NextStep('Later work relies on this correction; make a new correction instead of '
                                           'undoing it.', _AGENT),
     'correction_isolation_unavailable': NextStep(_DOCTOR, _OPERATOR),
-    'correction_recovery_pending': NextStep('Retry the identical call; if recovery fails again, the operator runs '
-                                            '`daecore doctor`.', _AGENT),
+    'correction_recovery_pending': _later('Retry the identical call; if recovery fails again, the operator runs '
+                                          '`daecore doctor`.'),
     'correction_failed': NextStep(_DOCTOR, _OPERATOR),
     'write_not_persisted': NextStep(_DOCTOR, _OPERATOR),
     'write_time_before_state': NextStep('The operator checks the system clock: it reads earlier than state already '
                                         'saved.', _OPERATOR),
-    'memory_store_busy': NextStep('Wait a few seconds, then retry the identical call; if the store stays busy for '
-                                  'several minutes, the operator runs `daecore doctor`.', _AGENT),
+    'memory_store_busy': _later('Wait a few seconds, then retry the identical call; if the store stays busy for '
+                                'several minutes, the operator runs `daecore doctor`.'),
     'memory_store_lock_failed': NextStep('The operator runs `daecore doctor` and repairs the storage or lock fault; '
                                          'then retry the identical call.', _OPERATOR),
-    'memory_recovery_required': NextStep('Retry the identical call after recovery; if it fails again, the operator '
-                                         'runs `daecore doctor`.', _OPERATOR),
-    'mutation_outcome_unconfirmed': NextStep('Retry the identical call within the hour: it replays the result if '
-                                             'the change was saved. After the hour, inspect current state first; '
-                                             'if the retry fails again, the operator runs `daecore doctor`.',
-                                             _AGENT),
-    'publication_unavailable': NextStep('Inspect the current memory state before deciding whether to retry.',
-                                        _AGENT),
-    'mutation_in_progress': NextStep('The identical call is still running; wait, then retry it.', _AGENT),
-    'retry_window_closed': NextStep('Nothing was written: retry the identical call, which now runs as a new '
-                                    'action.', _AGENT),
+    'memory_recovery_required': _later('Retry the identical call after recovery; if it fails again, the operator '
+                                       'runs `daecore doctor`.', _OPERATOR),
+    'mutation_outcome_unconfirmed': _later('Retry the identical call within the hour: it replays the result if '
+                                           'the change was saved. After the hour, inspect current state first; '
+                                           'if the retry fails again, the operator runs `daecore doctor`.'),
+    'publication_unavailable': _later('Inspect the current memory state before deciding whether to retry.'),
+    'mutation_in_progress': _later('The identical call is still running; wait, then retry it.'),
+    'retry_window_closed': _later('Nothing was written: retry the identical call, which now runs as a new action.'),
     # Notes and acknowledgments.
     'annotation_capacity': NextStep('Edit one of the notes the error lists, or withdraw one before adding.', _AGENT),
     'annotation_unknown': NextStep('Copy the note\'s note_id from inspect\'s notes.', _AGENT),
     'code_references_not_flagged': NextStep('Inspect the memory with include ["code_references"] for the references '
                                             'flagged now.', _AGENT),
-    'code_references_unavailable': NextStep('Retry after the next hourly check finishes.', _AGENT),
+    'code_references_unavailable': _later('Retry after the next hourly check finishes.'),
     'code_references_changed': NextStep('Inspect the memory with include ["code_references"] again: a reference '
                                         'returned or disappeared again since you read it.', _AGENT),
     # Citations.
@@ -121,7 +124,7 @@ _STEPS: dict[str, NextStep] = {
                                          'again.', _AGENT),
     'citation_revert_conflict': NextStep('Make a new correction instead: this undo cannot take back its citations '
                                          'safely.', _AGENT),
-    'citation_lookup_failed': NextStep(_RETRY_THEN_HEALTH, _AGENT),
+    'citation_lookup_failed': _later(_RETRY_THEN_HEALTH),
     # Reads.
     'invalid_cursor': NextStep(_RESTART, _AGENT),
     'cursor_stale': NextStep(_RESTART, _AGENT),
@@ -135,15 +138,15 @@ _STEPS: dict[str, NextStep] = {
     'query_too_long': NextStep('Shorten the query.', _AGENT),
     'response_limit': NextStep('Narrow the request so its reply fits.', _AGENT),
     'link_too_large': NextStep('Narrow the walk: fewer kinds or a smaller max_depth.', _AGENT),
-    'read_incomplete': NextStep(_RETRY, _AGENT),
-    'retrieval_changed': NextStep(_RETRY, _AGENT),
-    'activity_changed': NextStep(_RETRY, _AGENT),
-    'content_publication_changed': NextStep('Repeat the read to obtain current evidence.', _AGENT),
-    'file_checks_unavailable': NextStep('Retry after the next file scan completes.', _AGENT),
-    'links_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
+    'read_incomplete': _later(_RETRY),
+    'retrieval_changed': _later(_RETRY),
+    'activity_changed': _later(_RETRY),
+    'content_publication_changed': _later('Repeat the read to obtain current evidence.'),
+    'file_checks_unavailable': _later('Retry after the next file scan completes.'),
+    'links_unavailable': _later(_RETRY_THEN_HEALTH),
     'document_too_large': NextStep('This document view cannot fit in a reply: inspect one of its passages '
                                    'instead.', _AGENT),
-    'inspection_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
+    'inspection_unavailable': _later(_RETRY_THEN_HEALTH),
     'composition_failed': NextStep('Ask a narrower question so the reply fits.', _AGENT),
     'metadata_unavailable': NextStep(_DOCTOR, _OPERATOR),
     'activity_unavailable': NextStep(_DOCTOR, _OPERATOR),
@@ -155,7 +158,7 @@ _STEPS: dict[str, NextStep] = {
     **dict.fromkeys(('gpu_allocation_failed', 'gpu_availability_timeout', 'gpu_capacity_unknown', 'gpu_cooling',
                      'gpu_execution_timeout', 'gpu_memory_insufficient', 'gpu_provider_failed', 'gpu_queue_timeout',
                      'gpu_request_deadline', 'gpu_worker_failed', 'gpu_context_failed', 'gpu_worker_suspect'),
-                    NextStep(_MODEL_WORK, _AGENT)),
+                    _later(_MODEL_WORK)),
     # The request screen, before a tool runs.
     'invalid_arguments': NextStep('Correct the named arguments.', _AGENT),
 }
@@ -173,7 +176,7 @@ class InvalidField(ValueError):
 
 
 def next_step(code: str) -> NextStep:
-    """The default next step for ``code``; a code without one is a failure no caller could act on."""
+    """What follows a failure with ``code``; a code without an answer is a failure no caller could act on."""
     try:
         return _STEPS[code]
     except KeyError:

@@ -5,14 +5,19 @@ refusal carries the next step and who takes it. A code no step was recorded for 
 """
 from __future__ import annotations
 
+import inspect
 import json
+import os
+import re
 from contextlib import closing
 
 import pytest
 
 from daecore.server.lifecycle import get_context as serving_context
-from daecore.server.refusals import next_step
+from daecore.server.reads import pagination
+from daecore.server.refusals import failure_codes, next_step
 from daecore.storage.index import chunk_projection, connections, model_policy
+from daecore.time_utils import sortable_time
 from tests._helpers.evidence_ids import MEMORIES_WITH_SHARED_PREFIX, corp_ref, corr_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION, correction_arguments
 from tests._helpers.serving_index import generation_lease_when_free
@@ -204,6 +209,40 @@ def test_every_tool_leaves_an_unreadable_workspace_registry_to_the_operator(tool
         error = body['error']
         assert (body['outcome'], error['code'], error['action_by'], error['retryable']) == (
             'error', 'workspace_registry_unavailable', 'operator', False), (name, body)
+
+
+def test_every_tool_refuses_a_cursor_from_before_a_restart_alike(tools, monkeypatch):
+    """The same call can never succeed again, so no tool may say that a retry helps."""
+    memory, now = mem_ref('any-memory'), sortable_time('2026-12-01T00:00:00Z')
+    asked = {
+        ('browse', 'browse'): {'workspaces': 'all'},
+        ('fetch_stats', 'stats_groups'): {'workspaces': 'all', 'query': {'group': ['creator_model']}},
+        ('recent_context', 'recent_context'): {'workspaces': 'all'},
+        ('health', 'health_queue'): {'queue': 'citations'},
+        ('explore_link', 'explore_link'): {'root': memory, 'workspaces': 'all'},
+        ('inspect', 'inspection'): {'id': memory},
+        ('inspect', 'inspect_links'): {'id': memory, 'links': True},
+        ('recall', 'recall'): {'query': 'Which port does the proxy use?', 'workspaces': 'all'},
+    }
+    assert {tool for tool, _kind in asked} == {
+        name for name, tool in tools.items() if 'cursor' in inspect.signature(tool).parameters}
+    # What a cursor of each kind carries besides its position; most carry the time their first page was read.
+    carried = {'recent_context': {'fixed_points': {'memory': now}}, 'health_queue': {}, 'inspection': {}}
+    cursors = {kind: pagination.encode_cursor('request', 'state', ['1', '1'], kind=kind, **carried.get(kind, {'now': now}))
+               for _tool, kind in asked}
+    monkeypatch.setattr(pagination, '_KEY', os.urandom(32))
+    answers = {}
+    for (tool, kind), arguments in asked.items():
+        error = _refusal(tools[tool](**arguments, cursor=cursors[kind]))['error']
+        answers[tool, kind] = error['code'], error['retryable'], error['action']
+    assert answers == dict.fromkeys(asked, ('cursor_stale', False, next_step('cursor_stale').action))
+
+
+def test_a_step_asks_the_agent_to_retry_exactly_when_a_retry_can_work():
+    """A reply that says one thing in words and another in `retryable` leaves the agent to guess."""
+    steps = {code: step for code in failure_codes() if (step := next_step(code)).by == 'agent'}
+    assert {code for code, step in steps.items() if re.search(r'\b(?:retry|repeat)\b', step.action, re.IGNORECASE)} == {
+        code for code, step in steps.items() if step.retryable}
 
 
 def test_every_tool_names_the_argument_a_malformed_request_gets_wrong(tools):

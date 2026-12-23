@@ -47,7 +47,8 @@ def test_reference_gives_every_refusal_code_its_next_step():
 
     rows = [row.strip('| ').split(' | ') for row in _load_generator().render().split('## Refusal codes')[1].splitlines()
             if row.startswith('| `')]
-    listed = {code.strip('`'): (action, by) for codes, action, by in rows for code in codes.split(', ')}
+    listed = {code.strip('`'): (action, by, {'yes': True, 'no': False}[retry])
+              for codes, action, by, retry in rows for code in codes.split(', ')}
     assert listed == {code: tuple(next_step(code)) for code in failure_codes()}
 
 

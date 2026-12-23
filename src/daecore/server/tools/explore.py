@@ -40,10 +40,9 @@ def _lanes():
     try:
         searcher = get_context().searcher(allow_build=False)
     except (OSError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
-        raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly',
-                            retryable=True) from exc
+        raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly') from exc
     if searcher is None:
-        raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly', retryable=True)
+        raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly')
     return searcher, get_context().memory_store(prepare=False)
 
 
@@ -108,10 +107,9 @@ def explore_link(
 
     started = time.perf_counter()
 
-    def failed(code: str, message: str, *, retryable: bool = False, action: str | None = None,
-               by: str | None = None, field: str | None = None):
-        return PendingToolResult(explore_refusal(code, message, retryable=retryable, action=action, by=by, field=field,
-                                                 duration_ms=(time.perf_counter() - started) * 1000))
+    def failed(code: str, message: str, **details):
+        return PendingToolResult(explore_refusal(code, message, duration_ms=(time.perf_counter() - started) * 1000,
+                                                 **details))
 
     try:
         access, notices = reader_access(workspaces, cwd=extract_request_cwd(ctx))
@@ -120,9 +118,7 @@ def explore_link(
             kinds=tuple(kinds) if kinds is not None else DEFAULT_LINK_KINDS, include=tuple(include or ()),
             workspaces=access.workspaces,
         )
-    except LinkReadError as exc:
-        return failed(exc.code, str(exc), retryable=exc.retryable, field=exc.field)
-    except InvalidField as exc:
+    except (LinkReadError, InvalidField) as exc:
         return failed(exc.code, str(exc), field=exc.field)
     packet: ExplorePacket | None = None
     view = reply_view(workspaces, access.workspaces)
@@ -158,21 +154,18 @@ def explore_link(
         return PendingToolResult(packet)
     except WalkRootError as exc:
         return failed(exc.code, str(exc))
-    except CursorRestart as exc:
-        return failed(exc.code, str(exc), retryable=exc.code in ('retrieval_changed', 'read_incomplete'),
-                      field=exc.field)
-    except LinkReadError as exc:
-        return failed(exc.code, str(exc), retryable=exc.retryable, field=exc.field)
+    except (CursorRestart, LinkReadError) as exc:
+        return failed(exc.code, str(exc), field=exc.field)
     except ReadPoolRetired as exc:
-        return failed('retrieval_changed', str(exc), retryable=True)
+        return failed('retrieval_changed', str(exc))
     except ReadBudgetExceeded:
-        return failed('read_incomplete', 'the read deadline was reached before a page could start; retry', retryable=True)
+        return failed('read_incomplete', 'the read deadline was reached before a page could start; retry')
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('explore_link walk failed')
         # Unlike an index that is briefly unavailable, an unexpected fault needs the operator.
-        return failed('links_unavailable', 'links could not be read', action=DOCTOR.action, by=DOCTOR.by)
+        return failed('links_unavailable', 'links could not be read', **DOCTOR._asdict())
     assert packet is not None
     return PendingToolResult(packet, audit={'records_read': len(page.items)}, view=replace(view, reference_aliases=page.aliases))
 

@@ -51,9 +51,8 @@ class ToolPacket(TypedDict):
 FAILURE_OUTCOMES = ('refused', 'error')
 
 
-# Codes of a read the agent must change, even where trying again can then
-# succeed (a cursor to restart): the reply refuses the request rather than
-# reporting a failure of Daecore.
+# Codes of a read the agent must change, such as a cursor to leave out: the
+# reply refuses the request rather than reporting a failure of Daecore.
 REQUEST_CODES = frozenset({
     'invalid_request', 'invalid_cursor', 'cursor_stale', 'invalid_filter', 'invalid_group',
     'group_cardinality', 'cursor_expired', 'query_too_long', 'response_limit',
@@ -69,12 +68,13 @@ def failure_outcome(code: str) -> str:
     return 'refused' if code in REQUEST_CODES else 'error'
 
 
-def exception_outcome(exc: BaseException) -> str:
+def write_outcome(code: str) -> str:
     """``error`` for a fault the agent did not cause and cannot fix by changing
-    the request (a retryable fault, or one only the operator can repair), else ``refused``."""
+    the request (one that can pass, or one only the operator can repair), else ``refused``."""
     from daecore.server.refusals import next_step
 
-    return 'error' if getattr(exc, 'retryable', False) or next_step(exc.code).by == 'operator' else 'refused'
+    step = next_step(code)
+    return 'error' if step.retryable or step.by == 'operator' else 'refused'
 
 
 def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
@@ -88,8 +88,10 @@ def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
 
 
 def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, code: str | None = None,
-             error: str | None = None, retryable: bool = False, action: str | None = None,
-             by: str | None = None, field: str | None = None) -> dict[str, Any]:
+             error: str | None = None, action: str | None = None, by: str | None = None,
+             retryable: bool | None = None, field: str | None = None) -> dict[str, Any]:
+    """The part every reply opens with. A failure's ``action``, ``by`` and ``retryable`` are its code's answers in the
+    table of next steps, and a caller states one only where it knows better."""
     packet = {'tool': tool, 'duration_ms': round(float(duration_ms), 1),
               'outcome': outcome, 'ok': bool(ok)}
     if not ok:
@@ -101,9 +103,9 @@ def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, co
             raise ValueError(f'a failed {tool} reply names its cause')
         if code == 'invalid_request' and not field:
             raise ValueError(f'a {tool} invalid_request names the argument at fault')
-        # Every failure says what to do next and who does it; the table holds each code's default.
         step = next_step(code)
-        packet.update(code=code, error=error or 'The operation failed.', retryable=bool(retryable),
+        packet.update(code=code, error=error or 'The operation failed.',
+                      retryable=step.retryable if retryable is None else retryable,
                       by=by or step.by, action=action or step.action)
         if field:
             packet['field'] = field

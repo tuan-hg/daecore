@@ -320,7 +320,7 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     _call(remember, content='a write after the first page', model='claude-test', ctx=None)
     stale = _call(browse, workspaces='all', cursor=first['cursor'])
     assert stale['code'] == 'cursor_stale' and stale['items'] == []
-    assert stale['retryable'] is True
+    assert stale['retryable'] is False
 
 
 @pytest.mark.parametrize('tool', ['browse', 'fetch_stats'])

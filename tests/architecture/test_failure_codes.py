@@ -3,8 +3,9 @@
 A failed reply is built only for a code the next-step table holds, and an
 invalid_request only with the argument it is about, so a code or field missing
 on a path no test reaches would turn that refusal into a crash. This census
-reads the source rather than waiting for such a path to run, and also keeps the
-table free of steps for codes nothing raises.
+reads the source rather than waiting for such a path to run. It also keeps the
+table free of steps for codes nothing raises, and keeps other places from
+answering for a code what the table answers.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import ast
 import re
 from collections import defaultdict
 
-from daecore.server.refusals import failure_codes
+from daecore.server.refusals import failure_codes, next_step
 from tests.architecture import _census
 
 # Packages whose failures reach a tool reply. The HTTP retrieval API answers its own clients, never a tool.
@@ -22,7 +23,15 @@ _OWN_CLIENTS = ('server/http/',)
 _INTERNAL = frozenset({'correction_not_isolated'})
 _CODE = re.compile(r'^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$')
 # Calls that build a failure, or a coded exception, from a code argument.
-_BUILDERS = re.compile(r'(?:Error|Refusal|Refused|Reference|Restart|failed|_error|ended|_refuse|__init__)$')
+_BUILDERS = re.compile(r'(?:Error|Refusal|Refused|Reference|Restart|failed|failure|refused|_error|ended|_refuse|__init__)$')
+# Where a reply decides for itself whether a retry can work, because its code alone cannot say.
+_KNOWS_BETTER = {
+    'server/packet_contracts.py': 'reads the table unless its caller states an answer',
+    'server/packets.py': 'repeats the answer of the reply it withdraws',
+    'server/reads/execution.py': 'model work knows whether its own fault can pass',
+    'server/tools/recall.py': 'passes on what the search decided',
+    'server/tools/_mutation_replies.py': 'one code covers a check that ran out of time and one that met unreadable memory',
+}
 
 
 def _literals(node):
@@ -72,11 +81,11 @@ def _codes(node) -> list[str]:
     return []
 
 
-def _reaching_nodes():
+def _reaching_nodes(*, without=_OWN_CLIENTS):
     """Every syntax node, with its place, in the source a tool reply can come from."""
     for path in _census.source_python_files():
         relative = path.relative_to(_census.SRC).as_posix()
-        if relative.startswith(_REACHING) and not relative.startswith(_OWN_CLIENTS):
+        if relative.startswith(_REACHING) and not relative.startswith(without):
             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'), filename=str(path))):
                 yield f'{relative}:{getattr(node, "lineno", 0)}', node
 
@@ -99,6 +108,50 @@ def test_every_code_a_tool_failure_can_carry_has_a_next_step():
 
 def test_every_recorded_step_belongs_to_a_code_the_source_raises():
     assert not failure_codes() - _raised_codes().keys()
+
+
+def _retry_answer(node):
+    """What one node says about retrying the failure whose codes it holds, or None when it says nothing."""
+    if isinstance(node, ast.Call):
+        return next((keyword.value for keyword in node.keywords if keyword.arg == 'retryable'), None)
+    if isinstance(node, ast.Dict):
+        return next((value for key, value in zip(node.keys, node.values, strict=True)
+                     if getattr(key, 'value', None) == 'retryable'), None)
+    if isinstance(node, ast.ClassDef):
+        return next((line.value for line in node.body if isinstance(line, ast.Assign)
+                     and any(_name(target) == 'retryable' for target in line.targets)), None)
+    return None
+
+
+def _codes_of(node) -> list[str]:
+    """The codes a retry answer is about; an exception class declares its own beside it."""
+    return [code for line in node.body for code in _codes(line)] if isinstance(node, ast.ClassDef) else _codes(node)
+
+
+def test_no_place_contradicts_the_recorded_answer_on_retrying():
+    """The CLI and the HTTP API read an answer beside the code, where the table does not reach."""
+    stated = [(place, code, answer.value) for place, node in _reaching_nodes(without=())
+              if isinstance(answer := _retry_answer(node), ast.Constant)
+              for code in _codes_of(node) if code in failure_codes()]
+    assert len({place for place, _code, _answer in stated}) > 10
+    wrong = [entry for entry in stated if entry[2] is not next_step(entry[1]).retryable]
+    assert not wrong, f'a failure answers otherwise than server/refusals.py whether a retry can work: {wrong}'
+
+
+def test_a_tool_leaves_the_answer_on_retrying_to_the_table():
+    """Two tools once answered differently for one code, each from its own list of codes."""
+    decides = {place.partition(':')[0] for place, node in _reaching_nodes()
+               if place.startswith(('server/reads/', 'server/tools/', 'server/packet', 'server/mutations.py'))
+               and isinstance(node, ast.Call) and _name(node.func) != 'retry_read'
+               and not isinstance(_retry_answer(node), ast.Constant | None)}
+    assert decides == _KNOWS_BETTER.keys()
+
+
+def test_a_place_that_names_who_acts_also_says_whether_a_retry_can_work():
+    """Else the operator's step could stand beside the retry its code usually means."""
+    silent = [place for place, node in _reaching_nodes() if isinstance(node, ast.Call)
+              and 'by' in (stated := {keyword.arg for keyword in node.keywords}) and 'retryable' not in stated]
+    assert not silent, f'a reply names who acts but not whether a retry can work: {silent}'
 
 
 def test_every_invalid_request_names_the_argument_it_is_about():

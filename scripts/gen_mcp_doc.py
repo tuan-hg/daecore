@@ -28,7 +28,7 @@ def registered_tools():
 
 
 def refusal_table() -> list[str]:
-    """Each next step once, with every code it answers."""
+    """Each next step once, with every code it answers and whether the same call can succeed later."""
     from daecore.server.refusals import failure_codes, next_step
 
     codes: dict = {}
@@ -38,9 +38,11 @@ def refusal_table() -> list[str]:
         '## Refusal codes', '',
         'Every refusal and error carries a code, a message, the next step and who takes it. '
         'This table lists the usual next step for each code. A tool can give a more precise one for its own case, '
-        'so follow the `action` in the reply.', '',
-        '| Code | Next step | Who |', '|---|---|---|',
-        *(f'| {", ".join(named)} | {step.action} | {step.by} |' for step, named in codes.items()), '',
+        'so follow the `action` in the reply. The last column is `retryable`: whether the same call can succeed later '
+        'with nothing changed or repaired first.', '',
+        '| Code | Next step | Who | Retry |', '|---|---|---|---|',
+        *(f'| {", ".join(named)} | {step.action} | {step.by} | {"yes" if step.retryable else "no"} |'
+          for step, named in codes.items()), '',
     ]
 
 

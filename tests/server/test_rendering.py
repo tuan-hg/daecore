@@ -131,10 +131,10 @@ def test_a_failure_says_who_takes_the_next_step_its_cause_needs(outcome, code, b
 
 def test_a_failure_site_that_knows_a_more_precise_step_names_it():
     packet = envelope('explore_link', outcome='error', ok=False, code='links_unavailable', error='y',
-                      action='The operator repairs the index.', by='operator', duration_ms=1.0)
+                      action='The operator repairs the index.', by='operator', retryable=False, duration_ms=1.0)
 
     error = render(packet)['error']
-    assert (error['by'], error['action']) == ('operator', 'The operator repairs the index.')
+    assert (error['by'], error['action'], error['retryable']) == ('operator', 'The operator repairs the index.', False)
 
 
 def test_a_failed_reply_keeps_its_notices():

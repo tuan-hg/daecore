@@ -68,13 +68,13 @@ milliseconds. A refusal or error has one `error` object:
 |---|---|
 | `code` | The cause. One cause has one code in every tool |
 | `message` | What happened |
-| `retryable` | Whether the same call can succeed later |
+| `retryable` | Whether the same call can succeed later, with nothing changed or repaired first |
 | `action` | The next step, written to be carried out as it stands |
 | `action_by` | Who takes it: `agent`, or `operator`, meaning you |
 | `field` | On `invalid_request` only: the argument at fault, such as `targets[1].id` or `query.order` |
 
 The tool reference lists the usual next step for each
-[refusal code](mcp-tools.md#refusal-codes).
+[refusal code](mcp-tools.md#refusal-codes), and whether a retry can work.
 
 A committed write whose search publication is unavailable still reports its
 saved outcome, with a notice. An interrupted operation can instead report that

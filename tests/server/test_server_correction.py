@@ -915,7 +915,8 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         for result in results:
             packet = json.loads(_text(result))
             assert result.is_error
-            assert (packet['outcome'], packet['error']['code']) == ('refused', 'pending_correction_collision')
+            assert (packet['outcome'], packet['error']['code'], packet['error']['retryable']) == (
+                'error', 'pending_correction_collision', True)
             assert 'finish that correction' in packet['error']['message']
         assert len(store.list_events()) == events
         assert store.get(target.id).is_current

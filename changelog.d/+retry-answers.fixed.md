@@ -1,0 +1,1 @@
+Fixed tools disagreeing on whether repeating a failed call can work (`retryable`). Every tool now says no for an out-of-date page `cursor`, and yes when data changed during a first page or another correction must finish first.

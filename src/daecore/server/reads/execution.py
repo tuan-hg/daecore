@@ -32,6 +32,7 @@ from daecore.server.reads.inspection_readers import (
     workspace_root,
 )
 from daecore.server.reads.recall import search_channels
+from daecore.server.refusals import next_step
 from daecore.server.scoping import (
     WorkspaceRegistryUnavailable,
     resolve_workspace_selection,
@@ -49,12 +50,8 @@ CLI_RESULT_LIMIT = 10
 
 @dataclass(slots=True)
 class RetrievalExecution:
-    """Public response plus the exact internal material recall composes.
-
-    The HTTP adapter publishes only :attr:`response`.  MCP recall consumes the
-    retained bundle and channel evidence so it does not run a second retrieval
-    or infer ranking state from rendered text.
-    """
+    """Public response plus the exact internal material recall composes. The HTTP adapter publishes only
+    :attr:`response`; recall reuses the bundle, so it neither searches twice nor infers ranking from rendered text."""
 
     request: RetrievalRequest
     response: RetrievalResponse
@@ -98,12 +95,14 @@ class _SearchRun:
     # Whether the limit is the number the user fixed in the settings.
     fixed_limit: bool = False
 
-    def ended(self, *, code: str, error: str, retryable: bool = False, field: str | None = None) -> _SearchEnded:
-        """The one way a search stops before it can reply with evidence."""
+    def ended(self, *, code: str, error: str, retryable: bool | None = None, field: str | None = None) -> _SearchEnded:
+        """The one way a search stops before it can reply with evidence. Its code says whether a retry can work, unless
+        the caller knows better."""
         return _SearchEnded(RetrievalExecution(
             request=self.request, query=self.query, operation_now=self.operation_now,
-            response=RetrievalResponse.failure(self.request, mode='search', code=code, error=error,
-                                               retryable=retryable),
+            response=RetrievalResponse.failure(
+                self.request, mode='search', code=code, error=error,
+                retryable=next_step(code).retryable if retryable is None else retryable),
             failure_field=field,
         ))
 
@@ -141,9 +140,8 @@ class _RankedChannels:
         return getattr(self.corpus, 'ranking_read', None)
 
     def rerank_fault(self):
-        """A successful rerank is the strongest evidence about this request. A
-        sticky breaker record from an earlier request must not overwrite it,
-        and an explicit operator-off posture is not a model degradation."""
+        """A successful rerank outweighs a breaker record left by an earlier request, and reranking the operator turned
+        off is no model degradation."""
         if self.rerank_served or not rerank_requested():
             return None
         return getattr(self.corpus, 'rerank_degradation', None)
@@ -223,7 +221,7 @@ def _read_held(run, cursor, selection, continuations):
     except WorkspaceRegistryUnavailable as exc:
         raise run.ended(code=exc.code, error=str(exc)) from exc
     except (MemoryQueryChanged, MemoryStoreReadError, RetrievalStateChanged, ReadPoolRetired) as exc:
-        raise run.ended(code='retrieval_changed', retryable=True,
+        raise run.ended(code='retrieval_changed',
                         error='Evidence changed during this request; retry with the same cursor.') from exc
 
 
@@ -280,12 +278,8 @@ def _search(run: _SearchRun) -> RetrievalExecution:
 
 
 def _corpus_selection(run: _SearchRun):
-    """The workspaces whose documents count, or None when this search reads no documents.
-
-    A name is checked on every search, since one that matches no workspace is
-    a mistake either way; `current` and `all` need the registry only when
-    documents are searched, so an unreadable registry never stops a memory search.
-    """
+    """The workspaces whose documents count, or None when this search reads no documents. A name is always checked, but
+    `current` and `all` need the registry only for documents, so an unreadable one never stops a memory search."""
     request = run.request
     if not (request.searches_corpus or isinstance(request.workspaces, tuple)):
         return None
@@ -346,7 +340,7 @@ def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempte
     except AcceleratorError as exc:
         raise run.ended(code=exc.code, error=str(exc), retryable=exc.fault_kind != 'non_retryable') from exc
     except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolRetired) as exc:
-        raise run.ended(code='retrieval_changed', retryable=True,
+        raise run.ended(code='retrieval_changed',
                         error='Evidence changed during this request; retry the search.') from exc
     except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
         return _index_unavailable(exc, corpus_attempted, request.memory_prefixes)

@@ -99,7 +99,7 @@ def test_text_an_unfinished_correction_holds_is_refused_with_its_own_code():
 
     packet = write('The proxy listens on port 9090.')
 
-    assert (packet['outcome'], packet['code']) == ('refused', 'pending_correction_collision'), packet
+    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'pending_correction_collision', True), packet
     assert 'finish that correction or use different content' in packet['error']
 
 

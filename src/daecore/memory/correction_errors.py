@@ -8,11 +8,8 @@ class CorrectionError(ValueError):
 
 
 class CorrectionTargetChangedError(CorrectionError):
-    """A correction refused over the state of its target or replacement, found while it held the store.
-
-    ``code`` names the cause, as every tool reports it: the memory changed or is gone, it is retired, it is
-    read from its source, or a retired replacement cannot reopen. ``memory_id`` names the memory concerned.
-    """
+    """A correction refused over the state of its target or replacement, ``memory_id``, found while it held the store.
+    ``code`` names the cause as every tool reports it."""
 
     code = 'correction_target_changed'
 
@@ -28,15 +25,13 @@ class PendingCorrectionCollisionError(CorrectionTargetChangedError):
     """The requested replacement belongs to a different unfinished correction."""
 
     code = 'pending_correction_collision'
+    retryable = True
 
 
 
 class CorrectionDependencyError(CorrectionError):
-    """An undo would invalidate independent work or lacks retained inverse facts.
-
-    ``dependents`` names the saved work that relies on the replacement, as
-    ``(kind, id)`` pairs, and ``replacement`` that memory; other causes leave both empty.
-    """
+    """An undo would invalidate independent work or lacks retained inverse facts. ``dependents`` names the saved work
+    that relies on ``replacement``, as ``(kind, id)`` pairs; other causes leave both empty."""
 
     code = 'correction_has_dependents'
 
@@ -48,10 +43,8 @@ class CorrectionDependencyError(CorrectionError):
 
 
 class SealedUndoConflict(CorrectionDependencyError):
-    """Restoring this snapshot would contradict a completed local undo.
-
-    ``replacement`` is set when the other device still uses the memory that undo removed here.
-    """
+    """Restoring this snapshot would contradict a completed local undo. ``replacement`` is set when the other device
+    still uses the memory that undo removed here."""
 
     def __init__(self, correction_id: str, *, replacement: str | None = None) -> None:
         super().__init__(f'The incoming history conflicts with the sealed undo of {correction_id}.', replacement=replacement)
