@@ -35,7 +35,7 @@ def test_analyzing_fills_one_bar_with_an_equal_share_for_each_check() -> None:
     from types import SimpleNamespace
 
     from daecore import term
-    from daecore.doctor.render import ANALYZING, CheckProgress
+    from daecore.doctor.progress import ANALYZING, CheckProgress
 
     seen = []
     progress = CheckProgress(io.StringIO())
@@ -68,7 +68,7 @@ def test_checks_running_at_once_fill_the_bar_together_and_overlap_in_time() -> N
     from types import SimpleNamespace
 
     from daecore import term
-    from daecore.doctor.render import CheckProgress
+    from daecore.doctor.progress import CheckProgress
 
     seen = []
     progress = CheckProgress(io.StringIO())
@@ -100,7 +100,8 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
         ScanCompleteness,
         ScanResult,
     )
-    from daecore.doctor.render import TITLE, DoctorTimes, render_human
+    from daecore.doctor.progress import DoctorTimes
+    from daecore.doctor.render import TITLE, render_human
 
     checks = tuple(
         CheckResult(

@@ -240,7 +240,8 @@ def doctor(*, verbose=False):
 
     from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.findings import action_for_reason
-    from daecore.doctor.render import TITLE, DoctorTimes, render_human
+    from daecore.doctor.progress import DoctorTimes
+    from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
 
     checks = tuple(check for area in doctor_result().areas for check in area.checks)

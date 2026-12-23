@@ -73,7 +73,8 @@ def render_admission_refusal(args, refusal) -> int:
 def cmd_doctor(args, *, config_override=None) -> int:
     """Run all applicable checks and render their one completed result."""
     from daecore.doctor.contracts import ScanCompleteness
-    from daecore.doctor.render import ANALYZING, TITLE, CheckProgress, render_human
+    from daecore.doctor.progress import ANALYZING, CheckProgress
+    from daecore.doctor.render import TITLE, render_human
     from daecore.doctor.session import run_doctor
     from daecore.status.snapshot import setup_absent
 

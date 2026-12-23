@@ -124,7 +124,7 @@ def run_doctor(
     """Run every available required proof under one pinned observation lease.
 
     ``progress_factory`` is the runner's live progress, such as the CLI's
-    :class:`~daecore.doctor.render.CheckProgress`: called with the number of
+    :class:`~daecore.doctor.progress.CheckProgress`: called with the number of
     checks that will run, it returns a context told when each check begins and
     how far through its own work it is.
     """
