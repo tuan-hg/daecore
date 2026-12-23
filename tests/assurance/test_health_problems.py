@@ -100,13 +100,13 @@ def test_doctor_reports_what_health_sends_its_reader_there_for(measured, monkeyp
     assert result.verdict.value != 'pass' and result.reason_code in HEALTH_PROBLEMS[code].doctor
 
 
-def test_a_damaged_selector_is_an_updates_to_repair(indexed, monkeypatch):  # noqa: F811
-    """Doctor checks no selector: its data comes with the installed program."""
+def test_a_damaged_selector_names_no_command_because_none_repairs_it(indexed, monkeypatch):  # noqa: F811
+    """Doctor checks no selector, and `daecore update` leaves the version already installed as it is."""
     monkeypatch.setattr('daecore.retrieval.prefix_selection.calibration_status',
                         lambda: {'status': 'rejected', 'reason': 'the catalog is damaged'})
     packet, _ = surfaces()
     notice = next(notice for notice in packet['notices'] if notice['code'] == 'calibration_unavailable')
-    assert notice['action'] == 'Run daecore update.'
+    assert 'newer version' in notice['action'] and 'daecore ' not in notice['action']
 
 
 def test_a_reranker_that_works_again_is_not_called_a_fault_doctor_will_show(indexed, monkeypatch):  # noqa: F811

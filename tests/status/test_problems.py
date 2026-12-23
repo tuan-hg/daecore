@@ -151,9 +151,9 @@ def _damaged_sync_setting(_home):
 
 
 def _choose_sync_again(_installed):
-    from daecore.daemon.sync_policy import replace_sync_policy
+    from daecore.cli.commands.sync import cmd_sync
 
-    replace_sync_policy(automatic=False)
+    assert cmd_sync(SimpleNamespace(sync_mode='off', json=True)) == 0
 
 
 def _deferred_rebuild(_home):
@@ -167,21 +167,12 @@ def _damaged_rollback_marker(home):
     (home / 'runtime' / 'current.rollback').write_bytes(b'')
 
 
-def _switch_runtime(installed):
-    """What the update that Daecore names does to the marker: it writes a new one as it switches programs."""
-    from daecore.daemon.runtime import flip_to
-
-    for name in ('daecore-1', 'daecore-2'):
-        (installed.home / 'runtime' / name).mkdir()
-        flip_to(installed.home / 'runtime' / name)
-
-
-@pytest.mark.usefixtures('runtime_replacement_authority')
 @pytest.mark.parametrize(('plant', 'code', 'words', 'fix', 'follow'), [
     (_damaged_sync_setting, 'sync_policy_unreadable', 'The sync setting cannot be read', '`daecore sync --auto`',
      _choose_sync_again),
-    (_damaged_rollback_marker, 'runtime_rollback_unreadable', 'Rollback evidence unavailable', 'daecore update',
-     _switch_runtime),
+    # The update tests show that installing a version replaces this record.
+    (_damaged_rollback_marker, 'runtime_rollback_unreadable', 'Rollback evidence unavailable',
+     'until you install a newer version', None),
     (_deferred_rebuild, 'index_rebuild_deferred', 'An index rebuild is pending', 'daecore refresh --all', None),
 ])
 def test_a_problem_doctor_never_checks_names_its_own_fix(installed, plant, code, words, fix, follow):

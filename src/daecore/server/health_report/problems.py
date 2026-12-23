@@ -41,9 +41,10 @@ HEALTH_PROBLEMS: dict[str, HealthProblem] = {
     'rerank_degradation_objective_breached': HealthProblem(
         'Reranking failed more than once in its last 1,000 attempts; those results kept their search order.',
         'If it keeps failing, run daecore doctor, which tests the model.', doctor=('model_functional_probe_failed',)),
-    # The selector's data comes with the installed program, which an update installs again.
+    # Its data ships inside the program, and updating the version already installed does not check or replace it.
     'calibration_unavailable': HealthProblem(
-        'Adaptive selection is unavailable; recall uses its fallback.', 'Run daecore update.'),
+        'Adaptive selection is unavailable; recall uses its fallback.',
+        'No command repairs this. Installing a newer version replaces the data it needs.'),
     'execution_profile_degraded': HealthProblem(
         'A model provider is marked degraded.', 'Run daecore doctor for the affected provider and repair.',
         doctor=('profile_suspect_degraded', 'profile_state_invalid')),

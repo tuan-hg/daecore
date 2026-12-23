@@ -29,7 +29,7 @@ class Problem:
     fix: str | None = None
     # What Doctor reports for it, each with its own fix; status sends its reader there.
     doctor: tuple[str, ...] = ()
-    # The screen explains it in a row of its own, so ``Needs attention`` does not repeat it.
+    # The screen explains it in a row of its own that says what clears it, so ``Needs attention`` does not repeat it.
     own_row: bool = False
 
 
