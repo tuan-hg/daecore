@@ -46,7 +46,7 @@ def test_denied_queue_lock_is_a_fault_without_spending_the_wait_budget(monkeypat
     assert error.__cause__ is failure
     assert not isinstance(error, (TimeoutError, AcceleratorError))
     assert getattr(state, f'_{lock_name}_lock') is original
-    assert gate.snapshot()['active'] is None
+    settled(gate)
     with gate.hold():
         pass
 
