@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from daecore.setup.bootstrap.wizard import Page
 
 _GUTTER = 2
-_LONGEST_ASIDE = 44
 # Weight and dimming only, so the wizard follows the terminal's theme;
 # colour stays on the caution mark.
 _STYLES = {'brand': 'bold', 'title': 'bold', 'focus': 'bold', 'key': 'bold', 'step': 'bold',
@@ -31,13 +30,15 @@ _STYLES = {'brand': 'bold', 'title': 'bold', 'focus': 'bold', 'key': 'bold', 'st
 
 
 class _Choice:
-    """A row a person can select: a short note stands beside its label and a long one beneath it."""
+    """A row a person can select, with its note and the lines that always stand beneath it."""
 
     def __init__(self, key, label: str, note: str | None = None, checked: bool = False, extra=()) -> None:
-        beside = note is not None and '\n' not in note and len(note) <= _LONGEST_ASIDE
         self.key, self.label, self.checked = key, label, checked
-        self.aside = note if beside else ''
-        self.beneath = (*(note.split('\n') if note and not beside else ()), *extra)
+        self.note, self.extra = note or '', tuple(extra)
+
+    def stands_beside(self, room: int) -> bool:
+        """Whether ``room`` cells after the label hold the whole note."""
+        return '\n' not in self.note and get_cwidth(self.note) <= room
 
 
 class _QuietScrollbar(ScrollbarMargin):
@@ -158,15 +159,18 @@ class PageView:
         """The choices, noting the line each starts on, from ``line`` on."""
         self._choice_lines, out = [], []
         width = max((len(choice.label) for choice in self.choices), default=0) + 3
+        room = self._columns() - _GUTTER - len('› ● ') - width
         for index, choice in enumerate(self.choices):
             self._choice_lines.append(line)
             focused, marked = index == self._cursor, choice.key in self.selected
+            beside = choice.note if choice.stands_beside(room) else ''
+            beneath = [] if beside == choice.note else self._prose(choice.note, '      ').split('\n')
+            beneath += ['      ' + row for row in choice.extra]
             out += [('class:focus', '› ' if focused else '  '),
                     ('class:mark', '● ') if marked else ('class:dim', '○ '),
-                    ('class:focus' if focused else '', choice.label.ljust(width) if choice.aside else choice.label),
-                    ('class:dim', choice.aside), ('', '\n'),
-                    *(('class:dim', '      ' + row + '\n') for row in choice.beneath)]
-            line += 1 + len(choice.beneath)
+                    ('class:focus' if focused else '', choice.label.ljust(width) if beside else choice.label),
+                    ('class:dim', beside), ('', '\n'), *(('class:dim', row + '\n') for row in beneath)]
+            line += 1 + len(beneath)
         return [*out, ('', '\n')] if self.choices else out
 
     def _details(self) -> list[tuple[str, str]]:

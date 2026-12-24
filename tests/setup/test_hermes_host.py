@@ -102,8 +102,7 @@ def test_hermes_home_override_names_the_managed_home(tmp_path, monkeypatch):
 
 def test_detection_needs_the_file_hermes_writes_not_the_folder(home):
     (home / 'skills' / 'daecore-management').mkdir(parents=True)
-    signal = detect_all()['hermes']
-    assert not signal.detected and 'start Hermes once' in signal.note
+    assert not detect_all()['hermes'].detected
     (home / 'config.yaml').write_text(CONFIG)
     assert detect_all()['hermes'].detected
 

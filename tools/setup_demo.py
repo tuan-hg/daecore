@@ -33,6 +33,7 @@ from daecore.setup.bootstrap.types import (  # noqa: E402
 )
 from daecore.setup.bootstrap.wizard import InstallWizard  # noqa: E402
 from daecore.setup.bootstrap.words import Downloads  # noqa: E402
+from daecore.setup.detection import HostSignal  # noqa: E402
 from daecore.setup.hosts import HOST_KEYS  # noqa: E402
 from daecore.setup.merge.types import MergeAction, MergePlan  # noqa: E402
 from daecore.term.events import ProgressEvent  # noqa: E402
@@ -73,8 +74,7 @@ def _review(wizard: InstallWizard, plan: InstallPlan, memory) -> InstallPlan:
         try:
             wizard.system(plan.accelerator, 'No saved memories found. New ones will be stored encrypted on this device.',
                           memory, remeasure=lambda: memory, downloads=plan.downloads)
-            selected = wizard.hosts({key: Row(detected=key in FOUND, note='Settings found' if key in FOUND
-                                              else 'No settings found') for key in HOST_KEYS})
+            selected = wizard.hosts({key: HostSignal(key, key in FOUND) for key in HOST_KEYS})
             hosts = tuple(key for key, chosen in selected.items() if chosen)
             plan.setup.host_plans = [_connections(host) for host in hosts]
             chosen = replace(plan, setup_hosts=hosts, native_memory=NativeMemoryPlan(selected=tuple(wizard.memory(sources))))

@@ -271,6 +271,43 @@ def test_a_page_breaks_its_lines_between_words(columns):
     assert [word for line in drawn for word in line.split() if word in words] == words * 3
 
 
+@pytest.mark.parametrize('columns', [44, 48, 100])
+def test_the_agents_page_gives_each_agent_one_line_and_breaks_no_note(tmp_path, monkeypatch, columns):
+    import prompt_toolkit.application
+
+    from daecore.setup.detection import detect_all
+    from daecore.setup.hosts import HOST_INTEGRATIONS
+
+    for name in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv('COPILOT_HOME', str(tmp_path / '.copilot'))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path / '.codex'))
+    (tmp_path / '.codex').mkdir()
+    raw, size, screens = TerminalBuffer(), Size(rows=60, columns=columns), []
+    real_application = prompt_toolkit.application.Application
+    with create_pipe_input() as pipe:
+        def application(**kwargs):
+            app = real_application(**kwargs)
+
+            def rendered(sender):
+                if not screens:
+                    cells = sender.renderer.last_rendered_screen.data_buffer
+                    screens.append([''.join(cells[y][x].char for x in range(columns)).strip() for y in range(size.rows)])
+                    pipe.send_text('\r')
+            app.after_render += rendered
+            return app
+
+        monkeypatch.setattr(prompt_toolkit.application, 'Application', application)
+        InstallWizard(stream=raw, input=pipe, output=Vt100_Output(raw, lambda: size)).hosts(detect_all())
+    rows, = screens
+    assert sum(row.endswith('No settings found') for row in rows) == len(HOST_INTEGRATIONS) - 1
+    codex, = (row for row in rows if 'Codex CLI' in row)
+    assert codex.endswith(' Settings found')
+    # A row too narrow for a name and its note keeps the note whole beneath the name.
+    if columns > 44:
+        assert all(any(host.title in row and row.endswith('ettings found') for row in rows) for host in HOST_INTEGRATIONS)
+
+
 def test_transcript_is_bounded_and_handles_partial_lines():
     output = Transcript()
     output.write('half')

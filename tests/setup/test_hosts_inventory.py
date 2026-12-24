@@ -362,7 +362,7 @@ def test_detection_probes_read_each_host_root_and_never_write(
 
     assert set(empty) == set(HOST_KEYS)
     assert not any(signal.detected for signal in empty.values())
-    assert all(signal.note.strip() for signal in empty.values())
+    assert {signal.note for signal in empty.values()} == {'No settings found'}
     assert list(home.iterdir()) == []
 
     (home / '.claude.json').write_text('{}', encoding='utf-8')
@@ -380,7 +380,20 @@ def test_detection_probes_read_each_host_root_and_never_write(
     populated = detect_all()
 
     assert {key for key, signal in populated.items() if signal.detected} == set(HOST_KEYS)
+    assert {signal.note for signal in populated.values()} == {'Settings found'}
     assert all(signal.host == key for key, signal in populated.items())
+
+
+def test_settings_that_cannot_be_read_are_not_reported_as_missing(monkeypatch):
+    from daecore import file_probe
+    from daecore.setup.detection import detect_all
+
+    def refused(_path):
+        raise PermissionError('access is denied')
+
+    monkeypatch.setattr(file_probe, 'path_is_dir', refused)
+    signal = detect_all()['cursor']
+    assert (signal.detected, signal.note) == (False, 'Settings could not be read: access is denied')
 
 
 def test_host_sandboxes_are_local_principals_recognised_only_for_managed_hosts():

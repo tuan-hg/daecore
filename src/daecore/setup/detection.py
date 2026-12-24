@@ -9,20 +9,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from daecore import exception_text
+
 from .hosts import HOST_INTEGRATIONS
 
 
 @dataclass(frozen=True)
 class HostSignal:
-    """One host's detection result.
-
-    `detected` is the boolean default-enable signal. `note` is surfaced in
-    the interactive picker to explain why a host is on or off.
-    """
+    """One host's detection result. `detected` selects the agent by default; `failure` says why its settings could
+    not be read."""
 
     host: str
     detected: bool
-    note: str
+    failure: str | None = None
+
+    @property
+    def note(self) -> str:
+        """The one line beside the agent in setup's wizard."""
+        if self.failure is not None:
+            return f'Settings could not be read: {self.failure}'
+        return 'Settings found' if self.detected else 'No settings found'
 
 
 def detect_all() -> dict[str, HostSignal]:
@@ -30,10 +36,8 @@ def detect_all() -> dict[str, HostSignal]:
     signals: dict[str, HostSignal] = {}
     for integration in HOST_INTEGRATIONS:
         try:
-            detected, note = integration.detect()
+            signal = HostSignal(integration.key, integration.detect())
         except OSError as exc:
-            detected, note = False, f'detection failed: {exc}'
-        signals[integration.key] = HostSignal(
-            host=integration.key, detected=detected, note=note,
-        )
+            signal = HostSignal(integration.key, False, exception_text.reason(exc))
+        signals[integration.key] = signal
     return signals

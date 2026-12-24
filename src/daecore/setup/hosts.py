@@ -121,7 +121,8 @@ class HostIntegration:
     summary: str
     """Picker description: what `daecore setup` writes for this host."""
     root: Callable[[], Path]
-    detect: Callable[[], tuple[bool, str]]
+    detect: Callable[[], bool]
+    """Whether this host's own settings are on this device, which says nothing of a running agent."""
     artifacts: tuple[ArtifactSpec, ...]
     sandboxes: tuple[HostSandbox, ...] = ()
     """Principals the host's own sandbox runs under, if it has one."""
@@ -196,10 +197,9 @@ def validate_opencode_configuration(target: Path) -> None:
         )
 
 
-def _detect_opencode() -> tuple[bool, str]:
+def _detect_opencode() -> bool:
     root = opencode_config_home()
-    found = any(file_probe.path_is_file(root / name) for name in ('opencode.json', 'opencode.jsonc', 'config.json', 'AGENTS.md'))
-    return found, f'OpenCode user configuration: `{root}`.'
+    return any(file_probe.path_is_file(root / name) for name in ('opencode.json', 'opencode.jsonc', 'config.json', 'AGENTS.md'))
 
 
 def _antigravity_home() -> Path:
@@ -208,10 +208,8 @@ def _antigravity_home() -> Path:
     return _home() / '.gemini' / 'config'
 
 
-def _detect_antigravity() -> tuple[bool, str]:
-    root = _antigravity_home()
-    found = file_probe.path_is_dir(root) or file_probe.path_is_dir(_home() / '.gemini' / 'antigravity-cli')
-    return found, f'Antigravity user configuration: `{root}`.'
+def _detect_antigravity() -> bool:
+    return file_probe.path_is_dir(_antigravity_home()) or file_probe.path_is_dir(_home() / '.gemini' / 'antigravity-cli')
 
 
 def devin_config_home() -> Path:
@@ -227,10 +225,9 @@ def _devin_rule_path() -> Path:
     return _home() / '.devin' / 'rules' / 'daecore-continuity.md'
 
 
-def _detect_devin() -> tuple[bool, str]:
-    root = devin_config_home()
+def _detect_devin() -> bool:
     # Devin writes config.json on first run; setup can create the folder itself.
-    return file_probe.path_is_file(root / 'config.json'), f'Devin user configuration: `{root}`.'
+    return file_probe.path_is_file(devin_config_home() / 'config.json')
 
 
 def hermes_home() -> Path:
@@ -251,16 +248,8 @@ def _hermes_initialized() -> bool:
     return file_probe.path_is_file(hermes_home() / 'config.yaml')
 
 
-def _detect_hermes() -> tuple[bool, str]:
-    root = hermes_home()
-    if _hermes_initialized():
-        return True, f'Detected `{root}` — continuity section in SOUL.md and MCP server in config.yaml.'
-    return False, f'No Hermes configuration in `{root}`; start Hermes once first.'
-
-
-def _detect_claude() -> tuple[bool, str]:
+def _detect_claude() -> bool:
     root = claude_config_home()
-    registry = claude_user_mcp_config_path()
     # The shared setup skill creates ~/.claude/skills/daecore-management even without
     # Claude. That directory is our output, not evidence of this host.
     has_host_files = file_probe.path_is_dir(root) and any(
@@ -268,32 +257,20 @@ def _detect_claude() -> tuple[bool, str]:
         or any(skill.name != 'daecore-management' for skill in child.iterdir())
         for child in root.iterdir()
     )
-    if has_host_files or file_probe.path_is_file(registry):
-        return True, f'Detected `{root}` — user rules and user-scope MCP.'
-    return False, f'No Claude settings found in `{root}` or `{registry}`.'
+    return has_host_files or file_probe.path_is_file(claude_user_mcp_config_path())
 
 
-def _detect_cursor() -> tuple[bool, str]:
-    if file_probe.path_is_dir(_home() / '.cursor'):
-        return True, 'Detected `~/.cursor` — session hook, rule and user MCP config.'
-    return False, 'No `~/.cursor` directory.'
+def _detect_cursor() -> bool:
+    return file_probe.path_is_dir(_home() / '.cursor')
 
 
-def _detect_codex() -> tuple[bool, str]:
+def _detect_codex() -> bool:
     root = codex_config_home()
-    if file_probe.path_is_dir(root) or file_probe.path_is_file(root / 'config.toml'):
-        return True, f'Detected `{root}` — global AGENTS.md and MCP config.'
-    return False, f'No `{root}` directory.'
+    return file_probe.path_is_dir(root) or file_probe.path_is_file(root / 'config.toml')
 
 
-def _detect_copilot() -> tuple[bool, str]:
-    root = copilot_config_home()
-    if file_probe.path_is_dir(root):
-        return True, (
-            f'Detected `{root}` — shared by the Copilot CLI and the VS Code '
-            'Copilot Agent Host.'
-        )
-    return False, f'No `{root}` directory.'
+def _detect_copilot() -> bool:
+    return file_probe.path_is_dir(copilot_config_home())
 
 
 def _copilot_agent_host_mirror() -> tuple[Path, ...]:
@@ -579,7 +556,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
     HostIntegration(
         key='hermes', title='Hermes Agent',
         summary='continuity section in SOUL.md + MCP server in config.yaml',
-        root=hermes_home, detect=_detect_hermes,
+        root=hermes_home, detect=_hermes_initialized,
         artifacts=(
             # SOUL.md is the one file Hermes loads into every session whatever
             # the working directory, and Hermes has no rules folder beside it,
