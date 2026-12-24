@@ -16,7 +16,6 @@ from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import (
-    ACCELERATOR_RECHECK_COMMAND,
     WEBGPU_PROVIDER,
     RuntimeInstallPlan,
     provider_label,
@@ -251,14 +250,6 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     return None if _realizes(status, plan) else plan
 
 
-def format_runtime_install_hint(plan: RuntimeInstallPlan | None) -> str:
-    """Render the one supported ONNX Runtime provider switch."""
-
-    if plan is None:
-        return "No accelerated ONNX Runtime install plan is available for this machine."
-    return f"run `daecore setup --accelerator {plan.provider_mode}`"
-
-
 # The provider check's exit status when the device or its driver would not build or run the graph.
 _REFUSED_EXIT = 3
 
@@ -400,117 +391,14 @@ def restore_every_file(runtime: Path) -> bool:
     return restored
 
 
-def _prefers_cuda(mode: str, gpu_detail: str | None) -> bool:
-    """Whether this NVIDIA GPU would do more with CUDA than with ``mode``."""
-    from daecore.inference.profile import (
-        classify_gpu_vendor,
-        cpu_kept_by_timing,
-        load_speed_check,
-        load_state,
-        profile_for_mode,
-    )
-
-    if mode == "cuda" or classify_gpu_vendor(gpu_detail) != "nvidia":
-        return False
-    if any(placement.provider != "CUDAExecutionProvider" for placement in profile_for_mode("cuda").placements):
-        return False
-    # Under `auto`, the timing that kept the CPU says what to do.
-    return mode != "cpu" or not cpu_kept_by_timing(load_state().record, load_speed_check())
-
-
-def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
-    """Describe release placements and the supported NVIDIA recommendation."""
-    from daecore.inference.profile import ModelRole, profile_for_mode
-
-    profile = profile_for_mode(mode)
-
-    def label(role):
-        provider = profile.placement(role).provider
-        return provider_label(provider, mode=mode) if provider else "off"
-
-    detail = f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. Reranking: {label(ModelRole.RERANKING)}."
-    if _prefers_cuda(mode, gpu_detail):
-        detail += (
-            " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding. "
-            "Use `daecore setup --accelerator cuda`."
-        )
-    return detail
-
-
-def _repair_step(plan: RuntimeInstallPlan | None, *, untimed: bool) -> str:
-    from daecore.inference.profile import PROFILE_STATE_REPAIR
-
-    if plan is not None:
-        return format_runtime_install_hint(plan)
-    return f"run `{ACCELERATOR_RECHECK_COMMAND if untimed else PROFILE_STATE_REPAIR}`"
-
-
-def _mismatch_notice(status: AcceleratorStatus, plan: RuntimeInstallPlan, repair: str) -> str:
-    """The installed runtime is not the one this device needs."""
-    if not status.gpu_hardware_detected:
-        shadowed = (
-            f" ({status.shadowed_provider_package} is installed but its provider did not load)"
-            if status.shadowed_provider_package
-            else ""
-        )
-        return (
-            f"The installed ONNX Runtime does not match the {plan.label} runtime this "
-            f"machine needs{shadowed}; {repair}."
-        )
-    detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
-    current = (
-        f" Current providers: {list(status.accelerated_providers)}."
-        if status.accelerated_providers
-        else ""
-    )
-    effect = "Indexing and reranking will use the CPU, which is much slower"
-    return (
-        f"GPU hardware detected{detail}, but the required {plan.label} "
-        f"runtime is unavailable.{current} {effect}; {repair}."
-    )
-
-
-def _ready_notice(status: AcceleratorStatus) -> str | None:
-    accelerated = status.accelerated_providers
-    if not accelerated:
-        return None
-    labels = [provider_label(provider, platform=status.platform) for provider in accelerated]
-    lead = 'CUDAExecutionProvider' if 'CUDAExecutionProvider' in accelerated else WEBGPU_PROVIDER
-    mode = runtime_mode_for_provider(lead, platform=status.platform)
-    notice = model_runtime_notice(mode, gpu_detail=status.gpu_hardware_detail)
-    return f"GPU acceleration ready ({', '.join(labels)}). {notice}"
-
-
-def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
-    """Short warning shown before long indexing work."""
-    status = status or detect_accelerator_status()
-    if discovery_unproven(status):
-        return f"ONNX Runtime {status.import_error}, so acceleration is unverified for now."
-    plan = choose_runtime_install(status)
-    # An automatic GPU route setup has not timed gets no runtime of its own: the timing decides it.
-    untimed = (resolution := _requested_resolution(status)) is not None and resolution.needs_timing
-    if untimed and not (status.import_error or status.accelerated_providers):
-        return ("Daecore has not yet timed this GPU against the CPU, so models run on the CPU; "
-                f"run `{ACCELERATOR_RECHECK_COMMAND}`.")
-    repair = _repair_step(plan, untimed=untimed)
-    if status.import_error:
-        return f"ONNX Runtime is not importable ({status.import_error}), so refresh will fail; {repair}."
-    if "DmlExecutionProvider" in status.providers:
-        return f"The installed ONNX Runtime offers DirectML, which is not supported; {repair}."
-    return _ready_notice(status) if plan is None else _mismatch_notice(status, plan, repair)
-
-
 __all__ = [
     "AcceleratorStatus",
     "available_provider_names",
     "RuntimeInstallPlan",
     "accelerated_provider_names",
-    "accelerator_notice",
-    "model_runtime_notice",
     "choose_runtime_install",
     "detect_accelerator_status",
     "ensure_runtime_provider",
-    "format_runtime_install_hint",
     "restore_every_file",
     "runtime_install_plan",
     "ProviderRefusal",

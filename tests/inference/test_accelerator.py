@@ -104,28 +104,6 @@ def test_vulkan_on_non_nvidia_accelerated_machine_plans_nothing(monkeypatch):
     assert choose_runtime_install(status) is None
 
 
-def test_install_hint_names_only_the_managed_provider_switch(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        choose_runtime_install,
-        format_runtime_install_hint,
-    )
-
-    _setup_kept_the_gpu('cuda-hybrid.r3', "NVIDIA GeForce RTX 3060 Ti")
-    status = AcceleratorStatus(
-        providers=("CPUExecutionProvider",),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    )
-    plan = choose_runtime_install(status)
-
-    hint = format_runtime_install_hint(plan)
-
-    assert hint == 'run `daecore setup --accelerator cuda`'
-
-
 def test_azure_stub_provider_is_not_counted_as_acceleration(monkeypatch):
     simulate_host(monkeypatch, 'win32')
     # ONNX Runtime >=1.20 ships AzureExecutionProvider in the default list; it
@@ -149,19 +127,12 @@ def test_azure_stub_provider_is_not_counted_as_acceleration(monkeypatch):
 @pytest.mark.parametrize('gpu_detail', ["NVIDIA GeForce RTX 3060 Ti", "AMD Radeon RX 6800"])
 def test_a_gpu_setup_has_not_timed_is_sent_to_the_timing_not_to_an_explicit_route(monkeypatch, gpu_detail):
     simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        accelerator_notice,
-        choose_runtime_install,
-    )
+    from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
 
     status = AcceleratorStatus(providers=("CPUExecutionProvider",), gpu_hardware_detected=True,
                                gpu_hardware_detail=gpu_detail, platform="win32")
 
     assert choose_runtime_install(status) is None
-    assert accelerator_notice(status) == (
-        "Daecore has not yet timed this GPU against the CPU, so models run on the CPU; "
-        "run `daecore setup --accelerator auto`.")
 
 
 def test_real_accelerator_still_counts():
@@ -176,47 +147,6 @@ def test_real_accelerator_still_counts():
     assert status.accelerated_providers == ("WebGpuExecutionProvider",)
 
 
-def test_vulkan_plan_names_the_managed_recovery_command(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
-
-    _setup_kept_the_gpu('vulkan.r1', "AMD Radeon RX 6800")
-    notice = accelerator_notice(AcceleratorStatus(
-        providers=("CPUExecutionProvider",),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="AMD Radeon RX 6800",
-        platform="win32",
-    ))
-
-    assert notice is not None
-    assert "Vulkan" in notice
-    assert "daecore setup --accelerator vulkan" in notice
-    assert "pip install" not in notice
-    # Reranking still runs, on the CPU; the notice must not say it is off.
-    assert "Indexing and reranking will use the CPU" in notice
-    assert "is off" not in notice
-
-
-def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
-
-    notice = accelerator_notice(AcceleratorStatus(
-        providers=("WebGpuExecutionProvider", "CPUExecutionProvider"),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    ))
-
-    assert notice is not None
-    assert "GPU acceleration ready (Vulkan)" in notice
-    assert "Embedding: Vulkan" in notice
-    assert "Reranking: Vulkan" in notice
-    assert "CUDA is recommended on this NVIDIA GPU" in notice
-    assert "it also accelerates query embedding." in notice
-    assert "daecore setup --accelerator cuda" in notice
-
-
 @pytest.mark.parametrize('providers, gpu_detail, mode', [
     (('DmlExecutionProvider', 'CPUExecutionProvider'), None, 'cpu'),
     (('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider'), 'NVIDIA GeForce RTX 3060 Ti', 'cuda'),
@@ -224,11 +154,7 @@ def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda(monkeypatch):
 ])
 def test_a_directml_runtime_gets_the_repair_on_any_hardware(monkeypatch, providers, gpu_detail, mode):
     simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        accelerator_notice,
-        choose_runtime_install,
-    )
+    from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
 
     status = AcceleratorStatus(
         providers=providers,
@@ -238,48 +164,6 @@ def test_a_directml_runtime_gets_the_repair_on_any_hardware(monkeypatch, provide
     )
 
     assert choose_runtime_install(status).provider_mode == mode
-    assert accelerator_notice(status) == (
-        "The installed ONNX Runtime offers DirectML, which is not supported; "
-        f"run `daecore setup --accelerator {mode}`."
-    )
-
-
-# An NVIDIA GPU setup has not timed is sent to the timing, not to an explicit route the timing never checked.
-@pytest.mark.parametrize('gpu_detail, mode', [(None, 'cpu'), ('NVIDIA GeForce RTX 3060 Ti', 'auto')])
-def test_a_runtime_that_cannot_import_says_refresh_will_fail(monkeypatch, gpu_detail, mode):
-    simulate_host(monkeypatch, 'linux')
-    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
-
-    notice = accelerator_notice(AcceleratorStatus(
-        providers=(),
-        gpu_hardware_detected=gpu_detail is not None,
-        gpu_hardware_detail=gpu_detail,
-        platform="linux",
-        import_error="module missing",
-    ))
-
-    assert notice == (
-        "ONNX Runtime is not importable (module missing), so refresh will fail; "
-        f"run `daecore setup --accelerator {mode}`."
-    )
-
-
-def test_a_host_without_a_gpu_is_not_told_it_has_one():
-    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
-
-    notice = accelerator_notice(AcceleratorStatus(
-        providers=("CPUExecutionProvider",),
-        gpu_hardware_detected=False,
-        gpu_hardware_detail=None,
-        platform="linux",
-        shadowed_provider_package="onnxruntime-gpu",
-    ))
-
-    assert notice == (
-        "The installed ONNX Runtime does not match the CPU runtime this machine needs "
-        "(onnxruntime-gpu is installed but its provider did not load); "
-        "run `daecore setup --accelerator cpu`."
-    )
 
 
 def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
@@ -300,35 +184,6 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
 
     assert hardware.detect_gpu_hardware()[:2] == (True, "Example GPU")
     assert calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
-
-
-def test_gpu_ready_notice_reports_cuda_embedding(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    # The registered Gemma graph is qualified on CUDA.
-    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
-
-    notice = accelerator_notice(AcceleratorStatus(
-        providers=("CUDAExecutionProvider", "CPUExecutionProvider"),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    ))
-
-    assert notice is not None
-    assert "GPU acceleration ready (CUDA)" in notice
-    assert "Embedding: CUDA. Reranking: CUDA." in notice
-    assert "Admission" not in notice
-    assert "recommended" not in notice
-
-
-def test_model_notice_does_not_recommend_cuda_on_amd_or_unknown_hardware():
-    from daecore.inference.accelerator import model_runtime_notice
-
-    for hardware in ("AMD Radeon RX 7800 XT", None):
-        notice = model_runtime_notice("vulkan", gpu_detail=hardware)
-        assert "Embedding: Vulkan" in notice
-        assert "Reranking: Vulkan" in notice
-        assert "CUDA" not in notice
 
 
 def test_windows_reads_the_adapters_driver_version_in_the_same_query(monkeypatch):
@@ -388,40 +243,6 @@ def test_macos_names_the_system_version_metal_ships_with(monkeypatch):
         returncode=0, stdout=json.dumps({'name': 'Apple M3'})))
     monkeypatch.setattr(hardware.platform, 'mac_ver', lambda: ('15.1', ('', '', ''), 'arm64'))
     assert hardware.detect_gpu_hardware() == (True, 'Apple M3', 'macOS 15.1')
-
-
-def test_cpu_notice_explains_the_nvidia_recommendation_without_changing_selection():
-    from daecore.inference.accelerator import model_runtime_notice
-    from daecore.inference.profile import profile_for_mode
-
-    notice = model_runtime_notice("cpu", gpu_detail="NVIDIA GeForce RTX 3060 Ti")
-    assert "Embedding: CPU. Reranking: CPU." in notice
-    assert "CUDA is recommended" in notice
-    assert profile_for_mode("cpu").mode == "cpu"
-
-
-@pytest.mark.parametrize("outcome", ["cpu", "refused"])
-def test_a_cpu_setups_timing_kept_on_an_nvidia_gpu_is_not_told_to_use_cuda(monkeypatch, tmp_path, outcome):
-    from daecore.inference import profile
-    from daecore.inference.accelerator import model_runtime_notice
-    from tests._helpers.gpu_timing import gpu_timing
-
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    profile.invalidate_cache()
-    profile.write_activation(requested_mode="auto", requested_source="auto", profile=profile.get_profile("cpu.r4"),
-                             runtime_target=None, onnx_runtime_version="1.24.4", selection_reason="test",
-                             verification_detail="test")
-    gpu = "NVIDIA GeForce MX450"
-    assert "CUDA is recommended" in model_runtime_notice("cpu", gpu_detail=gpu)
-    profile.write_speed_check(gpu_timing(outcome, gpu="cuda-hybrid.r3", adapter=gpu))
-    # The timing's own result, slower or refused by the driver, says what to do instead.
-    assert "CUDA is recommended" not in model_runtime_notice("cpu", gpu_detail=gpu)
-
-
-def test_the_notice_names_each_models_device():
-    from daecore.inference.accelerator import model_runtime_notice
-
-    assert "Embedding: CPU. Reranking: CPU." in model_runtime_notice("cpu")
 
 
 def _linux_drm(tmp_path, monkeypatch, *adapters, driver=None):

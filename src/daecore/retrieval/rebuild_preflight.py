@@ -1,109 +1,50 @@
-"""What a refresh can learn about the served index and an unfinished candidate before it starts expensive work."""
+"""What a stopped build holds already, beside the index that serves now."""
 from __future__ import annotations
 
-import json
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import exception_text, file_probe
+from daecore import file_probe
 
 
 @dataclass(frozen=True)
-class RebuildPreflightState:
-    """Read-only evidence available before a refresh starts expensive work."""
+class StoppedBuild:
+    """Passages of documents that an unfinished build holds and the served index has, and its largest sources."""
 
-    served_chunks: int | None = None
-    served_embedder_model: str | None = None
-    served_embedder_dim: str | None = None
-    served_embedder_max_seq: str | None = None
-    served_embedding_semantic_sha256: str | None = None
-    served_geometry_version: str | None = None
-    served_chunking_contract_version: str | None = None
-    candidate_name: str | None = None
-    candidate_chunks: int | None = None
-    candidate_vectors: int | None = None
-    candidate_top_sources: tuple[tuple[str, int], ...] = ()
-    historical_embed_ms: float | None = None
-    historical_perf_sig: str | None = None
-    inspection_error: str | None = None
+    held: int
+    served: int
+    largest: tuple[tuple[str, int], ...]
 
 
-def inspect_rebuild(config) -> RebuildPreflightState:
-    """Inspect served/candidate generations without opening a writer."""
-    values: dict[str, object] = {}
-    errors: list[str] = []
-    for name, read in (('served index', _read_served), ('candidate', _read_candidate)):
-        try:
-            read(Path(config.index_path), values)
-        except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory; the build validates with authority
-            errors.append(f'{name}: {exception_text.error_kind(exc)}')
-    if errors:
-        values["inspection_error"] = "; ".join(errors)
-    return RebuildPreflightState(**values)
+def stopped_build(config) -> StoppedBuild | None:
+    """The build that the next refresh goes on with, or ``None`` without one.
 
+    One that cannot be read is no reason to stop: the refresh checks everything
+    that it reuses.
+    """
+    from daecore.storage.index import connections, generations, pointer
 
-def _read_served(base: Path, values: dict[str, object]) -> None:
-    """Add what the served index holds and the contracts it was built under."""
-    from daecore.storage.index import connections, metadata, pointer
-
-    served = pointer.resolve_index_path(base)
-    if not file_probe.path_exists(served):
-        return
-    with closing(connections.open_db_readonly(served, allow_wal=True)) as conn:
-        values.update(
-            served_chunks=int(conn.execute("SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL").fetchone()[0]),
-            served_embedder_model=metadata.get_meta(conn, "embedder_model"),
-            served_embedder_dim=metadata.get_meta(conn, "embedder_dim"),
-            served_embedder_max_seq=metadata.get_meta(conn, "embedder_max_seq"),
-            served_embedding_semantic_sha256=metadata.get_meta(conn, "embedding_semantic_sha256"),
-            served_geometry_version=metadata.get_meta(conn, "geometry_version"),
-            served_chunking_contract_version=metadata.get_meta(conn, "chunking_contract_version"),
-        )
-        _read_throughput(metadata.get_meta(conn, "ingest_perf"), values)
-
-
-def _read_throughput(recorded: str | None, values: dict[str, object]) -> None:
-    """Add how fast the last build embedded, when its record can be read."""
+    base = Path(config.index_path)
     try:
-        perf = json.loads(recorded or "{}")
-        last = perf.get("last") if isinstance(perf, dict) else None
-        if isinstance(last, dict) and last.get("embed_ms") is not None:
-            values["historical_embed_ms"] = float(last["embed_ms"])
-            values["historical_perf_sig"] = str(perf.get("sig") or "")
-    except (TypeError, ValueError):
-        pass
+        candidate, served = generations.next_generation_candidate(base), pointer.resolve_index_path(base)
+        if candidate is None:
+            return None
+        with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:
+            held = _passages(conn)
+            largest = tuple((str(source), int(passages)) for source, passages in conn.execute(
+                "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), COUNT(*) AS passages FROM chunks "
+                'WHERE memory_id IS NULL GROUP BY 1 ORDER BY passages DESC, 1 LIMIT 3'))
+        if not file_probe.path_exists(served):
+            return StoppedBuild(held, 0, largest)
+        with closing(connections.open_db_readonly(served, allow_wal=True)) as conn:
+            return StoppedBuild(held, _passages(conn), largest)
+    except Exception:  # noqa: BLE001 - it only chooses a warning
+        return None
 
 
-def _read_candidate(base: Path, values: dict[str, object]) -> None:
-    """Add what an unfinished candidate holds already."""
-    from daecore.storage.index import connections, generations
-
-    candidate = generations.next_generation_candidate(base)
-    if candidate is None:
-        return
-    values["candidate_name"] = candidate.name
-    with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:
-        try:
-            values["candidate_chunks"] = int(conn.execute(
-                "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-            ).fetchone()[0])
-            values["candidate_vectors"] = int(conn.execute(
-                "SELECT COUNT(*) FROM chunks "
-                "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
-                "WHERE chunks.memory_id IS NULL"
-            ).fetchone()[0])
-            values["candidate_top_sources"] = tuple(
-                (str(row[0] or "<unknown>"), int(row[1]))
-                for row in conn.execute(
-                    "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), "
-                    "COUNT(*) AS chunk_count FROM chunks "
-                    "WHERE memory_id IS NULL GROUP BY 1 "
-                    "ORDER BY chunk_count DESC, 1 LIMIT 3"
-                ).fetchall()
-            )
-        except Exception:  # noqa: BLE001 - a pre-schema candidate is valid
-            pass
+def _passages(conn) -> int:
+    return int(conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0])
 
 
-__all__ = ['RebuildPreflightState', 'inspect_rebuild']
+__all__ = ['StoppedBuild', 'stopped_build']

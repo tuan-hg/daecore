@@ -41,13 +41,7 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
         'daecore.retrieval.rebuild.complete_interrupted_publication',
         lambda _cfg, _registry: None,
     )
-    monkeypatch.setattr(
-        "daecore.cli.commands.retrieval.refresh_reporting.preflight",
-        lambda *_args, **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None,
-    )
+    monkeypatch.setattr("daecore.cli.commands.retrieval.refresh_reporting.warn_before_build", lambda _config: None)
     calls = []
     from daecore.retrieval import rebuild
 

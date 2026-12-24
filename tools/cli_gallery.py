@@ -25,7 +25,6 @@ from daecore.cli.help_screens import render_front_door  # noqa: E402
 from daecore.cli.parser.builder import build_parser  # noqa: E402
 from daecore.daemon.update import progress as update_progress  # noqa: E402
 from tools.cli_gallery_installation import (  # noqa: E402
-    _restart_rows,
     capacity,
     disable,
     enable,
@@ -420,23 +419,13 @@ def live():
 
 def refresh():
     """`daecore refresh --all`: the index rebuilt and published, then Daecore restarted to serve it."""
-    from daecore.cli.commands.restart import _report_verified
     from daecore.cli.commands.retrieval import refresh_reporting, refresh_targets
-    from daecore.retrieval.build.results import PublicationStatus
 
     with term.lifecycle(refresh_targets.title(SimpleNamespace(rebuild_global=True, cold=False)),
-                        stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Planning the refresh', detail='all registered workspaces')
-        flow.stage('apply', 'Updating the index', detail='all workspaces')
+                        stream=sys.stdout, verdicts=refresh_reporting.VERDICTS) as flow:
+        flow.stage('apply', 'Updating the index', detail='every workspace')
         _refreshed_workspaces()
-        refresh_reporting.build_receipt({'chunk_count': 986, 'mode': 'full', 'cached': 940, 'embedded': 46,
-                                         'metrics': {'vectors_reused_serving': 940}})
-        flow.stage('apply', 'Restarting Daecore', detail='published generation serves immediately')
-        child = term.child_flow(stream=sys.stdout)
-        _restart_rows(child, running=True)
-        _report_verified(child, was_running=True, lingering_pid=None, finish=False)
-        refresh_reporting.verified_receipt(flow, chunk_count=986, restart_failed=False,
-                                           status=PublicationStatus.from_result({}), finish=True)
+        refresh_reporting.Refreshed({'chunk_count': 5201, 'workspace_chunks': {'ws-a': 412, 'ws-b': 574}}).close(flow)
 
 
 def _find_files(finding, root: str, files: int, wait) -> None:

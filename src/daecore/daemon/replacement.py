@@ -7,6 +7,7 @@ stop the daemon here.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Literal
 
 from daecore.daemon import admin_request, trust
@@ -28,6 +29,7 @@ def request_replacement(
     expected_pid: int,
     target_version: str | None = None,
     timeout: float = REPLACE_REQUEST_TIMEOUT_SEC,
+    explain: Callable[[str], None] | None = None,
 ) -> Literal["accepted", "refused", "unavailable", "unproven"]:
     """Ask a live Daecore daemon to enter its replacement drain state.
 
@@ -45,13 +47,14 @@ def request_replacement(
     rejected the candidate as a downgrade, and ``'unavailable'`` when the
     authenticated request could not be delivered or answered. Neither
     ``'unproven'`` nor ``'refused'`` permits the caller to terminate it.
+    ``explain`` receives the reason for ``'unproven'``, for a log.
     """
     from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
 
     payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
     if target_version:
         payload["target_version"] = target_version
-    outcome = _ask(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout)
+    outcome = _ask(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout, explain=explain)
     return "unavailable" if outcome == "unanswered" else outcome
 
 
@@ -71,11 +74,13 @@ def request_exit(
 
 def _ask(
     host: str, port: int, route: str, payload: dict, *, expected_pid: int, timeout: float,
+    explain: Callable[[str], None] | None = None,
 ) -> Literal["accepted", "refused", "unanswered", "unavailable", "unproven"]:
     """Send one admin request to the process the caller will stop, and name what came of it."""
     reply = admin_request.send(host, port, route, payload, expected_pid=expected_pid, timeout=timeout)
     if reply.unproven:
-        stderr_note(f"daecore: {reply.unproven}", bounded=True)
+        if explain is not None:
+            explain(reply.unproven)
         return "unproven"
     if reply.status is None:
         return "unanswered"
@@ -159,12 +164,13 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
             bounded=True,
         )
         return False
+    reasons: list[str] = []
     drain = request_replacement(
-        host, port, expected_pid=pid, target_version=candidate_version,
+        host, port, expected_pid=pid, target_version=candidate_version, explain=reasons.append,
     )
     if drain == "unproven":
         stderr_note(
-            "daecore: Daecore identity could not be authenticated; no process "
+            f"daecore: Daecore identity could not be authenticated ({'; '.join(reasons)}); no process "
             "was terminated. Inspect `daecore status` before retrying.",
             bounded=True,
         )

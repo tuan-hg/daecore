@@ -17,7 +17,7 @@ def test_command_respects_artifact_cleanup_stop(tmp_path, monkeypatch, disabled)
     monkeypatch.setattr(configuration, 'hard_refresh_required', lambda _cfg: False)
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
     monkeypatch.setattr(rebuild, 'complete_interrupted_publication', lambda *_a: None)
-    monkeypatch.setattr(refresh_reporting, 'preflight', lambda *_a, **_kw: None)
+    monkeypatch.setattr(refresh_reporting, 'warn_before_build', lambda _config: None)
     monkeypatch.setattr(rebuild, 'rebuild_index', lambda *_a, **_kw: {'chunk_count': 1})
     if disabled:
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')

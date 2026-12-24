@@ -213,7 +213,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is
 
 Disable Daecore entirely, or disable one workspace
 
-Without a workspace, Daecore turns off: your agents' requests are refused and Daecore stops. With a workspace (its name, or NAME@SUFFIX when names collide), only that workspace turns off: recall, indexing and watching skip it until it is enabled again.
+Without a workspace, Daecore turns off: your agents' requests are refused and Daecore stops. With a workspace (its name, or NAME@SUFFIX when names collide), only that workspace turns off: recall, indexing and syncing skip it until it is enabled again.
 
 | Argument | Meaning |
 |---|---|

@@ -14,6 +14,7 @@ from daecore.workspace.registry import (
     load_registry,
 )
 from tests._helpers.workspace_registry import register_workspace
+from tests.term.shape import shape
 
 pytestmark = pytest.mark.usefixtures("control_plane_authority")
 
@@ -65,10 +66,6 @@ def test_enable_clears_registry_flag_and_mirror(tmp_path, capsys):
     assert not mirror.exists()
     out = capsys.readouterr().out
     assert f"{entry.display_name} enabled" in out
-    # The catch-up contract is stated on the receipt.
-    assert "Automatic sync catches up its file changes" in out
-    assert "daecore sync" in out
-    assert "daecore refresh" in out
 
 
 def test_already_disabled_is_a_noop_that_still_repairs_the_mirror(tmp_path, capsys):
@@ -94,21 +91,41 @@ def test_unknown_workspace_fails_loud(tmp_path, capsys):
     assert "not registered" in err
 
 
-def test_missing_root_warns_but_registry_flag_still_applies(tmp_path, capsys):
-    root = tmp_path / "gone"
-    root.mkdir()
-    entry = WorkspaceEntry(
-        workspace_id="ws-gone", display_name="gone", root_path=str(root),
-    )
-    register_workspace(entry)
-    root.rmdir()
+def test_a_workspace_whose_folder_is_gone_can_still_be_switched(tmp_path, capsys):
+    entry = _register(tmp_path, "gone")
+    Path(entry.root_path).rmdir()
 
-    rc = cmd_disable(_args("gone"))
+    for command, disabled, note in (
+        (cmd_disable, True, "Recall, indexing and syncing skip it until `daecore enable gone`"),
+        (cmd_enable, False, f"Its folder is missing: {entry.root_path}"),
+    ):
+        assert command(_args("gone")) == exit_codes.OK
+        assert load_registry().get(entry.workspace_id).disabled is disabled
+        out, err = capsys.readouterr()
+        # Nothing reads a marker for a folder that is gone, so it is no problem that none was written.
+        assert err == "" and note in " ".join(out.split())
 
-    assert rc == exit_codes.OK
-    assert load_registry().get("ws-gone").disabled is True
-    captured = capsys.readouterr()
-    assert "registry flag still applies" in captured.err
+
+@pytest.mark.parametrize(("indexed", "automatic", "note"), [
+    (True, True, "Automatic sync catches up its changed files"),
+    (True, False, "Automatic sync is off; run `daecore sync` to catch up its changed files"),
+    # A rebuild that ran while the workspace was off left its files out.
+    (False, True, "The search index does not hold its files; run `daecore refresh` in its folder"),
+])
+def test_enable_gives_only_the_note_that_fits(tmp_path, monkeypatch, capsys, indexed, automatic, note):
+    entry = _register(tmp_path)
+    assert cmd_disable(_args(entry.display_name)) == exit_codes.OK
+    capsys.readouterr()
+    monkeypatch.setattr("daecore.config.load_config", lambda: SimpleNamespace(index_path=tmp_path / "index.db"))
+    monkeypatch.setattr("daecore.storage.index.connections.open_db_readonly",
+                        lambda *_a, **_k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr("daecore.storage.index.file_ledger.read_workspace", lambda _conn, _id: object() if indexed else None)
+    monkeypatch.setattr("daecore.server.watch.update_policy.automatic_sync_enabled", lambda: automatic)
+
+    assert cmd_enable(_args(entry.display_name)) == exit_codes.OK
+
+    title, *notes = (line.strip() for line in capsys.readouterr().out.splitlines() if line.strip())
+    assert title.startswith("✓ repo-a enabled") and " ".join(notes) == note
 
 
 @pytest.mark.parametrize(('disable', 'fault'), [
@@ -143,10 +160,12 @@ def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
     assert rc == exit_codes.DRIFT
     assert load_registry().get(entry.workspace_id).disabled is disable
     assert mirror.exists() is not disable
-    err = capsys.readouterr().err
-    assert "could not update the workspace sentinel mirror" in err
-    assert "stale mirror" in err
-    assert (str(fault) or 'no further detail was reported') in err
+    out, err = capsys.readouterr()
+    warning, fix = shape(err)
+    assert warning == ("WARN The workspace's setting did not reach the agents — "
+                       f"{mirror}: {str(fault) or 'no further detail was reported'}")
+    assert fix == "fix: run the command again, or `daecore doctor`"
+    assert f"{entry.display_name} {'disabled' if disable else 'enabled'}" in out
     assert command(_args(entry.display_name)) == exit_codes.OK
     assert mirror.exists() is disable
 
@@ -186,16 +205,16 @@ def test_qualified_name_selects_one_of_two_equal_names(tmp_path, capsys):
 def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch):
     # No workspace argument = the existing whole-installation semantics; pin
     # only the routing (the transition machinery has its own suite).
-    sentinel = {}
+    calls = []
 
-    def _fake_transition(**_kw):
-        sentinel["called"] = True
-        return []
+    def disable(**scope):
+        calls.append(scope)
+        return [SimpleNamespace(status="created")]
 
-    monkeypatch.setattr("daecore.enablement.disable", _fake_transition)
-    rc = cmd_disable(SimpleNamespace(workspace=None))
-    assert sentinel.get("called") is True
-    assert rc == exit_codes.OK
+    monkeypatch.setattr("daecore.enablement.disable", disable)
+    monkeypatch.setattr("daecore.daemon.disable.stop_disabled_daemon", lambda: SimpleNamespace(status="absent"))
+    assert cmd_disable(SimpleNamespace(workspace=None)) == exit_codes.OK
+    assert calls == [{"scope": "user"}]
 
 
 @pytest.mark.parametrize('verb', ['disable', 'enable'])

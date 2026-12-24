@@ -57,14 +57,6 @@ def test_fixed_provider_plans_own_install_and_verification_contracts():
     assert vulkan.runtime_version == version
 
 
-def test_cpu_recovery_hint_names_only_the_managed_switch():
-    hint = accelerator.format_runtime_install_hint(
-        accelerator.runtime_install_plan("cpu"),
-    )
-
-    assert hint == "run `daecore setup --accelerator cpu`"
-
-
 @pytest.fixture
 def installed(monkeypatch):
     """Every accelerator mode installed, with the Python it went to, in place of the real installer."""

@@ -13,6 +13,7 @@ from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.daemon import spawn_guard, spawning, trust
 from daecore.relay_support import identity, runtime_selection, spawn_tracking, startup
 from daecore.scripts import mcp_launcher
+from tests.term.shape import shape
 
 
 @pytest.mark.parametrize('caller', ['mcp', 'restart', 'enable'])
@@ -46,13 +47,15 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
         handler = cmd_enable if caller == 'enable' else restart_commands.cmd_restart
         assert handler(Namespace()) == exit_codes.FAILED
 
-    select.assert_called_once_with(tmp_path)
+    # A command asks once more after the failure, to name its cause.
+    assert select.call_args_list == [mock.call(tmp_path)] * (1 if caller == 'mcp' else 2)
     output = capsys.readouterr()
-    assert 'No intact managed runtime' not in output.out
-    assert output.err.count('No intact managed runtime') == 1
-    assert '`daecore update`' in output.err
-    assert 'Traceback' not in output.err
-    assert 'after retries' not in output.err
+    assert 'intact' not in output.out and 'Traceback' not in output.err
+    if caller == 'mcp':
+        assert output.err.count('No intact managed runtime') == 1 and '`daecore update`' in output.err
+    else:
+        [row, fix] = shape(output.err)
+        assert row.startswith('FAIL Daecore did not start — no installed version is intact: ') and fix == 'fix: daecore update'
 
 
 @pytest.mark.parametrize('caller', ['restart', 'enable'])
@@ -75,10 +78,9 @@ def test_pending_start_is_reported_once_with_its_remaining_wait(tmp_path, monkey
         handler = cmd_enable if caller == 'enable' else restart_commands.cmd_restart
         assert handler(Namespace()) == exit_codes.FAILED
         error = capsys.readouterr().err
-        assert error.count('spawn-pending.json') == 1
-        assert 'a new start waits at least 915s more' in error
-        assert 'Daecore did not become healthy' not in error
-        assert 'another Daecore start failed or timed out' not in error
+        [row] = shape(error)
+        assert row.startswith('FAIL Daecore did not start — an earlier Daecore start is still in progress')
+        assert 'a new start waits at least 915s more' in error and row.count('spawn-pending.json') == 1
     finally:
         attempt.state_path.write_bytes(state)
         attempt.close()

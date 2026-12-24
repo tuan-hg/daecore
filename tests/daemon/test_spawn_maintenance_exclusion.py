@@ -663,7 +663,9 @@ def test_restart_refuses_maintenance_before_stop_or_spawn(
     rc = cmd_restart(Namespace())
 
     assert rc == exit_codes.FAILED
-    _assert_refusal(capsys.readouterr().err)
+    # A person reads this, so it is one row and no record for a program.
+    [row] = capsys.readouterr().err.splitlines()
+    assert row.strip().startswith('✗ Daecore cannot start now — Daecore is busy with maintenance')
 
 
 def test_relocate_restart_refuses_before_process_spawn(

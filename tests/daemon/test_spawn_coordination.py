@@ -18,6 +18,7 @@ from daecore.lifecycle_gate import LifecycleMode
 from daecore.relay_support import home_location, identity, processes, startup
 from daecore.scripts import mcp_launcher
 from tests._helpers.processes import kill_process_tree
+from tests.term.shape import closing_verdicts, shape
 
 #: The peer imports the daemon's TLS code and makes a certificate before it serves.
 PEER_READY_SECONDS = 30.0
@@ -179,7 +180,12 @@ def test_restart_adopts_verified_startup_or_reports_peer_failure(
             assert handler(Namespace()) == (0 if action == 'ready' else 1)
         assert len(waits) == 1
         if action != 'ready':
-            assert 'another daecore start failed' in capsys.readouterr().err.lower()
+            told = shape(capsys.readouterr().err)
+            if caller == 'maintenance':
+                assert 'another Daecore start failed' in ' '.join(told)
+            else:
+                assert told == ['FAIL Daecore did not start — the start that another command began did not finish',
+                                'fix: daecore restart']
 
 
 def test_unverified_startup_owner_refuses_without_waiting(tmp_path, monkeypatch):
@@ -220,11 +226,9 @@ def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, mon
         monkeypatch.setattr(replacement, 'wait_for_endpoint_down', publish_after_stop)
         assert cmd_restart(Namespace()) == 0
         assert trust.pidfile_record().pid == peer['pid']
-        if not terminated:
-            output = capsys.readouterr().out
-            assert 'before restart completed' in output
-            assert 'before the replacement spawned' not in output
-            assert 'before any replacement spawned' not in output
+        [closing] = closing_verdicts(capsys.readouterr().out)
+        assert closing.startswith('Daecore restarted — ')
+        assert ('the old process 999999 was slow to exit' in closing) is (not terminated)
 
 
 def test_winner_holds_the_election_through_creation_and_readiness(tmp_path, monkeypatch):

@@ -1,537 +1,245 @@
-"""`daecore restart` — drain, terminate, respawn, fingerprint verification."""
+"""`daecore restart`: prove which process it is, stop it, start a fresh one, and tell the result once."""
 from __future__ import annotations
 
-import io
-import tempfile
+import sys
 from argparse import Namespace
-from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-from daecore.cli.commands import restart as rc
-
-# Glyph assertions ride the shared status-token canon instead of raw styling bytes.
+from daecore import exit_codes
+from daecore.cli.commands import restart as restart_commands
+from daecore.cli.commands.lifecycle import cmd_enable
 from tests.term.shape import closing_verdicts, shape
 
-_IDENTITY = 'daecore.relay_support.identity'
-_STARTUP = 'daecore.relay_support.startup'
+_ADDRESS = ('127.0.0.1', 7424)
+_PID = 4242
 _START = 'start-token-read-with-the-proof'
+_HEALTH = {'pid': _PID, 'version': '0.2.0', 'runtime_fingerprint': 'aaaa1111', 'drain': {'state': 'active'}}
+_RECONNECT = 'open agent sessions reconnect by themselves'
+
+# What the command asks around it, with the answers of a Daecore that runs and lets itself be replaced.
+_ANSWERS = {
+    'running': ('daecore.relay_support.identity.tcp_alive', True),
+    'health': ('daecore.daemon.trust.daemon_health', _HEALTH),
+    'owned': ('daecore.daemon.trust.owned_daemon_pid', _PID),
+    'start_token': ('daecore.daemon.trust.published_start_token', _START),
+    # A checkout has no installed distribution, so the real answer would be None.
+    'version': ('daecore.daemon.trust.serving_version', '0.3.0'),
+    'settled': ('daecore.daemon.spawning.settle_abandoned_start', False),
+    'replaces': ('daecore.daemon.replacement.request_replacement', 'accepted'),
+    'terminated': ('daecore.daemon.replacement.terminate', True),
+    'port_freed': ('daecore.daemon.replacement.wait_for_endpoint_down', True),
+    'exited': ('daecore.relay_support.processes.wait_for_process_exit', True),
+    'started': ('daecore.daemon.spawning.spawn_and_wait', True),
+    'refusal': ('daecore.daemon.spawn_guard.daemon_spawn_refusal', None),
+}
 
 
-def _statuses_for(shaped: list[str], label: str) -> set[str]:
-    """Status tokens (OK/FAIL/…) shape() assigned to ``label``'s step line(s)."""
-    tokens = set()
-    for line in shaped:
-        head, _, rest = line.partition(' ')
-        if rest.startswith(label):
-            tokens.add(head)
-    return tokens
+@pytest.fixture
+def restart(tmp_path, monkeypatch, capsys):
+    """Run the real command against these answers: its exit code, its closing line, its problem rows and what it called."""
+    def run(handler=restart_commands.cmd_restart, *, start=None, refuse=None, **answers):
+        calls = {name: mock.Mock(return_value=answers.get(name, usual)) for name, (_target, usual) in _ANSWERS.items()}
+        calls['started'].side_effect, calls['refusal'].side_effect = start, refuse
+        for name, (target, _usual) in _ANSWERS.items():
+            monkeypatch.setattr(target, calls[name])
+        monkeypatch.setattr('daecore.daemon.trust.resolve_endpoint', lambda: ('http://127.0.0.1:7424/mcp', *_ADDRESS, False))
+        monkeypatch.setattr('daecore.daemon.trust.pidfile_path', lambda: tmp_path / 'daemon.pid')
+        code = handler(Namespace())
+        out, err = capsys.readouterr()
+        [closing] = closing_verdicts(out)
+        return SimpleNamespace(code=code, closing=closing, problems=shape(err), out=out, **calls)
+
+    return run
 
 
-def _health(fingerprint, version='0.2.0'):
-    return {
-        'pid': 4242,
-        'version': version,
-        'runtime_fingerprint': fingerprint,
-        'drain': {'state': 'active'},
-    }
+def _left_alone(done) -> bool:
+    """Nothing was stopped, and nothing was started."""
+    return not (done.terminated.called or done.port_freed.called or done.started.called)
 
 
-class RestartFlowTests:
-    def _patches(self, tmp, *, alive=True, old_fp='aaaa1111', new_fp='bbbb2222',
-                 pid=4242, terminate_ok=True, tcp_down_ok=True, spawn_ok=True,
-                 daecore_health=True, process_exit_ok=True, drain='accepted',
-                 candidate_version='0.3.0'):
-        old_payload = (
-            _health(old_fp) if daecore_health else {'version': 'x'}  # no drain → not daecore
-        )
-        health_sequence = iter([old_payload if alive else None, _health(new_fp)])
-        return {
-            '_resolve_daemon_url': mock.patch(
-                'daecore.daemon.trust.resolve_endpoint',
-                return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-            ),
-            '_read_daemon_health': mock.patch(
-                'daecore.daemon.trust.daemon_health',
-                side_effect=lambda *a, **k: next(health_sequence, _health(new_fp)),
-            ),
-            '_tcp_alive': mock.patch(f'{_IDENTITY}.tcp_alive', return_value=alive),
-            '_request_daemon_replace': mock.patch(
-                'daecore.daemon.replacement.request_replacement', return_value=drain,
-            ),
-            # The dev environment has no installed distribution, so the real
-            # probe would send None; pin it so the version claim is asserted
-            # against a value the runtime actually produces.
-            '_launcher_package_version': mock.patch(
-                'daecore.daemon.trust.serving_version', return_value=candidate_version,
-            ),
-            '_pidfile_daemon_pid': mock.patch(
-                'daecore.daemon.trust.owned_daemon_pid', return_value=pid,
-            ),
-            '_published_start_token': mock.patch(
-                'daecore.daemon.trust.published_start_token', return_value=_START,
-            ),
-            '_terminate_pid': mock.patch(
-                'daecore.daemon.replacement.terminate', return_value=terminate_ok,
-            ),
-            '_wait_for_tcp_down': mock.patch(
-                'daecore.daemon.replacement.wait_for_endpoint_down', return_value=tcp_down_ok,
-            ),
-            '_wait_for_process_down': mock.patch(
-                'daecore.relay_support.processes.wait_for_process_exit',
-                return_value=process_exit_ok,
-            ),
-            '_pidfile_path': mock.patch(
-                'daecore.daemon.trust.pidfile_path',
-                return_value=Path(tmp) / 'daemon.pid',
-            ),
-            '_spawn_and_wait_with_backoff': mock.patch(
-                'daecore.daemon.spawning.spawn_and_wait', return_value=spawn_ok,
-            ),
-        }
+def test_a_running_daecore_is_replaced_and_one_line_tells_it(restart):
+    done = restart()
 
-    def _patches_with_settlement(self, tmp, *, settled=None, **kw):
-        patches = self._patches(tmp, **kw)
-        if settled is not None:
-            patches['_settle_abandoned_start'] = mock.patch(
-                'daecore.daemon.spawning.settle_abandoned_start', return_value=settled,
-            )
-        return patches
+    assert (done.code, done.closing, done.problems) == (exit_codes.OK, f'Daecore restarted — {_RECONNECT}', [])
+    assert 'aaaa1111' not in done.out
+    # The pidfile must name the process that answered, and the answer decides which one that is.
+    done.owned.assert_called_once_with(*_ADDRESS, health=_HEALTH)
+    # The replacement carries the version that will start, so the running one can refuse a step back.
+    done.replaces.assert_called_once_with(*_ADDRESS, expected_pid=_PID, target_version='0.3.0')
+    done.terminated.assert_called_once_with(_PID, _START)
+    # A confirmed exit needs no longer wait and no second look at the process.
+    done.port_freed.assert_called_once_with(*_ADDRESS)
+    done.exited.assert_not_called()
+    done.started.assert_called_once()
 
-    def _run(self, *, handler=rc.cmd_restart, **kw):
-        with tempfile.TemporaryDirectory() as tmp:
-            patches = self._patches_with_settlement(tmp, **kw)
-            mocks = {name: p.start() for name, p in patches.items()}
-            try:
-                code = handler(Namespace())
-            finally:
-                for p in patches.values():
-                    p.stop()
-        return code, mocks
 
-    def _run_captured(self, **kw):
-        """Like ``_run`` but captures stdout so a test can assert the rendered
-        step glyph. The exit code alone never caught a false success line —
-        the failure paths returned 1 while still printing ✓."""
-        buf = io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp:
-            patches = self._patches(tmp, **kw)
-            for p in patches.values():
-                p.start()
-            try:
-                with redirect_stdout(buf):
-                    code = rc.cmd_restart(Namespace())
-            finally:
-                for p in patches.values():
-                    p.stop()
-        return code, buf.getvalue()
+def test_a_stopped_daecore_is_simply_started(restart):
+    done = restart(running=False)
 
-    def _run_streams(self, **kw):
-        """Like ``_run_captured`` but also returns stderr.
+    assert (done.code, done.closing, done.problems) == (exit_codes.OK, f'Daecore started — {_RECONNECT}', [])
+    # Asking a closed port who it is takes seconds on Windows and ends in no answer.
+    done.running.assert_called_once()
+    done.health.assert_not_called()
+    done.replaces.assert_not_called()
+    done.terminated.assert_not_called()
+    done.started.assert_called_once()
 
-        The failure guidance lines are routed to stderr on purpose, so a test
-        asserting on them has to read the stream they actually land on.
-        """
-        out, err = io.StringIO(), io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp:
-            patches = self._patches_with_settlement(tmp, **kw)
-            for p in patches.values():
-                p.start()
-            try:
-                with redirect_stdout(out), redirect_stderr(err):
-                    code = rc.cmd_restart(Namespace())
-            finally:
-                for p in patches.values():
-                    p.stop()
-        return code, out.getvalue(), err.getvalue()
 
-    def test_running_daemon_is_drained_terminated_and_respawned(self):
-        code, mocks = self._run()
-        assert code == 0
-        # The replacement carries the candidate runtime's version so the
-        # daemon can refuse a downgrade before any drain begins.
-        mocks['_request_daemon_replace'].assert_called_once_with(
-            '127.0.0.1', 7424, expected_pid=4242, target_version='0.3.0',
-        )
-        mocks['_terminate_pid'].assert_called_once_with(4242, _START)
-        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+@pytest.mark.parametrize(('answers', 'row', 'fix'), [
+    ({'replaces': 'refused'}, 'The running Daecore is newer than the installed one', 'daecore update'),
+    ({'replaces': 'unproven'}, 'The running Daecore did not prove its identity', 'daecore status'),
+    ({'version': None}, 'The installed version could not be read', 'daecore update'),
+    ({'owned': None}, 'The Daecore at 127.0.0.1:7424 could not be proven to be this one',
+     'run `daecore disable`, then `daecore enable`'),
+    # A stale pidfile beside a recycled process ID must not end an unrelated program.
+    ({'health': {'version': 'x'}}, 'Another program uses 127.0.0.1:7424',
+     'stop that program, or set a free [setup.daemon] port in daecore.toml and run `daecore setup`'),
+])
+def test_without_proof_nothing_is_stopped_and_one_row_says_what_to_do(restart, answers, row, fix):
+    done = restart(**answers)
 
-    @pytest.mark.parametrize(
-        ('alive', 'drain', 'spawn_ok'),
-        [
-            (True, 'accepted', True),
-            (False, 'accepted', True),
-            (True, 'unproven', True),
-            (True, 'refused', True),
-            (True, 'accepted', False),
-        ],
-    )
-    def test_enable_composes_the_real_restart_and_preserves_its_refusals(
-        self, alive, drain, spawn_ok,
-    ):
-        from types import SimpleNamespace
+    assert (done.code, done.closing) == (exit_codes.FAILED, 'Daecore did not restart')
+    assert done.problems == [f'FAIL {row} — nothing was stopped', f'fix: {fix}']
+    assert _left_alone(done)
+    assert done.owned.called is ('health' not in answers)
 
-        from daecore.cli.commands.lifecycle import cmd_enable
 
-        with mock.patch(
-            'daecore.enablement.enable',
-            return_value=[SimpleNamespace(scope='user', status='noop')],
-        ):
-            code, calls = self._run(
-                handler=cmd_enable, alive=alive, drain=drain, spawn_ok=spawn_ok,
-            )
-        assert code == (0 if drain == 'accepted' and spawn_ok else 1)
-        if alive and drain == 'accepted':
-            calls['_terminate_pid'].assert_called_once_with(4242, _START)
-        else:
-            calls['_terminate_pid'].assert_not_called()
-        if drain == 'accepted':
-            calls['_spawn_and_wait_with_backoff'].assert_called_once()
-        else:
-            calls['_spawn_and_wait_with_backoff'].assert_not_called()
+def test_what_an_abandoned_start_left_on_the_port_is_settled_then_replaced(restart):
+    # No pidfile names that process, so this command may not end it; the settlement of the start election may.
+    done = restart(owned=None, settled=True)
 
-    def test_a_refused_replacement_leaves_the_newer_daemon_running(self):
-        # The live daemon proved it is ahead of the runtime this restart would
-        # spawn. Terminating it would downgrade the serving code, so the
-        # command stops at the refusal and names the verb that converges them.
-        code, _out, err = self._run_streams(drain='refused')
-        assert code == 1
-        assert 'newer than the active runtime' in err
-        assert 'daecore update' in err
+    assert done.code == exit_codes.OK
+    done.settled.assert_called_once_with(*_ADDRESS)
+    done.replaces.assert_not_called()
+    done.terminated.assert_not_called()
+    done.started.assert_called_once()
 
-    def test_a_refused_replacement_never_terminates_or_respawns(self):
-        code, mocks = self._run(drain='refused')
-        assert code == 1
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_wait_for_tcp_down'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
-    def test_unverified_candidate_version_never_terminates_or_respawns(self):
-        code, mocks = self._run(candidate_version=None)
-        assert code == 1
-        mocks['_request_daemon_replace'].assert_not_called()
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+def test_a_slow_exit_gets_more_time_and_is_told_with_the_result(restart):
+    done = restart(terminated=False)
 
-    def test_unproven_identity_never_terminates_or_respawns(self):
-        code, mocks = self._run(drain='unproven')
-        assert code == 1
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_wait_for_tcp_down'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+    assert (done.code, done.problems) == (exit_codes.OK, [])
+    assert done.closing == f'Daecore restarted — {_RECONNECT}; the old process {_PID} was slow to exit'
+    done.port_freed.assert_called_once_with(*_ADDRESS, restart_commands.PORT_SECONDS)
+    # A free port proves that the listener ended, not the process.
+    done.exited.assert_called_once_with(_PID, restart_commands.EXIT_SECONDS)
+    done.started.assert_called_once()
 
-    def test_success_has_one_connected_lifecycle_verdict(self):
-        code, out = self._run_captured()
 
-        assert code == 0
-        closing = closing_verdicts(out)
-        assert len(closing) == 1
-        assert closing[0].startswith('Ready -- Daecore restarted and verified'), closing
-        assert 'connected agents reconnect' in closing[0]
-        assert 'restart complete' not in out
+@pytest.mark.parametrize(('answers', 'row', 'fix'), [
+    ({'port_freed': False}, '127.0.0.1:7424 is still in use', 'stop the program that uses it, then run `daecore restart`'),
+    ({'port_freed': False, 'terminated': False, 'exited': False},
+     f'127.0.0.1:7424 is still in use, and process {_PID} did not exit',
+     'stop the program that uses it, then run `daecore restart`'),
+    # Port free, process stuck: a second Daecore would open the same store.
+    ({'terminated': False, 'exited': False}, f'Daecore stopped answering, but its process {_PID} did not exit',
+     f'stop process {_PID}, then run `daecore restart`'),
+])
+def test_what_did_not_end_keeps_its_pidfile_and_blocks_the_start(restart, monkeypatch, answers, row, fix):
+    remove = mock.Mock()
+    monkeypatch.setattr('daecore.daemon.pidfile.remove_pidfile', remove)
+    monkeypatch.setattr('daecore.daemon.trust.daemon_trusted', lambda *_a, **_k: False)
 
-    def test_success_output_hides_internal_runtime_fingerprints(self):
-        code, out = self._run_captured()
+    done = restart(**answers)
 
-        assert code == 0
-        assert 'aaaa1111' not in out
-        assert 'bbbb2222' not in out
-        assert ('Daecore restarted and verified') in out
+    assert (done.code, done.closing) == (exit_codes.FAILED, 'Daecore did not restart')
+    assert done.problems == [f'FAIL {row} — no new Daecore was started', f'fix: {fix}']
+    done.started.assert_not_called()
+    # The pidfile is the only handle that is left on that process.
+    remove.assert_not_called()
 
-    def test_stopped_daemon_is_simply_started(self):
-        code, mocks = self._run(alive=False)
-        assert code == 0
-        mocks['_request_daemon_replace'].assert_not_called()
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
-    def test_a_stopped_daemon_costs_no_identity_proof(self):
-        # Asking a closed port who it is takes seconds on Windows and can only
-        # end in no answer, so nothing listening ends the question.
-        code, mocks = self._run(alive=False)
-        assert code == 0
-        mocks['_tcp_alive'].assert_called_once()
-        mocks['_read_daemon_health'].assert_not_called()
+@pytest.mark.parametrize(('removed', 'row'), [
+    (PermissionError('access denied'), 'Daecore stopped, but its pidfile could not be removed — access denied'),
+    ([False], 'Daecore stopped, but another process wrote its pidfile — no new Daecore was started'),
+])
+def test_a_pidfile_that_stays_blocks_the_start(restart, monkeypatch, removed, row):
+    monkeypatch.setattr('daecore.daemon.pidfile.remove_pidfile', mock.Mock(side_effect=removed))
+    monkeypatch.setattr('daecore.daemon.trust.daemon_trusted', lambda *_a, **_k: False)
 
-    def test_transaction_restart_bypasses_the_mcp_update_gate(self):
-        # The activation owner keeps update.lock through daemon verification.
-        # Only the MCP launcher refuses demand-spawn while that lock is held;
-        # the explicit restart command must still reach its lifecycle-guarded
-        # spawn path or every running-daemon update deadlocks itself.
-        with mock.patch(
-            f'{_STARTUP}.update_in_progress',
-            side_effect=AssertionError('restart consulted the MCP update gate'),
-        ):
-            code, mocks = self._run(alive=False)
+    done = restart()
 
-        assert code == 0
-        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+    assert (done.code, done.closing) == (exit_codes.FAILED, 'Daecore did not restart')
+    assert done.problems == [f'FAIL {row}', 'fix: daecore restart']
+    done.started.assert_not_called()
 
-    def test_lifecycle_maintenance_refuses_restart_without_deferred_claim(self):
-        from daecore.lifecycle_gate import LifecycleMode, MaintenanceDecision
 
-        refusal = MaintenanceDecision(active=True, mode=LifecycleMode.MAINTENANCE, operation='update',
-                                      reason='an update owns the lease')
-        output = io.StringIO()
-        with mock.patch(
-            'daecore.daemon.trust.resolve_endpoint',
-            return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-        ), mock.patch(
-            'daecore.daemon.spawn_guard.daemon_spawn_refusal',
-            return_value=refusal,
-        ), mock.patch(
-            'daecore.daemon.spawn_guard.render_daemon_spawn_refusal',
-        ) as render, redirect_stdout(output):
-            code = rc.cmd_restart(Namespace())
+@pytest.mark.parametrize(('refresh_waits', 'cause', 'fix'), [
+    (True, 'the index does not match the settings yet; the last good one is kept', 'daecore refresh'),
+    (False, 'its log is ~/.daecore/daemon-boot.log', 'read the last error there, then run `daecore restart`'),
+])
+def test_a_failed_start_names_what_keeps_daecore_down(restart, monkeypatch, refresh_waits, cause, fix):
+    monkeypatch.setattr('daecore.config.inspect_config_application',
+                        lambda **_kwargs: SimpleNamespace(hard_refresh_required=refresh_waits))
 
-        assert code == 1
-        render.assert_called_once_with(refusal)
-        rendered = output.getvalue()
-        assert 'Daecore is busy with maintenance' in rendered
-        assert 'deferred' not in rendered
-        assert 'apply:' not in rendered
+    def start(*_endpoint):
+        # What the start writes for a log stays off the screen, where the row tells it.
+        print('daecore:attempt 1 timed out after 60s; giving up.', file=sys.stderr)
+        return False
 
-    def test_restart_behind_an_uninstall_names_setup_as_the_fix(self):
-        """The block a keep-memory uninstall leaves is lifted by setup, never by a retried restart."""
-        from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    done = restart(start=start)
 
-        refusal = RecoveryResult(RecoveryStatus.UNINSTALLED, False, 'uninstalled', disposition='uninstalled')
-        output = io.StringIO()
-        with mock.patch(
-            'daecore.daemon.trust.resolve_endpoint',
-            return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
-        ), mock.patch(
-            'daecore.daemon.spawn_guard.daemon_spawn_refusal', return_value=refusal,
-        ), mock.patch('daecore.daemon.spawn_guard.render_daemon_spawn_refusal'), redirect_stdout(output):
-            code = rc.cmd_restart(Namespace())
+    assert (done.code, done.closing) == (exit_codes.FAILED, 'Daecore did not restart')
+    assert done.problems == [f'FAIL Daecore did not start — {cause}', f'fix: {fix}']
 
-        assert code == 1
-        assert 'run `daecore setup` to install it again' in output.getvalue()
 
-    def test_unconfirmed_termination_still_restarts_once_the_port_frees(self):
-        # Rebinding needs the port free, not a witnessed process exit. A
-        # loaded host can release the listener well before the process
-        # finishes tearing down, so an unconfirmed terminate whose port DID
-        # reach the stopped state must not abandon the restart.
-        code, mocks = self._run(terminate_ok=False)
-        assert code == 0
-        mocks['_terminate_pid'].assert_called_once_with(4242, _START)
-        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+def test_maintenance_that_begins_during_the_start_is_its_cause(restart, monkeypatch):
+    from daecore.lifecycle_gate import LifecycleMode, MaintenanceDecision
 
-    def test_unconfirmed_termination_widens_the_port_wait_budget(self):
-        # Kills a mutant that drops the degraded branch and reuses the window
-        # that just lost the process-exit race.
-        _code, mocks = self._run(terminate_ok=False)
-        mocks['_wait_for_tcp_down'].assert_called_once_with(
-            '127.0.0.1', 7424, rc._DEGRADED_TCP_DOWN_TIMEOUT_SEC,
-        )
+    begun = MaintenanceDecision(active=True, mode=LifecycleMode.MAINTENANCE, operation='update', reason='an update began')
+    refusals = iter([None, begun])
+    done = restart(started=False, refuse=lambda: next(refusals))
 
-    def test_confirmed_termination_keeps_the_default_port_wait_budget(self):
-        _code, mocks = self._run()
-        mocks['_wait_for_tcp_down'].assert_called_once_with('127.0.0.1', 7424)
+    [row] = done.problems
+    assert row.startswith('FAIL Daecore did not start — Daecore is busy with maintenance')
 
-    def test_unconfirmed_termination_reports_the_process_was_slow_to_exit(self):
-        # The flow collapses its intermediate lines on success, so a caveat
-        # left on a transient step would never reach the operator. It has to
-        # survive on the closing verdict.
-        code, out = self._run_captured(terminate_ok=False)
-        assert code == 0
-        closing = [verdict for verdict in closing_verdicts(out) if verdict.startswith('Ready')]
-        assert len(closing) == 1
-        assert 'old pid 4242 was slow to exit' in closing[0]
-        assert 'exit confirmed' in closing[0]
 
-    def test_unconfirmed_termination_requires_a_confirmed_process_exit(self):
-        # The port going down proves the LISTENER died, not the process. The
-        # exit poll after the port settles is what licenses the pidfile
-        # unlink and the spawn.
-        _code, mocks = self._run(terminate_ok=False)
-        mocks['_wait_for_process_down'].assert_called_once_with(
-            4242, rc._DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
-        )
+def test_maintenance_refuses_the_restart_in_one_row(restart):
+    from daecore.lifecycle_gate import LifecycleMode, MaintenanceDecision
 
-    def test_confirmed_termination_skips_the_process_exit_poll(self):
-        _code, mocks = self._run()
-        mocks['_wait_for_process_down'].assert_not_called()
+    done = restart(refusal=MaintenanceDecision(active=True, mode=LifecycleMode.MAINTENANCE, operation='update',
+                                               reason='an update owns the lease'))
 
-    def test_still_alive_process_after_port_release_aborts_without_spawn(self):
-        # The one shape that used to create two daemons against the same
-        # store: port freed, process stuck. No spawn, and the pid the
-        # operator must stop is named on stderr.
-        code, _out, err = self._run_streams(
-            terminate_ok=False, process_exit_ok=False,
-        )
-        assert code == 1
-        assert 'pid 4242' in err
-        assert ('did not exit') in err
-        assert 'pidfile was kept' in err
+    assert (done.code, done.closing) == (exit_codes.FAILED, 'Daecore did not restart')
+    [row] = done.problems
+    assert row.startswith('FAIL Daecore cannot start now — Daecore is busy with maintenance')
+    assert _left_alone(done)
 
-    def test_still_alive_process_keeps_the_pidfile_and_never_spawns(self):
-        # The pidfile is the only remaining handle on the survivor; clearing
-        # it would make the live process undiscoverable to every later
-        # ownership check.
-        with mock.patch('daecore.daemon.pidfile.remove_pidfile') as remove:
-            code, mocks = self._run(terminate_ok=False, process_exit_ok=False)
-        assert code == 1
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
-        remove.assert_not_called()
 
-    def test_confirmed_termination_verdict_carries_no_lingering_caveat(self):
-        # Kills a mutant that appends the caveat unconditionally and teaches
-        # every clean restart to look suspicious.
-        code, out = self._run_captured()
-        assert code == 0
-        assert 'slow to exit' not in out
+def test_a_restart_behind_an_uninstall_names_setup_as_the_fix(restart):
+    """Setup lifts the block that an uninstall leaves. A second restart never does."""
+    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
 
-    def test_port_still_bound_after_kill_aborts(self):
-        code, mocks = self._run(tcp_down_ok=False)
-        assert code == 1
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+    done = restart(refusal=RecoveryResult(RecoveryStatus.UNINSTALLED, False, 'uninstalled', disposition='uninstalled'))
 
-    def test_unconfirmed_terminate_and_bound_port_is_the_genuine_failure(self):
-        # The only remaining failure: neither fact went the right way. The
-        # message must name BOTH so an operator is not sent chasing one.
-        code, _out, err = self._run_streams(
-            terminate_ok=False, tcp_down_ok=False, process_exit_ok=False,
-        )
-        assert code == 1
-        assert 'is still bound after termination' in err
-        assert ('did not exit') in err
+    assert done.code == exit_codes.FAILED and _left_alone(done)
+    assert 'run `daecore setup` to install it again' in ' '.join(done.problems)
 
-    def test_unconfirmed_terminate_and_bound_port_never_spawns(self):
-        code, mocks = self._run(terminate_ok=False, tcp_down_ok=False)
-        assert code == 1
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
-    def test_spawn_failure_exits_nonzero(self):
-        code, _mocks = self._run(spawn_ok=False)
-        assert code == 1
+def test_a_restart_inside_an_update_never_asks_the_gate_for_agents(restart, monkeypatch):
+    """The update holds its lock until the new Daecore answers. A restart that asked for that lock would wait for itself."""
+    monkeypatch.setattr('daecore.relay_support.startup.update_in_progress', mock.Mock(side_effect=AssertionError('asked')))
+    done = restart(running=False)
 
-    def test_spawn_failure_names_a_pending_refresh(self):
-        from daecore.config import ConfigApplicationStatus
+    assert done.code == exit_codes.OK
+    done.started.assert_called_once()
 
-        status = ConfigApplicationStatus(
-            valid=True,
-            error=None,
-            authority_revision='authority-revision',
-            corpus_pending=True,
-            hard_refresh_required=True,
-            restart_required=False,
-            setup_required=False,
-            actions=('daecore refresh',),
-        )
-        with mock.patch(
-            'daecore.config.inspect_config_application',
-            return_value=status,
-        ):
-            code, _out, err = self._run_streams(spawn_ok=False)
 
-        assert code == 1
-        assert ('Requested index/model configuration is not published') in err
-        assert 'daecore refresh' in err
-        assert 're-run `daecore restart`' not in err
+@pytest.mark.parametrize(('answers', 'ends', 'starts'), [
+    ({}, True, True),
+    ({'running': False}, False, True),
+    ({'replaces': 'unproven'}, False, False),
+    ({'replaces': 'refused'}, False, False),
+    ({'started': False}, True, True),
+])
+def test_enable_runs_the_same_restart_with_the_same_refusals(restart, monkeypatch, answers, ends, starts):
+    monkeypatch.setattr('daecore.enablement.enable', lambda **_kwargs: [SimpleNamespace(scope='user', status='noop')])
+    done = restart(cmd_enable, **answers)
 
-    def test_unconfirmed_terminate_with_bound_port_renders_fail_not_false_ok(self):
-        # Regression: a bare `return 1` inside `with term.task(...) as step:`
-        # left __exit__ to fire the implicit stop('ok'), stamping ✓ on exactly
-        # the failure path an operator most needs to read correctly. Exit code
-        # was always 1; only the rendered glyph lied. The input moved when the
-        # stop leg became port-authoritative -- an unconfirmed terminate alone
-        # is no longer a failure -- so the guard rides the case that still is.
-        code, out = self._run_captured(terminate_ok=False, tcp_down_ok=False)
-        assert code == 1
-        statuses = _statuses_for(shape(out), 'Draining and stopping Daecore')
-        assert 'FAIL' in statuses
-        assert 'OK' not in statuses
-
-    def test_unconfirmed_terminate_with_free_port_renders_no_failure_glyph(self):
-        # The mirror image of the guard above: this path now succeeds, so no
-        # ✗ may be stamped on it — that would send an operator chasing a
-        # restart that actually completed.
-        code, out = self._run_captured(terminate_ok=False)
-        assert code == 0
-        assert 'FAIL' not in (_statuses_for(shape(out), 'Draining and stopping Daecore'))
-        assert 'FAIL' not in _statuses_for(shape(out), 'Starting Daecore')
-
-    def test_port_still_bound_renders_fail_not_false_ok(self):
-        code, out = self._run_captured(tcp_down_ok=False)
-        assert code == 1
-        statuses = _statuses_for(shape(out), 'Draining and stopping Daecore')
-        assert 'FAIL' in statuses
-        assert 'OK' not in statuses
-
-    def test_spawn_failure_renders_fail_not_false_ok(self):
-        # Drain succeeds here, so 'Draining and stopping Daecore' is legitimately ✓;
-        # the spawn step is the one that must render ✗.
-        code, out = self._run_captured(spawn_ok=False)
-        assert code == 1
-        statuses = _statuses_for(shape(out), 'Starting Daecore')
-        assert 'FAIL' in statuses
-        assert 'OK' not in statuses
-
-    def test_identity_lost_before_pid_capture_aborts_without_drain_or_spawn(self):
-        code, mocks = self._run(pid=None)
-        assert code == 1
-        mocks['_request_daemon_replace'].assert_not_called()
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_wait_for_tcp_down'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
-
-    def test_identity_lost_never_uses_port_down_as_process_exit_proof(self):
-        code, mocks = self._run(pid=None, tcp_down_ok=False)
-        assert code == 1
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_wait_for_tcp_down'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
-
-    def test_untrusted_port_is_never_terminated(self):
-        # Port bound, health does not answer as daecore, pidfile fails the
-        # launcher's identity check: a stale pidfile plus a recycled PID
-        # must not get an unrelated process killed.
-        code, mocks = self._run(daecore_health=False)
-        assert code == 1
-        mocks['_request_daemon_replace'].assert_not_called()
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
-
-    def test_an_abandoned_start_holding_the_port_is_settled_then_started(self):
-        # No pidfile names the listener, so no signal is licensed; the spawn
-        # election's settlement stopped the process an abandoned start left.
-        code, mocks = self._run(pid=None, settled=True)
-        assert code == 0
-        mocks['_settle_abandoned_start'].assert_called_once_with('127.0.0.1', 7424)
-        mocks['_request_daemon_replace'].assert_not_called()
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
-
-    def test_an_unowned_daecore_listener_is_refused_with_the_repair_that_works(self):
-        code, _out, err = self._run_streams(pid=None, settled=False)
-        text = ' '.join(err.split())
-        assert code == 1
-        assert 'no abandoned Daecore start holds it' in text
-        assert 'run `daecore disable`, then `daecore enable`' in text
-        assert 'daecore setup' not in text
-
-    def test_a_foreign_listener_is_refused_with_the_port_advice(self):
-        code, _out, err = self._run_streams(daecore_health=False, settled=False)
-        text = ' '.join(err.split())
-        assert code == 1
-        assert 'Stop the program using it' in text
-        assert 'daecore disable' not in text
-
-    def test_pidfile_identity_alone_never_licenses_a_signal(self):
-        code, mocks = self._run(daecore_health=False)
-        assert code == 1
-        mocks['_pidfile_daemon_pid'].assert_not_called()
-        mocks['_request_daemon_replace'].assert_not_called()
-        mocks['_terminate_pid'].assert_not_called()
-        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
-    def test_pidfile_ownership_is_bound_to_the_observed_health_pid(self):
-        code, mocks = self._run()
-
-        assert code == 0
-        mocks['_pidfile_daemon_pid'].assert_called_once_with(
-            '127.0.0.1', 7424, health=_health('aaaa1111'),
-        )
+    assert (done.terminated.called, done.started.called) == (ends, starts)
+    enabled = starts and answers.get('started', True)
+    assert done.code == (exit_codes.OK if enabled else exit_codes.FAILED)
+    assert done.closing.startswith('Daecore enabled — ' if enabled else 'Daecore did not start — it is turned on')

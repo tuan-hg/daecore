@@ -3,5 +3,5 @@ Refreshing every workspace
     Research · <t> — 1,024 files · no changes
     Memory search · <t> — 4,215 memories
 
-✓ Ready · <t>
-  Indexed 986 passages
+✓ Index refreshed · <t>
+  Indexed 986 passages in 2 workspaces

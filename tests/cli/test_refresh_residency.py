@@ -28,6 +28,7 @@ from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
 from daecore.relay_support import identity as relay_identity
 from daecore.retrieval import rebuild
 from daecore.storage.index.schema import SCHEMA_VERSION
+from tests.term.shape import closing_verdicts
 
 
 def _offline_decision() -> ResidencyDecision:
@@ -149,7 +150,6 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
 
     rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
-        connected=True,
     )
 
     assert rc == exit_codes.OK
@@ -190,7 +190,6 @@ def test_offline_branch_completes_interrupted_publication_inside_fence(
         _offline_decision(),
         registry_override=registry,
         attempt_publication_recovery=True,
-        connected=True,
     )
 
     assert rc == exit_codes.OK
@@ -267,7 +266,6 @@ def test_offline_branch_threads_cold_mode_into_the_build(
         _config(tmp_path),
         _offline_decision(),
         cold=True,
-        connected=True,
     )
 
     assert rc == exit_codes.OK
@@ -287,7 +285,7 @@ def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
         lambda *a, **k: (_offline_seam["fence"].mark_cutover(), {"chunk_count": 3})[1],
     )
     rc = refresh_offline.run(
-        _config(tmp_path), decision, connected=True,
+        _config(tmp_path), decision,
     )
     assert rc == exit_codes.OK
     evidence = _offline_seam["fence"].reopen_evidence
@@ -318,7 +316,6 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
     rc = refresh_offline.run(
         _config(tmp_path),
         _offline_decision(),
-        connected=True,
     )
 
     assert rc == exit_codes.DRIFT
@@ -346,9 +343,11 @@ def test_refresh_reports_the_publication_under_either_execution_mode(
     monkeypatch.setattr(rebuild, 'rebuild_index', lambda *args, **kwargs: result)
     args = SimpleNamespace(rebuild_global=True, incremental=False, _skip_daemon_restart=True,
                            _daecore_residency_decision=_offline_decision() if offline else None)
-    assert retrieval.cmd_refresh(args, connected=True) == code
+    assert retrieval.cmd_refresh(args) == code
     rendered = capsys.readouterr()
-    assert '9 passages' in rendered.out
+    switched = 'publication_incomplete' not in facts
+    assert closing_verdicts(rendered.out) == ['Index refreshed — Indexed 4 passages in 1 workspace' if switched
+                                              else 'New index not in use — Searches still use the previous one']
     assert ('ws-b: missing' in rendered.err) == ('unavailable_workspaces' in facts)
     assert ('Memories left out' in rendered.err) == bool(facts.get('memory_projection_degraded'))
     assert ('config-revision-advanced' in rendered.err) == ('publication_incomplete' in facts)
@@ -377,7 +376,6 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
     rc = refresh_offline.run(
         _config(tmp_path),
         _offline_decision(),
-        connected=True,
     )
 
     assert rc == exit_codes.DRIFT
@@ -403,7 +401,6 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
 
     rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
-        connected=True,
     )
     assert rc == exit_codes.FAILED
     fence = _offline_seam["fence"]
@@ -442,7 +439,6 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
 
     rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
-        connected=True,
     )
 
     assert rc == exit_codes.FAILED
@@ -471,7 +467,7 @@ def test_offline_branch_hands_a_lock_fault_to_the_command_boundary(tmp_path, mon
     )
     # Rerunning refresh cannot cure it, so the boundary, not this surface, names the operator's repair.
     with pytest.raises(MaintenanceFenceError) as raised:
-        refresh_offline.run(_config(tmp_path), _offline_decision(), connected=True)
+        refresh_offline.run(_config(tmp_path), _offline_decision())
     assert lock_fault(raised.value) is fault
     assert "The refresh with Daecore stopped did not finish" not in capsys.readouterr().err
 
@@ -490,7 +486,6 @@ def test_live_build_residency_escalation_refuses_without_entering_a_fence(
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(configuration, "load_config", lambda: _config(tmp_path))
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",
         lambda: _registry_stub(),
@@ -613,7 +608,6 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     rc = refresh_offline.run(
         SimpleNamespace(index_path=tmp_path / "index.db"),
         _offline_decision(),
-        connected=True,
     )
 
     assert rc == exit_codes.OK
@@ -873,7 +867,6 @@ def test_offline_branch_success_clears_the_daemon_residency_skip(
 
     rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
-        connected=True,
     )
     assert rc == exit_codes.OK
     assert rp.read_daemon_residency_skip(_config(tmp_path)) is None
@@ -896,7 +889,6 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
 
     rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
-        connected=True,
     )
     assert rc == exit_codes.FAILED
     assert rp.read_daemon_residency_skip(_config(tmp_path)) is not None
@@ -907,7 +899,6 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
     monkeypatch.setattr(configuration, "load_config", lambda: cfg)
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",
         lambda: _registry_stub(),

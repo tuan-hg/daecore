@@ -51,7 +51,7 @@ def _recoverable_daemon(home: Path, monkeypatch, *, start: str | None = None) ->
 
 
 class RecoverUntrustedDaemonTests:
-    def test_public_health_cannot_authorize_a_signal_without_the_secret_proof(self, home, monkeypatch):
+    def test_public_health_cannot_authorize_a_signal_without_the_secret_proof(self, home, monkeypatch, capsys):
         pidfile = _recoverable_daemon(home, monkeypatch)
         monkeypatch.setattr(trust, "serving_version", lambda: "0.2.0")
         monkeypatch.setattr(identity, "credential_header_detail", lambda *_a, **_k: (None, protocol.TICKET_UNPROVEN))
@@ -61,6 +61,8 @@ class RecoverUntrustedDaemonTests:
         assert replacement.recover_untrusted_daemon(HOST, PORT) is False
         assert signalled == []
         assert pidfile.is_file()
+        [_replacing, note] = capsys.readouterr().err.splitlines()
+        assert "could not be authenticated (the daemon identity challenge failed (unproven))" in note
 
     def test_requires_daecore_health(self, home, monkeypatch):
         monkeypatch.setattr(identity, "read_daemon_health", lambda *_a, **_k: {"ok": True})
@@ -146,7 +148,7 @@ class RecoverUntrustedDaemonTests:
         monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda host, port: True)
 
         assert replacement.recover_untrusted_daemon(HOST, PORT) is True
-        assert captured == {"expected_pid": 4321, "target_version": "9.9.9"}
+        assert (captured["expected_pid"], captured["target_version"]) == (4321, "9.9.9")
 
     def test_leaves_a_refusing_daemon_untouched(self, home, monkeypatch, capsys):
         """A refusal proves the running daemon is newer than the runtime the
@@ -393,15 +395,20 @@ class ReplacementRequestTests:
         assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
         assert sent == []
 
-    def test_is_unproven_when_the_challenge_fails(self, monkeypatch):
+    def test_is_unproven_when_the_challenge_fails_and_only_the_caller_hears_why(self, monkeypatch, capsys):
         sent = _pin_replace_transport(monkeypatch, 200)
         monkeypatch.setattr(
             identity, "credential_header_detail",
             lambda _host, _port, _secret, *, timeout: (None, "unproven"),
         )
+        reasons = []
 
-        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321, explain=reasons.append) == "unproven"
+        assert replacement.request_exit(HOST, PORT, expected_pid=4321) == "unproven"
         assert sent == []
+        assert reasons == ["the daemon identity challenge failed (unproven)"]
+        # A command tells its own row about this. A raw note beside it would tell the failure twice.
+        assert capsys.readouterr().err == ""
 
     def test_a_successor_cannot_prove_the_captured_pid(self, home, monkeypatch):
         _recoverable_daemon(home, monkeypatch)

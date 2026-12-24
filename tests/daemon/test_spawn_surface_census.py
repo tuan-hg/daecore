@@ -188,12 +188,11 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     publisher = _function_source('src/daecore/daemon_process/start.py', 'DaemonStartup._publish_pidfile')
     assert 'write_pidfile(self.pidfile, self.pidfile_data, readers=self.readers)' in publisher
 
-    _assert_guard_precedes_action(
-        'src/daecore/cli/commands/restart.py',
-        '_cmd_restart',
-        'daemon_spawn_refusal()',
-        'spawning.spawn_and_wait(',
-    )
+    restart = 'src/daecore/cli/commands/restart.py'
+    _assert_guard_precedes_action(restart, 'Restart.run', 'daemon_spawn_refusal()', 'self._stop(')
+    _assert_guard_precedes_action(restart, 'Restart.run', 'daemon_spawn_refusal()', 'self._start()')
+    assert 'spawning.spawn_and_wait(' in _function_source(restart, 'Restart._start')
+    assert (ROOT / restart).read_text(encoding='utf-8').count('spawning.spawn_and_wait(') == 1
 
     # Normal update's candidate releases its complete offline fence before
     # restoring service.

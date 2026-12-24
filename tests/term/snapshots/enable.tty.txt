@@ -1,6 +1,4 @@
-✓ Ready · <t> — enabled; Daecore is running and verified
+✓ Daecore enabled · <t> — open agent sessions reconnect by themselves
 
 ✓ atlas enabled · <t>
-  C:\Users\person\atlas
-  Automatic sync catches up its file changes; without it, run daecore sync
-  If a full refresh ran while it was disabled, run daecore refresh in it
+  Automatic sync catches up its changed files

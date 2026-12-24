@@ -243,30 +243,29 @@ def version_notice():
             notice.show(argparse.Namespace(cmd='status'))
 
 
-def _restart_rows(flow, *, running: bool) -> None:
-    """The rows `daecore restart` shows while it works, typed here because they wrap that work."""
-    endpoint = '127.0.0.1:7424'
-    flow.stage('resolved', 'Resolved the Daecore endpoint', detail=endpoint)
-    flow.stage('preflight', 'Verifying Daecore ownership', detail='before termination')
-    if running:
-        flow.stage('apply', 'Draining and stopping Daecore', detail=endpoint)
-        with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:
-            step.stop('ok')
-    flow.stage('apply', 'Starting Daecore', detail=endpoint)
-    with term.task('Starting Daecore', stream=sys.stdout) as step:
-        step.stop('ok')
+@contextmanager
+def daemon(*, running: bool):
+    """A Daecore that a restart replaces, or starts when none was running. The real command draws its rows."""
+    from unittest import mock
+
+    from daecore.cli.commands.restart import Restart
+
+    def replaced(restart) -> None:
+        restart.was_running = running
+
+    with mock.patch.object(Restart, 'run', replaced):
+        yield
 
 
 def restart():
     """`daecore restart` replacing a running Daecore."""
-    from daecore.cli.commands.restart import _report_verified
+    from daecore.cli.commands.restart import cmd_restart
 
-    with term.lifecycle(None, stream=sys.stdout) as flow:
-        _restart_rows(flow, running=True)
-        _report_verified(flow, was_running=True, lingering_pid=None, finish=True)
+    with daemon(running=True):
+        cmd_restart(SimpleNamespace())
 
 
-def _disabled_state(status: str):
+def _switched(status: str):
     from daecore.enablement import SentinelResult
 
     return [SentinelResult('user', Path(r'C:\Users\person\.daecore\disabled'), status)]
@@ -274,40 +273,30 @@ def _disabled_state(status: str):
 
 def enable():
     """`daecore enable` starting Daecore again, then `daecore enable atlas` for one workspace."""
-    from daecore.cli.commands.lifecycle import (
-        _run_lifecycle_transition,
-        _show_workspace_availability,
-    )
-    from daecore.cli.commands.restart import _report_verified
-    from daecore.daemon.disable import DaemonControlResult
+    from unittest import mock
 
-    def started():
-        with term.child_flow(stream=sys.stdout) as flow:
-            _restart_rows(flow, running=False)
-            _report_verified(flow, was_running=False, lingering_pid=None, finish=False)
-        return DaemonControlResult('started', 'Daecore is running and verified')
+    from daecore import enablement
+    from daecore.cli.commands.lifecycle import cmd_enable, show_toggled
 
-    _run_lifecycle_transition(action='enable', sentinel_stage='Removing disabled state',
-                              daemon_stage='Restarting Daecore', daemon_stage_detail='waiting for verified health',
-                              transition=lambda: _disabled_state('removed'), daemon_control=started)
-    _show_workspace_availability(disable=False, already=False, label='atlas', root=r'C:\Users\person\atlas',
-                                 token='atlas', warning=None)
+    with (daemon(running=False), mock.patch.object(enablement, 'enable', lambda **_kw: _switched('removed')),
+          mock.patch.object(enablement, 'sentinel_state', lambda **_kw: 'enabled')):
+        cmd_enable(SimpleNamespace())
+    show_toggled('atlas', disable=False, changed=True, note='Automatic sync catches up its changed files')
 
 
 def disable():
     """`daecore disable` stopping Daecore, then `daecore disable atlas` for one workspace."""
-    from daecore.cli.commands.lifecycle import (
-        _run_lifecycle_transition,
-        _show_workspace_availability,
-    )
-    from daecore.daemon.disable import DaemonControlResult
+    from unittest import mock
 
-    _run_lifecycle_transition(action='disable', sentinel_stage='Creating disabled state',
-                              daemon_stage='Stopping Daecore', daemon_stage_detail='waiting for shutdown',
-                              transition=lambda: _disabled_state('created'),
-                              daemon_control=lambda: DaemonControlResult('stopped', '127.0.0.1:7424 is down'))
-    _show_workspace_availability(disable=True, already=False, label='atlas', root=r'C:\Users\person\atlas',
-                                 token='atlas', warning=None)
+    from daecore import enablement
+    from daecore.cli.commands.lifecycle import cmd_disable, show_toggled
+    from daecore.daemon import disable as daemon_control
+
+    stopped = daemon_control.DaemonControlResult('stopped', '127.0.0.1:7424 is down')
+    with (mock.patch.object(enablement, 'disable', lambda **_kw: _switched('created')),
+          mock.patch.object(daemon_control, 'stop_disabled_daemon', lambda: stopped)):
+        cmd_disable(SimpleNamespace())
+    show_toggled('atlas', disable=True, changed=True, note='Recall, indexing and syncing skip it until `daecore enable atlas`')
 
 
 def uninstall():

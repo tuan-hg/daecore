@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import sys
-import time
+from dataclasses import replace
 from pathlib import Path
 
 from daecore import config as configuration
 from daecore import envconf, exit_codes, term
 from daecore.retrieval import damaged_index, rebuild
-from daecore.retrieval.build.results import PublicationStatus
 
 from . import refresh_offline as offline
 from . import refresh_reporting as report
@@ -28,18 +27,14 @@ def _refuse_pending_profile_transition() -> int | None:
             return None
         record = execution_profile.load_state_strict()
     except execution_profile.ProfileStateError as exc:
-        term.step('fail', 'Execution-profile state is unreadable', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'The settings for running models could not be read', detail=str(exc), fix='daecore doctor',
+                  stream=sys.stderr)
         return exit_codes.FAILED
     if record is None or record.pending is None:
         return None
     # Only an interrupted update stages a pending execution profile.
-    term.step(
-        'fail',
-        'An interrupted update is still pending',
-        detail='refresh waits until the update finishes',
-        stream=sys.stderr,
-    )
-    term.fix_hint('daecore update', stream=sys.stderr)
+    term.step('fail', 'An interrupted update is still pending', detail='refresh waits until the update finishes',
+              fix='daecore update', stream=sys.stderr)
     return exit_codes.FAILED
 
 
@@ -52,86 +47,32 @@ def cmd_refresh(
     workspace_config_overrides=None,
     registry_override=None,
 ):
-    """Rebuild an index with a connected lifecycle on the operator surface."""
-    if flow is not None:
-        return _cmd_refresh(
-            args,
-            config_override=config_override,
-            connected=True,
-            flow=flow,
-            finish_flow=False,
-            workspace_config_overrides=workspace_config_overrides,
-            registry_override=registry_override,
-        )
-    if connected:
-        return _cmd_refresh(
-            args,
-            config_override=config_override,
-            connected=True,
-            workspace_config_overrides=workspace_config_overrides,
-            registry_override=registry_override,
-        )
-    with term.lifecycle(targets.title(args), stream=sys.stdout) as flow:
-        cold = bool(getattr(args, 'cold', False))
-        flow.stage(
-            'resolved',
-            'Planning the refresh',
-            detail=(
-                'all registered workspaces · cold'
-                if cold and bool(getattr(args, 'rebuild_global', False))
-                else 'all registered workspaces'
-                if getattr(args, 'rebuild_global', False)
-                else 'current registered workspace'
-            ),
-        )
-        rc = _cmd_refresh(
-            args,
-            config_override=config_override,
-            connected=True,
-            flow=flow,
-            finish_flow=True,
-            workspace_config_overrides=workspace_config_overrides,
-            registry_override=registry_override,
-        )
-        if not flow.finished:
-            flow.finish(
-                'complete' if rc == exit_codes.OK else 'failed',
-                detail='refresh did not reach a verified index receipt',
-            )
-        return rc
-
-
-def _cmd_refresh(
-    args,
-    *,
-    config_override=None,
-    connected: bool = False,
-    flow=None,
-    finish_flow: bool = False,
-    workspace_config_overrides=None,
-    registry_override=None,
-):
-    return _RefreshExecution(
-        args, config_override=config_override, connected=connected, flow=flow,
-        finish_flow=finish_flow, workspace_config_overrides=workspace_config_overrides,
-        registry_override=registry_override,
-    ).execute()
+    """Rebuild the index. A larger command passes its ``flow``, or ``connected`` without one, and tells the result
+    itself."""
+    work = _RefreshExecution(args, config_override=config_override, workspace_config_overrides=workspace_config_overrides,
+                             registry_override=registry_override)
+    if flow is not None or connected:
+        return work.execute(flow)
+    with term.lifecycle(targets.title(args), stream=sys.stdout, verdicts=report.VERDICTS) as own:
+        own.stage('resolved', 'Planning the refresh')
+        code = work.execute(own, ends_with=own)
+        if not own.finished:
+            own.finish('failed')
+        return code
 
 
 class _RefreshExecution:
     """One command's resolved inputs, live build and ordered completion effects."""
 
-    def __init__(self, args, *, config_override, connected, flow, finish_flow,
-                 workspace_config_overrides, registry_override):
+    def __init__(self, args, *, config_override, workspace_config_overrides, registry_override):
         self.args = args
         self.config_override = config_override
-        self.connected = connected
-        self.flow = flow
-        self.finish_flow = finish_flow
         self.workspace_config_overrides = workspace_config_overrides
         self.registry_override = registry_override
 
-    def execute(self):
+    def execute(self, flow=None, *, ends_with=None):
+        """Name the work on ``flow``, and close ``ends_with`` with its result."""
+        self.flow, self.ends_with = flow, ends_with
         code = self._resolve_configuration()
         if code is not None:
             return code
@@ -156,15 +97,22 @@ class _RefreshExecution:
                 registry_override=self.registry_override or self.live_registry,
                 workspace_config_overrides=self.workspace_config_overrides,
                 attempt_publication_recovery=self.refresh_all and not self.cold, refresh_request=self.request,
-                connected=self.connected,
-                flow=self.flow,
-                finish_flow=self.finish_flow,
+                workspace=self._one_workspace(), flow=self.ends_with,
             )
         # A cold build is slow enough that reading the whole old index first costs little. Any other build looks that
         # closely only when it fails.
+        self._stage('preflight', 'Checking the current index')
         self._replace_damaged_index(every_page=self.cold)
         return damaged_index.build_past_damage(
             self._build_live, lambda: self._replace_damaged_index(every_page=True))
+
+    def _one_workspace(self) -> str | None:
+        """The id of the only workspace this refresh is for."""
+        return None if self.refresh_all else self.scoped_entry.workspace_id
+
+    def _stage(self, kind: str, label: str, detail: str | None = None) -> None:
+        if self.flow is not None:
+            self.flow.stage(kind, label, detail=detail)
 
     def _build_live(self):
         recovered = self._recover_publication()
@@ -185,13 +133,8 @@ class _RefreshExecution:
     def _resolve_configuration(self):
         self.cold = bool(getattr(self.args, 'cold', False))
         if self.cold and not bool(getattr(self.args, 'rebuild_global', False)):
-            term.step(
-                'fail',
-                '--cold requires --all',
-                detail='cold mode always rebuilds every registered workspace',
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh --all --cold', stream=sys.stderr)
+            term.step('fail', '--cold requires --all', detail='it always rebuilds every registered workspace',
+                      fix='daecore refresh --all --cold', stream=sys.stderr)
             return exit_codes.USAGE
         requested_all = bool(getattr(self.args, 'rebuild_global', False))
         self.request = rebuild.RefreshRequest(None if requested_all else targets.workspace_root(self.args), self.cold)
@@ -262,29 +205,15 @@ class _RefreshExecution:
         generation safely, so it becomes the one clean global build; operators need not know or repeat the flag."""
         self.cold = True
         self.refresh_all = True
-        term.step(
-            'info', 'Hard configuration change',
-            detail='refreshing every workspace without reusable build state', stream=sys.stdout,
-        )
+        # A person asked for one workspace, and this takes much longer.
+        term.step('info', 'Rebuilding every workspace', detail='the new settings need it', persistent=True, stream=sys.stdout)
 
     def _describe_target(self):
         # Default `refresh` re-indexes ONLY the current workspace, which the
         # registration gate above already resolved; `--all` rebuilds
         # every registered workspace and leaves the scoped target unset.
-        self.sub = (
-            'all workspaces · cold' if self.cold
-            else 'all workspaces' if self.refresh_all
-            else self.scoped_entry.display_name
-        )
-        if not self.connected:
-            term.header('Refresh the index', self.sub, stream=sys.stdout)
-        if self.flow is not None:
-            self.flow.stage(
-                'preflight',
-                'Validating refresh target',
-                detail=f'{self.sub} · {self.config.index_path}',
-            )
-        term.step('info', 'Index', detail=str(self.config.index_path), stream=sys.stdout)
+        self.sub = 'every workspace' if self.refresh_all else self.scoped_entry.display_name
+        self._stage('preflight', 'Checking the workspaces' if self.refresh_all else 'Checking the workspace')
 
     def _bind_registry(self):
         # Resolve the live registry once and refuse a registry that drifted since
@@ -294,12 +223,8 @@ class _RefreshExecution:
         from daecore.workspace.registry import load_registry
         self.live_registry = load_registry()
         if self.registry_override is not None and self.live_registry != self.registry_override:
-            term.step(
-                'fail',
-                'Workspace registry changed after refresh approval',
-                detail='rerun the approving command',
-                stream=sys.stderr,
-            )
+            term.step('fail', 'The list of workspaces changed after you approved this', detail='run the command again',
+                      stream=sys.stderr)
             return exit_codes.FAILED
         return None
 
@@ -313,33 +238,17 @@ class _RefreshExecution:
         # completion shortcut.
         if self.cold or not self.refresh_all:
             return None
-        recovery = _complete_interrupted_publication(self.config, self.registry_override or self.live_registry)
+        self._stage('preflight', 'Looking for an interrupted refresh')
+        recovery = rebuild.complete_interrupted_publication(self.config, self.registry_override or self.live_registry)
         if recovery is None:
             return None
-        recovery_rc, note = recovery
-        if recovery_rc != exit_codes.OK and self._replace_damaged_index(every_page=True):
+        if not recovery.complete and self._replace_damaged_index(every_page=True):
             return None
-        if self.flow is not None:
-            self.flow.stage('verify', 'Completing interrupted publication', detail=note)
-        if self.flow is not None and self.finish_flow:
-            self.flow.finish('ready' if recovery_rc == exit_codes.OK else 'partial', detail=note)
-        return recovery_rc
+        return report.recovered(recovery.complete, recovery.summary, self.ends_with)
 
     def _run_live(self):
-        report.preflight(
-            self.config,
-            cold=self.cold,
-            refresh_all=self.refresh_all,
-            registry=self.registry_override or self.live_registry,
-        )
-        if self.flow is not None:
-            self.flow.stage(
-                'apply',
-                'Updating the index',
-                detail=self.sub,
-            )
-
-        t0 = time.perf_counter()
+        report.warn_before_build(self.config)
+        self._stage('apply', 'Updating the index', self.sub)
         from daecore.inference.residency import ResidencyEscalationRequired
         from daecore.storage.index import generations as gens
 
@@ -376,44 +285,27 @@ class _RefreshExecution:
         if self.refresh_all:
             from daecore.retrieval.resource_posture import clear_daemon_residency_skip
             clear_daemon_residency_skip(self.config)
-        self.elapsed = time.perf_counter() - t0
         return self._finish()
 
     def _finish(self):
-        self.publication = PublicationStatus.from_result(self.result)
-        report.partial_warnings(self.publication)
-        self.chunk_count = report.build_receipt(self.result)
-        self._report_empty_sources()
+        done = report.Refreshed(self.result, self._one_workspace())
+        report.partial_warnings(done.status)
+        if not done.passages:
+            self._report_empty_sources()
         self._prune_artifacts()
-        self._restart_daemon()
-        return self._final_receipt()
+        done = replace(done, restarted=not done.passages or self._serve_now())
+        if self.ends_with is not None:
+            done.close(self.ends_with)
+        return done.exit_code
 
     def _report_empty_sources(self):
-        # Indexed zero chunks usually means a stale path or wrong glob.
-        # Surfacing the per-source paths the indexer actually expanded helps
-        # the user spot a typo without hunting through the authority stanza.
-        if self.chunk_count == 0:
-            from daecore.retrieval.workspace_resolution import configured_source_entries
+        """Show where the build looked: an empty index usually means a folder that moved, or a wrong file pattern."""
+        from daecore.retrieval.workspace_resolution import configured_source_entries
 
-            source_entries = configured_source_entries(self.config)
-            term.step(
-                'warn', 'No passages indexed',
-                detail='configured source paths and files matched nothing',
-                stream=sys.stderr,
-            )
-            term.panel(
-                'Configured sources',
-                [
-                    (
-                        f'{entry.workspace_name}:{s.name}',
-                        f"path={s.path}, files={list(s.files)!r}",
-                    )
-                    for entry in source_entries
-                    for s in (entry.source,)
-                ],
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh', stream=sys.stderr)
+        term.step('warn', 'No passages indexed', detail='nothing matched the folders and file patterns that are set',
+                  fix='correct them in daecore.toml, then run `daecore refresh`', stream=sys.stderr)
+        term.panel('', [(entry.workspace_name, f"{entry.source.path}: {', '.join(entry.source.files)}")
+                        for entry in configured_source_entries(self.config)], stream=sys.stderr)
 
     def _prune_artifacts(self):
         # Artifact-hygiene sweep: every temp/backup file is reusable or
@@ -424,69 +316,25 @@ class _RefreshExecution:
             if not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED'):
                 from daecore.paths import home as _home
                 from daecore.storage.janitor import execute_prune, plan_prune
-                if self.flow is not None:
-                    self.flow.stage(
-                        'apply',
-                        'Pruning superseded artifacts',
-                        detail='best-effort hygiene sweep',
-                    )
-                _report = execute_prune(plan_prune(_home(), index_paths=(Path(self.config.index_path),)))
-                for error in _report.get('errors', ()):
+                self._stage('apply', 'Removing old index files')
+                for error in execute_prune(plan_prune(_home(), index_paths=(Path(self.config.index_path),))).get('errors', ()):
                     term.step('warn', 'Cleanup pending', detail=error, stream=sys.stderr)
-                if _report['deleted']:
-                    term.step(
-                        'info', 'Prune',
-                        detail=(
-                            f"removed {term.format_bytes(_report['bytes_removed'])} of file data across "
-                            f"{term.count(_report['deleted'], 'superseded artifact')}"
-                        ),
-                        stream=sys.stdout,
-                    )
         except Exception as exc:  # noqa: BLE001 — hygiene does not undo a successful refresh
-            term.step('warn', 'Cleanup pending', detail=str(exc), stream=sys.stderr)
+            term.step('warn', 'Cleanup pending', detail=term.reason(exc), stream=sys.stderr)
 
-    def _restart_daemon(self):
-        # A running daemon keeps serving the generation (and the embedder) it
-        # opened at boot until it reopens; generation-aware daemons reopen on
-        # their next request, older runtimes never do, and an embedder swap
-        # always needs a model reload. Bounce the daemon after
-        # a successful refresh so every runtime serves the fresh index
-        # immediately — restart is graceful (drain + spawn) and connected hosts
-        # reattach through their relay on the next tool call.
-        self.restart_failed = False
-        if self.chunk_count == 0 or getattr(self.args, '_skip_daemon_restart', False) or not _daemon_is_running():
-            return
-        if self.flow is not None:
-            self.flow.stage('apply', 'Restarting Daecore', detail='published generation serves immediately')
+    def _serve_now(self) -> bool:
+        """Restart a Daecore that runs, because it keeps the index and the model it opened when it started. Its agents
+        reconnect with their next tool call."""
+        if getattr(self.args, '_skip_daemon_restart', False) or not _daemon_is_running():
+            return True
+        from daecore.cli.commands.restart import cmd_restart
+
+        self._stage('apply', 'Restarting Daecore')
         try:
-            from daecore.cli.commands.restart import cmd_restart
-
-            if cmd_restart(self.args, flow=term.child_flow(stream=sys.stdout)) == exit_codes.OK:
-                return
-            title, detail = 'Daecore restart deferred', 'Daecore may still serve the previous index'
-        except Exception as e:  # noqa: BLE001 — refresh already succeeded
-            title, detail = 'Daecore restart failed', f'{term.reason(e)}; Daecore is serving the previous index'
-        self.restart_failed = True
-        term.step('warn', title, detail=detail, stream=sys.stdout)
-        term.fix_hint('daecore restart', stream=sys.stdout)
-
-    def _final_receipt(self):
-        if self.flow is not None:
-            report.verified_receipt(
-                self.flow,
-                chunk_count=self.chunk_count,
-                restart_failed=self.restart_failed,
-                status=self.publication,
-                finish=self.finish_flow,
-            )
-        elif not self.connected:
-            term.summary(
-                f"Indexed {term.count(self.chunk_count, 'passage')}",
-                elapsed=term.fmt_secs(self.elapsed),
-                ok=self.chunk_count > 0,
-                stream=sys.stdout,
-            )
-        return report.refresh_exit(self.publication, restart_failed=self.restart_failed)
+            return cmd_restart(self.args, flow=term.child_flow(stream=sys.stdout)) == exit_codes.OK
+        except Exception as exc:  # noqa: BLE001 — refresh already succeeded
+            term.step('fail', 'Daecore did not restart', detail=term.reason(exc), fix='daecore restart', stream=sys.stderr)
+            return False
 
 
 def _daemon_is_running() -> bool:
@@ -496,20 +344,3 @@ def _daemon_is_running() -> bool:
         return bool(build_snapshot().get('alive'))
     except Exception:  # noqa: BLE001 — liveness probe is best-effort
         return False
-
-
-def _complete_interrupted_publication(config, registry):
-    """Finish an interrupted publication instead of rebuilding over it.
-
-    Returns ``None`` when there is nothing to complete, so the caller runs the
-    ordinary rebuild it was asked for. Otherwise ``(exit_code, note)``: the
-    code reports whether the served generation completed its handoff. A withheld completion is
-    non-success WITHOUT any rollback — the generation keeps serving either way,
-    and a rerun retries the completion.
-    """
-    from daecore.retrieval.rebuild import complete_interrupted_publication
-
-    outcome = complete_interrupted_publication(config, registry)
-    if outcome is None:
-        return None
-    return report.publication_outcome(outcome.complete, outcome.summary)

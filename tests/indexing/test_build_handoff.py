@@ -462,7 +462,7 @@ def test_a_first_build_stopped_after_one_file_survives_bare_refresh_and_resumes_
 
 
 def test_a_refresh_preview_counts_what_a_stopped_build_already_holds(tmp_path, monkeypatch):
-    from daecore.retrieval.rebuild_preflight import inspect_rebuild
+    from daecore.retrieval.rebuild_preflight import StoppedBuild, stopped_build
 
     config = _project(tmp_path)
     (config.repo_root / 'other.md').write_text('# Other\n\nAnother document follows the first one.')
@@ -471,16 +471,12 @@ def test_a_refresh_preview_counts_what_a_stopped_build_already_holds(tmp_path, m
         if point == 'ledger-file-committed':
             raise InterruptedError('stopped after the first file')
 
-    assert inspect_rebuild(config).candidate_name is None
+    assert stopped_build(config) is None
     with monkeypatch.context() as patch:
         patch.setattr(crashpoints, 'crashpoint', stop)
         with pytest.raises(InterruptedError, match='after the first file'):
             rebuild.rebuild_index(config, load_registry())
-    preview = inspect_rebuild(config)
-    assert preview.candidate_name == generations.next_generation_candidate(config.index_path).name
-    assert (preview.candidate_chunks, preview.candidate_vectors) == (1, 1)
-    assert preview.candidate_top_sources == (('guide.md', 1),)
-    assert (preview.served_chunks, preview.inspection_error) == (None, None)
+    assert stopped_build(config) == StoppedBuild(held=1, served=0, largest=(('guide.md', 1),))
 
 
 @pytest.mark.parametrize('registrations', ['none', 'disabled'])

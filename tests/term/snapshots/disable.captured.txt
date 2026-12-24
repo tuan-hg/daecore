@@ -1,5 +1,4 @@
-✓ Complete · <t> — disabled; Daecore stopped
+✓ Daecore disabled · <t> — your agents' requests are refused until `daecore enable`
 
 ✓ atlas disabled · <t>
-  C:\Users\person\atlas
-  Recall, indexing, watching and hooks skip it until `daecore enable atlas`
+  Recall, indexing and syncing skip it until `daecore enable atlas`

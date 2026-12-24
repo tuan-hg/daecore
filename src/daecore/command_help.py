@@ -220,7 +220,7 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
         'Disable Daecore entirely, or disable one workspace',
         notes=("Without a workspace, Daecore turns off: your agents' requests are refused and Daecore stops. "
                'With a workspace (its name, or NAME@SUFFIX when names collide), only that workspace turns '
-               'off: recall, indexing and watching skip it until it is enabled again.',),
+               'off: recall, indexing and syncing skip it until it is enabled again.',),
         examples=('daecore disable', 'daecore disable Atlas'),
         exits={_OK: None, _FAILED: None, _DRIFT: None},
     ),

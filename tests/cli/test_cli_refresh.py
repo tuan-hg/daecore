@@ -17,10 +17,9 @@ import pytest
 from daecore import config as configuration
 from daecore.cli.commands.retrieval import refresh as retrieval
 from daecore.cli.commands.retrieval import refresh_targets
-from daecore.cli.commands.retrieval.refresh_reporting import build_receipt, preflight
-from daecore.retrieval.rebuild_preflight import RebuildPreflightState
-from tests._helpers.simulated_host import simulate_host
-from tests.term.shape import closing_verdicts
+from daecore.cli.commands.retrieval.refresh_reporting import VERDICTS, Refreshed, warn_before_build
+from daecore.retrieval.rebuild_preflight import StoppedBuild
+from tests.term.shape import closing_verdicts, shape
 
 
 @pytest.fixture(autouse=True)
@@ -28,14 +27,6 @@ def _home(tmp_path, monkeypatch):
     """Isolate DAECORE_HOME so the registry read/write never touches real home."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "daecore-home"))
     return tmp_path
-
-
-def _registry_stub(n_workspaces: int):
-    """Registry fake modelling the real API: all entries enabled."""
-    entries = [object() for _ in range(n_workspaces)]
-    return SimpleNamespace(
-        workspaces=entries, enabled_workspaces=lambda: entries,
-    )
 
 
 def _gate_entry(name="stub-workspace", root="C:/stub"):
@@ -83,167 +74,51 @@ def test_refresh_parser_refuses_the_retired_reembed_mode(capsys):
     assert "--reembed-only" in capsys.readouterr().err
 
 
-def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
-    monkeypatch, capsys,
-):
-    simulate_host(monkeypatch, 'linux')
-    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
-    from daecore.retrieval import embedders
+@pytest.mark.parametrize(('held', 'warned'), [(28_597, True), (16_000, False), (9, False)])
+def test_a_stopped_build_that_grew_far_beyond_the_index_is_a_warning(capsys, monkeypatch, held, warned):
+    monkeypatch.setattr('daecore.inference.accelerator.detect_accelerator_status',
+                        lambda: SimpleNamespace(gpu_hardware_detail=None))
+    monkeypatch.setattr('daecore.retrieval.rebuild_preflight.stopped_build', lambda _config: StoppedBuild(
+        held, 13_049, (('dataset/train.jsonl', 7_868), ('dataset/dev.jsonl', 1_889))))
 
-    monkeypatch.setattr(
-        embedders,
-        "embedder_providers",
-        lambda: ["WebGpuExecutionProvider", "CPUExecutionProvider"],
-    )
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice",
-        lambda: "GPU acceleration ready (Vulkan)",
-    )
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.detect_accelerator_status",
-        lambda: SimpleNamespace(
-            gpu_hardware_detail="GPU 0: Synthetic RTX (UUID: GPU-test)",
-        ),
-    )
-    config = SimpleNamespace(
-        resources=configuration.ResourcesConfig(),
-        embedder_model="model-a",
-        index_path="index.db",
-    )
-    state = RebuildPreflightState(
-        served_chunks=1000,
-        served_embedder_model="model-a",
-        served_embedder_dim="1024",
-        served_embedder_max_seq="512",
-        served_embedding_semantic_sha256="a" * 64,
-        served_geometry_version=f"{GEOMETRY_VERSION}-old",
-        served_chunking_contract_version=str(CHUNKING_CONTRACT_VERSION - 1),
-        candidate_name="index.g2.db",
-        candidate_chunks=920,
-        candidate_vectors=900,
-        candidate_top_sources=(("docs/large.md", 700), ("notes.jsonl", 200)),
-    )
-    monkeypatch.setattr(
-        "daecore.storage.index.model_policy.infer_embed_dim", lambda _model: 1024,
-    )
-    monkeypatch.setattr(
-        "daecore.config.effective_embedder_max_seq", lambda _model: 512,
-    )
+    warn_before_build(SimpleNamespace(embedder_model='model-a', index_path='index.db'))
 
-    preflight(
-        config,
-        cold=False,
-        refresh_all=True,
-        registry=_registry_stub(2),
-        state=state,
-    )
+    shown = capsys.readouterr().out.splitlines()
+    if not warned:
+        assert shown == []
+        return
+    assert '▲ 15,548 more passages than the index serves now' in shown[0]
+    assert 'if the largest sources below are unexpected, press Ctrl-C now' in ' '.join(line.strip() for line in shown)
+    # The sources it points to stay listed beneath it, one on each line for copying.
+    assert shown[-2:] == ['    dataset/train.jsonl  7,868 passages', '    dataset/dev.jsonl  1,889 passages']
 
+
+@pytest.mark.parametrize(('facts', 'workspace', 'restarted', 'status', 'closing'), [
+    ({'workspace_chunks': {'a': 600, 'b': 380, 'c': 0}}, None, True, 'complete',
+     'Index refreshed — Indexed 980 passages in 2 workspaces'),
+    ({'workspace_chunks': {'a': 1}}, None, True, 'complete', 'Index refreshed — Indexed 1 passage in 1 workspace'),
+    ({'workspace_chunks': {'a': 600, 'b': 380}}, 'a', True, 'complete', 'Index refreshed — Indexed 600 passages in a'),
+    # A workspace without passages is not told as if it held the others'.
+    ({'workspace_chunks': {'b': 380}}, 'a', True, 'complete', 'Index refreshed — Indexed 0 passages in a'),
+    # An index of memories alone.
+    ({'workspace_chunks': {}}, None, True, 'complete', 'Index refreshed — Indexed 986 passages'),
+    ({'workspace_chunks': {'a': 600}}, None, False, 'partial',
+     'Index refreshed — Indexed 600 passages in 1 workspace; searches can still use the previous index'),
+    ({'publication_incomplete': 'settings changed'}, None, True, 'partial',
+     'New index not in use — Searches still use the previous one'),
+    ({'publication_incomplete': 'settings changed', 'serving_incomplete': True}, None, True, 'partial',
+     'Index refreshed — Indexed 986 passages'),
+])
+def test_a_refresh_ends_with_what_the_index_holds_now(capsys, facts, workspace, restarted, status, closing):
+    import sys
+
+    from daecore import term
+
+    with term.lifecycle('Refreshing', stream=sys.stdout, verdicts=VERDICTS) as flow:
+        Refreshed({'chunk_count': 986, **facts}, workspace, restarted).close(flow)
     out = capsys.readouterr().out
-    assert "2 registered workspaces" in out
-    assert "geometry migration required" in out
-    assert "exact new passage count follows parsing" in out
-    assert "byte-identical text" in out
-    assert "exact reuse count follows preparation" in out
-    assert "900 vectors already durable" in out
-    assert "semantic contract validation" in out
-    # The compute row is terse: provider — device, nothing else.
-    assert "Vulkan — GPU 0: Synthetic RTX" in out
-    assert "80 fewer passages than the served corpus" in out
-    assert "docs/large.md (700)" in out
-
-
-def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkeypatch):
-    from daecore.retrieval import embedders
-
-    monkeypatch.setattr(embedders, "embedder_providers", lambda: [])
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None,
-    )
-    # Pin hardware detection: the compute row names the real GPU otherwise,
-    # making these expectations depend on the machine running the tests.
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.detect_accelerator_status",
-        lambda: SimpleNamespace(gpu_hardware_detail=None),
-    )
-    config = SimpleNamespace(embedder_model="model-a", index_path="index.db")
-
-    preflight(
-        config,
-        cold=False,
-        refresh_all=True,
-        registry=_registry_stub(1),
-        state=RebuildPreflightState(
-            served_chunks=13_049,
-            candidate_name="index.db.gen-0018",
-            candidate_chunks=28_597,
-            candidate_vectors=0,
-            candidate_top_sources=(
-                ("scripts/kaggle/reranker-refit/dataset/train.jsonl", 7_868),
-                ("scripts/kaggle/reranker-refit/dataset/dev.jsonl", 1_889),
-            ),
-        ),
-    )
-
-    out = capsys.readouterr().out
-    assert "▲ 15,548 more passages than the index serves now" in out
-    assert "if the largest sources below are unexpected, press Ctrl-C now" in out
-    # The sources it points to stay listed beneath it, one per line for copying.
-    warning = next(i for i, line in enumerate(out.splitlines()) if "more passages than the index" in line)
-    assert out.splitlines()[warning + 1] == "    scripts/kaggle/reranker-refit/dataset/train.jsonl  7,868 passages"
-
-
-def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
-    from daecore.retrieval import embedders
-
-    monkeypatch.setattr(
-        embedders, "embedder_providers", lambda: ["CPUExecutionProvider"],
-    )
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None,
-    )
-    # Pin hardware detection: the compute row names the real GPU otherwise,
-    # making these expectations depend on the machine running the tests.
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.detect_accelerator_status",
-        lambda: SimpleNamespace(gpu_hardware_detail=None),
-    )
-    config = SimpleNamespace(embedder_model="model-a", index_path="index.db")
-
-    preflight(
-        config,
-        cold=True,
-        refresh_all=True,
-        registry=_registry_stub(1),
-        state=RebuildPreflightState(served_chunks=1000),
-    )
-
-    out = capsys.readouterr().out
-    assert "CPU" in out
-    assert "disabled by --cold" in out
-    assert "eligible" not in out
-
-
-def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(capsys):
-    build_receipt({
-        "chunk_count": 1000,
-        "cached": 900,
-        "embedded": 100,
-        "mode": "full",
-        "metrics": {
-            "vectors_reused_candidate": 50,
-            "vectors_reused_serving": 850,
-        },
-    })
-
-    out = capsys.readouterr().out
-    assert "1,000 passages indexed" in out
-    assert "full source refresh" in out
-    assert "900 reused" in out
-    assert "850 by byte-identical text" in out
-    assert "50 resumed from the candidate" in out
-    assert "100 newly generated" in out
-    assert "cached=" not in out
-    assert "mode=" not in out
+    assert closing_verdicts(out) == [closing]
+    assert out.splitlines()[-2][0] == {'complete': '✓', 'partial': '▲'}[status]
 
 
 def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, capsys):
@@ -286,9 +161,6 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
     monkeypatch.setattr(configuration, 'load_config', lambda: config)
     monkeypatch.setattr(
         configuration, 'hard_refresh_required', lambda _config: True,
-    )
-    monkeypatch.setattr(
-        'daecore.inference.accelerator.accelerator_notice', lambda: None,
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.detect_accelerator_status',
@@ -340,9 +212,6 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
     registry = load_registry()
     monkeypatch.setattr(
         configuration, 'hard_refresh_required', lambda _config: True,
-    )
-    monkeypatch.setattr(
-        'daecore.inference.accelerator.accelerator_notice', lambda: None,
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.detect_accelerator_status',
@@ -405,9 +274,6 @@ def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
     monkeypatch.setattr(configuration, 'load_config', lambda: config)
     monkeypatch.setattr(
         configuration, 'hard_refresh_required', lambda _config: True,
-    )
-    monkeypatch.setattr(
-        'daecore.inference.accelerator.accelerator_notice', lambda: None,
     )
     monkeypatch.setattr(
         'daecore.inference.accelerator.detect_accelerator_status',
@@ -534,9 +400,6 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
     repo.mkdir()
     monkeypatch.chdir(repo)
     monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None
-    )
-    monkeypatch.setattr(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
@@ -563,9 +426,6 @@ def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
     monkeypatch.chdir(repo)
     _register_cwd(repo)
 
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None
-    )
     monkeypatch.setattr(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: SimpleNamespace(gpu_hardware_detail=None),
@@ -605,9 +465,6 @@ def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch.chdir(repo)
 
     monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None
-    )
-    monkeypatch.setattr(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
@@ -644,10 +501,6 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
     other.mkdir()
     _register_cwd(other)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice",
-        lambda: None,
-    )
     config = SimpleNamespace(
         resources=configuration.ResourcesConfig(),
         index_path=tmp_path / "index.db",
@@ -684,9 +537,6 @@ def _global_refresh_config(monkeypatch, tmp_path):
     other.mkdir()
     _register_cwd(other)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None,
-    )
     # Pin hardware detection: the compute row names the real GPU otherwise,
     # making these expectations depend on the machine running the tests.
     monkeypatch.setattr(
@@ -742,8 +592,7 @@ def test_refresh_all_completes_an_interrupted_publication_instead_of_rebuilding(
     )
 
     assert rc == exit_codes.OK
-    out = capsys.readouterr().out
-    assert "Finished the refresh that was interrupted" in out
+    assert closing_verdicts(capsys.readouterr().out) == ["Index refreshed — The refresh that was interrupted is finished"]
     # Pin the wiring, not just the routing: recovery reconciles against the
     # config this refresh resolved and the registry it validated, or it would
     # complete some other home's generation.
@@ -903,9 +752,6 @@ def test_scoped_refresh_dispatches_its_request_without_returning_through_global_
     monkeypatch.chdir(repo)
     _register_cwd(repo)
     monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None,
-    )
     # Pin hardware detection: the compute row names the real GPU otherwise,
     # making these expectations depend on the machine running the tests.
     monkeypatch.setattr(
@@ -973,10 +819,6 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: cfg)
     monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice",
-        lambda: None,
-    )
-    monkeypatch.setattr(
         "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
 
@@ -1000,8 +842,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
 
     captured = capsys.readouterr()
     assert calls == ["full"]
-    from tests.term.shape import closing_verdicts
-    assert 'Needs attention — Indexed 0 passages' in closing_verdicts(captured.out)
+    assert closing_verdicts(captured.out) == ['Index refreshed — Indexed 0 passages']
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
 
@@ -1029,7 +870,6 @@ def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, t
     ident = _register_cwd(repo)
     _register_extra(tmp_path, "ws-other")  # >1 so scoped != global fallback
     monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[tuple] = []
     from daecore.retrieval import rebuild
     monkeypatch.setattr(
@@ -1054,7 +894,6 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     _register_cwd(repo)
     _register_extra(tmp_path, "ws-other2")
     monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[str] = []
     from daecore.retrieval import rebuild
     monkeypatch.setattr(rebuild, "build_global_index",
@@ -1113,9 +952,6 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     sync_authority_with_registry()
     assert not ghost_root.exists()
 
-    monkeypatch.setattr(
-        "daecore.inference.accelerator.accelerator_notice", lambda: None
-    )
     monkeypatch.setattr(
         "daecore.inference.accelerator.detect_accelerator_status",
         lambda: SimpleNamespace(gpu_hardware_detail=None),
@@ -1181,7 +1017,6 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     daemon, which is neither hermetic nor what this unit test is pinning."""
     monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
     monkeypatch.setattr(
@@ -1205,9 +1040,9 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
 
 def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, capsys):
     """Publication succeeded, but readiness is partial until restart applies."""
+    monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
     monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
     monkeypatch.setattr(
@@ -1226,9 +1061,10 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
 
     assert rc == exit_codes.FAILED
 
-    out = capsys.readouterr().out
-    assert "Daecore restart failed" in out
-    assert "daecore restart" in out
+    out, err = capsys.readouterr()
+    assert shape(err) == ["FAIL Daecore did not restart — daemon busy", "fix: daecore restart"]
+    [closing] = closing_verdicts(out)
+    assert closing.startswith("Index refreshed — Indexed ") and closing.endswith("; searches can still use the previous index")
 
 
 def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
@@ -1237,7 +1073,6 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     """The restart child contributes detail, never a second lifecycle/final."""
     monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
     monkeypatch.setattr(
@@ -1266,7 +1101,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     out = capsys.readouterr().out
     assert sum(line.startswith("Refreshing ") for line in out.splitlines()) == 1
     assert "Daecore restart" not in out
-    assert sum(v.startswith("Ready — Indexed ") for v in closing_verdicts(out)) == 1
+    assert sum(v.startswith("Index refreshed — Indexed ") for v in closing_verdicts(out)) == 1
     kinds = [
         line.strip().split(":", 1)[0]
         for line in out.splitlines()
@@ -1280,7 +1115,6 @@ def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys)
     """When build_snapshot reports alive=False, no daemon notice is printed."""
     monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
     monkeypatch.setattr(
@@ -1307,9 +1141,6 @@ def test_refresh_never_provisions_an_empty_memory_store(
     monkeypatch.setattr(
         configuration, 'load_config', lambda: _make_full_cfg(tmp_path),
     )
-    monkeypatch.setattr(
-        'daecore.inference.accelerator.accelerator_notice', lambda: None,
-    )
     _patch_build_global(monkeypatch)
     monkeypatch.setattr(
         'daecore.daemon.status.build_snapshot', lambda **_kw: {'alive': False},
@@ -1335,7 +1166,6 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
     """A crash in build_snapshot must never propagate — cmd_refresh always returns 0."""
     monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
-    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
 
     def _boom(**_kw):
@@ -1422,9 +1252,10 @@ def test_workspaces_not_refreshed_are_named_with_why_they_kept_their_files(monke
 @pytest.mark.parametrize(('selected', 'raw', 'device', 'shown'), [
     # A GPU with no runtime loaded: a warning with its fix, since Doctor can repair it.
     ('CPUExecutionProvider', 'CPUExecutionProvider', 'GPU 0',
-     '▲ Indexing on the CPU — GPU 0 found, but no GPU runtime is loaded'),
+     '▲ Indexing on the CPU — GPU 0 is here, but Daecore did not load its GPU support'),
     # A loaded GPU runtime the model is not qualified on: a warning, with no fix Doctor could make.
-    ('CPUExecutionProvider', 'CUDAExecutionProvider', 'GPU 0', '▲ Indexing on the CPU — m is not qualified to run on CUDA'),
+    ('CPUExecutionProvider', 'CUDAExecutionProvider', 'GPU 0',
+     '▲ Indexing on the CPU — the embedding model does not run on CUDA'),
 ])
 def test_indexing_on_the_cpu_with_a_gpu_present_stays_a_warning(monkeypatch, capsys, selected, raw, device, shown):
     """Inside a flow an information row passes across the live row and leaves nothing; these stay on screen."""
@@ -1435,14 +1266,12 @@ def test_indexing_on_the_cpu_with_a_gpu_present_stays_a_warning(monkeypatch, cap
 
     monkeypatch.setattr(embedders, 'embedder_providers', lambda: [raw])
     monkeypatch.setattr(embedders, 'embed_providers_for_model', lambda model, providers: [selected])
-    monkeypatch.setattr('daecore.inference.accelerator.accelerator_notice', lambda: None)
     monkeypatch.setattr('daecore.inference.accelerator.detect_accelerator_status',
                         lambda: SimpleNamespace(gpu_hardware_detail=device))
     config = SimpleNamespace(embedder_model='m', index_path='index.db')
 
     with term.lifecycle('Refreshing every workspace', stream=sys.stdout) as flow:
-        preflight(config, cold=False, refresh_all=True, registry=_registry_stub(1),
-                  state=RebuildPreflightState(served_chunks=1000))
+        warn_before_build(config)
         flow.finish('complete', title='Ready')
     out = capsys.readouterr().out
     assert shown in out
@@ -1468,14 +1297,12 @@ def test_indexing_on_the_cpu_setups_timing_kept_is_no_warning(monkeypatch, capsy
     profile.write_speed_check(gpu_timing(outcome, adapter='GPU 0'))
     monkeypatch.setattr(embedders, 'embedder_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(embedders, 'embed_providers_for_model', lambda model, providers: ['CPUExecutionProvider'])
-    monkeypatch.setattr('daecore.inference.accelerator.accelerator_notice', lambda: None)
     monkeypatch.setattr('daecore.inference.accelerator.detect_accelerator_status',
                         lambda: SimpleNamespace(gpu_hardware_detail='GPU 0'))
     config = SimpleNamespace(embedder_model='m', index_path='index.db')
 
     with term.lifecycle('Refreshing every workspace', stream=sys.stdout) as flow:
-        preflight(config, cold=False, refresh_all=True, registry=_registry_stub(1),
-                  state=RebuildPreflightState(served_chunks=1000))
+        warn_before_build(config)
         flow.finish('complete', title='Ready')
     out = capsys.readouterr().out
     assert 'Indexing on the CPU' not in out
