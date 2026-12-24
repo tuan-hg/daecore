@@ -31,7 +31,6 @@ from daecore.inference.failures import (
     native_failure,
 )
 from daecore.inference.hardware import CPU_PROVIDER
-from daecore.inference.word_table import bytes_in_file
 
 _MIB = 1024 * 1024
 _WINDOW_NS = 60 * 1_000_000_000
@@ -400,10 +399,11 @@ class MemoryBudget:
         with MODEL_SCHEDULER.hold(operation='memory release', background_timeout=None), self._journal() as journal:
             journal.forget(session)
 
-    def estimate(self, provider, artifact, *, adapter=None, fallback=None, lead=None):
-        """The largest learned cost of building this model's session on one device, else what it loads of its files.
+    def estimate(self, provider, artifact, *, adapter=None, fallback=None):
+        """The largest learned cost of building this model's session on one device, else the size of its files.
 
-        ``lead`` is the device the session runs on, when ``provider`` is only the host's share of it.
+        For the search model on a GPU that size fits by chance: its word table is not loaded, and its other weights take
+        about as much more when ONNX Runtime widens them.
         """
         if artifact is None:
             return fallback
@@ -411,7 +411,7 @@ class MemoryBudget:
         if learned is not None:
             return learned
         staged = artifact_bytes(artifact)
-        return fallback if staged is None else staged - bytes_in_file(Path(artifact), lead or provider)
+        return fallback if staged is None else staged
 
     def learned_estimate(self, provider, artifact, *, adapter):
         """The largest cost measured building this model's session on one device; None until one is."""

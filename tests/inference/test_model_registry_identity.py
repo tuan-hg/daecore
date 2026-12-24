@@ -39,20 +39,28 @@ class SpecConsistencyTests:
 
     def test_release_revision_and_content_tokenizer_are_pinned(self):
         spec = mr.EMBED_MODEL_SPECS[MODEL]
-        assert spec.revision == "6ca39f135a487199694dee9a11a5be944bfe8348"
+        assert spec.revision == "c4c0c059469e617d57ba9643d4269ca2bd9b49f4"
         assert spec.content_tokenizer_sha256 == "fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76"
 
-    def test_embedder_fingerprint_changes_with_registered_artifacts(self):
+    def test_embedder_fingerprint_changes_with_the_vectors(self):
         spec = mr.EMBED_MODEL_SPECS[MODEL]
         original = mr.embed_model_fingerprint(MODEL)
-        with mock.patch.dict(
-            mr.EMBED_MODEL_SPECS,
-            {MODEL: replace(spec, revision="f" * 40)},
-        ):
-            changed = mr.embed_model_fingerprint(MODEL)
+        for vectors, same in ((spec.vectors_from, True), (None, False)):
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: replace(spec, revision="f" * 40, vectors_from=vectors)}):
+                assert (mr.embed_model_fingerprint(MODEL) == original) is same
 
-        assert original != changed
-        assert original == mr.embed_model_fingerprint(MODEL)
+    def test_an_index_of_the_full_precision_file_stays_valid(self):
+        # What Daecore wrote into every index before the smaller file.
+        assert mr.embed_model_fingerprint(MODEL) == "9f31483661a86001a468fe29bb41c09c6fb3b2f5d51656174db8774e4a37dc14"
+        names = {item.local_path: item.local_sha256 for item in mr.EMBED_MODEL_SPECS[MODEL].artifacts}
+        stands_for = {name: mr.vector_file_sha256(MODEL, name, digest) for name, digest in names.items()}
+        assert stands_for == {
+            **names,
+            "model.onnx": "04eb85c8ab0991122030856f246f4f9cb922a7c61c3045b8978a32df5d1cb4d3",
+            "model.onnx.data": "56af931663f87a32abce8dd213bc87e595c1aafb12668b60408bf005cace2247",
+        }
+        assert mr.vector_file_sha256(MODEL, "model.onnx", "e" * 64) == "e" * 64
+        assert mr.vector_file_sha256("another/model", "model.onnx", names["model.onnx"]) == names["model.onnx"]
 
 
 # The tokenizer-drift staging refusal is pinned in

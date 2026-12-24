@@ -87,7 +87,7 @@ def test_fallback_budget_leaves_a_registered_embedder_alone(tmp_path, monkeypatc
     assert cfg.index_signature() == sig_512
 
 
-def test_registered_embedder_revision_change_flips_signature(tmp_path, monkeypatch):
+def test_other_vectors_of_the_registered_embedder_flip_the_signature(tmp_path, monkeypatch):
     from daecore.inference.model import registry as model_registry
 
     cfg = _load(tmp_path)
@@ -97,7 +97,7 @@ def test_registered_embedder_revision_change_flips_signature(tmp_path, monkeypat
     monkeypatch.setitem(
         model_registry.EMBED_MODEL_SPECS,
         cfg.embedder_model,
-        replace(spec, revision="f" * 40),
+        replace(spec, revision="f" * 40, vectors_from=None),
     )
 
     assert cfg.index_signature() != before

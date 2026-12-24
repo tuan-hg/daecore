@@ -58,16 +58,11 @@ class RolePlacement:
 class EmbeddingCompatibilityContract:
     """Release-owned statement of which embedding realizations share a space.
 
-    The stored corpus vectors and the live query vector may be produced by
-    different realizations only when one registered contract approves the
-    exact pairing. Approval binds the pinned graph (model id, revision, graph
-    file), so a future provider or graph never inherits compatibility merely
-    by sharing the public model name: a new graph or a new approved pairing
-    requires a new contract identity, and an index stamped with an unknown
-    contract reads as incompatible. A contract approves more than one query
-    realization only when their vectors were measured interchangeable
-    against the same corpus vectors (the fp32 Gemma graph on CUDA and CPU);
-    other graph executions do not inherit that approval.
+    Stored vectors and the vector of a question may come from different realizations only when one contract approves the
+    exact pair, measured against the same stored vectors. Approval belongs to the pinned graph, never to the name of the
+    model: a new pair or graph needs a new contract, and an index with an unknown one counts as incompatible. A new graph
+    keeps its contract only after a ranking test of an index that holds vectors of both (``vectors_from`` in the model's
+    registration).
     """
 
     contract_id: str

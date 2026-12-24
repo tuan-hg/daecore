@@ -47,9 +47,9 @@ def _schema_package_fp(config=None) -> str:
 
 
 def _embedder_package_fp(config=None) -> str:
-    # Bind the registered model's pinned artifact revision, tokenizer, and
-    # embedding geometry rather than only its public id. `config`, when passed,
-    # pins resolution to the same workspace whose stored anchor is being read.
+    # Binds the revision whose vectors the model makes, its tokenizer and its
+    # geometry, not only its public id. `config`, when passed, pins resolution
+    # to the same workspace whose stored anchor is being read.
     from daecore.config import load_config
     from daecore.inference.model.registry import embed_model_fingerprint
 

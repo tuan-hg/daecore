@@ -13,7 +13,7 @@ import pytest
 from onnx import TensorProto, helper, numpy_helper
 
 from daecore.inference import providers, word_table
-from daecore.inference.memory_budget import MEMORY_BUDGET
+from daecore.inference.memory_budget import MEMORY_BUDGET, artifact_bytes
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
 from daecore.inference.placement import inspect_placement
 from daecore.inference.sessions import worker_process
@@ -23,7 +23,7 @@ from tests._helpers.simulated_host import simulate_host
 
 CPU = 'CPUExecutionProvider'
 CUDA = ['CUDAExecutionProvider', CPU]
-VULKAN = [WEBGPU_PROVIDER, CPU]
+WEBGPU = [WEBGPU_PROVIDER, CPU]
 WORDS, WIDTH = 500, 6
 WEIGHTS = 'model.onnx.data'
 
@@ -32,9 +32,13 @@ WEIGHTS = 'model.onnx.data'
 def model(tmp_path, monkeypatch):
     """A small search model with the registered export's layout, taken for that export. Its sessions run on the CPU."""
     random = np.random.default_rng(1223)
-    text = ['batch', 'sequence']
+    text, table = ['batch', 'sequence'], word_table.TABLE
     graph = helper.make_graph(
-        [helper.make_node('Gather', [word_table.TABLE, 'input_ids'], [word_table.ROWS], name='lookup'),
+        [helper.make_node('Cast', ['weights.fp16'], ['weights'], to=TensorProto.FLOAT, name='widen'),
+         helper.make_node('Gather', [table, 'input_ids'], [f'{table}.bytes'], name=f'{table}.lookup'),
+         helper.make_node('Gather', [f'{table}.scale', 'input_ids'], [f'{table}.scales'], name=f'{table}.lookup_scale'),
+         helper.make_node('Cast', [f'{table}.bytes'], [f'{table}.numbers'], to=TensorProto.FLOAT, name=f'{table}.widen'),
+         helper.make_node('Mul', [f'{table}.numbers', f'{table}.scales'], [word_table.ROWS], name=f'{table}.rows'),
          helper.make_node('MatMul', [word_table.ROWS, 'weights'], ['hidden'], name='mix'),
          helper.make_node('Cast', ['attention_mask'], ['real'], to=TensorProto.FLOAT, name='real'),
          helper.make_node('Unsqueeze', ['real', 'last'], ['shown'], name='shown'),
@@ -43,9 +47,10 @@ def model(tmp_path, monkeypatch):
         'small-search-model',
         [helper.make_tensor_value_info(name, TensorProto.INT64, text) for name in ('input_ids', 'attention_mask')],
         [helper.make_tensor_value_info('embeddings', TensorProto.FLOAT, ['batch', WIDTH])],
-        [numpy_helper.from_array(random.standard_normal((WIDTH, WIDTH), 'f4'), 'weights'),
+        [numpy_helper.from_array(random.standard_normal((WIDTH, WIDTH)).astype('f2'), 'weights.fp16'),
          numpy_helper.from_array(np.array([2]), 'last'), numpy_helper.from_array(np.array([1]), 'tokens'),
-         numpy_helper.from_array(random.standard_normal((WORDS, WIDTH), 'f4'), word_table.TABLE)],
+         numpy_helper.from_array(random.integers(-127, 128, (WORDS, WIDTH), 'i1'), table),
+         numpy_helper.from_array(random.random((WORDS, 1), 'f4'), f'{table}.scale')],
         value_info=[helper.make_tensor_value_info(word_table.ROWS, TensorProto.FLOAT, [*text, WIDTH]),
                     helper.make_tensor_value_info('hidden', TensorProto.FLOAT, [*text, WIDTH])],
     )
@@ -53,10 +58,9 @@ def model(tmp_path, monkeypatch):
     built.ir_version = 10
     path = tmp_path / 'bundle' / word_table.MODEL
     path.parent.mkdir()
-    onnx.save_model(built, path, save_as_external_data=True, location=WEIGHTS, size_threshold=100)
+    onnx.save_model(built, path, save_as_external_data=True, location=WEIGHTS, size_threshold=64)
     monkeypatch.setattr(word_table, 'MODEL_SIZE', path.stat().st_size)
     monkeypatch.setattr(word_table, 'MODEL_SHA256', hashlib.sha256(path.read_bytes()).hexdigest())
-    monkeypatch.setattr(word_table, 'TABLE_BYTES', WORDS * WIDTH * 4)
     monkeypatch.setattr(providers, 'session_arguments', lambda _chain, *, options, cuda_memory_limit_bytes: {
         'sess_options': options, 'providers': [CPU]})
     simulate_host(monkeypatch, 'linux')
@@ -69,8 +73,9 @@ def _open(path, chain, runtime=onnxruntime):
     return session
 
 
-@pytest.mark.parametrize('chain', [CUDA, VULKAN], ids=['cuda', 'vulkan'])
-def test_a_gpu_session_answers_as_the_full_graph(model, chain):
+@pytest.mark.parametrize('system, chain', [('linux', CUDA), ('linux', WEBGPU), ('darwin', WEBGPU)], ids=['cuda', 'vulkan', 'metal'])
+def test_a_gpu_session_answers_as_the_full_graph(model, monkeypatch, system, chain):
+    simulate_host(monkeypatch, system)
     # The number of threads changes the last digits of a product on the CPU, so both get the same options.
     full = onnxruntime.InferenceSession(str(model), providers.resident_session_options(), providers=[CPU])
     session = _open(model, chain)
@@ -91,8 +96,11 @@ def test_a_gpu_session_answers_as_the_full_graph(model, chain):
 def test_the_gpu_part_loses_only_the_lookup_and_its_table(model):
     expected = onnx.load(model, load_external_data=False)
     graph = expected.graph
-    graph.node.remove(next(node for node in graph.node if node.name == 'lookup'))
-    graph.initializer.remove(next(item for item in graph.initializer if item.name == word_table.TABLE))
+    for parts, count in ((graph.node, 4), (graph.initializer, 2)):
+        lookup = [part for part in parts if part.name.startswith(word_table.TABLE)]
+        assert len(lookup) == count
+        for part in lookup:
+            parts.remove(part)
     rows = next(item for item in graph.value_info if item.name == word_table.ROWS)
     graph.input[0].CopyFrom(rows)
     graph.value_info.remove(rows)
@@ -117,16 +125,13 @@ def test_the_model_file_can_be_replaced_while_a_session_reads_it(model):
     assert session.run(None, feeds)[0].tobytes() == before
 
 
-@pytest.mark.parametrize('case', ['cpu', 'metal', 'another model'])
-def test_every_other_route_opens_the_file_it_was_given(model, monkeypatch, case):
-    if case == 'metal':
-        simulate_host(monkeypatch, 'darwin')
+@pytest.mark.parametrize('case', ['cpu', 'another model'])
+def test_every_other_route_opens_the_file_it_was_given(model, case):
     if case == 'another model':
         model.write_bytes(model.read_bytes()[:-1] + b'\0')
-    chain = {'cpu': [CPU], 'metal': VULKAN, 'another model': CUDA}[case]
+    chain = {'cpu': [CPU], 'another model': CUDA}[case]
     opened = SimpleNamespace(__version__='test', InferenceSession=lambda path, **_kw: path)
     assert _open(model, chain, opened) == str(model)
-    assert word_table.bytes_in_file(model, chain[0]) == 0
 
 
 def test_the_checked_export_is_the_registered_one():
@@ -136,7 +141,7 @@ def test_the_checked_export_is_the_registered_one():
 
 
 @pytest.mark.parametrize('caller', ['model process', 'setup check'])
-def test_a_gpu_only_has_to_hold_what_the_session_loads(model, tmp_path, monkeypatch, caller):
+def test_the_first_load_asks_for_the_size_of_the_files(model, tmp_path, monkeypatch, caller):
     monkeypatch.setattr(providers, 'ensure_cuda_ready', lambda _chain: None)
     # The stand-in session runs on the CPU, so both callers refuse it after they asked for its memory.
     if caller == 'model process':
@@ -147,21 +152,21 @@ def test_a_gpu_only_has_to_hold_what_the_session_loads(model, tmp_path, monkeypa
             }, sessions={})
     else:
         assert 'did not load' in inspect_placement(model, CUDA, scratch_root=tmp_path)
-    loaded = sum(path.stat().st_size for path in model.parent.iterdir()) - WORDS * WIDTH * 4
+    size = sum(path.stat().st_size for path in model.parent.iterdir())
     asked = [(row['provider'], row['required_bytes']) for row in MEMORY_BUDGET.admissions()
              if row['operation'] == 'session construction']
-    assert asked == [(CUDA[0], loaded), (CPU, loaded)]
+    assert asked == [(CUDA[0], size), (CPU, size)]
 
 
 @pytest.mark.skipif('SEARCH_GPU_TEST_MODEL' not in os.environ, reason='requires the registered search model and a GPU')
-@pytest.mark.parametrize('chain', [CUDA, VULKAN], ids=['cuda', 'vulkan'])
+@pytest.mark.parametrize('chain', [CUDA, WEBGPU], ids=['cuda', 'webgpu'])
 def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, chain):
-    """Run explicitly on a GPU, with the CUDA or the WebGPU packages installed."""
+    """Run explicitly on a GPU, with the CUDA or the WebGPU packages installed. No GPU opens the full graph: the CPU does."""
     from daecore.inference.sessions.locked_session import device_serialization
     from daecore.testing.launch import activate
 
     model = Path(os.environ['SEARCH_GPU_TEST_MODEL']).resolve(strict=True)
-    if chain is VULKAN:
+    if chain is WEBGPU:
         pytest.importorskip('onnxruntime_ep_webgpu')
     elif chain[0] not in onnxruntime.get_available_providers():
         pytest.skip('this ONNX Runtime has no CUDA')
@@ -174,17 +179,21 @@ def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, 
         assert not failure, failure
         random = np.random.default_rng(1223)
         with device_serialization(chain):
-            arguments = providers.session_arguments(chain, options=providers.resident_session_options())
-            full, session = onnxruntime.InferenceSession(str(model), **arguments), _open(model, chain)
-            [table] = [item for item in onnx.load(model, load_external_data=False).graph.initializer
-                       if item.name == word_table.TABLE]
-            assert word_table.TABLE_BYTES == np.prod(table.dims) * 4
+            full, session = _open(model, [CPU]), _open(model, chain)
             for index, width in enumerate((32, 64, 96, 160, 256, 416, 640, 1024)):
                 rows = 1 + index % 4
-                feeds = {'input_ids': random.integers(5, table.dims[0], (rows, width)),
+                feeds = {'input_ids': random.integers(5, 262144, (rows, width)),
                          'attention_mask': np.ones((rows, width), 'i8')}
                 feeds['attention_mask'][1:, width // 2:] = 0
                 expected, actual = full.run(None, feeds)[0], session.run(None, feeds)[0]
-                # A card can change the last digit between two runs of the same session.
-                np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6, err_msg=f'{rows} rows of {width}')
+                # The largest difference seen between a GPU and the CPU is 3.2e-6, on a Mac.
+                np.testing.assert_allclose(actual, expected, rtol=0, atol=5e-6, err_msg=f'{rows} rows of {width}')
             del full, session
+
+
+@pytest.mark.skipif('SEARCH_GPU_TEST_MODEL' not in os.environ, reason='requires the registered search model')
+def test_the_files_are_about_as_large_as_what_a_gpu_loads():
+    model = Path(os.environ['SEARCH_GPU_TEST_MODEL']).resolve(strict=True)
+    loaded = sum(np.prod(item.dims) * 4 for item in onnx.load(model, load_external_data=False).graph.initializer
+                 if not item.name.startswith(word_table.TABLE) and item.data_type in {TensorProto.FLOAT16, TensorProto.FLOAT})
+    assert artifact_bytes(model) == pytest.approx(loaded, rel=0.05)

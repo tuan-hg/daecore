@@ -709,8 +709,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
         "src/daecore/inference/roles/lora_reranker.py:constructor:revision='f037e4840872b0cc83ce995e14b7fec52d3c4dde'": 1,
-        "src/daecore/inference/model/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
-        "src/daecore/inference/profile/registry.py:constructor:revision='6ca39f135a487199694dee9a11a5be944bfe8348'": 1,
+        "src/daecore/inference/model/registry.py:constructor:revision='c4c0c059469e617d57ba9643d4269ca2bd9b49f4'": 1,
+        "src/daecore/inference/profile/registry.py:constructor:revision='c4c0c059469e617d57ba9643d4269ca2bd9b49f4'": 1,
     }),
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/daemon/refresh.py:writer:schema_version=1': 4,

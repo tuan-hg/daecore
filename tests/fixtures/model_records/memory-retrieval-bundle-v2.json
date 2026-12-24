@@ -6,7 +6,7 @@
   "retriever": {
     "model_id": "embeddinggemma-300m-memory-ft-v2",
     "published_id": "daecore/embeddinggemma-300m-memory-ft-v2",
-    "published_revision": "6ca39f135a487199694dee9a11a5be944bfe8348"
+    "published_revision": "c4c0c059469e617d57ba9643d4269ca2bd9b49f4"
   },
   "reranker": {
     "model_id": "ettin-150m-memory-reranker-ft-v1",

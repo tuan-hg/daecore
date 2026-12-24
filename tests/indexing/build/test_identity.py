@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import passage_geometry
+from daecore.inference.model.registry import EMBED_MODEL_SPECS
 from daecore.retrieval.build import identity as build_identity
 from daecore.retrieval.build.identity import semantic_contract_for_build
 
@@ -44,6 +45,21 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
     assert first.embedder_artifacts[0].name == "model.onnx"
     assert first.tokenizer_artifacts[0].name == "tokenizer.json"
     assert first.sha256 != second.sha256
+
+
+def test_the_registered_model_files_carry_the_identity_of_their_vectors(tmp_path, monkeypatch):
+    model = "daecore/embeddinggemma-300m-memory-ft-v2"
+    spec = EMBED_MODEL_SPECS[model]
+    digests = {item.local_path: item.local_sha256 for item in spec.artifacts}
+    for name in digests:
+        (tmp_path / name).touch()
+    monkeypatch.setattr(build_identity, "sha256_file", lambda path: digests[path.name])
+    contract = semantic_contract_for_build(
+        SimpleNamespace(embedder_model=model), resolved_config_sha256="0" * 64, encrypted_index=True,
+        passage_counter_sha256="9" * 64, passage_total_tokens=1024, embedder_bundle_path=tmp_path,
+    )
+    stored = {item.name: item.sha256 for item in (*contract.embedder_artifacts, *contract.tokenizer_artifacts)}
+    assert stored == digests | dict(spec.vectors_from.files) != digests
 
 
 def test_semantic_contract_does_not_hash_arbitrary_source_files(

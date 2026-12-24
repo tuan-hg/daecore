@@ -1,0 +1,1 @@
+Reduced what every setup downloads and stores by about 0.75 GiB: the search model takes a third of the space and finds about as many useful passages. Your index stays valid, and the old model is deleted a week after the update. On Apple silicon, indexing also takes about 0.55 GiB less memory.

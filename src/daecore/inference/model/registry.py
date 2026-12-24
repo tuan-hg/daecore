@@ -30,6 +30,15 @@ EMBEDDING_CONTRACT_VERSION = 1
 
 
 @dataclass(frozen=True)
+class VectorOrigin:
+    """An earlier publication of the model whose vectors may share an index with this one's. Needs a ranking test."""
+
+    revision: str
+    # The digests it had for the files that changed since.
+    files: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
 class EmbedModelSpec:
     """What serving one ONNX encoder needs, with the prefixes its texts carry."""
 
@@ -57,6 +66,8 @@ class EmbedModelSpec:
     # pins the graph also pins its provider exclusions.
     unsupported_providers: tuple[str, ...] = ()
     batch_geometry: tuple[tuple[str, RealizationGeometry], ...] = ()
+    # Stored vectors carry the identity of this publication, so that an index from before the change stays valid.
+    vectors_from: VectorOrigin | None = None
 
     def __post_init__(self) -> None:
         if fault := self._fault():
@@ -90,16 +101,16 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         dim=EMBEDDING_DIMENSION,
         hf_repo="Daecore/embeddinggemma-300m-memory-ft-v2",
         onnx_file="model.onnx",
-        revision="6ca39f135a487199694dee9a11a5be944bfe8348",
+        revision="c4c0c059469e617d57ba9643d4269ca2bd9b49f4",
         content_tokenizer_sha256="fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76",
         artifacts=(
             ArtifactFile(
                 'model.onnx', 'model.onnx',
-                '04eb85c8ab0991122030856f246f4f9cb922a7c61c3045b8978a32df5d1cb4d3', 4392411,
+                '59284e759bd0b94c5890a2df9df010b64e720e38840ecc985bc1e5d428301963', 4403897,
             ),
             ArtifactFile(
                 'model.onnx.data', 'model.onnx.data',
-                '56af931663f87a32abce8dd213bc87e595c1aafb12668b60408bf005cace2247', 1230372864,
+                '590c269db93bb88fbb1995c69ceb70b7c4713509d1186699e92dac630b319641', 415059968,
             ),
             ArtifactFile(
                 'config.json', 'config.json',
@@ -151,6 +162,11 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
                 reference_ms_per_row=100,
             )),
         ),
+        # The same weights in full precision, until December 2026.
+        vectors_from=VectorOrigin("6ca39f135a487199694dee9a11a5be944bfe8348", (
+            ("model.onnx", "04eb85c8ab0991122030856f246f4f9cb922a7c61c3045b8978a32df5d1cb4d3"),
+            ("model.onnx.data", "56af931663f87a32abce8dd213bc87e595c1aafb12668b60408bf005cace2247"),
+        )),
     ),
 }
 
@@ -213,7 +229,7 @@ def filter_embed_providers(model_id: str, providers) -> list[str]:
 def embed_model_fingerprint(model_id: str) -> str:
     """Stable semantic identity for one configured embedding model.
 
-    The release model binds the pinned artifact revision, tokenizer, pooling,
+    The release model binds the revision its vectors stand for, tokenizer, pooling,
     normalization, and sequence geometry. The id-only fallback remains for
     synthetic evaluation identities; it grants no production model access.
     """
@@ -232,7 +248,7 @@ def embed_model_fingerprint(model_id: str) -> str:
             "onnx_file": spec.onnx_file,
             "pooling": spec.pooling,
             "query_prefix": spec.query_prefix,
-            "revision": spec.revision,
+            "revision": spec.vectors_from.revision if spec.vectors_from else spec.revision,
         }
         # Preserve the unchanged incumbent's identity. New role semantics are
         # part of the fingerprint as soon as a model declares them.
@@ -247,6 +263,16 @@ def embed_model_fingerprint(model_id: str) -> str:
         sort_keys=True,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def vector_file_sha256(model_id: str, name: str, sha256: str) -> str:
+    """The digest that stands for one of the model's files in the identity of stored vectors."""
+    spec = get_embed_spec(model_id)
+    if spec is None or spec.vectors_from is None:
+        return sha256
+    registered = {item.local_path: item.local_sha256 for item in spec.artifacts}
+    # A file that is not the registered one was in no ranking test, so it stands for itself.
+    return dict(spec.vectors_from.files).get(name, sha256) if registered.get(name) == sha256 else sha256
 
 
 def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:

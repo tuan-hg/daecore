@@ -16,8 +16,7 @@ def test_capture_uses_manifest_external_tensors_until_an_executor_reports(monkey
     def observe(provider):
         observed.append(provider)
         return capacity(8 << 30, provider=provider, adapter='same-device')
-    def estimate(provider, artifact, *, adapter, fallback, lead):
-        assert lead == CUDA_PROVIDER, 'the card decides what the session loads, on the card and in RAM'
+    def estimate(provider, artifact, *, adapter, fallback):
         estimates.append((provider, artifact, adapter, fallback))
         return measured if measured is not None else fallback
     monkeypatch.setattr(build_residency, 'MEMORY_BUDGET', SimpleNamespace(observe=observe, estimate=estimate))

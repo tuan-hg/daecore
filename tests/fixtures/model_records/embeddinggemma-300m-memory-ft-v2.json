@@ -138,7 +138,7 @@
       },
       "modifications": {
         "path": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/MODIFICATIONS.md",
-        "sha256": "bb0edbda8a9f91558e35c6c266d8c7066cd1dd1e1a902979b57706588fe6a377"
+        "sha256": "4d3b69762c34426db09320b96c84771aebf1b5c2b7d2dfc01053d933d751ed6e"
       },
       "notice": {
         "path": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/NOTICE",
@@ -157,7 +157,8 @@
   },
   "model_id": "embeddinggemma-300m-memory-ft-v2",
   "predecessor": {
-    "published_revision": "d4b3438923217e05c2ff7b85de77e74ea99be4f6"
+    "published_revision": "6ca39f135a487199694dee9a11a5be944bfe8348",
+    "change": "the same weights in full precision"
   },
   "promotion_evaluation": {
     "all_public_losses_resolved": false,
@@ -172,7 +173,7 @@
     "training_exposure_receipt_sha256": "d3e23ba9f9d3cc262caf5fea3c6f809e6aae9b54724d8ca14dfbb2f729d286d2"
   },
   "published_id": "daecore/embeddinggemma-300m-memory-ft-v2",
-  "published_revision": "6ca39f135a487199694dee9a11a5be944bfe8348",
+  "published_revision": "c4c0c059469e617d57ba9643d4269ca2bd9b49f4",
   "qualification": {
     "export_status": "pass",
     "onnx_ranking_parity": "pass on the 74-vector serving panel",
@@ -221,8 +222,8 @@
   },
   "role": "dense-retriever",
   "runtime_artifact": {
-    "locator": "prepared-embeddinggemma-cuda-vulkan-onnx",
-    "receipt_sha256": "e24e1692f7e03c9af8040bb3f6e310a061d305f485861007f1f37d36808b20d8",
+    "locator": "prepared-embeddinggemma-small-weights-onnx",
+    "receipt_sha256": "83b7631fe36004d984532b416ed8aa9df1ff00c6e49367ed4eb5eaac5f009792",
     "serving_sha256": "8c088b1635875d5406e148782b303cfc5a961138600783fb4842b413b98a98c3"
   },
   "schema": "daecore.retrieval-model.v1",
@@ -336,8 +337,8 @@
     "weight_decay": 0.01
   },
   "publication": {
-    "manifest": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/publication-manifest.json",
-    "upload": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/publication-upload.json",
-    "cold_fetch": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/publication-cold-fetch.json"
+    "manifest": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/small-weights/publication-manifest.json",
+    "upload": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/small-weights/publication-upload.json",
+    "cold_fetch": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/small-weights/publication-cold-fetch.json"
   }
 }

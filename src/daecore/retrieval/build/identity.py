@@ -67,7 +67,10 @@ def _embedder_artifact_sets(
             sha256=hashlib.sha256(model_id.encode("utf-8")).hexdigest(),
         )
         return (native_digest,), ()
-    artifacts = _bundle_artifacts(bundle)
+    from daecore.inference.model.registry import vector_file_sha256
+
+    artifacts = tuple(ArtifactDigest(item.name, vector_file_sha256(model_id, item.name, item.sha256))
+                      for item in _bundle_artifacts(bundle))
     tokenizer_artifacts = tuple(
         item
         for item in artifacts

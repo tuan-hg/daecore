@@ -1,6 +1,6 @@
 {
   "schema": "daecore.retrieval-publication-manifest",
-  "tool_sha256": "126414fafb5b9cfeb339a34060e2afadc20b00470a86b551fa09dc2097af3f40",
+  "tool_sha256": "1af1e893621dd1b1528d24b3d073ff533657949b3424510602086c561f0eb975",
   "model_id": "embeddinggemma-300m-memory-ft-v2",
   "public_repo": "Daecore/embeddinggemma-300m-memory-ft-v2",
   "role": "dense-retriever",
@@ -9,10 +9,22 @@
     "revision": "kaggle:google/embeddinggemma/transformers/embeddinggemma-300m/1",
     "tree_sha256": "24b175205b9fc9a4ba6480a54ee8ea8c26178d52ef33752d6f82d53921e96b4d"
   },
-  "export_receipt_sha256": "e24e1692f7e03c9af8040bb3f6e310a061d305f485861007f1f37d36808b20d8",
+  "export_receipt_sha256": "83b7631fe36004d984532b416ed8aa9df1ff00c6e49367ed4eb5eaac5f009792",
   "serving_sha256": "8c088b1635875d5406e148782b303cfc5a961138600783fb4842b413b98a98c3",
   "source_model_tree_sha256": "30a7b9f1c42b1fcee29a6729742685d5b744e8fa87d13cefab2fd2d49ea9150e",
-  "staged_at": "2026-09-29T11:56:39+00:00",
+  "retirement": [
+    {
+      "parent_revision": "766fddfa2542ca5735aba9fa9959a19d5c38598e",
+      "predecessor_manifest_sha256": "7aa345f576e082134e2c8817bcd6df58abdc464b9523e72414387da05a2041f0",
+      "files": {
+        "evaluation/chunking.md": {
+          "sha256": "cda82fca3a467f02e06625a607fc8a5bfc9b16d48f4fe225d7f2282330d4955e",
+          "size": 3509
+        }
+      }
+    }
+  ],
+  "staged_at": "2026-12-24T02:04:45+00:00",
   "files": {
     "added_tokens.json": {
       "sha256": "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946",
@@ -25,13 +37,13 @@
       "binding": "export receipt (file hash)"
     },
     "model.onnx": {
-      "sha256": "04eb85c8ab0991122030856f246f4f9cb922a7c61c3045b8978a32df5d1cb4d3",
-      "size": 4392411,
+      "sha256": "59284e759bd0b94c5890a2df9df010b64e720e38840ecc985bc1e5d428301963",
+      "size": 4403897,
       "binding": "export receipt (file hash)"
     },
     "model.onnx.data": {
-      "sha256": "56af931663f87a32abce8dd213bc87e595c1aafb12668b60408bf005cace2247",
-      "size": 1230372864,
+      "sha256": "590c269db93bb88fbb1995c69ceb70b7c4713509d1186699e92dac630b319641",
+      "size": 415059968,
       "binding": "export receipt (file hash)"
     },
     "serving.json": {
@@ -75,43 +87,58 @@
       "binding": "packaging record"
     },
     "MODIFICATIONS.md": {
-      "sha256": "bb0edbda8a9f91558e35c6c266d8c7066cd1dd1e1a902979b57706588fe6a377",
-      "size": 2739,
+      "sha256": "4d3b69762c34426db09320b96c84771aebf1b5c2b7d2dfc01053d933d751ed6e",
+      "size": 3000,
       "binding": "packaging record"
     },
     "evaluation/README.md": {
-      "sha256": "3750eb00fcca3ece452897c3266afe827f3bdc964f8615c11900fc8362f348d9",
-      "size": 7334,
+      "sha256": "9a44973545c7cf669092268000fb22cbd6beeb1f7ccb8eee168fbac02867b0ab",
+      "size": 13955,
       "binding": "packaging record"
     },
     "evaluation/serving-qualification.json": {
-      "sha256": "42cccfd2e6ea134d4532cfbbdecb629dc03f9b44c971b56d580be3607ad2502a",
-      "size": 1255,
+      "sha256": "c3af4dfbaa57880544ad56403ff6520512f2d6713711ad9c5788c34784c86b0f",
+      "size": 2008,
       "binding": "packaging record"
     },
     "evaluation/metrics.py": {
-      "sha256": "175cd34c626edbb502a6fb69f3a78cac8a023e5cbc478788a3a3ff7ebd9c7d5e",
-      "size": 14828,
-      "binding": "packaging record"
-    },
-    "evaluation/retriever.json": {
-      "sha256": "169722c802bee8a3aa240e82d1b49e909192d0e111a24a221a04fd7b8e132d57",
-      "size": 318331,
+      "sha256": "8123f75da6edb158db74c62c1c65b6eefbc2713572409ac8a9bfb5424497aaf1",
+      "size": 19927,
       "binding": "packaging record"
     },
     "evaluation/retriever-summary.json": {
-      "sha256": "b3c61ebdb624ced6a0af65eef60fcd22a34d316a7bd5ab2fc17d487d3f45dcfc",
-      "size": 2271,
-      "binding": "packaging record"
-    },
-    "evaluation/dimensions.json": {
-      "sha256": "a6f999513a4b1e044901af4cb4a9797cb6f3d0ae6d1124e68bf406983a02f3ac",
-      "size": 762884,
+      "sha256": "1cf1586a83ee90246588cd31b93b7aec0115c620c39ed646d4b3936fed1f7b4f",
+      "size": 12432,
       "binding": "packaging record"
     },
     "evaluation/dimensions-summary.json": {
-      "sha256": "d42adc93268a44675bcda3321a431f8cd92e6c9178efdb44e0314372468a7c6e",
-      "size": 1253,
+      "sha256": "4fd5d6bd5659612618e9b4ca3c5245e9b497dfcb0a8d0f3b3b70d65e55b358b1",
+      "size": 18756,
+      "binding": "packaging record"
+    },
+    "evaluation/promotion-summary.json": {
+      "sha256": "c12e58b9ec5f5dd76baa2dc36a602816c9895f2b57e39b95cb74ca167506626a",
+      "size": 6886,
+      "binding": "packaging record"
+    },
+    "evaluation/serving-summary.json": {
+      "sha256": "029b323fee810cae91c0a37c4d234e560a727b8219d582f1e7bd5fcb74b317de",
+      "size": 14521,
+      "binding": "packaging record"
+    },
+    "evaluation/pipeline-summary.json": {
+      "sha256": "5f28ae25b5db2f4c0a8d11891df7117f95f644063092d58ba45e27a59747e3a2",
+      "size": 9373,
+      "binding": "packaging record"
+    },
+    "evaluation/retriever.json": {
+      "sha256": "c209c96fd17144a6f7d2c7174bc27db4b346288910d085e2b614286b80ae4559",
+      "size": 1156315,
+      "binding": "packaging record"
+    },
+    "evaluation/dimensions.json": {
+      "sha256": "3d9b49d6bda19fe9f9b7f8859ce550defa230757fef85ee2bc1ff175f6f4fe4b",
+      "size": 1063026,
       "binding": "packaging record"
     },
     "evaluation/promotion.json": {
@@ -119,41 +146,36 @@
       "size": 816500,
       "binding": "packaging record"
     },
-    "evaluation/promotion-summary.json": {
-      "sha256": "3dcd954b778e8955f90c7e160790227602b701eea0897d539ecc1f8ab265567a",
-      "size": 3724,
-      "binding": "packaging record"
-    },
     "evaluation/serving.json": {
-      "sha256": "0c017dbd0e66734c465d617eef24b2affb2670a96f7fd5b2c001514c3cc1381a",
-      "size": 500118,
+      "sha256": "f4870a5118400152d4a78c7fd7c96df4df73901bfe0c590fdcd00c2af477a4be",
+      "size": 1184937,
       "binding": "packaging record"
     },
-    "evaluation/serving-summary.json": {
-      "sha256": "3a7c6a2c96495917e65a7dabde9c02c7c457b5416df51cbb58bb7267d5c74fda",
-      "size": 3162,
+    "evaluation/pipeline.json": {
+      "sha256": "8f140901a6b151d9db97fd109a3774bf1c046b849d9a01c874cb0efdea297300",
+      "size": 1614738,
       "binding": "packaging record"
     },
     "evaluation/figures.py": {
-      "sha256": "7cebbf3111664de8f08c88fae1b9b40e9212549b30bcb28f45d1459a4dc50e53",
-      "size": 5805,
+      "sha256": "cb7dd2c37cf744df87b70add16a27d4a551b814d50ae2a6e6107672c387c9e7f",
+      "size": 5527,
       "binding": "packaging record"
     },
     "evaluation/svg_figures.py": {
-      "sha256": "c68b7e26e072e3875f111b592f8031322261272fcf285ae2a3edbe378e70740d",
-      "size": 21536,
+      "sha256": "001c82690851f6e5e7c3862ff9a4e49de3d52905ae45b2e5d841efd1464f8742",
+      "size": 21234,
       "binding": "packaging record"
     },
     "figures/gemma-comparison.svg": {
-      "sha256": "4e9fa6536f3a08fe7cfff16d48f7218fff065ee9b77967b2a42ed5d5216895ab",
-      "size": 9252,
+      "sha256": "b73464c543ae9958d33fbb9fcf240eea1740964a26b585e681239fd9a7aed143",
+      "size": 14633,
       "binding": "packaging record"
     },
     "README.md": {
-      "sha256": "d321faf5d4e422c051b71cdadec912f6aea9e646f826b75b5303b35be38e0352",
-      "size": 13845,
+      "sha256": "825deb500acaf7cefb8419461d13d66d1b24932d8ca783298ba769af4916ae00",
+      "size": 18243,
       "binding": "model card with upload-relative links",
-      "source_sha256": "8b3f1168f3bfcf7ee826167a2ca87fd33de5e2ed3d1477b1b32430cff033aa51"
+      "source_sha256": "97331a43d218bbf4db68f210fbfc17e32820e55bd6ec669f8102ab7283dcb071"
     }
   }
 }

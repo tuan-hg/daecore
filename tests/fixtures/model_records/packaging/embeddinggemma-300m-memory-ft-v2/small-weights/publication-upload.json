@@ -1,0 +1,14 @@
+{
+  "schema": "daecore.retrieval-publication-upload",
+  "uploaded_at": "2026-12-24T02:12:48+00:00",
+  "public_repo": "Daecore/embeddinggemma-300m-memory-ft-v2",
+  "revision": "c4c0c059469e617d57ba9643d4269ca2bd9b49f4",
+  "parent_revision": "23e89681226e68f13f695b2078eb58f17df61dcf",
+  "retired_files": [
+    "evaluation/chunking.md"
+  ],
+  "commit_url": "https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2/commit/c4c0c059469e617d57ba9643d4269ca2bd9b49f4",
+  "uploader": "tuannhoang",
+  "manifest_sha256": "3bcbc78ec557eeadf2d2f8fd65e1165850227cda35633d32f6e10411d744d032",
+  "tool_sha256": "1af1e893621dd1b1528d24b3d073ff533657949b3424510602086c561f0eb975"
+}

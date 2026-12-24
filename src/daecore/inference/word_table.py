@@ -1,9 +1,8 @@
 """Leave the search model's word table in its file while a GPU runs the rest of the model.
 
-The table holds the first vector of every token. It is two thirds of the model, and only the first step reads it. For
-CUDA and Vulkan, Daecore opens the model as two sessions: that step on the CPU, where ONNX Runtime maps the table instead
-of loading it, and all others on the GPU. The vectors stay the same. Metal keeps the full model until a Mac has been
-measured.
+The table holds the first vector of every token, in one byte per number. It is half of the file, and only the first
+steps read it. For a GPU, Daecore opens the model as two sessions: those steps on the CPU, where ONNX Runtime maps the
+table instead of loading it, and all others on the GPU. The vectors stay the same.
 """
 from __future__ import annotations
 
@@ -14,9 +13,10 @@ from daecore.runtime_contracts import runtime_mode_for_provider
 
 # The one export this was checked with. Any other file opens unchanged.
 MODEL = 'model.onnx'
-MODEL_SIZE = 4392411
-MODEL_SHA256 = '04eb85c8ab0991122030856f246f4f9cb922a7c61c3045b8978a32df5d1cb4d3'
-TABLE, TABLE_BYTES = 'backbone.embed_tokens.weight', 262144 * 768 * 4
+MODEL_SIZE = 4403897
+MODEL_SHA256 = '59284e759bd0b94c5890a2df9df010b64e720e38840ecc985bc1e5d428301963'
+# The names of the lookup's steps and tensors all start with this one.
+TABLE = 'backbone.embed_tokens.weight'
 TOKENS, ROWS = 'input_ids', 'embedding'
 
 # The system may have dropped the file from its cache. One reader then waits for the disk row by row, 2 to 3 seconds for
@@ -29,14 +29,9 @@ _NODE, _INITIALIZER, _INPUT, _OUTPUT, _VALUE_INFO = 1, 5, 11, 12, 13
 
 
 def stays_in_file(path: Path, provider: str) -> bool:
-    return (runtime_mode_for_provider(provider) in {'cuda', 'vulkan'} and path.name == MODEL and path.is_file()
+    return (runtime_mode_for_provider(provider) in {'cuda', 'vulkan', 'metal'} and path.name == MODEL and path.is_file()
             and path.stat().st_size == MODEL_SIZE
             and hashlib.sha256(path.read_bytes()).hexdigest() == MODEL_SHA256)
-
-
-def bytes_in_file(path: Path, provider: str) -> int:
-    """How much of this model's file a session on this device never loads."""
-    return TABLE_BYTES if stays_in_file(path, provider) else 0
 
 
 class DividedSession:
@@ -125,4 +120,4 @@ def _encoded(value: int) -> bytes:
     return bytes([*out, value])
 
 
-__all__ = ['READERS', 'DividedSession', 'bytes_in_file', 'divided', 'stays_in_file']
+__all__ = ['READERS', 'DividedSession', 'divided', 'stays_in_file']

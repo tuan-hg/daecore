@@ -118,7 +118,7 @@ def capture_build_memory(model_id: str, *, embedder_providers=None):
                        if item.local_path == graph or Path(item.local_path).suffix.lower()
                        not in {'.onnx', '.json', '.txt', '.md', '.lock'})
         size = MEMORY_BUDGET.estimate(provider, bundle.dir() / graph,
-                                      adapter=capacity.adapter, fallback=fallback, lead=lead)
+                                      adapter=capacity.adapter, fallback=fallback)
         workspace = geometry.batch_bytes(1, geometry.max_tokens) if geometry else 0
         return residency.ModelNeed(size, workspace)
 
