@@ -1,7 +1,7 @@
 Sources
 
 Workspaces
-  Atlas              124 searchable files · 986 passages
+  Atlas                124 searchable files · 986 passages
 
 Files in Atlas
   ▲ notes/scan.pdf — left out · no extractable text

@@ -208,6 +208,13 @@ class PanelTests(unittest.TestCase):
         # Without room for the shared column, a block keeps its own.
         self.assertEqual(value_columns(40, ('Resources', 'RAM')), [7])
 
+    def test_a_block_can_line_up_with_the_names_of_the_others(self):
+        for columns, expected in ((100, 29), (48, 7)):
+            with mock.patch.dict(os.environ, {'COLUMNS': str(columns), 'NO_COLOR': '1'}, clear=False):
+                s = _ColorTTY()
+                term.panel('Workspaces', [('RAM', 'value')], aligned_with=('a-workspace-of-25-letters',), stream=s)
+            self.assertEqual(s.getvalue().splitlines()[-1].index('value'), expected)
+
     def test_width_clamp_no_line_overflows(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '30', 'NO_COLOR': '1'}, clear=False):
             s = _ColorTTY()

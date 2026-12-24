@@ -22,13 +22,13 @@ _MIN_VALUE_WIDTH = 20
 _SCREEN_LABELS = 17
 
 
-def _label_column(labels, *, titled: bool, width: int) -> int:
-    """How wide a block's labels stand: its widest one, or the screen's column when the block has a title, no longer
-    label and room for both."""
+def _label_column(labels, *, width: int, titled: bool = True, others=()) -> int:
+    """How wide a block's labels stand: its widest one, or the column it shares with the screen's other titled blocks,
+    whose own labels can be ``others``, when there is room for that."""
     widest = max(map(visible_len, labels), default=0)
-    if not titled or 0 < width < _SCREEN_LABELS + 4 + _MIN_VALUE_WIDTH:
-        return widest
-    return max(widest, _SCREEN_LABELS)
+    shared = max(widest, _SCREEN_LABELS, *(visible_len(safe_text(label)) for label in others))
+    roomy = not width or width >= shared + 4 + _MIN_VALUE_WIDTH
+    return shared if titled and roomy else widest
 
 
 def _panel_field(row) -> tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
@@ -52,10 +52,11 @@ def _panel_rows(field, *, label_w: int, width: int, stream) -> list[str]:
             *(' ' * column + marked(chunk, value_styles, stream) for chunk in rest)]
 
 
-def panel(title: str, rows, *, subtitle: str | None = None, stream=None) -> None:
+def panel(title: str, rows, *, subtitle: str | None = None, aligned_with=(), stream=None) -> None:
     """A flat block of aligned ``label  value`` rows beneath a bold ``title`` and a dim ``subtitle``.
 
-    Labels stand at the left, in one column that every titled block of a screen shares. Each row
+    Labels stand at the left, in one column that every titled block of a screen shares. A screen whose
+    labels are names, which can be longer, passes all of them as ``aligned_with``. Each row
     is ``(label, value)``, ``(label, value, value_styles)`` or ``(label, value, value_styles,
     label_styles)``; the last replaces the dim label, as for a bold total. A value that is a
     sequence of lines puts each line beneath the first, as a list of folders reads. Narrow
@@ -64,7 +65,7 @@ def panel(title: str, rows, *, subtitle: str | None = None, stream=None) -> None
     s = _resolve(stream)
     width = _wrap_width(s)
     fields = [_panel_field(row) for row in rows]
-    label_w = _label_column([label for label, *_ in fields], titled=bool(title), width=width)
+    label_w = _label_column([label for label, *_ in fields], width=width, titled=bool(title), others=aligned_with)
     out = ['']
     for text, styles in ((title, ('bold',)), (subtitle, ('dim',))):
         if text:
@@ -121,7 +122,7 @@ def distribution(title: str, rows, *, total: int, stream=None) -> None:
     norm = [(safe_text(label), int(count)) for label, count in rows]
     if not norm:
         return
-    label_w = _label_column([label for label, _ in norm], titled=True, width=_wrap_width(s))
+    label_w = _label_column([label for label, _ in norm], width=_wrap_width(s))
     count_w = max(len(f'{count:,}') for _, count in norm)
     out = ['', style(safe_text(title), 'bold', stream=s)]
     for label, count in norm:

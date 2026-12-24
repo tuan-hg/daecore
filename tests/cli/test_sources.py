@@ -651,7 +651,11 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     payload = {'policy': {'automatic': True}, 'sources': rows, 'sections': {}, 'scope': {'workspace_id': None},
                'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': False}
     render_sources(payload)
-    plain = ' '.join(capsys.readouterr().out.split())
+    out = capsys.readouterr().out
+    # The names are longer than a screen's usual label column, so they set one column for both groups.
+    assert len({line.index(count) for count in ('124 searchable', '424 memories', '309 memories')
+                for line in out.splitlines() if count in line}) == 1
+    plain = ' '.join(out.split())
     # A connected source says only its counts; a state shows when it is something else.
     assert 'Atlas 124 searchable files · 986 passages' in plain and 'connected ·' not in plain
     assert 'Claude Code · Atlas 424 memories' in plain and 'Codex 309 memories' in plain
