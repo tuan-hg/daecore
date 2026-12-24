@@ -216,7 +216,7 @@ Every tool, by the job it does:
 
 | Area | What to know |
 |---|---|
-| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup yet, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
+| **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. A Mac needs macOS 15 or later. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup yet, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
 | **Hardware** | Automatic setup compares GPU and CPU search speed before switching to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. On a slow device, search can rerank fewer candidates or return the initial ranking. |
 | **Memory** | On the CPU, the two models hold about 1.2 GiB, and the service adds its own. With CUDA, Daecore holds about 0.5 GiB at rest, plus 1.0 GiB of GPU memory. Each open agent connection adds about 1.5 MiB. |
 | **Downloads and disk** | For CPU, Vulkan or Metal, about 0.8 GiB to download and 1.2 GiB on disk, most of it the two models. For CUDA, about 1.7 GiB and 2.5 GiB, because it brings its own CUDA libraries. |

@@ -8,7 +8,7 @@ You can try this before adding any project documents.
 
 | You need | Details |
 |---|---|
-| Windows 11 x64, macOS on Apple silicon, or Linux x64 | The tested systems. Setup on Linux needs a desktop keyring; [platform limits](limitations.md#tested-systems-and-operating-conditions) has the details. |
+| Windows 11 x64, macOS 15 or later on Apple silicon, or Linux x64 | The tested systems. Setup on Linux needs a desktop keyring; [platform limits](limitations.md#tested-systems-and-operating-conditions) has the details. |
 | Python `>=3.12` | The `daecore` command needs Python 3.12 or newer, which uv can fetch. Setup manages its own Python for the compiled core, which requires `>=3.14,<3.15`. |
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
 | Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
@@ -122,11 +122,11 @@ that the service is ready. On the way it asks two separate questions:
 The first run includes the downloads and model checks; later starts reuse the
 prepared files.
 
-**You should see** **Ready on this device**. Captured output also names the
-verified profile, such as `CUDA verified`. If it says **Set up in part** or **Setup
-did not finish**, follow the step it names, usually on a line that starts
-with `fix:`. Finished steps are kept, and the next setup continues from them;
-cancelling keeps them too.
+**You should see** **Ready on this device**. A row above it names what search
+uses, such as `Search uses the NVIDIA GPU`. If it says **Set up in part** or
+**Setup did not finish**, follow the step it names, usually on a line that
+starts with `fix:`. Finished steps are kept, and the next setup continues from
+them; cancelling keeps them too.
 
 | Setup changes | Scope |
 |---|---|
@@ -245,7 +245,7 @@ Automatic sync then follows the workspace's files and connected agent memory.
 | Check the service and indexing | `daecore status` |
 | Diagnose a problem | `daecore doctor`, then follow the fix it reports; Doctor reports problems and does not repair them |
 | See which memories need attention | `daecore memory health` |
-| Update | `daecore update`; open agent sessions usually keep working, and the first update to 0.3.7 or later can need one reconnect. See [open sessions](integrations/README.md#sessions-open-during-an-update) and [updates](usage.md#updating-and-edited-host-files) |
+| Update | `daecore update`; open agent sessions usually keep working. See [open sessions](integrations/README.md#sessions-open-during-an-update) and [updates](usage.md#updating-and-edited-host-files) |
 | Check Daecore's sections in your agent apps' files | `daecore setup --check` |
 | Remove Daecore | `daecore uninstall --dry-run` first; see [uninstalling](usage.md#uninstalling) |
 

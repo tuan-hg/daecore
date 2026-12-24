@@ -164,7 +164,9 @@ promises to sanitize the physical disk. The full boundaries are on
 
 Daecore is tested on Windows 11 x64, macOS on Apple silicon and Linux x64 with
 glibc: every change runs the full test suite on all three, and every release is
-installed, set up, updated and removed on all three before it is published.
+installed, set up, updated and removed on all three before it is published. A Mac
+needs macOS 15 or later, and Linux needs glibc 2.28 or later.
+
 Daecore's agent connection program and compiled core are built for those three
 systems only, so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine
 cannot complete setup yet. Apple silicon can use a Metal execution profile; Intel
