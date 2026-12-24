@@ -11,6 +11,7 @@ from tests.packaging.test_ci_workflow_policy import (
     LAUNCHER_PYTHONS,
     PUBLISH_WORKFLOW,
     RELEASE_PROFILE_WORKFLOW,
+    WORKFLOWS,
     _index,
     _load,
     _runs,
@@ -138,7 +139,8 @@ def test_a_push_and_a_release_candidate_run_the_same_install_checks(
 def test_the_locked_core_is_gathered_once_and_checked_against_its_lock(test_workflow, publish_workflow) -> None:
     """One job per run gathers the wheels core.lock names; every other job takes its artifact."""
     gather = 'release_run.py core-wheels'
-    for workflow in (test_workflow, publish_workflow):
+    nightly_workflow = _load(WORKFLOWS / 'nightly.yml')
+    for workflow in (test_workflow, publish_workflow, nightly_workflow):
         assert [job for job, step in _steps(workflow) if gather in str(step.get('run', ''))] == ['locked-core']
         job = workflow['jobs']['locked-core']
         assert job['permissions'] == {'contents': 'read', 'actions': 'read'}, 'a core pre-release is read from its run'
@@ -147,7 +149,7 @@ def test_the_locked_core_is_gathered_once_and_checked_against_its_lock(test_work
     def commands(workflow):
         return [step['run'] for step in workflow['jobs']['locked-core']['steps'] if 'run' in step]
 
-    assert commands(test_workflow) == commands(publish_workflow)
+    assert commands(test_workflow) == commands(publish_workflow) == commands(nightly_workflow)
     # The record of where the core came from travels with the wheels to the rehearsal's receipt.
     assert '--dest locked-core --source-out locked-core/core-source.json' in commands(publish_workflow)[0]
     record = next(step for step in publish_workflow['jobs']['rehearse']['steps']

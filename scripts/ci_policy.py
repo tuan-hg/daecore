@@ -32,6 +32,7 @@ PREFLIGHT_TESTS = (
     'tests/packaging/test_ci_policy.py',
     'tests/packaging/test_ci_workflow_policy.py',
     'tests/packaging/test_native_workflows.py',
+    'tests/packaging/test_nightly_workflow.py',
     'tests/packaging/test_publish_workflows.py',
     'tests/packaging/test_release_run.py',
     'tests/packaging/test_release_custody.py',

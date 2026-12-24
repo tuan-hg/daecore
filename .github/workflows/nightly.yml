@@ -1,0 +1,57 @@
+name: nightly
+
+# Installed checks that do not gate main. A new check starts here, where its
+# failure blocks no push and no release, and joins tests.yml after it has passed
+# on all three systems twice in a row.
+
+on:
+  schedule:
+    # Off the hour, when GitHub starts fewer scheduled runs.
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  native-build:
+    name: native build
+    uses: ./.github/workflows/native-build.yml
+
+  locked-core:
+    name: locked core wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Gather the core wheels core.lock names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
+          --lock src/daecore/_release/core.lock --dest locked-core --source-out locked-core/core-source.json
+      - name: Upload the gathered core wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core/
+          if-no-files-found: error
+          retention-days: 1
+
+  release-profile:
+    name: installed release verifier with uv
+    # Every push runs this profile with pipx. The public installers use uv.
+    needs: [native-build, locked-core]
+    uses: ./.github/workflows/release-profile.yml
+    with:
+      installer: uv

@@ -337,6 +337,15 @@ digest. For a stable version, converting the pre-release into a release
 publishes those same files to PyPI and verifies them there. Publish the core
 before the Daecore version that requires it. [Releasing](releasing.md) has the steps.
 
+**Every night and on request,** the [`nightly`](../../.github/workflows/nightly.yml)
+workflow builds the newest `main` and runs installed checks on all three systems:
+
+- the [release lifecycle](installed-verification.md#full-release-lifecycle) with
+  uv, which the one-line installers use. Every push runs it with pipx.
+
+These checks do not count toward `ci-gate`. A new check starts here and moves to
+the `tests` workflow after it has passed on all three systems twice in a row.
+
 **Every Monday,** the [`lock advisories`](../../.github/workflows/lock-advisories.yml)
 workflow looks up every pinned Python package in the public vulnerability
 database OSV. It fails only when a newer version fixes a security notice.

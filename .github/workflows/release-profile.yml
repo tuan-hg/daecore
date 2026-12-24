@@ -2,6 +2,11 @@ name: installed release verifier
 
 on:
   workflow_call:
+    inputs:
+      installer:
+        description: The tool installer to install Daecore with, `pipx` or `uv`
+        type: string
+        default: pipx
 
 permissions:
   contents: read
@@ -64,10 +69,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring
       - name: Run the release profile
         env:
+          INSTALLER: ${{ inputs.installer }}
           PROFILE_RUNNER: ${{ matrix.os }}
         run: |
           wheel=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir locked-core)
-          verify=(python scripts/verify_installation.py --profile release --manifest dist/release-candidate.json)
+          verify=(python scripts/verify_installation.py --profile release --manifest dist/release-candidate.json --installer "$INSTALLER")
           case "$RUNNER_OS" in
             macOS) verify+=(--macos-keychain) ;;
             Linux) verify=(dbus-run-session -- "${verify[@]}" --linux-keyring) ;;

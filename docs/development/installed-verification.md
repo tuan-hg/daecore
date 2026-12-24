@@ -326,9 +326,10 @@ external migration into product code, or assume it happened.
   automatic and explicit selection through public setup and status.
 
 On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
-Linux x64. Each machine installs the platform wheel with the Core wheel
-that `core.lock` pins for that system. Changes under `core/` are tested
-separately until the app adopts them.
+Linux x64. Each machine installs the platform wheel through pipx with the Core
+wheel that `core.lock` pins for that system. A nightly run repeats the profile
+through uv. Changes under `core/` are tested separately until the app adopts
+them.
 
 The profile starts as soon as the three wheels are built, beside the relay
 tests. It installs them from `release-candidate`, a bundle without relay
