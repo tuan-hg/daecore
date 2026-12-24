@@ -19,8 +19,9 @@ import contextlib
 import math
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,37 +103,32 @@ class PrepareResult:
                         for outcome in self.roles))
 
 
-def _probe_embedder(instance, *, expected_dim: int | None = None) -> None:
+def _all_finite(values) -> bool:
+    return all(math.isfinite(float(value)) for value in values)
+
+
+def _probe_embedder(instance, *, expected_dim: int) -> None:
     """Execute one real embedding and reject incomplete or non-finite output."""
-    vectors = list(instance.embed(['Daecore model readiness probe.']))
+    vectors = [list(vector) for vector in instance.embed(['Daecore model readiness probe.'])]
     if len(vectors) != 1:
         raise RuntimeError('embedder functional probe returned the wrong vector count')
-    vector = list(vectors[0])
-    if not vector or not all(math.isfinite(float(value)) for value in vector):
+    if not vectors[0] or not _all_finite(vectors[0]):
         raise RuntimeError('embedder functional probe returned an invalid vector')
-    if expected_dim is not None and len(vector) != expected_dim:
-        raise RuntimeError(
-            'embedder functional probe returned dimension '
-            f'{len(vector)}, expected {expected_dim}'
-        )
+    if len(vectors[0]) != expected_dim:
+        raise RuntimeError(f'embedder functional probe returned dimension {len(vectors[0])}, expected {expected_dim}')
 
 
-def _probe_reranker(instance, *, batch_size: int | None = None) -> None:
+def _probe_reranker(instance) -> None:
     """Execute one complete rerank and require one finite score per passage."""
-    size = batch_size or int(getattr(instance, 'batch_size', 16))
+    size = int(getattr(instance, 'batch_size', 16))
     warmup_inputs = getattr(instance, 'warmup_inputs', None)
     if callable(warmup_inputs):
         query, passages = warmup_inputs(batch_size=size)
     else:
         query = 'probe retrieval query'
-        passages = [
-            'Probe context passage for local retrieval inference.'
-            for _ in range(size)
-        ]
+        passages = ['Probe context passage for local retrieval inference.'] * size
     scores = list(instance.rerank(query, passages, batch_size=size))
-    if len(scores) != len(passages) or not all(
-        math.isfinite(float(score)) for score in scores
-    ):
+    if len(scores) != len(passages) or not _all_finite(scores):
         raise RuntimeError('reranker functional probe returned invalid scores')
 
 
@@ -376,43 +372,44 @@ class MemoryNeed:
         return self.free_bytes is not None and self.free_bytes < self.needed_bytes
 
 
+def _processor_models(config, profile) -> Iterator[tuple[tuple, list]]:
+    """The files of each model ``profile`` runs on the processor, and how its work there is shaped."""
+    from daecore.inference.hardware import CPU_PROVIDER
+    from daecore.inference.model.registry import get_embed_spec
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
+
+    def on_processor(*roles) -> bool:
+        return any(profile.placement(role).provider == CPU_PROVIDER for role in roles)
+
+    embed = get_embed_spec(str(config.embedder_model))
+    if embed is not None and on_processor(ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING):
+        yield embed.artifacts, [geometry for provider, geometry in embed.batch_geometry if provider == CPU_PROVIDER]
+    rerank = RERANK_BUNDLE_SPECS.get(str(config.reranker_model))
+    if rerank is not None and on_processor(ModelRole.RERANKING):
+        yield rerank.artifacts, [item.geometry for item in rerank.realizations if item.required_provider == CPU_PROVIDER]
+
+
 def processor_memory_need(config, profile) -> MemoryNeed | None:
     """The memory ``profile`` needs for the models it runs on the processor,
     read before anything is downloaded; ``None`` when it runs none there, as
     a profile that keeps both models on a GPU does. Read-only."""
     from daecore.inference.hardware import CPU_PROVIDER
     from daecore.inference.memory_budget import MEMORY_BUDGET
-    from daecore.inference.model.registry import get_embed_spec
-    from daecore.inference.profile import ModelRole
-    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
-    def weights(artifacts) -> int:
-        return sum(item.local_bytes for item in artifacts if not item.local_path.endswith(_NOT_WEIGHTS))
-
-    def on_processor(*roles) -> bool:
-        return any(profile.placement(role).provider == CPU_PROVIDER for role in roles)
-
-    held, rows = 0, []
-    embed = get_embed_spec(str(config.embedder_model))
-    if embed is not None and on_processor(ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING):
-        held += weights(embed.artifacts)
-        rows += [geometry.batch_bytes(geometry.floor_rows, geometry.max_tokens)
-                 for provider, geometry in embed.batch_geometry if provider == CPU_PROVIDER]
-    rerank = RERANK_BUNDLE_SPECS.get(str(config.reranker_model))
-    if rerank is not None and on_processor(ModelRole.RERANKING):
-        held += weights(rerank.artifacts)
-        rows += [item.geometry.batch_bytes(item.geometry.floor_rows, item.geometry.max_tokens)
-                 for item in rerank.realizations if item.required_provider == CPU_PROVIDER]
-    if not held:
+    weights, rows = 0, [0]
+    for artifacts, geometries in _processor_models(config, profile):
+        weights += sum(item.local_bytes for item in artifacts if not item.local_path.endswith(_NOT_WEIGHTS))
+        rows += [geometry.batch_bytes(geometry.floor_rows, geometry.max_tokens) for geometry in geometries]
+    if not weights:
         return None
     # The budget's own reading, so the screens and the model check see one device.
     reading = MEMORY_BUDGET.reading(CPU_PROVIDER)
-    used = reading.device_used_bytes if reading is not None else None
-    return MemoryNeed(
-        needed_bytes=held + max(rows, default=0),
-        installed_bytes=reading.total_bytes if reading is not None else None,
-        free_bytes=reading.total_bytes - used if used is not None else None,
-    )
+    if reading is None:
+        return MemoryNeed(weights + max(rows), installed_bytes=None, free_bytes=None)
+    used = reading.device_used_bytes
+    return MemoryNeed(weights + max(rows), installed_bytes=reading.total_bytes,
+                      free_bytes=None if used is None else reading.total_bytes - used)
 
 
 @contextlib.contextmanager
@@ -438,6 +435,145 @@ def retry_with_every_file(exc: BaseException) -> bool:
         return False
     restart_model_workers()
     return True
+
+
+def _no_device_for_reranker(exc: Exception) -> bool:
+    """Whether the reranker has nothing to run on here. Only an accelerator can be missing: a CPU reranker that
+    cannot be built has failed, whatever error the session construction raised."""
+    from daecore.inference.providers import rerank_providers
+    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
+
+    try:
+        return isinstance(exc, RerankerProviderUnavailable) and rerank_providers()[:1] != ['CPUExecutionProvider']
+    except Exception:  # noqa: BLE001 - the model's own failure is the one to report
+        return False
+
+
+def _failed_outcome(role: str, model: str, exc: Exception) -> RolePrepareOutcome:
+    """What a model's last error means for the run, and what clears it when something can."""
+    from daecore.inference.failures import memory_refusal
+    from daecore.private_files import ControlCustodyError, custody_refusal
+
+    state, detail = PREPARE_FAILED, f'{model}: {exc}'
+    if role == 'reranker' and _no_device_for_reranker(exc):
+        state, detail = PREPARE_DEGRADED, f'skipped — {exc}; search ranks results without it'
+    if isinstance(exc, ControlCustodyError):
+        problem, remedy = custody_refusal(exc)
+        return RolePrepareOutcome(role, state, problem, exc.path, remedy)
+    refusal = memory_refusal(exc)
+    if refusal is not None:
+        return RolePrepareOutcome(role, state, refusal[0], remedy=refusal[1])
+    return RolePrepareOutcome(role, state, detail)
+
+
+class _Tries:
+    """The tries one model's work gets: again while a refusal is temporary, and once more with every package file back."""
+
+    def __init__(self, wait: MemoryWait, announce, runs_with_every_file: Callable[[Exception], bool]) -> None:
+        self._wait, self._announce, self._runs_with_every_file = wait, announce, runs_with_every_file
+        # Measured from the first refusal: the download before it can take minutes and must not use the wait up.
+        self._refused_at: float | None = None
+        self._restored = False
+
+    def next_in(self, exc: Exception) -> float | None:
+        """Seconds until the try after ``exc``, or ``None`` when that was the last."""
+        if self._worth_waiting(exc):
+            if self._announce is not None:
+                self._announce(exc)
+            return self._wait.interval
+        if self._restored or not self._runs_with_every_file(exc):
+            return None
+        self._restored = True
+        return 0.0
+
+    def _worth_waiting(self, exc: Exception) -> bool:
+        from daecore.inference.failures import AcceleratorError
+
+        if not isinstance(exc, AcceleratorError) or not exc.temporary:
+            return False
+        if self._refused_at is None:
+            self._refused_at = self._wait.clock()
+        limit = self._wait.seconds
+        if limit is None and not exc.capacity_refused:
+            limit = MemoryWait().seconds  # Only memory a person can free is worth a wait without a limit.
+        return limit is None or self._wait.clock() - self._refused_at < limit
+
+
+class _Preparation:
+    """One run over both models, and what became of each."""
+
+    def __init__(self, config, observe, wait: MemoryWait) -> None:
+        self.embedder, self.reranker = str(config.embedder_model), str(config.reranker_model)
+        self._observe, self._wait = observe, wait
+        self.outcomes: list[RolePrepareOutcome] = []
+
+    def prepare(self, role: str, model: str, work: Callable[[], object]) -> RolePrepareOutcome:
+        with self._observe(role, model) as report:
+            tries = _Tries(self._wait, getattr(report, 'waiting', None), partial(self._runs_with_every_file, role))
+            outcome = self._settle(role, model, work, tries)
+            report(outcome)
+        self.outcomes.append(outcome)
+        return outcome
+
+    def _settle(self, role: str, model: str, work, tries: _Tries) -> RolePrepareOutcome:
+        while True:
+            try:
+                work()
+                return RolePrepareOutcome(role, PREPARE_READY, model)
+            except Exception as exc:  # noqa: BLE001 - the outcome record carries the evidence
+                pause = tries.next_in(exc)
+                if pause is None:
+                    return _failed_outcome(role, model, exc)
+            # Outside the handler: the refused attempt's error, and what it still references, is released before the wait.
+            if pause:
+                self._wait.sleep(pause)
+
+    def _runs_with_every_file(self, role: str, exc: Exception) -> bool:
+        """Only a model whose own files arrived whole can be missing a package file."""
+        from daecore.inference.model.bundle_state import bundle_ready
+
+        try:
+            bundle = _role_bundles(self.embedder, self.reranker)[('embedder', 'reranker').index(role)]
+            return bundle is not None and bundle_ready(bundle) and retry_with_every_file(exc)
+        except Exception as failed:  # noqa: BLE001 - the model's own failure is the one to report
+            stderr_note(f'daecore: the {role} check could not be tried again: {failed}')
+            return False
+
+    def finish(self, collect: Callable[[], CacheCollectionReport]) -> PrepareResult:
+        """Record which files this runtime uses, then collect those no runtime does."""
+        try:
+            self._record_ownership()
+        except Exception as exc:  # noqa: BLE001 - ownership must affect the verdict
+            self.outcomes.append(RolePrepareOutcome(
+                'model ownership', PREPARE_DEGRADED,
+                f'model ownership was not recorded ({exc}); cache collection skipped',
+            ))
+            return self.result(CacheCollectionReport(
+                blockers=('model ownership was not recorded; collection skipped',),
+            ))
+        try:
+            cache = collect()
+        except Exception as exc:  # noqa: BLE001 - collection remains advisory
+            cache = CacheCollectionReport(errors=(exception_text.reason(exc),))
+        return self.result(cache)
+
+    def _record_ownership(self) -> None:
+        # One complete runtime snapshot before anything is collected. Successful live loaders also add their selected
+        # bundle, so a later provider change cannot leave daemon ownership frozen at this snapshot.
+        from daecore.inference.model.bundle_state import bundle_ready
+        from daecore.inference.model.cache import record_runtime_lease
+
+        ready = {outcome.role for outcome in self.outcomes if outcome.state == PREPARE_READY}
+        embedder, reranker = _role_bundles(self.embedder, self.reranker)
+        bundles = [embedder] if embedder is not None and 'embedder' in ready else []
+        # Keep the release bundle leased while any resident role may use it.
+        if reranker is not None and bundle_ready(reranker):
+            bundles.append(reranker)
+        degraded = any(outcome.state == PREPARE_DEGRADED for outcome in self.outcomes)
+        record_runtime_lease(bundles, preserve_existing=degraded)
+
+    def result(self, cache: CacheCollectionReport | None = None) -> PrepareResult:
+        return PrepareResult(tuple(self.outcomes), cache=cache)
 
 
 def prepare_models(config, *, observe=None, collect, require_mapping,
@@ -476,155 +612,17 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     bound. ``require_mapping`` receives the probed reranker's identities and
     raises when no packaged relevance mapping reads its scores; retrieval owns
     that catalog, so it arrives bound the same way."""
-    from daecore.inference.failures import AcceleratorError, memory_refusal
-    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
-    from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
 
-    observe = observe or _null_observe
-    wait = memory_wait or MemoryWait()
-    bounded = wait.seconds if wait.seconds is not None else MemoryWait().seconds
-    embedder = str(config.embedder_model)
-    reranker = str(config.reranker_model)
-    model_policy.check_model_allowed(
-        embedder, model_policy.ALLOWED_EMBEDDER_MODELS, 'embedder',
-    )
-    model_policy.check_model_allowed(
-        reranker, model_policy.ALLOWED_RERANKER_MODELS, 'reranker',
-    )
-    outcomes: list[RolePrepareOutcome] = []
-
-    def _runnable_with_every_file(role: str, exc: Exception) -> bool:
-        """Only a model whose own files arrived whole can be missing a package file."""
-        from daecore.inference.model.bundle_state import bundle_ready
-
-        try:
-            bundle = _role_bundles(embedder, reranker)[('embedder', 'reranker').index(role)]
-            return bundle is not None and bundle_ready(bundle) and retry_with_every_file(exc)
-        except Exception as failed:  # noqa: BLE001 - the model's own failure is the one to report
-            stderr_note(f'daecore: the {role} check could not be tried again: {failed}')
-            return False
-
-    def _run(role: str, detail: str, work, failed_outcome) -> RolePrepareOutcome:
-        with observe(role, detail) as report:
-            # The wait is measured from the first refusal: the download before
-            # it can take minutes and must not use the wait up.
-            refused_at = None
-            retried = False
-            while True:
-                waiting = retrying = False
-                try:
-                    work()
-                    outcome = RolePrepareOutcome(role, PREPARE_READY, detail)
-                except Exception as exc:  # noqa: BLE001 — the outcome record carries the evidence
-                    if isinstance(exc, AcceleratorError) and exc.temporary:
-                        refused_at = wait.clock() if refused_at is None else refused_at
-                        # Only memory a person can free is worth a wait without a limit.
-                        limit = wait.seconds if exc.capacity_refused else bounded
-                        waiting = limit is None or wait.clock() - refused_at < limit
-                    if waiting:
-                        announce = getattr(report, 'waiting', None)
-                        if announce is not None:
-                            announce(exc)
-                    elif not retried and _runnable_with_every_file(role, exc):
-                        retried = retrying = True
-                    else:
-                        try:
-                            outcome = failed_outcome(exc)
-                        except Exception:  # noqa: BLE001 — a broken callback must not
-                            # mask the original failure or leave `outcome` unbound
-                            outcome = RolePrepareOutcome(
-                                role, PREPARE_FAILED, f'{detail}: {exc}'
-                            )
-                        if isinstance(exc, ControlCustodyError):
-                            problem, remedy = custody_refusal(exc)
-                            outcome = RolePrepareOutcome(role, outcome.state, problem, exc.path, remedy)
-                        elif (refusal := memory_refusal(exc)) is not None:
-                            outcome = RolePrepareOutcome(role, outcome.state, refusal[0], remedy=refusal[1])
-                if not waiting and not retrying:
-                    break
-                # Outside the handler: the refused attempt's error, and what
-                # it still references, is released before the wait.
-                if waiting:
-                    wait.sleep(wait.interval)
-            report(outcome)
-        outcomes.append(outcome)
-        return outcome
-
-    result = _run(
-        'embedder',
-        embedder,
-        lambda: prepare_embedder(embedder),
-        lambda exc: RolePrepareOutcome(
-            'embedder', PREPARE_FAILED, f'{embedder}: {exc}'
-        ),
-    )
-    if result.state == PREPARE_FAILED:
-        return PrepareResult(tuple(outcomes))
-
-    def _reranker_outcome(exc: Exception) -> RolePrepareOutcome:
-        from daecore.inference.providers import rerank_providers
-
-        # Only an accelerator can be missing; a CPU reranker that cannot be
-        # built has failed, whatever error the session construction raised.
-        if isinstance(exc, RerankerProviderUnavailable) and rerank_providers()[:1] != ['CPUExecutionProvider']:
-            return RolePrepareOutcome(
-                'reranker',
-                PREPARE_DEGRADED,
-                f'skipped — {exc}; search ranks results without it',
-            )
-        return RolePrepareOutcome('reranker', PREPARE_FAILED, f'{reranker}: {exc}')
-
-    _run('reranker', reranker, lambda: require_mapping(prepare_reranker(reranker)), _reranker_outcome)
-    prepared = PrepareResult(tuple(outcomes))
-    if prepared.state == PREPARE_FAILED:
-        return prepared
-
-    # Preparation publishes one complete runtime snapshot before it collects.
-    # Successful live loaders also add their selected bundle, so a later
-    # provider change cannot leave daemon ownership frozen at this snapshot.
-    from daecore.inference.model.cache import record_runtime_lease
-
-    by_role = {row.role: row for row in outcomes}
-
-    def _publish_ownership() -> None:
-        from daecore.inference.model.bundle_state import bundle_ready
-
-        embed, rerank = _role_bundles(embedder, reranker)
-        bundles = []
-        if by_role['embedder'].state == PREPARE_READY and embed is not None:
-            bundles.append(embed)
-        # Keep the release bundle leased while any resident role may use it.
-        if rerank is not None and bundle_ready(rerank):
-            bundles.append(rerank)
-        record_runtime_lease(
-            bundles,
-            preserve_existing=any(
-                outcome.state == PREPARE_DEGRADED for outcome in outcomes
-            ),
-        )
-
-    try:
-        _publish_ownership()
-    except Exception as exc:  # noqa: BLE001 - ownership must affect the verdict
-        outcomes.append(RolePrepareOutcome(
-            'model ownership',
-            PREPARE_DEGRADED,
-            f'model ownership was not recorded ({exc}); cache collection skipped',
-        ))
-        return PrepareResult(
-            tuple(outcomes),
-            cache=CacheCollectionReport(
-                blockers=('model ownership was not recorded; collection skipped',),
-            ),
-        )
-    try:
-        cache = collect()
-    except Exception as exc:  # noqa: BLE001 - collection remains advisory
-        cache = CacheCollectionReport(
-            errors=(exception_text.reason(exc),),
-        )
-    return PrepareResult(tuple(outcomes), cache=cache)
+    run = _Preparation(config, observe or _null_observe, memory_wait or MemoryWait())
+    model_policy.check_model_allowed(run.embedder, model_policy.ALLOWED_EMBEDDER_MODELS, 'embedder')
+    model_policy.check_model_allowed(run.reranker, model_policy.ALLOWED_RERANKER_MODELS, 'reranker')
+    roles = (('embedder', run.embedder, lambda: prepare_embedder(run.embedder)),
+             ('reranker', run.reranker, lambda: require_mapping(prepare_reranker(run.reranker))))
+    for role, model, work in roles:
+        if run.prepare(role, model, work).state == PREPARE_FAILED:
+            return run.result()
+    return run.finish(collect)
 
 
 def _role_bundles(embedder: str, reranker: str) -> tuple:

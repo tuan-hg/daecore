@@ -44,7 +44,7 @@ def _render_flat(stream: io.StringIO) -> str:
 def _render_lifecycle(stream: io.StringIO) -> str:
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.config import ResourcesConfig
-    from daecore.inference.model_preparation import PreparePlan
+    from daecore.inference.model_preparation import PreparePlan, PrepareResult
 
     config = SimpleNamespace(embedder_model="org/embed", reranker_model="org/rerank", resources=ResourcesConfig(),
                              index_path='index.db')
@@ -57,7 +57,7 @@ def _render_lifecycle(stream: io.StringIO) -> str:
         ),
         mock.patch(
             "daecore.inference.model_preparation.prepare_models",
-            return_value=SimpleNamespace(roles=(), cache=None),
+            return_value=PrepareResult(()),
         ),
         mock.patch("daecore.inference.model_progress.model_preparation_observer"),
     ):

@@ -10,50 +10,58 @@ from daecore.term import format_bytes
 
 def report_capacity_preparation(preparation, *, rerun: str, stream, error_stream=None) -> bool:
     """Show measured space separately from removal and refuse unproved capacity."""
+    error_stream = stream if error_stream is None else error_stream
+    if preparation.cleanup is not None:
+        _report_cleanup(preparation, stream, error_stream)
+    if preparation.after.transfers:
+        _report_need(preparation.after, stream)
+    if not preparation.allowed:
+        _refuse(preparation, rerun, error_stream)
+    return preparation.allowed
+
+
+def _report_cleanup(preparation, stream, error_stream) -> None:
     from daecore import term
 
-    error_stream = stream if error_stream is None else error_stream
-    plan = preparation.after
-    cleanup = preparation.cleanup
-    if cleanup is not None:
-        removed = cleanup['bytes_removed']
-        term.step('info', 'Cleanup',
-                  detail=(f'removed {format_bytes(removed)} of file data' if removed else
-                          'no file data removed'), stream=stream)
-        if cleanup['errors']:
-            term.step('warn', 'Cleanup incomplete', detail=cleanup['errors'][0], stream=error_stream)
-        if cleanup['deferred']:
-            term.step('info', 'Cleanup deferred',
-                      detail=(f'{term.count(cleanup["deferred"], "item")} still protected or busy; '
-                              f'{term.for_details("daecore status -v")}'),
-                      stream=stream)
-        before = preparation.before.free_disk_bytes
-        if before is not None and plan.free_disk_bytes is not None:
-            term.step('info', 'Volume free space',
-                      detail=f'{format_bytes(before)} before · {format_bytes(plan.free_disk_bytes)} after', stream=stream)
-    if plan.transfers:
-        bound = 'at least ' if plan.has_unknown_sizes else ''
-        installed_bound = 'at least ' if any(item.installed_bytes is None for item in plan.transfers) else ''
-        available = f'{format_bytes(plan.free_disk_bytes)} available' if plan.free_disk_bytes is not None else 'available space unknown'
-        term.step('info', 'Disk space',
-                  detail=f'{installed_bound}{format_bytes(plan.known_installed_bytes)} installed output · '
-                         f'{bound}{format_bytes(plan.known_required_disk_bytes)} peak additional · {available}', stream=stream)
-    if preparation.allowed:
-        return True
+    removed, errors, deferred = (preparation.cleanup[name] for name in ('bytes_removed', 'errors', 'deferred'))
+    term.step('info', 'Cleanup',
+              detail=f'removed {format_bytes(removed)} of file data' if removed else 'no file data removed', stream=stream)
+    if errors:
+        term.step('warn', 'Cleanup incomplete', detail=errors[0], stream=error_stream)
+    if deferred:
+        term.step('info', 'Cleanup deferred', stream=stream,
+                  detail=f'{term.count(deferred, "item")} still protected or busy; {term.for_details("daecore status -v")}')
+    before, after = preparation.before.free_disk_bytes, preparation.after.free_disk_bytes
+    if before is not None and after is not None:
+        term.step('info', 'Volume free space',
+                  detail=f'{format_bytes(before)} before · {format_bytes(after)} after', stream=stream)
+
+
+def _report_need(plan, stream) -> None:
+    from daecore import term
+
+    bound = 'at least ' if plan.has_unknown_sizes else ''
+    installed_bound = 'at least ' if any(item.installed_bytes is None for item in plan.transfers) else ''
+    free = plan.free_disk_bytes
+    available = f'{format_bytes(free)} available' if free is not None else 'available space unknown'
+    term.step('info', 'Disk space',
+              detail=f'{installed_bound}{format_bytes(plan.known_installed_bytes)} installed output · '
+                     f'{bound}{format_bytes(plan.known_required_disk_bytes)} peak additional · {available}', stream=stream)
+
+
+def _refuse(preparation, rerun: str, stream) -> None:
+    from daecore import term
+
     if preparation.sufficient is None:
         term.step('fail', 'Cannot establish disk capacity for model preparation',
                   detail='required sizes or available space are unknown; nothing was downloaded',
-                  fix=f'check model storage with `daecore doctor -v`, then run `{rerun}`', stream=error_stream)
-        return False
-    term.step(
-        'fail', 'Not enough disk space for model preparation',
-        detail=(f'requires at least {format_bytes(plan.known_required_disk_bytes)} but only '
-                f'{format_bytes(plan.free_disk_bytes)} is free; nothing was downloaded'),
-        fix=(f'free {format_bytes(plan.known_required_disk_bytes - plan.free_disk_bytes)} '
-             f'on the model volume, then run {rerun}'),
-        stream=error_stream,
-    )
-    return False
+                  fix=f'check model storage with `daecore doctor -v`, then run `{rerun}`', stream=stream)
+        return
+    needed, free = preparation.after.known_required_disk_bytes, preparation.after.free_disk_bytes
+    term.step('fail', 'Not enough disk space for model preparation',
+              detail=(f'requires at least {format_bytes(needed)} but only {format_bytes(free)} is free; '
+                      'nothing was downloaded'),
+              fix=f'free {format_bytes(needed - free)} on the model volume, then run {rerun}', stream=stream)
 
 
 def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity, require_mapping):
