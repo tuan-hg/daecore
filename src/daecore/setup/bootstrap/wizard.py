@@ -78,6 +78,7 @@ class InstallWizard:
                     yield self.flow
             finally:
                 self.live, self.screen = None, self.stream
+                self.row.rest()
 
     def _progress(self):
         from daecore.term.capabilities import term_width
@@ -118,6 +119,7 @@ class InstallWizard:
                         selected=self.choices.get(number), install=install, remeasure=remeasure)
         if self.live is not None:
             self.live.stop()
+            self.row.rest()
         try:
             view.run(lambda columns: step_line(STEPS, number, columns),
                      stream=self.screen, input=self.input, output=self.output)

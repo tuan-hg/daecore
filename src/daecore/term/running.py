@@ -14,6 +14,7 @@ from daecore.term.formatting import fmt_clock, fmt_eta_coarse, measured
 from daecore.term.loader import LABEL_COLUMN, frame, lead, working
 from daecore.term.styled_text import with_elapsed, with_reason
 from daecore.term.tables import bar_cells
+from daecore.term.taskbar import Taskbar
 from daecore.term.wrapping import visible_len, wrap_row
 
 _TEXT = ' ' * LABEL_COLUMN
@@ -174,12 +175,19 @@ def _padded(words: str, column: int) -> str:
 
 class Redrawn:
     """The running row of one command, drawn again and again: the loader turns by the clock from ``since`` on, and
-    every bar starts where the one with the longest words did."""
+    every bar starts where the one with the longest words did. The terminal's tab and taskbar button follow it until
+    :meth:`rest`."""
 
     def __init__(self, stream, *, since: float) -> None:
         self._s, self._since, self._column = stream, since, 0
+        self._taskbar = Taskbar(stream)
+
+    def rest(self) -> None:
+        """Nothing runs now, or a question waits for its answer."""
+        self._taskbar.clear()
 
     def draw(self, running: Running, width: int, *, began: float | None = None) -> str:
+        self._taskbar.show(running.event)
         if running.event.total is not None:
             self._column = max(self._column, running.column)
         mark = style(frame(time.monotonic() - self._since, self._s), 'bold', stream=self._s)

@@ -121,6 +121,10 @@ class StepRow:
     def draw(self, label: str, nested: tuple[Running, ...], *, began: float) -> str:
         return self._row.draw(_shown(label, nested), live_width(self._stream), began=began)
 
+    def rest(self) -> None:
+        """A page with a question took the screen, or setup ended."""
+        self._row.rest()
+
 
 def _shown(label: str, nested: tuple[Running, ...]) -> Running:
     if not nested:

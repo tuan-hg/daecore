@@ -137,6 +137,7 @@ class _Animated:
         live, self.live = self.live, None
         if live is not None:
             _stop_renderer(self._s, live)
+        self._row.rest()
 
     def close(self) -> None:
         self._running = None

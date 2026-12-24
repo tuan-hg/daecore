@@ -580,6 +580,8 @@ def _sandbox_user_dirs(home: Path, control: Path) -> None:
         os.environ.pop(key, None)
     # Discovery reads git's global config and excludes file under the home.
     os.environ.pop('XDG_CONFIG_HOME', None)
+    # Windows Terminal, where a developer may run these tests, gets a code of its own beside every running row.
+    os.environ.pop('WT_SESSION', None)
 
 
 # Collection, class and module setup, and session fixtures run outside every
