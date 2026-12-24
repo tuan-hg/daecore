@@ -377,9 +377,13 @@ The file watcher and routine scans run inside the service. In a Git
 workspace, you may briefly see `git` while Daecore checks whether a
 document still matches its last commit before using that commit's date.
 
-Agent apps start their own **Daecore Agent Connection** processes. Windows
-can list them separately or under the agent app. The group total then
-excludes those connections. Use `daecore status` for the combined RAM reading.
+Agent apps start their own **Daecore Agent Connection** processes, which stay
+outside the **Daecore** group. Recent versions of Windows 11 can list them
+under the app that started them, such as **Claude**. Other versions give them
+rows of their own, and can do the same for **Daecore File Check**.
+
+The total beside a group covers only the rows inside it. Use `daecore status`
+for the combined RAM reading.
 
 On Linux, `ps -eo pid,comm` can show `daecore-host` and `daecore-relay`.
 Names take effect after setup or an update and, for existing connections,
