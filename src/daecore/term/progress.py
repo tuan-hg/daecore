@@ -39,8 +39,6 @@ class Progress:
         total: int | None,
         *,
         stream=None,
-        show_eta: bool = True,
-        counts: bool = True,
         unit: str | None = None,
         tally: str | None = None,
         heading: tuple[str, str | None] | None = None,
@@ -49,23 +47,23 @@ class Progress:
         done: int = 0,
         remote: bool = False,
     ) -> None:
-        if (total is None) != (tally is not None):
-            raise ValueError('a running count needs total=None and its tally word')
+        if total is None and tally is None:
+            raise ValueError('a count without a total needs its tally word')
         self.label = safe_text(label).strip()
         self.tally = safe_text(tally) if tally is not None else None
         self.heading = (safe_text(heading[0]), safe_text(heading[1]) if heading[1] else None) if heading else None
-        self.total = 0 if total is None else max(0, int(total))
+        self.total = None if total is None else max(0, int(total))
         self.stream = _OUTPUT.get() or (stream if stream is not None else sys.stderr)
-        self.show_eta = bool(show_eta) and tally is None
-        self.counts, self.unit = bool(counts), unit
+        self.unit = unit
         self._settle = bool(settle)
         # A bar that takes over a loader's wait keeps its time. Its estimate starts from here: neither that wait nor
         # work that was ``done`` before says how fast the rest goes.
         self._start = time.monotonic() if started is None else started
         self._done = done
+        self._filled: float | None = None
         self._place = self._note = ''
         self._remote = remote
-        self._estimate = Estimate(self.total)
+        self._estimate = Estimate(self.total or 0)
         self._estimate.restart(time.monotonic() - self._start, done)
         self._closed = False
         self._in_flow = False
@@ -75,12 +73,12 @@ class Progress:
 
     @property
     def _has_work(self) -> bool:
-        return self.total > 0 or self.tally is not None
+        return self.total is None or self.total > 0
 
     def _event(self) -> ProgressEvent:
-        return ProgressEvent(self.label, self._done, None if self.tally is not None else self.total, note=self._note,
-                             unit=self.unit, tally=self.tally, place=self._place, heading=self.heading,
-                             left=self._estimate.seconds, counts=self.counts, remote=self._remote)
+        return ProgressEvent(self.label, self._done, self.total, note=self._note, unit=self.unit, tally=self.tally,
+                             place=self._place, heading=self.heading, left=self._estimate.seconds, remote=self._remote,
+                             filled=self._filled)
 
     def _show(self) -> None:
         """Give the row its first event, whether or not the bar was entered as a context."""
@@ -116,22 +114,23 @@ class Progress:
             self._place = text
             self._publish()
 
-    def update(self, done: int, *, note: str = '') -> None:
-        """Take a new count. ``note`` says what holds the work up, in place of its share and time left."""
+    def update(self, done: int, *, note: str = '', filled: float | None = None) -> None:
+        """Take a new count. ``note`` says what holds the work up, in place of its share and time left, and ``filled``
+        how far the bar is when work that has not ended counts too."""
         if self._closed or not self._has_work:
             return
-        self._note = safe_text(note)
-        self._done = max(0, int(done)) if self.tally is not None else min(int(done), self.total)
-        if self.show_eta:
+        self._note, self._filled = safe_text(note), filled
+        self._done = max(0, int(done)) if self.total is None else min(int(done), self.total)
+        if self.tally is None:
             self._estimate.update(time.monotonic() - self._start, self._done, complete=self._done >= self.total)
         if self._shown is None:
             self._show()
         self._publish()
 
     def _settled_detail(self) -> str | None:
-        if self.tally is not None:
+        if self.total is None:
             return f'{self._done:,} {self.tally}'
-        return measured(self._done, self.total, unit=self.unit) if self.counts else None
+        return measured(self._done, self.total, unit=self.unit)
 
     def close(self, status: str = 'ok') -> None:
         if self._closed:

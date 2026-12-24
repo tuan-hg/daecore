@@ -75,7 +75,7 @@ class Running:
         self.told: tuple | None = None
         self.step = event.step
         self._heard = self._counted = time.monotonic()
-        self._from = event.done or 0
+        self._from = event.reach
 
     @property
     def words(self) -> tuple[str, str]:
@@ -93,13 +93,13 @@ class Running:
 
     def update(self, event: ProgressEvent) -> None:
         now = time.monotonic()
-        if self.is_measured and event.done != self.event.done:
+        if self.is_measured and event.reach != self.event.reach:
             self._from, self._counted = self._reached(now), now
         self.event, self._heard = event, now
 
     def _reached(self, now: float) -> float:
         """The count its bar shows: it glides to a new one, because work that ends in bursts would make it jump."""
-        return self._from + (self.event.done - self._from) * min(1.0, (now - self._counted) / _GLIDE)
+        return self._from + (self.event.reach - self._from) * min(1.0, (now - self._counted) / _GLIDE)
 
     def _left(self, now: float) -> str:
         """The time that remains, counted down since it was estimated."""
@@ -135,25 +135,28 @@ class Running:
         event = self.event
         if event.total is None:
             return [canvas.leading(_padded(words, self.column) + canvas.dim(f'{event.done:,} {event.tally}'))]
-        full = measured(event.total, event.total, unit=event.unit) if event.counts else ''
+        full = measured(event.total, event.total, unit=event.unit)
         ends = 0 if use_unicode(canvas.stream) else 2
-        room = canvas.width - LABEL_COLUMN - ends - 2 - len(full) - _AFTER_COUNT
+        after = visible_len(event.tally) + 1 if event.tally else _AFTER_COUNT
+        room = canvas.width - LABEL_COLUMN - ends - 2 - len(full) - after
         columns = (max(canvas.column, self.column), self.column)
         start = next((column for column in columns if room - column - 2 >= _FEWEST), None)
         cells = max(6, min(_CELLS, room if start is None else room - start - 2))
-        reached = self._reached(now) if canvas.mark else event.done
+        reached = self._reached(now) if canvas.mark else event.reach
         bar = bar_cells(reached, event.total, cells, stream=canvas.stream) + '  ' + canvas.dim(self._tail(full, now, canvas))
         if start is None:
             return [canvas.leading(words), canvas.row(bar)]
         return [canvas.leading(_padded(words, start) + bar)]
 
     def _tail(self, full: str, now: float, canvas: Canvas) -> str:
-        """What follows the bar: the count, as wide as its last one, then what stops the work, or the share and the
-        time left."""
+        """What follows the bar: the count, as wide as its last one, then what stops the work, what is counted, or the
+        share and the time left."""
         event = self.event
-        count = measured(event.done, event.total, unit=event.unit).rjust(len(full)) if event.counts else ''
-        share = f'{event.done * 100 // event.total if event.total else 0}%'
+        count = measured(event.done, event.total, unit=event.unit).rjust(len(full))
         stopped = self._stopped(now)
+        if event.tally and not stopped:
+            return f'{count} {event.tally}'
+        share = f'{event.done * 100 // event.total if event.total else 0}%'
         rest = (stopped,) if stopped else (share.rjust(4), self._left(now))
         return f' {glyph("·", canvas.stream)} '.join(filter(None, (count, *rest)))
 

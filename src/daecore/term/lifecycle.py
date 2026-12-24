@@ -170,7 +170,7 @@ class LifecycleFlow(Flow):
         """Show a routine success/info event until the next change."""
         self._use.row.mention(unmeasured(label, detail, passing=True), above=self._running)
 
-    def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:
+    def finish(self, status: str, *, detail: str | None = None, title: str | None = None, also: str = '') -> None:
         """Close the flow exactly once with a terminal lifecycle state.
 
         A flow with a title closes with a blank line, the verdict and ``detail``
@@ -178,7 +178,8 @@ class LifecycleFlow(Flow):
         closes with a single result line, the verdict with ``detail`` beside
         it, while the row holds it; a terminal too narrow moves the detail
         beneath, as for a titled flow. Without ``title`` the verdict is the
-        flow's own word for ``status``, when it was given one.
+        flow's own word for ``status``, when it was given one. ``also`` follows
+        it on the same line, set back.
         """
         if self._finished:
             return
@@ -194,7 +195,7 @@ class LifecycleFlow(Flow):
         finally:
             self._close()
         verdict = Verdict(status, elapsed, title=safe_text(title) if title is not None else None,
-                          detail=safe_text(detail) if detail is not None else None)
+                          detail=safe_text(detail) if detail is not None else None, also=safe_text(also))
         lines = verdict.lines(self._s, beside=self.title is None)
         emit_text(self._s, '\n'.join(['', *lines] if self.title is not None else lines) + '\n')
 

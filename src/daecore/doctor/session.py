@@ -118,15 +118,13 @@ def run_doctor(
     *,
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
-    progress_factory: Any | None = None,
+    progress: Any | None = None,
     scratch_root: Path | str | None = None,
 ) -> DoctorResult:
     """Run every available required proof under one pinned observation lease.
 
-    ``progress_factory`` is the runner's live progress, such as the CLI's
-    :class:`~daecore.doctor.progress.CheckProgress`: called with the number of
-    checks that will run, it returns a context told when each check begins and
-    how far through its own work it is.
+    ``progress`` shows the run as it goes, such as the CLI's
+    :class:`~daecore.doctor.progress.CheckProgress`.
     """
     started_monotonic = time.monotonic()
     started_at = utc_now()
@@ -199,7 +197,7 @@ def run_doctor(
             scratch_capacity=lambda: _scratch_capacity(scratch_root),
             unavailable=provider_set.unavailable, blocker=blocker,
         )
-        result = runner.run(progress_factory=progress_factory)
+        result = runner.run(progress=progress)
         return replace(result, duration_ms=max(0, round((time.monotonic() - started_monotonic) * 1000)))
 
 

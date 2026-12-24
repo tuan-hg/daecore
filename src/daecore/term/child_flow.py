@@ -45,7 +45,7 @@ class ChildFlow(Flow):
     def complete_stage(self, *, timed: bool = True) -> None:
         """The parent owns completed major stages, not composed child work."""
 
-    def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:
+    def finish(self, status: str, *, detail: str | None = None, title: str | None = None, also: str = '') -> None:
         if self._finished:
             return
         self._finished = True

@@ -78,35 +78,27 @@ class _Page:
         return [_BENEATH + (term.style(line, 'dim', stream=self.stream) if dim else line) for line in lines]
 
 
-def _row_lines(check: CheckResult, page: _Page) -> list[str]:
-    """A check's mark and name; anything but a pass adds a dim dash and its reason."""
+def _row_lines(check: CheckResult, page: _Page, seconds: float | None) -> list[str]:
+    """A check's mark and name, with its time on a full page; anything but a pass adds a dim dash and its reason."""
     stream = page.stream
     glyph, styles = _MARKS[AreaPresentation.UNVERIFIED if check.evidence_gap else AreaPresentation(check.verdict.value)]
     text = f'{term.style(term.glyph(glyph, stream), *styles, stream=stream)} {safe_text(check.name)}'
+    if page.verbose and seconds is not None:
+        text = term.with_elapsed(text, term.fmt_secs(seconds), stream)
     if check.verdict is not DoctorVerdict.PASS:
         text = term.with_reason(text, safe_text(check.message or message_for_reason(check.reason_code)), stream)
     return term.wrap_row(text, page.width, prefix=_CHECK, hang=_BENEATH + '  ').split('\n')
 
 
-def _timing_lines(check: CheckResult, page: _Page, seconds: float | None) -> list[str]:
-    """When the check ran, as status shows times, and how long it took; JSON keeps the instant and digest."""
-    from daecore.time_utils import parse_time
-
-    observed = parse_time(check.observed_at) if check.observed_at else None
-    if observed is None:
-        return []
-    took = '' if seconds is None else f' · {term.fmt_secs(seconds)}'
-    return [_BENEATH + term.style(f"checked {term.format_when(observed)}{took}", "dim", stream=page.stream)]
-
-
 def check_lines(check: CheckResult, *, width: int, verbose: bool, stream, seconds: float | None = None) -> list[str]:
     """One check: its row, its numbers and, for a problem, its evidence above its fix.
 
-    A passing check shows its evidence only with ``verbose``, which also adds when each check ran.
+    A passing check shows its evidence only with ``verbose``, which also adds how long each check took. JSON keeps
+    when it ran.
     """
     page = _Page(stream, width, verbose)
     problem = check.verdict is not DoctorVerdict.PASS
-    lines = _row_lines(check, page)
+    lines = _row_lines(check, page, seconds)
     if numbers := _count_note(check):
         lines += page.beneath(numbers, dim=True, least=12)
     if problem or verbose:
@@ -114,8 +106,6 @@ def check_lines(check: CheckResult, *, width: int, verbose: bool, stream, second
             lines += page.beneath(detail)
     if problem and check.action:
         lines += term.fix_lines(_fix_text(check.action), indent=_BENEATH, width=max(23, width), stream=stream)
-    if verbose:
-        lines += _timing_lines(check, page, seconds)
     return lines
 
 
@@ -208,9 +198,9 @@ def _render_times(times: DoctorTimes | None, output) -> None:
     """The run's phases, once its checks were timed."""
     if times is None or not times.spans:
         return
-    phases = (('preparing', times.preparing), ('checks', _span(times.spans.values())), ('saving', times.saving))
+    spent = {'checks': _span(times.spans.values()), **times.phases}
     term.step('info', 'Time', detail=' · '.join(
-        f'{name} {term.fmt_secs(seconds)}' for name, seconds in phases if seconds is not None),
+        f'{name} {term.fmt_secs(spent[name])}' for name in ('reading', 'checks', 'comparing', 'saving') if name in spent),
         persistent=True, stream=output)
 
 
@@ -230,7 +220,8 @@ def _render_diagnostics(diagnostics: Mapping[str, Any] | None, output) -> None:
 def _finish(result: DoctorResult, flow) -> None:
     """Close the flow with what decided the result, then the other counts."""
     status = "fail" if result.blocker else summary_status(result.areas, result.verdict, completed=result.completed)
-    flow.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status], title=closing_words(result) or None)
+    result_words, counts = closing_words(result)
+    flow.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status], title=result_words or None, also=counts)
 
 
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,

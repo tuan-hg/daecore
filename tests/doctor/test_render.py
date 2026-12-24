@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import io
 import re
+import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
+from daecore import term
+from daecore.assurance.contracts import AssuranceArea
 from daecore.doctor.closing import closing_words
-from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
+from daecore.doctor.contracts import CheckResult, DoctorVerdict, ScanCompleteness
+from daecore.doctor.progress import CheckProgress
 
 
 class _Tty(io.StringIO):
@@ -18,7 +23,6 @@ class _Tty(io.StringIO):
 
 
 def test_doctor_reports_its_checks_and_nothing_about_memory_content_or_files():
-    from daecore import term
     from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
 
@@ -29,63 +33,96 @@ def test_doctor_reports_its_checks_and_nothing_about_memory_content_or_files():
     text = stream.getvalue()
     # Citations belong to memory health and retained files to status.
     assert 'itation' not in text and 'Retained' not in text
-    # Verbose says when each check ran; JSON keeps its evidence digest.
-    assert 'checked ' in text and 'evidence' not in text
+    # JSON keeps when each check ran and its evidence digest.
+    assert 'checked ' not in text and 'evidence' not in text
     assert {'citations', 'resources'}.isdisjoint(result.as_dict())
 
 
-def test_analyzing_fills_one_bar_with_an_equal_share_for_each_check() -> None:
-    from types import SimpleNamespace
+def _check(name: str, area: AssuranceArea = AssuranceArea.INDEX_RETRIEVAL) -> SimpleNamespace:
+    return SimpleNamespace(health_id=name, area=area)
 
-    from daecore import term
-    from daecore.doctor.progress import ANALYZING, CheckProgress
 
+def _work(units: int) -> SimpleNamespace:
+    return SimpleNamespace(work_units=units)
+
+
+def test_each_part_of_a_run_has_its_own_name_and_the_checks_are_counted_as_they_end() -> None:
     seen = []
     progress = CheckProgress(io.StringIO())
-    stores = SimpleNamespace(health_id="storage.encryption.health")
-    hosts = SimpleNamespace(health_id="host.integrations.health")
-    with term.observe_progress(lambda event: seen.append((event.label, event.done, event.total, event.note))):
-        progress.phase(ANALYZING)
-        with progress(2) as live:
-            timer = live.begin(stores, SimpleNamespace(work_unit="bytes", work_units=3 << 29))
+    with term.observe_progress(seen.append):
+        progress.reading()
+        with progress.checks(2) as live:
+            timer = live.begin(_check("stores"), _work(3 << 29))
             timer.update(1 << 29)
             timer.end()
-            timer = live.begin(hosts, SimpleNamespace(work_unit="targets", work_units=3))
+            timer = live.begin(_check("hosts"), _work(3))
             timer.update(3)
             timer.end()
-        # Sealing runs inside the runner after its last check; the command then clears the loader.
-        progress.phase(None)
+        progress.saving()
+        progress.stop()
 
-    filled = [done for label, done, _total, _note in seen if label == ANALYZING and done is not None]
-    # The bar replaces the loader at once; a third of the first check's bytes fill a third of its
-    # half; no check is named, and each total is the whole bar of 200 steps.
-    assert [done for index, done in enumerate(filled) if index == 0 or done != filled[index - 1]] == [0, 33, 100, 200]
-    assert {total for label, _done, total, _note in seen if label == ANALYZING and total is not None} == {200}
-    assert seen[-1][0] == "Saving the results"
+    def changed(values):
+        return [value for index, value in enumerate(values) if index == 0 or value != values[index - 1]]
+
+    assert changed([event.label for event in seen]) == [
+        "Reading the installation", "Running the checks", "Making sure nothing changed", "Saving the results"]
+    counted = [event for event in seen if event.label == "Running the checks"]
+    assert {(event.total, event.tally) for event in counted} == {(2, "checks")}
+    # A third of the first check's bytes move the bar, and only its end counts.
+    assert changed([(event.done, round(event.reach, 2)) for event in counted]) == [
+        (0, 0), (0, 0.33), (1, 1), (1, 2), (2, 2)]
     times = progress.times()
-    assert set(times.spans) == {"storage.encryption.health", "host.integrations.health"}
-    assert times.preparing is not None and times.saving is not None
+    assert set(times.spans) == {"stores", "hosts"} and list(times.phases) == ["reading", "comparing", "saving"]
 
 
-def test_checks_running_at_once_fill_the_bar_together_and_overlap_in_time() -> None:
-    from types import SimpleNamespace
+def test_a_run_that_stops_during_its_checks_compares_nothing() -> None:
+    progress = CheckProgress(io.StringIO())
+    progress.reading()
+    with pytest.raises(KeyboardInterrupt), progress.checks(2) as live:
+        timer = live.begin(_check("stores"), _work(3))
+        raise KeyboardInterrupt
+    timer.update(1)
+    timer.end()  # A check on another thread ends after the bar has gone.
+    progress.stop()
+    assert list(progress.times().phases) == ["reading"]
 
-    from daecore import term
-    from daecore.doctor.progress import CheckProgress
 
+def test_the_row_is_never_empty_between_two_parts_of_a_run(monkeypatch) -> None:
+    monkeypatch.setenv("NO_COLOR", "")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    stream = _Tty()
+    progress = CheckProgress(stream)
+    hidden, shown = "\x1b[?25l", "\x1b[?25h"  # The cursor is hidden for as long as a live row stands.
+    with term.lifecycle("Checking Daecore", stream=stream, started=time.monotonic() - 60) as flow:
+        progress.reading()
+        with progress.checks(1) as live:
+            live.begin(_check("stores"), _work(1)).end()
+        progress.saving()
+        assert (stream.getvalue().count(hidden), stream.getvalue().count(shown)) == (1, 0)
+        progress.stop()
+        assert stream.getvalue().count(shown) == 1
+        flow.finish("complete")
+
+
+def test_checks_running_at_once_fill_the_bar_together_and_name_their_areas() -> None:
     seen = []
     progress = CheckProgress(io.StringIO())
-    with term.observe_progress(lambda event: seen.append(event.done)):
-        with progress(2) as live:
-            first = live.begin(SimpleNamespace(health_id="a.health"), SimpleNamespace(work_units=4))
-            second = live.begin(SimpleNamespace(health_id="b.health"), SimpleNamespace(work_units=2))
+    with term.observe_progress(seen.append):
+        with progress.checks(3) as live:
+            first = live.begin(_check("a.health"), _work(4))
+            second = live.begin(_check("b.health", AssuranceArea.MEMORY_LIFECYCLE), _work(2))
+            third = live.begin(_check("c.health"), _work(1))
             first.update(2)
             second.update(1)
-            # Half of each running check is half the bar.
-            assert seen[-1] == 100
+            # Half of two running checks is one check's share of the bar, and none has ended.
+            assert (seen[-1].done, seen[-1].reach) == (0, 1.0)
+            # An area with two running checks stands there once.
+            assert seen[-1].place == f"{AssuranceArea.INDEX_RETRIEVAL.value} · {AssuranceArea.MEMORY_LIFECYCLE.value}"
+            third.end()
             second.end()
+            assert seen[-1].place == AssuranceArea.INDEX_RETRIEVAL.value
             first.end()
-        progress.phase(None)
+        progress.stop()
 
     spans = progress.times().spans
     # The second check ran entirely within the first.
@@ -93,14 +130,9 @@ def test_checks_running_at_once_fill_the_bar_together_and_overlap_in_time() -> N
 
 
 def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
-    from daecore import term
-    from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import (
         AreaResult,
-        CheckResult,
         DoctorResult,
-        DoctorVerdict,
-        ScanCompleteness,
         ScanResult,
     )
     from daecore.doctor.progress import DoctorTimes
@@ -161,15 +193,16 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("ends, completeness, saved, words", [
-    ("", ScanCompleteness.COMPLETE, True, "All 27 checks passed"),
-    ("n", ScanCompleteness.COMPLETE, True, "All 26 checks passed · 1 not applicable"),
-    ("fa", ScanCompleteness.COMPLETE, True, "1 check failed · 25 passed · 1 needs attention"),
-    ("aa", ScanCompleteness.COMPLETE, True, "2 checks need attention · 25 passed"),
-    ("uaa", ScanCompleteness.PARTIAL, True, "1 check could not run · 24 passed · 2 need attention · not complete"),
-    ("ff", ScanCompleteness.COMPLETE, False, "2 checks failed · 25 passed · results not saved"),
+    ("", ScanCompleteness.COMPLETE, True, ("All 27 checks passed", "")),
+    ("n", ScanCompleteness.COMPLETE, True, ("All 26 checks passed", "1 not applicable")),
+    ("fa", ScanCompleteness.COMPLETE, True, ("1 check failed", "25 passed · 1 needs attention")),
+    ("aa", ScanCompleteness.COMPLETE, True, ("2 checks need attention", "25 passed")),
+    ("uaa", ScanCompleteness.PARTIAL, True,
+     ("1 check could not run", "24 passed · 2 need attention · not complete")),
+    ("ff", ScanCompleteness.COMPLETE, False, ("2 checks failed", "25 passed · results not saved")),
     # The run is not finished, so passing checks alone never read as a success.
-    ("", ScanCompleteness.INTERRUPTED, False, "Stopped early · 27 passed · results not saved"),
-    ("", ScanCompleteness.COMPLETE, False, "Results not saved · 27 passed"),
+    ("", ScanCompleteness.INTERRUPTED, False, ("Stopped early", "27 passed · results not saved")),
+    ("", ScanCompleteness.COMPLETE, False, ("Results not saved", "27 passed")),
 ])
 def test_the_closing_words_start_with_what_decided_the_result(ends, completeness, saved, words) -> None:
     from dataclasses import replace
@@ -189,14 +222,9 @@ def test_the_closing_words_start_with_what_decided_the_result(ends, completeness
 
 def _views(monkeypatch, **options):
     """One finished campaign rendered with ``options``: a passing, a not-applicable and a problem check."""
-    from daecore import term
-    from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import (
         AreaResult,
-        CheckResult,
         DoctorResult,
-        DoctorVerdict,
-        ScanCompleteness,
         ScanResult,
     )
     from daecore.doctor.render import TITLE, render_human
@@ -252,8 +280,6 @@ def test_a_check_inside_another_command_shows_only_the_areas_with_something_bene
     the checks passed. An area with a problem, and a passing area whose check carries a note, still show."""
     from dataclasses import replace
 
-    from daecore import term
-    from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
 
@@ -279,13 +305,8 @@ def test_a_check_inside_another_command_shows_only_the_areas_with_something_bene
 
 @pytest.mark.parametrize("blocked", [False, True])
 def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(monkeypatch, blocked):
-    from daecore import term
-    from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import (
-        CheckResult,
         DoctorResult,
-        DoctorVerdict,
-        ScanCompleteness,
         ScanResult,
     )
     from daecore.doctor.render import TITLE, render_human
@@ -333,7 +354,6 @@ def test_an_unfinished_run_explains_itself_once(monkeypatch, reason, changed, ca
     """Every check shares one cause, so it is said once, with what moved and what to do next."""
     from dataclasses import replace
 
-    from daecore import term
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.doctor.contracts import CheckResult, DoctorVerdict, ScanCompleteness
     from daecore.doctor.findings import action_for_reason
@@ -364,8 +384,6 @@ def test_an_unfinished_run_explains_itself_once(monkeypatch, reason, changed, ca
 
 def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
 
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.contracts import CheckResult, DoctorVerdict
     from daecore.doctor.render import check_lines
 
     monkeypatch.delenv('NO_COLOR', raising=False)
@@ -381,21 +399,15 @@ def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
     assert r'\x1b[2J' in plain
 
 
-def test_a_verbose_check_says_when_it_ran_in_local_time(monkeypatch):
-    from datetime import timedelta, timezone
-
-    from daecore import time_utils
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.contracts import CheckResult, DoctorVerdict
+@pytest.mark.parametrize(('verbose', 'row'), [
+    (True, '      x Test check - 2.5s -- it failed'), (False, '      x Test check -- it failed')])
+def test_a_check_shows_how_long_it_took_only_on_a_full_page(verbose, row):
     from daecore.doctor.render import check_lines
-    from daecore.local_zone import tzinfo_zone
 
-    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
-    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     check = CheckResult('test', 'Test check', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
-                        message='failed', action='retry', observed_at='2026-10-22T02:52:00Z')
-    rendered = '\n'.join(check_lines(check, width=100, verbose=True, stream=io.StringIO()))
-    assert 'checked 21 Oct 21:52' in rendered
+                        message='it failed', action='retry', observed_at='2026-10-22T02:52:00Z')
+    lines = check_lines(check, width=100, verbose=verbose, stream=io.StringIO(), seconds=2.5)
+    assert lines == [row, '        fix: retry']
 
 
 @pytest.mark.parametrize(('action', 'expected'), [
@@ -404,8 +416,6 @@ def test_a_verbose_check_says_when_it_ran_in_local_time(monkeypatch):
      '        fix: Retry `daecore doctor` after the active scan finishes.'),
 ])
 def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.contracts import CheckResult, DoctorVerdict
     from daecore.doctor.render import check_lines
 
     check = CheckResult('test', 'Model test run', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
@@ -443,8 +453,6 @@ def test_a_choice_or_a_normal_state_names_no_fix(reason):
 
 
 def test_a_passing_search_check_names_the_keyword_test_it_could_not_run():
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.contracts import CheckResult, DoctorVerdict
     from daecore.doctor.render import check_lines
 
     check = CheckResult('search', 'Search index', next(iter(AssuranceArea)), DoctorVerdict.PASS,
@@ -453,8 +461,6 @@ def test_a_passing_search_check_names_the_keyword_test_it_could_not_run():
 
 
 def test_a_problem_detail_shows_how_much_the_check_scanned():
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.contracts import CheckResult, DoctorVerdict
     from daecore.doctor.render import check_lines
 
     check = CheckResult('observability.event-schema.health', 'Event records', next(iter(AssuranceArea)),

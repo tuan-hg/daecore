@@ -571,18 +571,16 @@ class EtaCoarseTests(unittest.TestCase):
             self.assertIsNone(self._run(estimate, sample))
         self.assertIsNotNone(self._run(estimate, (235.0, 410)))  # 25s of the epoch elapsed, past the 20s window
 
-    def test_time_left_closes_the_row_and_can_be_left_out(self):
-        for shown in (True, False):
-            with self.subTest(show_eta=shown):
-                now, out = [0.0], _Stream(tty=True)
-                with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                        mock.patch('daecore.term.progress.time.monotonic', side_effect=lambda now=now: now[0]):
-                    with Progress('indexing', 100, stream=out, show_eta=shown) as p:
-                        for elapsed, done in ((10.0, 10), (20.0, 20), (30.0, 30), (40.0, 40), (50.0, 50)):
-                            now[0] = elapsed
-                            p.update(done)
-                last = [line for line in out.getvalue().splitlines() if ' 50%' in line][0]
-                self.assertEqual(last.endswith(' - ~50s left'), shown, last)
+    def test_time_left_closes_the_row(self):
+        now, out = [0.0], _Stream(tty=True)
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                mock.patch('daecore.term.progress.time.monotonic', side_effect=lambda: now[0]):
+            with Progress('indexing', 100, stream=out) as p:
+                for elapsed, done in ((10.0, 10), (20.0, 20), (30.0, 30), (40.0, 40), (50.0, 50)):
+                    now[0] = elapsed
+                    p.update(done)
+        last = [line for line in out.getvalue().splitlines() if ' 50%' in line][0]
+        self.assertTrue(last.endswith(' - ~50s left'), last)
 
 
 class UnicodeBarTests(unittest.TestCase):

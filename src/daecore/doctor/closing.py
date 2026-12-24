@@ -28,10 +28,9 @@ def _in_words(number: int, ending: str, noun: str | None = None) -> str:
     return f'{term.count(number, noun) if noun else f"{number:,}"} {ending}'
 
 
-def closing_words(result: DoctorResult) -> str:
-    """The run in one line, such as ``1 check failed · 25 passed · 1 needs attention``.
-
-    What decided the result comes first, because the line takes its colour."""
+def closing_words(result: DoctorResult) -> tuple[str, str]:
+    """What decided the result, such as ``1 check failed``, and how the other checks ended, such as
+    ``25 passed · 1 needs attention``. Only the first part takes the result's colour."""
     ended = Counter(_ended(check) for area in result.areas for check in area.checks)
     problems = [ending for ending in _PROBLEMS if ended[ending]]
     gaps = [_SCANS[result.scan.completeness]] if result.scan.completeness in _SCANS else []
@@ -45,7 +44,7 @@ def closing_words(result: DoctorResult) -> str:
         lead, gaps = gaps[0].capitalize(), gaps[1:]
     elif ended['passed'] > 1:
         lead, counts = f'All {ended["passed"]:,} checks passed', counts[1:]
-    return ' · '.join(part for part in (lead, *counts, *gaps) if part)
+    return lead, ' · '.join((*counts, *gaps))
 
 
 __all__ = ['closing_words']

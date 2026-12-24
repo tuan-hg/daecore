@@ -72,6 +72,7 @@ from daecore.term.styled_text import (  # noqa: F401
     command,
     fix_lines,
     for_details,
+    with_elapsed,
     with_reason,
 )
 from daecore.term.tables import (  # noqa: F401

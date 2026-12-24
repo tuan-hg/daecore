@@ -73,7 +73,7 @@ class _Lines:
 
     def _frame(self, running: Running) -> tuple:
         event = running.event
-        return event.done * 100 // event.total // 10 if event.total else 0, self._width.read()
+        return event.reach * 100 // event.total // 10 if event.total else 0, self._width.read()
 
     def _tell_at(self, since: float) -> None:
         self._hold = Hold(self._s, self._line, at=appear_at(since))
@@ -129,7 +129,7 @@ class _Animated:
         if running is None:
             return ()
         event = running.event
-        return *running.words, event.done * 100 // event.total // 10 if event.total else event.done
+        return *running.words, event.reach * 100 // event.total // 10 if event.total else event.done
 
     def _clear(self) -> None:
         live, self.live = self.live, None

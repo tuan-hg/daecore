@@ -248,7 +248,7 @@ def doctor(*, verbose=False):
     checks = tuple(check for area in doctor_result().areas for check in area.checks)
     # One check after another, 0.4 s each.
     times = DoctorTimes({check.check_id: (index * 0.4, index * 0.4 + 0.4) for index, check in enumerate(checks)},
-                        preparing=1.2, saving=0.3)
+                        {'reading': 1.2, 'comparing': 0.6, 'saving': 0.3})
     # Every check passes; then a check that could not run, with its fix.
     unavailable = tuple(
         replace(check, verdict=DoctorVerdict.FAILED, available=False, reason_code='model_probe_unavailable',

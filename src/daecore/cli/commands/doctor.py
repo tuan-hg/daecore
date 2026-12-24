@@ -73,7 +73,7 @@ def render_admission_refusal(args, refusal) -> int:
 def cmd_doctor(args, *, config_override=None) -> int:
     """Run all applicable checks and render their one completed result."""
     from daecore.doctor.contracts import ScanCompleteness
-    from daecore.doctor.progress import ANALYZING, CheckProgress
+    from daecore.doctor.progress import CheckProgress
     from daecore.doctor.render import TITLE, render_human
     from daecore.doctor.session import run_doctor
     from daecore.status.snapshot import setup_absent
@@ -95,10 +95,9 @@ def cmd_doctor(args, *, config_override=None) -> int:
         started = time.monotonic()
         progress = None if machine else CheckProgress(sys.stdout)
         if progress is not None:
-            # The loader carries the same label as the bar that replaces it.
-            progress.phase(ANALYZING)
+            progress.reading()
         try:
-            result = run_doctor(config_override=config_override, progress_factory=progress)
+            result = run_doctor(config_override=config_override, progress=progress)
         except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary
             from daecore._exclusive_lock import lock_fault
 
@@ -108,12 +107,12 @@ def cmd_doctor(args, *, config_override=None) -> int:
             if machine:
                 emit_failure(exc, duration_ms=duration_ms)
             else:
-                progress.phase(None)
+                progress.stop()
                 flow.finish('failed', title='Doctor did not finish', detail=shown_error(exc))
             return exit_codes.FAILED
         finally:
             if progress is not None:
-                progress.phase(None)
+                progress.stop()
         if machine:
             from daecore.doctor.contracts import DOCTOR_TIMES
             from daecore.time_utils import calendar, shown_times

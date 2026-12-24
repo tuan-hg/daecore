@@ -49,16 +49,19 @@ def succeeded(status: str) -> bool:
 
 @dataclass(frozen=True)
 class Verdict:
-    """How a command ended: its state, its time, its own words and what a reader should know with them."""
+    """How a command ended: its state, its time, its own words and what a reader should know with them. ``also`` stands
+    on the same line without the result's colour."""
 
     status: str
     elapsed: str
     title: str | None = None
     detail: str | None = None
+    also: str = ''
 
     def _line(self, stream) -> str:
         outcome, words = _VERDICTS.get(self.status, (None, self.status.replace('-', ' ').capitalize()))
-        return with_elapsed(verdict_line(outcome, self.title or words, stream), self.elapsed, stream)
+        result = verdict_line(outcome, self.title or words, stream)
+        return with_elapsed(with_elapsed(result, self.also, stream), self.elapsed, stream)
 
     def lines(self, stream, *, beside: bool) -> list[str]:
         """The verdict with its detail beneath it as a sentence, or ``beside`` it while the row holds both."""

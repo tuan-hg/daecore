@@ -38,10 +38,11 @@ def _run_doctor(config, screen):
 
     def run():
         progress = CheckProgress(screen)
+        progress.reading()
         try:
-            return run_doctor(config_override=config, progress_factory=progress)
+            return run_doctor(config_override=config, progress=progress)
         finally:
-            progress.phase(None)
+            progress.stop()
 
     result = run()
     # A background write can change the memory store or the inputs to one
@@ -61,7 +62,7 @@ def _notes(result) -> Iterator[str]:
     from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.findings import message_for_reason
 
-    yield closing_words(result)
+    yield ' · '.join(filter(None, closing_words(result)))
     problems = (check for area in result.areas for check in area.checks
                 if check.verdict in {DoctorVerdict.ATTENTION, DoctorVerdict.FAILED})
     for check in problems:

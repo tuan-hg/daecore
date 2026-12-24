@@ -35,7 +35,7 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9
     assert len(payload['scan']['providers']) == 27
-    assert calls == [{'config_override': None, 'progress_factory': None}]
+    assert calls == [{'config_override': None, 'progress': None}]
 
 
 def test_the_json_result_shows_its_times_in_local_time(monkeypatch, capsys):
@@ -89,11 +89,10 @@ def test_compact_checklist_and_verbose_use_the_same_complete_result(monkeypatch,
     assert 'could not run' in compact
     assert '▲ 1 check could not run · 26 passed · not complete' in compact
     assert 'check failed' not in compact and 'PASS' not in compact and '....' not in compact
-    assert 'checked ' not in compact
     assert '0.0s' in compact
     assert cmd_doctor(Namespace(json=False, verbose=True)) == 1
     verbose = capsys.readouterr().out
-    # Verbose says when each check ran; the evidence digest stays in JSON.
-    assert 'checked ' in verbose and 'evidence ' not in verbose
+    # When each check ran and its evidence digest stay in JSON.
+    assert 'checked ' not in verbose and 'evidence ' not in verbose
     for check in checks:
         assert check.name in verbose

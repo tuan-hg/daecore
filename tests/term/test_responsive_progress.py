@@ -35,17 +35,20 @@ def test_progress_keeps_label_counts_time_and_place(monkeypatch, width):
     assert frame.index('58s') < frame.index('1,234')
 
 
-def test_a_bar_without_counts_shows_only_its_percentage(monkeypatch):
+def test_a_bar_that_counts_named_things_shows_no_share_and_counts_only_what_has_ended(monkeypatch):
     monkeypatch.setenv('NO_COLOR', '1')
     monkeypatch.setenv('COLUMNS', '100')
+    clock = [50.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     stream = ColorTTY()
-    with term.Progress('Analyzing', 200, stream=stream, counts=False, show_eta=False) as progress:
-        progress.update(80)
-    frame, settled = stream.getvalue().splitlines()
-    assert frame.lstrip().startswith('Analyzing...')
-    assert frame.rstrip().endswith('  40%')
-    # Neither the bar nor its settled row shows the units behind the percentage.
-    assert '/' not in frame and '200' not in settled
+    with term.Progress('Running the checks', 27, tally='checks', stream=stream) as progress:
+        for done, filled in ((5, 9.0), (6, 20.25)):
+            clock[0] += 30
+            progress.update(done, filled=filled)
+    *_, frame, settled = stream.getvalue().splitlines()
+    # Work that has not ended moves the bar, never the number.
+    assert frame.count('▮') == 18 and frame.count('▯') == 6 and frame.rstrip().endswith('   6/27 checks')
+    assert '%' not in frame and 'left' not in frame and settled.endswith('6/27')
 
 
 def test_a_bar_that_takes_over_a_loaders_wait_keeps_its_time(monkeypatch):
@@ -53,7 +56,7 @@ def test_a_bar_that_takes_over_a_loaders_wait_keeps_its_time(monkeypatch):
     clock = [50.0]
     monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     stream = ColorTTY()
-    with term.Progress('Analyzing', 10, stream=stream, started=45.0) as progress:
+    with term.Progress('Copying', 10, stream=stream, started=45.0) as progress:
         progress.update(5)
     assert '· 5s ' in stream.getvalue().splitlines()[0]
 

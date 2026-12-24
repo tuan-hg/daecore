@@ -24,7 +24,8 @@ from daecore.term.running import Running
     None,
     ProgressEvent('Saving a recovery copy', note='search index'),
     ProgressEvent('Indexing memories', 12, 40, place='notes/a.md', heading=('Memory', None), left=9.5),
-    ProgressEvent('Downloading', 3 << 20, 9 << 20, unit='bytes', remote=True, counts=False),
+    ProgressEvent('Downloading', 3 << 20, 9 << 20, unit='bytes', remote=True),
+    ProgressEvent('Running the checks', 5, 27, tally='checks', filled=9.25, place='Search index'),
     ProgressEvent('Finding files', 7, tally='found'),
 ])
 def test_what_the_row_shows_survives_the_way(event):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -354,17 +355,21 @@ def test_keyboard_interrupt_seals_interrupted_receipt_without_evidence_or_repair
     )
 
 
-def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_work() -> None:
+def test_progress_counts_the_checks_after_all_plans_and_says_when_the_results_are_saved() -> None:
     runner, catalog, calls = _runner()
     progress_calls = []
 
     class Progress:
-        def __enter__(self):
-            progress_calls.append(("enter",))
-            return self
+        @contextmanager
+        def checks(self, total):
+            assert all(action == "plan" for action, _health_id in calls)
+            progress_calls.append(("checks", total))
+            yield self
+            progress_calls.append(("checked",))
 
-        def __exit__(self, *_exc):
-            progress_calls.append(("exit",))
+        def saving(self):
+            assert not any(action[0] == "observation" for action in runner.store.actions)
+            progress_calls.append(("saving",))
 
         def begin(self, health, plan):
             from types import SimpleNamespace
@@ -373,20 +378,11 @@ def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_w
             return SimpleNamespace(update=lambda done: progress_calls.append(("update", done)),
                                    end=lambda: progress_calls.append(("end", health.health_id)))
 
-    def factory(total):
-        assert all(action == "plan" for action, _health_id in calls)
-        progress_calls.append(("factory", total))
-        return Progress()
-
-    runner.run(progress_factory=factory)
+    runner.run(progress=Progress())
 
     # Told how many checks will run, not their work units, which differ in kind.
-    assert progress_calls[0] == (
-        "factory",
-        len(catalog.health_contracts),
-    )
-    assert progress_calls[1] == ("enter",)
-    assert progress_calls[-1] == ("exit",)
+    assert progress_calls[0] == ("checks", len(catalog.health_contracts))
+    assert progress_calls[-2:] == [("checked",), ("saving",)]
     began = [call[1] for call in progress_calls if call[0] == "begin"]
     assert sorted(began) == sorted(health.health_id for health in catalog.ordered_health_contracts)
     # Every check that began also ended, so its time is known.

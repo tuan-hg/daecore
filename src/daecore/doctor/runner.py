@@ -46,6 +46,16 @@ def _blocker(reason_code: str, owner: str) -> dict[str, str | None]:
     return {"reason_code": reason_code, "owner": owner, "action": action_for_reason(reason_code)}
 
 
+class _Unwatched:
+    """The progress of a run that nobody watches."""
+
+    def checks(self, _count: int):
+        return nullcontext()
+
+    def saving(self) -> None:
+        """Nothing shows it."""
+
+
 class CampaignRunner:
     """Estimate, observe, validate, and seal one immutable campaign."""
 
@@ -78,18 +88,22 @@ class CampaignRunner:
         self.blocker = blocker
         self.workers = workers
 
-    def run(self, *, progress_factory: Any | None = None) -> DoctorResult:
+    def run(self, *, progress: Any | None = None) -> DoctorResult:
+        progress = progress or _Unwatched()
         campaign = self._begin()
         try:
             for health in campaign.ordered:
                 self._plan(campaign, health)
             self._refuse_without_scratch(campaign)
-            self._observe(campaign, progress_factory)
+            pending = campaign.unrecorded()
+            with progress.checks(len(pending)) if pending else nullcontext() as watched:
+                run_checks(pending, watched, workers=self.workers, finished=campaign.finish)
             campaign.ended_at = self._now()
             voided = self._what_voids(campaign)
             if voided is not None:
                 return self._invalidated(campaign, *voided)
             campaign.validated = True
+            progress.saving()
             if self.store is None or campaign.watermark is None:
                 scan = campaign.scan(ScanCompleteness.PARTIAL)
                 return self._result(campaign, scan, blocker=campaign.blocker)
@@ -190,17 +204,6 @@ class CampaignRunner:
             refused, reason_code = needing, "scratch_preflight_failed"
         for check in refused:
             campaign.records[check.health.health_id] = check.unobserved(ScanTerminal.FAILED, reason_code)
-
-    def _observe(self, campaign: Campaign, progress_factory) -> None:
-        pending = campaign.unrecorded()
-        # Progress is told how many checks will run; each reports its own work.
-        progress_context = (
-            progress_factory(len(pending))
-            if progress_factory is not None and pending
-            else nullcontext(None)
-        )
-        with progress_context as progress:
-            run_checks(pending, progress, workers=self.workers, finished=campaign.finish)
 
     def _what_voids(self, campaign: Campaign) -> tuple[str, tuple[str, ...]] | None:
         """Why the observations no longer count and what moved, by name, or ``None``.
