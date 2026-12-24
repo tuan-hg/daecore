@@ -6,8 +6,12 @@ The registered export spells out every normalization, rotation and activation as
 them reads and writes whole arrays on the GPU. ONNX Runtime has one operator for each, so this graph uses those. The
 weights stay in the model bundle. Only the build needs the onnx package.
 
+The matrix products, and what lies between them, run in half precision, as the bundle stores the weights. The running sum
+over the layers reaches 157,000 and would overflow there, so it stays in full precision, as do the masks, the softmax and
+the pooling.
+
 Pass the digest of a new export and the graph's new digest to daecore.inference.search_graph only after the ranking
-gate: the vectors equal the export's to rounding, not byte for byte.
+gate: the vectors differ from the export's by up to 0.002 in a number.
 """
 from __future__ import annotations
 
@@ -20,12 +24,29 @@ from graph_rewrite import Rewrite, keep_live
 LAYERS, HEADS, HEAD_WIDTH = 24, 3, 256
 EPSILON = 9.999999974752427e-07
 MICROSOFT = 'com.microsoft'
+# ONNX's numbers for the two precisions.
+FULL, HALF = 1, 10
 
 
-def _normalize(rewrite: Rewrite, value: str, export: str, name: str = '') -> str:
+def _half(rewrite: Rewrite, value: str) -> str:
+    return rewrite.add('Cast', [value], [f'{value}_half'], to=HALF)
+
+
+def _full(rewrite: Rewrite, value: str) -> str:
+    return rewrite.add('Cast', [value], [f'{value}_full'], to=FULL)
+
+
+def _stored(rewrite: Rewrite, weight: str) -> str:
+    """A learned matrix in half precision, before the step that widens it for the export."""
+    return rewrite.up(weight, 'Cast')
+
+
+def _normalize(rewrite: Rewrite, value: str, export: str, name: str = '', *, half: bool = False) -> str:
     """Normalize ``value`` as the export normalizes its own ``export``, with the scale learned there."""
     root = rewrite.down(export, 'Pow', 'ReduceMean', 'Add', 'Sqrt', 'Reciprocal', 'Mul')
     scale, = (item for item in rewrite.reader(root, 'Mul').input if item != root)
+    if half:
+        scale = _half(rewrite, scale)
     return rewrite.add('SimplifiedLayerNormalization', [value, scale], [name or f'{export}_normalized'],
                        axis=-1, epsilon=EPSILON, stash_type=1)
 
@@ -59,8 +80,9 @@ def _angles(rewrite: Rewrite, frequencies: str) -> list[str]:
     name = f'daecore_{frequencies}_'
     rewrite.add('MatMul', [frequencies, 'daecore_steps'], [name + 'columns'])
     rewrite.add('Transpose', [name + 'columns'], [name + 'angles'], perm=[0, 2, 1])
-    return [rewrite.add('Squeeze', [rewrite.add(part, [name + 'angles'], [name + part]), 'daecore_first'], [name + part + '_table'])
-            for part in ('Cos', 'Sin')]
+    tables = (rewrite.add('Squeeze', [rewrite.add(part, [name + 'angles'], [name + part]), 'daecore_first'],
+                          [name + part + '_table']) for part in ('Cos', 'Sin'))
+    return [_half(rewrite, table) for table in tables]
 
 
 def _attention(rewrite: Rewrite, softmax, export: str, hidden: str, shared: dict) -> str:
@@ -76,38 +98,38 @@ def _attention(rewrite: Rewrite, softmax, export: str, hidden: str, shared: dict
     if mask not in shared:
         shared[mask] = add('Reshape', [mask, 'daecore_mask_shape'], [f'daecore_{mask}'])
 
-    name, inner = f'daecore_{softmax.output[0]}_', _normalize(rewrite, hidden, export)
+    name, inner = f'daecore_{softmax.output[0]}_', _half(rewrite, _normalize(rewrite, hidden, export))
     for part, node in (('query', query), ('key', key), ('value', value)):
-        add('MatMul', [inner, node.input[1]], [name + part])
+        add('MatMul', [inner, _stored(rewrite, node.input[1])], [name + part])
     add('Reshape', [name + 'query', 'daecore_stacked'], [name + 'rows'])
     for part, source, places in (('rows', queries, 'daecore_query_places'), ('key', keys, 'daecore_first')):
-        add('RotaryEmbedding', [_normalize(rewrite, name + part, source), places, *shared[frequencies]],
+        add('RotaryEmbedding', [_normalize(rewrite, name + part, source, half=True), places, *shared[frequencies]],
             [name + part + '_turned'], domain=MICROSOFT)
     add('FusedMatMul', [name + 'rows_turned', name + 'key_turned'], [name + 'scores'], domain=MICROSOFT, transB=1,
         alpha=HEAD_WIDTH ** -0.5)
-    add('Reshape', [name + 'scores', 'daecore_split_shape'], [name + 'split'])
+    add('Reshape', [_full(rewrite, name + 'scores'), 'daecore_split_shape'], [name + 'split'])
     add('Add', [name + 'split', shared[mask]], [name + 'masked'])
     add('Softmax', [name + 'masked'], [name + 'shares'], axis=-1)
     add('Reshape', [name + 'shares', 'daecore_joined_shape'], [name + 'joined'])
-    add('MatMul', [name + 'joined', name + 'value'], [name + 'mixed'])
+    add('MatMul', [_half(rewrite, name + 'joined'), name + 'value'], [name + 'mixed'])
     add('Reshape', [name + 'mixed', 'daecore_flat'], [name + 'flat'])
     output = rewrite.reader(rewrite.down(softmax.output[0], 'MatMul', 'Transpose', 'Reshape'), 'MatMul')
-    add('MatMul', [name + 'flat', output.input[1]], [name + 'output'])
-    return _normalize(rewrite, name + 'output', output.output[0])
+    add('MatMul', [name + 'flat', _stored(rewrite, output.input[1])], [name + 'output'])
+    return _normalize(rewrite, _full(rewrite, name + 'output'), output.output[0])
 
 
 def _feed_forward(rewrite: Rewrite, export: str, hidden: str) -> str:
     add, name = rewrite.add, f'daecore_{export}_'
-    inner = _normalize(rewrite, hidden, export)
+    inner = _half(rewrite, _normalize(rewrite, hidden, export))
     wide, gate = sorted((node for node in rewrite.readers[_normalized(rewrite, export)] if node.op_type == 'MatMul'),
                         key=lambda node: len(rewrite.readers[node.output[0]]), reverse=True)
     down = rewrite.reader(rewrite.down(gate.output[0], 'Mul'), 'MatMul')
-    add('MatMul', [inner, wide.input[1]], [name + 'wide'])
+    add('MatMul', [inner, _stored(rewrite, wide.input[1])], [name + 'wide'])
     add('FastGelu', [name + 'wide'], [name + 'active'], domain=MICROSOFT)
-    add('MatMul', [inner, gate.input[1]], [name + 'gate'])
+    add('MatMul', [inner, _stored(rewrite, gate.input[1])], [name + 'gate'])
     add('Mul', [name + 'active', name + 'gate'], [name + 'gated'])
-    add('MatMul', [name + 'gated', down.input[1]], [name + 'output'])
-    return _normalize(rewrite, name + 'output', down.output[0])
+    add('MatMul', [name + 'gated', _stored(rewrite, down.input[1])], [name + 'output'])
+    return _normalize(rewrite, _full(rewrite, name + 'output'), down.output[0])
 
 
 def _pooling(rewrite: Rewrite) -> None:

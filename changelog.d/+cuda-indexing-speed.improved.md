@@ -1,1 +1,1 @@
-Improved how fast Daecore indexes documents with an NVIDIA GPU: on the card tested, a full build of 200 files ran 35% faster. Your index stays valid, and search finds the same passages.
+Improved how fast Daecore indexes documents with an NVIDIA GPU: on the card tested, a full build of 200 files ran 56% faster. Daecore also holds 0.3 GiB less GPU memory. Your index stays valid, and search finds about as many useful passages. GTX 10 and older cards see no change.

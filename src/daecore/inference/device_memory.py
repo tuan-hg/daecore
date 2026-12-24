@@ -35,6 +35,7 @@ _SOFTWARE_VENDOR_ID = 0x1414  # Microsoft Basic Render Driver
 _DXGI_ADAPTER_FLAG_SOFTWARE = 0x2
 _DXGI_MEMORY_SEGMENT_GROUP_LOCAL = 0
 _CACHE_SECONDS = 2.0
+_CUDA_GENERATION = 75  # cudaDevAttrComputeCapabilityMajor
 
 
 @dataclass(frozen=True)
@@ -433,6 +434,23 @@ def _cudart_reading(provider: str) -> DeviceMemory | None:
         process_used_bytes=None,
         sources=('cudart',),
     )
+
+
+def cuda_generation() -> int | None:
+    """The generation of the card CUDA uses here: 6 is GTX 10, 7 is GTX 16 and RTX 20, 8 is RTX 30 and 40.
+
+    None when the CUDA runtime is absent or cannot say.
+    """
+    library = _cudart_library()
+    current, read = (getattr(library, name, None) for name in ('cudaGetDevice', 'cudaDeviceGetAttribute'))
+    if current is None or read is None:
+        return None
+    device, generation = ctypes.c_int(), ctypes.c_int()
+    current.argtypes, current.restype = [ctypes.POINTER(ctypes.c_int)], ctypes.c_int
+    read.argtypes, read.restype = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int], ctypes.c_int
+    if current(ctypes.byref(device)) != 0 or read(ctypes.byref(generation), _CUDA_GENERATION, device) != 0:
+        return None
+    return generation.value
 
 
 def diagnose_allocation(fault: AcceleratorError) -> AcceleratorError:

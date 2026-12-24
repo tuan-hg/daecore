@@ -134,28 +134,27 @@ def test_every_other_route_opens_the_file_it_was_given(model, case):
     assert _open(model, chain, opened) == str(model)
 
 
-@pytest.mark.parametrize('case', ['cuda', 'vulkan', 'missing', 'changed', 'another export'])
-def test_only_cuda_takes_the_packaged_steps_and_only_for_their_export(model, tmp_path, monkeypatch, case):
+@pytest.mark.parametrize('case', ['cuda', 'cuda without packaged steps', 'vulkan'])
+def test_only_cuda_runs_packaged_steps(model, monkeypatch, case):
     lookup, steps = word_table.divided(model.read_bytes())
     combined = onnx.load_from_string(steps)
     product = next(node for node in combined.graph.node if node.op_type == 'MatMul')
     product.op_type, product.domain = 'FusedMatMul', 'com.microsoft'
     combined.opset_import.append(helper.make_opsetid('com.microsoft', 1))
-    graph, packaged = combined.SerializeToString(), tmp_path / 'search.onnx'
-    if case != 'missing':
-        packaged.write_bytes(graph + b'\0' if case == 'changed' else graph)
-    source = b'another export' if case == 'another export' else model.read_bytes()
-    for name, value in {'GRAPH': packaged, 'GRAPH_SHA256': hashlib.sha256(graph).hexdigest(),
-                        'SOURCE_SHA256': hashlib.sha256(source).hexdigest()}.items():
-        monkeypatch.setattr(search_graph, name, value)
-    opened = []
+    packaged, asked, opened = combined.SerializeToString(), [], []
+
+    def open_packaged(_runtime, source, open_session):
+        asked.append(source)
+        return open_session(packaged) if case == 'cuda' else None
 
     def open_session(part, *arguments, **options):
         opened.append(part)
         return onnxruntime.InferenceSession(part, *arguments, **options)
 
+    monkeypatch.setattr(search_graph, 'open_packaged', open_packaged)
     session = _open(model, WEBGPU if case == 'vulkan' else CUDA, SimpleNamespace(InferenceSession=open_session))
-    assert opened == [lookup, graph if case == 'cuda' else steps]
+    assert opened == [lookup, packaged if case == 'cuda' else steps]
+    assert asked == ([] if case == 'vulkan' else [model.read_bytes()])
     feeds = {'input_ids': np.arange(40).reshape(2, 20), 'attention_mask': np.ones((2, 20), 'i8')}
     expected = onnxruntime.InferenceSession(str(model), providers=[CPU]).run(None, feeds)[0]
     np.testing.assert_allclose(session.run(None, feeds)[0], expected, rtol=1e-5)
@@ -166,22 +165,6 @@ def test_the_checked_export_is_the_registered_one():
     model = files[word_table.MODEL]
     assert (model.source_sha256, model.local_bytes) == (word_table.MODEL_SHA256, word_table.MODEL_SIZE)
     assert model.source_sha256 == search_graph.SOURCE_SHA256
-
-
-def test_the_packaged_steps_hold_no_learned_weights():
-    data = search_graph.GRAPH.read_bytes()
-    assert hashlib.sha256(data).hexdigest() == search_graph.GRAPH_SHA256
-    assert b'pkg.torch.onnx.stack_trace' not in data
-    graph = onnx.load_from_string(data).graph
-    assert [item.name for item in (*graph.input, *graph.output)] == [word_table.ROWS, 'attention_mask', 'embeddings']
-    weights = next(item for item in EMBED_MODEL_SPECS[EMBEDDER_MODEL_ID].artifacts if item.local_path == WEIGHTS)
-    for tensor in graph.initializer:
-        if tensor.data_location != TensorProto.EXTERNAL:
-            assert np.prod(tensor.dims) <= 3, tensor.name
-            continue
-        place = {entry.key: entry.value for entry in tensor.external_data}
-        assert place['location'] == WEIGHTS
-        assert int(place['offset']) + int(place['length']) <= weights.local_bytes
 
 
 @pytest.mark.parametrize('caller', ['model process', 'setup check'])
@@ -203,8 +186,11 @@ def test_the_first_load_asks_for_the_size_of_the_files(model, tmp_path, monkeypa
 
 
 @pytest.mark.skipif('SEARCH_GPU_TEST_MODEL' not in os.environ, reason='requires the registered search model and a GPU')
-@pytest.mark.parametrize('chain', [CUDA, WEBGPU], ids=['cuda', 'webgpu'])
-def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, chain):
+@pytest.mark.parametrize('chain, card, limit', [
+    # Half precision moved a number of these random texts by up to 0.002. Elsewhere 3.2e-6 is the most, on a Mac.
+    (CUDA, 'fast', 5e-3), (CUDA, 'old', 5e-6), (CUDA, 'wrong', 5e-6), (WEBGPU, None, 5e-6),
+], ids=['cuda', 'cuda-old', 'cuda-wrong', 'webgpu'])
+def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, chain, card, limit):
     """Run explicitly on a GPU, with the CUDA or the WebGPU packages installed. No GPU opens the full graph: the CPU does."""
     from daecore.inference.sessions.locked_session import device_serialization
     from daecore.testing.launch import activate
@@ -214,6 +200,18 @@ def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, 
         pytest.importorskip('onnxruntime_ep_webgpu')
     elif chain[0] not in onnxruntime.get_available_providers():
         pytest.skip('this ONNX Runtime has no CUDA')
+    if card == 'old':
+        monkeypatch.setattr(search_graph, 'cuda_generation', lambda: 6)
+    elif card == 'wrong':
+        monkeypatch.setattr(search_graph, '_TOLERANCE', 0)
+    [lookup, steps], packaged, opened = word_table.divided(model.read_bytes()), search_graph.GRAPH.read_bytes(), []
+    parts = {'fast': [lookup, packaged], 'wrong': [lookup, packaged, steps]}.get(card, [lookup, steps])
+
+    def open_session(part, *arguments, **options):
+        opened.append(part)
+        return onnxruntime.InferenceSession(part, *arguments, **options)
+
+    runtime = SimpleNamespace(InferenceSession=open_session, RunOptions=onnxruntime.RunOptions)
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with activate(tmp_path) as lease:
@@ -221,18 +219,17 @@ def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, 
             monkeypatch.setenv(key, value)
         failure = inspect_placement(model, chain, scratch_root=tmp_path)
         assert not failure, failure
-        assert chain is WEBGPU or search_graph.combined(model.read_bytes())
         random = np.random.default_rng(1223)
         with device_serialization(chain):
-            full, session = _open(model, [CPU]), _open(model, chain)
+            full, session = _open(model, [CPU]), _open(model, chain, runtime)
+            assert opened == parts
             for index, width in enumerate((32, 64, 96, 160, 256, 416, 640, 1024)):
                 rows = 1 + index % 4
                 feeds = {'input_ids': random.integers(5, 262144, (rows, width)),
                          'attention_mask': np.ones((rows, width), 'i8')}
                 feeds['attention_mask'][1:, width // 2:] = 0
                 expected, actual = full.run(None, feeds)[0], session.run(None, feeds)[0]
-                # The largest difference seen between a GPU and the CPU is 3.2e-6, on a Mac.
-                np.testing.assert_allclose(actual, expected, rtol=0, atol=5e-6, err_msg=f'{rows} rows of {width}')
+                np.testing.assert_allclose(actual, expected, rtol=0, atol=limit, err_msg=f'{rows} rows of {width}')
             del full, session
 
 

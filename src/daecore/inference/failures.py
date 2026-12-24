@@ -321,6 +321,8 @@ _OUT_OF_MEMORY_MARKERS = (
     '8007000e',
     'e_outofmemory',
     'failed to allocate memory',
+    # ONNX Runtime's pool has reached the limit that Daecore gave it.
+    'is smaller than requested bytes of',
     'cudaerrormemoryallocation',
     'cuda_error_out_of_memory',
     'cudnn_status_alloc_failed',

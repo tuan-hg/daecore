@@ -164,9 +164,9 @@ def provider_entries(
 ) -> list:
     """The ``providers`` argument of every product session and of the placement proof.
 
-    CUDA runs without TensorFloat-32, which rounds matrix products and moved a release graph's outputs by 7.5e-4 against
-    the CPU, past the parity limit of 1e-4. With a memory limit, a batch over its plan is refused, and the planner can
-    react; without one, Windows would page silently.
+    CUDA runs without TensorFloat-32, which would round the matrix products of every graph, also of one that passed no
+    ranking test in less precision. With a memory limit, a batch over its plan is refused, and the planner can react;
+    without one, Windows would page silently.
     """
     entries: list = []
     for provider in providers:
@@ -230,26 +230,31 @@ def create_session(ort, path: Path, providers: list[str], make_options, memory_l
     if selected is not None:
         return selected
     if word_table.stays_in_file(path, lead):
-        return _divided_session(ort, path, lead, arguments()), None
+        return _divided_session(ort, path, lead, arguments), None
     return ort.InferenceSession(str(path), **arguments()), None
 
 
-def _divided_session(ort, path: Path, lead: str, gpu: dict):
+def _divided_session(ort, path: Path, lead: str, arguments):
     """The search model with its word table left in the file: the lookup on the CPU, all other steps on the GPU.
 
     CUDA runs those combined into fewer.
     """
+    weights = ('session.model_external_initializers_file_folder_path', str(path.parent))
     # On the CPU, ONNX Runtime maps the table and keeps no file open, so a damaged file can still be replaced.
     reader = resident_session_options(intra_op_threads=word_table.READERS)
     reader.enable_cpu_mem_arena = False
-    for options in (reader, gpu['sess_options']):
-        options.add_session_config_entry('session.model_external_initializers_file_folder_path', str(path.parent))
+    reader.add_session_config_entry(*weights)
     model = path.read_bytes()
     first, rest = word_table.divided(model)
-    if lead == 'CUDAExecutionProvider':
-        rest = search_graph.combined(model) or rest
     lookup = ort.InferenceSession(first, reader, providers=['CPUExecutionProvider'])
-    return word_table.DividedSession(lookup, ort.InferenceSession(rest, **gpu))
+
+    def open_session(steps: bytes):
+        gpu = arguments()
+        gpu['sess_options'].add_session_config_entry(*weights)
+        return word_table.DividedSession(lookup, ort.InferenceSession(steps, **gpu))
+
+    session = search_graph.open_packaged(ort, model, open_session) if lead == 'CUDAExecutionProvider' else None
+    return open_session(rest) if session is None else session
 
 
 __all__ = [

@@ -203,10 +203,18 @@ reranker failing during a request, and the reply says which one happened.
 
 On a GPU, the embedding model leaves its largest table, which holds the first
 vector of every token, in the model file. It reads only the rows a text needs,
-and the vectors are the same as with the whole table in GPU memory. With CUDA it
-also runs a version of its graph that combines operations, which makes indexing
-faster. The vectors then differ from the original graph's only by rounding. If
-that version's file is missing or damaged, the original graph runs instead.
+and the vectors are the same as with the whole table in GPU memory.
+
+With CUDA it also runs a faster version of its graph. That version combines
+operations and does most of the work in half precision: the numbers take half the
+space, and the card computes them faster. The vectors differ slightly from the
+original graph's. In a test with 970 questions, search found about as many useful
+passages, also in an index that holds vectors of both kinds.
+
+Each time the model loads, the card first computes a short text whose vector
+Daecore knows. The original graph runs instead on a card that gets a wrong
+result, on one that is slow in half precision (GTX 10 or older), and when the
+faster version's file is missing or damaged.
 
 Each model also has its own boundary during a request:
 

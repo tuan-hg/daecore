@@ -131,7 +131,8 @@ def test_token_lengths_round_up_to_the_padding_multiple():
 
 
 @pytest.mark.parametrize('message', ['Not enough memory resources are available to complete this operation.',
-    '[ONNXRuntimeError] : 1 : FAIL : CUDA out of memory', 'Failed to allocate memory for requested buffer of size 1073741824'])
+    '[ONNXRuntimeError] : 1 : FAIL : CUDA out of memory', 'Failed to allocate memory for requested buffer of size 1073741824',
+    'BFCArena::AllocateRawInternal Available memory of 8397312 is smaller than requested bytes of 9103872'])
 def test_allocation_failures_are_recognized(message):
     assert is_capacity_refusal(RuntimeError(message))
     assert not is_capacity_refusal(RuntimeError('input_ids has invalid dimensions'))
@@ -374,6 +375,33 @@ def test_native_cuda_pci_identity_merges_only_with_its_nvml_uuid(monkeypatch):
         assert result.adapter == 'gpu-test'
         assert result.sources == ('cudart', 'nvml')
         assert result.total_bytes - result.device_used_bytes == 2000
+    finally:
+        device_memory.reset_cache_for_tests()
+
+
+@pytest.mark.parametrize('case, generation', [('first card', 8), ('second card', 6), ('refused', None),
+                                              ('old library', None), ('no library', None)])
+def test_the_generation_is_that_of_the_card_cuda_uses(monkeypatch, case, generation):
+    from types import SimpleNamespace
+
+    def current(result):
+        result._obj.value = int(case == 'second card')
+        return 0
+
+    def read(result, attribute, card):
+        # The numbers of the CUDA header: 75 is the major part of the compute capability, 76 the minor one.
+        result._obj.value = {(75, 0): 8, (76, 0): 6, (75, 1): 6, (76, 1): 1}[attribute, card.value]
+        return 101 if case == 'refused' else 0
+
+    def load(_name):
+        if case == 'no library':
+            raise OSError('no CUDA here')
+        return SimpleNamespace() if case == 'old library' else SimpleNamespace(cudaGetDevice=current, cudaDeviceGetAttribute=read)
+
+    monkeypatch.setattr(device_memory.ctypes, 'CDLL', load)
+    device_memory.reset_cache_for_tests()
+    try:
+        assert device_memory.cuda_generation() == generation
     finally:
         device_memory.reset_cache_for_tests()
 
