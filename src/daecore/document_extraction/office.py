@@ -21,7 +21,9 @@ from daecore.document_extraction.limits import (
     ExtractionRefused,
 )
 from daecore.document_extraction.providers import check_tree
-from daecore.documents.native import PART_CHARS, Cell, NativeBuilder
+from daecore.documents.native.builder import NativeBuilder
+from daecore.documents.native.form import PART_CHARS
+from daecore.documents.native.pieces import Cell
 
 _W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 _R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'

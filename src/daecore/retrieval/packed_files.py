@@ -19,7 +19,7 @@ from daecore.chunking.record_packer import pack_records
 from daecore.documents import source_maps as maps
 from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.model import ReaderResult, SourceLocation
-from daecore.documents.native import REPLACED_CHARACTERS
+from daecore.documents.native.form import REPLACED_CHARACTERS
 from daecore.documents.ranges import DocumentText, Passage
 from daecore.documents.readers import FileReader, file_reader
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
@@ -160,7 +160,7 @@ def _decoded(extracted, *, sha256: str, source_path: str, options) -> ReaderResu
     """
     from daecore.document_extraction import refused_reply
     from daecore.document_extraction.providers import document_format
-    from daecore.documents.native import NativeResultRefused, read_native
+    from daecore.documents.native.check import NativeResultRefused, read_native
 
     path = PurePosixPath(source_path)
     digest = bytes.fromhex(sha256)

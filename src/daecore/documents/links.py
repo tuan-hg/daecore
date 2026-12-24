@@ -37,25 +37,22 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import unquote, urlsplit
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.documents._html import html_fragment
 from daecore.documents._markdown import markdown, mask_front_matter, table_cell_ranges
+from daecore.documents.link_targets import TargetKind, collapsed_path, link_target
 from daecore.documents.text import TextPositions
 from daecore.evidence_identity import CANONICAL_BODY_LENGTH, MINIMUM_LOOKUP_LENGTH
 
 LinkForm = Literal['explicit', 'mention']
 LinkKind = Literal['markdown', 'html', 'wiki', 'code', 'prose', 'section', 'id']
-TargetKind = Literal['self', 'path', 'rooted', 'absolute', 'name', 'address', 'id']
 
 PROSE_PATHS_QUALIFIED = False
 """Whether readers follow and count paths written in plain prose. They ship only
 after their audited sample shows zero wrong links."""
 
 
-_SCHEME = re.compile(r'([A-Za-z][A-Za-z0-9+.-]+):')
-_DRIVE = re.compile(r'[A-Za-z]:(?:/|\Z)')
 _SECTION_NUMBER = r'\d+(?:\.\d+)*(?!\w|\.\w)'
 _SECTION_AFTER = re.compile(rf'[ \t\u00a0]*(§[ \t\u00a0]*({_SECTION_NUMBER}))')
 _NUMBERED_HEADING = re.compile(rf'\A\s*§?\s*({_SECTION_NUMBER})')
@@ -95,73 +92,6 @@ class WrittenLink:
     def relationship(self) -> Literal['points_to', 'mentions']:
         """The graph kind, distinct from the syntax that wrote this link."""
         return 'points_to' if self.form == 'explicit' else 'mentions'
-
-
-def _segments(path: str, *, climb: bool) -> str:
-    """Collapse empty and ``.`` segments and ``name/..`` pairs; keep a trailing slash."""
-    folder = path.endswith('/')
-    parts: list[str] = []
-    for segment in path.split('/'):
-        if segment in ('', '.'):
-            continue
-        if segment == '..':
-            if parts and parts[-1] != '..':
-                parts.pop()
-                continue
-            if not climb:
-                continue
-        parts.append(segment)
-    joined = '/'.join(parts)
-    if not joined:
-        return './' if folder else ''
-    return joined + '/' if folder else joined
-
-
-def _file_url(href: str) -> tuple[TargetKind, str, str | None]:
-    try:
-        parts = urlsplit(href)
-    except ValueError:
-        # A malformed address still names no indexed path; it stays unresolved.
-        return 'absolute', _absolute(href[len('file:'):]), None
-    path = unquote(parts.path)
-    if re.match(r'/[A-Za-z]:', path):
-        path = path[1:]
-    host = parts.netloc.lower()
-    if host and host != 'localhost':
-        path = f'//{parts.netloc}{path}'
-    fragment = unquote(parts.fragment) if '#' in href else None
-    return 'absolute', _absolute(path), fragment
-
-
-def _absolute(path: str) -> str:
-    path = path.replace('\\', '/')
-    prefix = '//' if path.startswith('//') else '/' if path.startswith('/') else ''
-    return prefix + _segments(path[len(prefix):], climb=False)
-
-
-def link_target(href: str) -> tuple[TargetKind, str, str | None]:
-    """How a written destination names its target: its kind, target and fragment."""
-    href = href.strip()
-    scheme = _SCHEME.match(href)
-    if scheme is not None:
-        if scheme.group(1).lower() == 'file':
-            return _file_url(href)
-        address, _, fragment = href.partition('#')
-        return 'address', address, unquote(fragment) if '#' in href else None
-    if href.startswith('//'):
-        address, _, fragment = href.partition('#')
-        return 'address', address, unquote(fragment) if '#' in href else None
-    unc = href.startswith('\\\\')
-    base, mark, fragment = href.partition('#')
-    path = unquote(base.partition('?')[0]).replace('\\', '/')
-    fragment_value = unquote(fragment) if mark else None
-    if not path:
-        return 'self', '', fragment_value
-    if unc or _DRIVE.match(path) or path.startswith('~'):
-        return 'absolute', _absolute(path), fragment_value
-    if path.startswith('/'):
-        return 'rooted', _segments(path, climb=False) or './', fragment_value
-    return 'path', _segments(path, climb=True) or './', fragment_value
 
 
 def code_path(code: str) -> str | None:
@@ -652,19 +582,17 @@ def prose_links(positions: TextPositions, *, excluded=(), id_mentions: bool = Fa
 def join_path(folder: str, target: str) -> str:
     """A written relative target joined to the folder holding the text."""
     joined = posixpath.join(folder, target) if folder else target
-    return _segments(joined, climb=True) or './'
+    return collapsed_path(joined, climb=True) or './'
 
 
 __all__ = [
     'PROSE_PATHS_QUALIFIED',
     'LinkForm',
     'LinkKind',
-    'TargetKind',
     'WrittenLink',
     'code_path',
     'heading_key',
     'join_path',
-    'link_target',
     'links_from_tokens',
     'prose_links',
     'heading_number',

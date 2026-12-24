@@ -186,7 +186,7 @@ text in units, the outline, the written links and what it left out.
 - Nothing in the text is markup, so authored punctuation cannot create a
   heading or a link.
 
-The [service](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/native.py)
+The [service](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/native/check.py)
 checks every field of the decoder's result against one fixed form, with bounded
 counts and sizes, before using any of it, and refuses a result outside it. The
 original bytes and their identity stay separate from the text made from them. No

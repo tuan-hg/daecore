@@ -668,7 +668,8 @@ def test_no_quote_of_a_native_file_or_heading_binds_to_a_line_its_decoder_wrote(
 
     from daecore.document_extraction.providers import decoder_identity
     from daecore.documents.identity import document_id, heading_id
-    from daecore.documents.native import NativeBuilder, read_native
+    from daecore.documents.native.builder import NativeBuilder
+    from daecore.documents.native.check import read_native
     from daecore.documents.outline import explicit_text_outline
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope

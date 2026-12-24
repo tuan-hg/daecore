@@ -63,7 +63,7 @@ def main() -> None:
 
         from daecore.document_extraction import extract_document
         from daecore.document_extraction.providers import decoder_identity, document_format
-        from daecore.documents.native import read_native
+        from daecore.documents.native.check import read_native
 
         with reader['held_program'](workspace):
             for suffix in ('pdf', 'html', 'htm', 'docx', 'pptx'):

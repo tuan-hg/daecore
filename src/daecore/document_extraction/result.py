@@ -10,7 +10,7 @@ from daecore.input_budget import DocumentLimitExceeded, MemoryLimitExceeded, cha
 
 @dataclass(frozen=True)
 class ExtractedDocument:
-    # The native form the decoder returned, unchecked until ``daecore.documents.native.read_native`` reads it; None
+    # The native form the decoder returned, unchecked until ``daecore.documents.native.check`` reads it; None
     # unless the decoder read the document.
     document: dict | None
     disposition: str

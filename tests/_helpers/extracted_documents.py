@@ -130,7 +130,7 @@ def decoded(path: Path):
 
     from daecore.document_extraction import extract_document
     from daecore.document_extraction.providers import document_format
-    from daecore.documents.native import read_native
+    from daecore.documents.native.check import read_native
     from daecore.input_budget import DocumentLimitExceeded
 
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -150,7 +150,8 @@ def decoded(path: Path):
 
 def native_outline(format: str, heading: str, body: str, location: dict):
     """The outline a native document holding one heading and its body is stored with."""
-    from daecore.documents.native import NativeBuilder, read_native
+    from daecore.documents.native.builder import NativeBuilder
+    from daecore.documents.native.check import read_native
     from daecore.documents.outline import explicit_text_outline
 
     builder = NativeBuilder(format)

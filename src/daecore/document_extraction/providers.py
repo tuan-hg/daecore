@@ -24,7 +24,8 @@ from daecore.document_extraction.limits import (
     ExtractionRefused,
 )
 from daecore.document_formats import READER_PACKAGES
-from daecore.documents.native import Cell, NativeBuilder
+from daecore.documents.native.builder import NativeBuilder
+from daecore.documents.native.pieces import Cell
 from daecore.text_decoding import decode_text
 
 

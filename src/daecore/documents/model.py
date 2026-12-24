@@ -5,7 +5,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from daecore.documents.links import LinkForm, LinkKind, TargetKind, WrittenLink
+from daecore.documents.link_targets import TargetKind
+from daecore.documents.links import LinkForm, LinkKind, WrittenLink
 from daecore.documents.ranges import DocumentText, Passage, PassageRun, TextRange
 from daecore.documents.text import TextPositions
 

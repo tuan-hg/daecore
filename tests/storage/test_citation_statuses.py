@@ -435,7 +435,8 @@ def _write_deck(conn, line, path='docs/deck.pptx', *, generated=None):
     linked to the guide, the line its decoder writes: the two read the same. ``generated`` is a list of decoder
     lines the caller's record claims, which the writer does not take."""
     from daecore.document_extraction.providers import decoder_identity
-    from daecore.documents.native import NativeBuilder, read_native
+    from daecore.documents.native.builder import NativeBuilder
+    from daecore.documents.native.check import read_native
     from daecore.documents.outline import explicit_text_outline
 
     builder = NativeBuilder('pptx')

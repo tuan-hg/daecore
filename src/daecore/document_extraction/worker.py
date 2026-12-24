@@ -13,7 +13,7 @@ from daecore.document_extraction.limits import (
     ExtractionLimit,
     ExtractionRefused,
 )
-from daecore.documents.native import NativeLimit
+from daecore.documents.native.builder import NativeLimit
 from daecore.input_budget import limit_size
 
 # Keep this answer available even when the worker cannot allocate its input or serialize the document.

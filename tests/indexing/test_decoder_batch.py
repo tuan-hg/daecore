@@ -167,21 +167,21 @@ def test_served_drain_reaps_worker_when_interrupted_after_a_turn(tmp_path, decod
 
 def test_one_verified_reply_per_run_keyed_by_bytes_format_and_reader(tmp_path, decoders, monkeypatch):
     from daecore.document_extraction import providers
-    from daecore.documents import native
+    from daecore.documents.native import check
 
     work = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
     corpus = file_ingest.CorpusPass.without_history(at=_T0.timestamp())
     source = work.sources()['docs']
     original, changed = _page('identical bytes'), _page('new bytes')
     titles = []
-    read_native = native.read_native
+    read_native = check.read_native
 
     def checked(*args, **kwargs):
         result = read_native(*args, **kwargs)
         titles.append(result.title)
         return result
 
-    monkeypatch.setattr(native, 'read_native', checked)
+    monkeypatch.setattr(check, 'read_native', checked)
     # Hold the reader's identity equal across formats to exercise the separate format check.
     identity = providers.decoder_identity('html')
     monkeypatch.setattr(providers, 'decoder_identity', lambda _format: identity)

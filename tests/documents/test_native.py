@@ -6,14 +6,11 @@ import hashlib
 
 import pytest
 
-from daecore.documents import native
-from daecore.documents.native import (
-    Cell,
-    NativeBuilder,
-    NativeLimit,
-    NativeResultRefused,
-    read_native,
-)
+from daecore.documents.native import builder as native_builder
+from daecore.documents.native import form
+from daecore.documents.native.builder import NativeBuilder, NativeLimit
+from daecore.documents.native.check import NativeResultRefused, read_native
+from daecore.documents.native.pieces import Cell
 from tests._helpers.python_steps import python_steps
 
 _DIGEST = hashlib.sha256(b'the captured file').digest()
@@ -114,7 +111,7 @@ NEAR_MISSES = {
     'a cell outside its table': lambda w: w['units'][2]['cells'][0].update(start=0),
     'overlapping cells': lambda w: w['units'][2]['cells'][1].update(start=w['units'][2]['cells'][0]['start']),
     'a cell spanning no rows': _set(['units', 2, 'cells', 2, 'rows'], 0),
-    'a cell spanning past the bound': _set(['units', 2, 'cells', 2, 'columns'], native.SPAN + 1),
+    'a cell spanning past the bound': _set(['units', 2, 'cells', 2, 'columns'], form.SPAN + 1),
     'an inheritance that is not true or false': _set(['units', 2, 'cells', 4, 'inherited'], 1),
     'a copied cell with no authored cell': _set(['units', 2, 'cells', 4, 'column'], 5),
     'a copied cell unlike its authored cell': _set(['units', 2, 'cells', 4, 'column'], 1),
@@ -201,14 +198,14 @@ def test_a_near_miss_of_the_form_is_refused_whole(miss):
 ])
 def test_a_count_over_its_bound_is_refused(monkeypatch, bound, field, value):
     wire = _wire()
-    monkeypatch.setattr(native, bound, value)
+    monkeypatch.setattr(form, bound, value)
     with pytest.raises(NativeResultRefused, match=field):
         _read(wire)
 
 
 def test_text_over_its_limit_is_refused_by_the_parent_and_stopped_in_the_decoder(monkeypatch):
     wire = _wire()
-    monkeypatch.setattr(native, 'TEXT_BYTES', len(wire['text'].encode()) - 1)
+    monkeypatch.setattr(form, 'TEXT_BYTES', len(wire['text'].encode()) - 1)
     with pytest.raises(NativeResultRefused, match='limit'):
         _read(wire)
     with pytest.raises(NativeLimit):
@@ -232,7 +229,7 @@ def test_a_long_table_with_spanning_cells_takes_linear_work():
 
 
 def test_past_the_note_bound_a_note_adds_to_its_reasons_note_with_no_place(monkeypatch):
-    monkeypatch.setattr(native, 'NOTES', native.UNPLACED_NOTES + 2)
+    monkeypatch.setattr(form, 'NOTES', native_builder.UNPLACED_NOTES + 2)
     part = 'word/document.xml'
     builder = NativeBuilder('docx')
     for block in range(1, 5):
@@ -248,8 +245,8 @@ def test_past_the_note_bound_a_note_adds_to_its_reasons_note_with_no_place(monke
         {'kind': 'omission', 'reason': 'Word_equations', 'measure': 'elements', 'extent': None},
     ]
     # A document with more reasons than notes kept back is over its limit, never cut short.
-    monkeypatch.setattr(native, 'UNPLACED_NOTES', 0)
-    monkeypatch.setattr(native, 'NOTES', 1)
+    monkeypatch.setattr(native_builder, 'UNPLACED_NOTES', 0)
+    monkeypatch.setattr(form, 'NOTES', 1)
     builder = NativeBuilder('docx')
     builder.omit('Word_hidden_text', {'part': part, 'block': 1}, extent=3, measure='characters')
     with pytest.raises(NativeLimit, match='note limit'):
@@ -295,7 +292,7 @@ def test_the_decoder_replaces_characters_text_cannot_hold_and_counts_them():
     assert [anchor.name for anchor in result.anchors] == ['kept']
     [note] = result.notes
     assert (note.kind, note.reason, note.extent, note.measure) == (
-        'recovered', native.REPLACED_CHARACTERS, 3, 'characters')
+        'recovered', form.REPLACED_CHARACTERS, 3, 'characters')
 
 
 def _replaced_wire() -> dict:
@@ -318,7 +315,7 @@ REPLACED_MISSES = {
 def test_a_replaced_character_count_may_reach_every_replacement_character_the_text_holds():
     wire = _replaced_wire()
     [note] = _read(wire).notes
-    assert (note.reason, note.extent) == (native.REPLACED_CHARACTERS, 1)
+    assert (note.reason, note.extent) == (form.REPLACED_CHARACTERS, 1)
     # The authored one cannot be told from a replaced one, so it may be counted too.
     wire['notes'][0]['extent'] = 2
     assert [note.extent for note in _read(wire).notes] == [2]
@@ -340,7 +337,7 @@ def test_a_second_replaced_character_count_is_refused():
 
 
 def test_spanning_cells_count_toward_the_decoders_cell_limit(monkeypatch):
-    monkeypatch.setattr(native, 'CELLS', 10)
+    monkeypatch.setattr(form, 'CELLS', 10)
     rows = [[Cell(['Label'], rows=6, columns=2)]] + [[] for _ in range(5)]
     with pytest.raises(NativeLimit, match='cell limit'):
         NativeBuilder('html').table(rows, {'block': 1})

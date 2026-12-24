@@ -30,6 +30,7 @@ PURPOSE_ONLY = (
     'daemon/relocation',
     'daemon_process',
     'documents',
+    'documents/native',
     'doctor',
     'eligibility',
     'inference',

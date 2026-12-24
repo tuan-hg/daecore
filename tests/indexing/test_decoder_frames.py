@@ -125,8 +125,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         'daecore', 'daecore.document_extraction', 'daecore.document_extraction.frames',
         'daecore.document_extraction.limits', 'daecore.document_extraction.office',
         'daecore.document_extraction.providers', 'daecore.document_extraction.worker', 'daecore.document_formats',
-        'daecore.documents', 'daecore.documents._html', 'daecore.documents._markdown',
-        'daecore.documents._raw_positions', 'daecore.documents.links', 'daecore.documents.model',
-        'daecore.documents.native', 'daecore.documents.ranges', 'daecore.documents.sections', 'daecore.documents.text',
-        'daecore.evidence_identity', 'daecore.input_budget', 'daecore.text_decoding',
+        'daecore.documents', 'daecore.documents.link_targets', 'daecore.documents.native',
+        'daecore.documents.native.builder', 'daecore.documents.native.form', 'daecore.documents.native.pieces',
+        'daecore.documents.native.table_grid', 'daecore.input_budget', 'daecore.text_decoding',
     })
