@@ -524,8 +524,10 @@ for the run, and a concurrent owner is refused.
 
 A failed child process writes its transcript at once under the tooling folder,
 outside `dist/`, so a later hang cannot erase the earlier failure. A clean run
-leaves no transcript. Fix and commit a verifier defect and a product defect this
-check finds separately.
+leaves no transcript. Under pytest the tooling folder is temporary and goes when
+pytest ends, so pass `--tooling-root` with a private folder to keep a transcript.
+Fix and commit a verifier defect and a product defect this check finds
+separately.
 
 ## Related pages
 
