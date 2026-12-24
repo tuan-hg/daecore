@@ -697,16 +697,19 @@ def test_the_limit_notice_tells_a_person_to_narrow_the_query(monkeypatch, capsys
     from daecore.server.notices import tool_notice
 
     def execute(request, **_waits):
-        notice = tool_notice('recall_limit_reached', count=omitted, limit=10)
-        return replace(_search_response(request), notices=(notice,))
+        response = _search_response(request)
+        item = {**response.items[0], 'usefulness_probability': .93, 'selection_confident': True}
+        selection = {**response.selection, 'status': 'confident', 'estimated_precision': .93, 'calibration_id': 'b' * 64}
+        return replace(response, items=(item,), selection=selection,
+                       notices=(tool_notice('recall_limit_reached', count=omitted, limit=10),))
 
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     assert cmd_search(_args()) == 0
-    err = capsys.readouterr().err
-    assert ('3 more matching results not shown' if omitted
-            else 'More matching results may exist') in err
-    assert 'narrow or rephrase the query to see them' in err
-    assert 'browse' not in err
+    out, err = capsys.readouterr()
+    assert err == ('  · ' + ('3 more matching results not shown' if omitted else 'More matching results may exist')
+                   + '; narrow or rephrase the query to see them\n')
+    # The best results are all there, so the search ends as one that worked.
+    assert out.splitlines()[-1].startswith('✓ 1 result')
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
@@ -803,7 +806,7 @@ def test_every_notice_search_can_send_reads_as_plain_words(monkeypatch, capsys, 
                         lambda request, **_waits: replace(_search_response(request), notices=(notice,)))
     assert cmd_search(_args()) == 0
     err = capsys.readouterr().err
-    assert err.count('▲') == 1
+    assert err.startswith('  · ' if notice['code'] == 'recall_limit_reached' else '  ▲ ') and err.count('▲') <= 1
     assert 'Results may be incomplete' not in err and notice['code'] not in err
     assert not [word for word in ('channel', 'health', 'browse', 'fusion', 'lexical', 'agent text') if word in err]
 

@@ -162,10 +162,11 @@ def _notice_row(notice: dict) -> _Row | None:
     if code == 'worktree_checkout':
         return _Row(notice['message'], informational=True)
     if code == 'recall_limit_reached':
-        # The agent notice routes to the browse tool, which search does not offer.
+        # The agent notice routes to the browse tool, which search does not offer. The best results are all here.
         omitted = notice.get('count')
         return _Row((f"{term.count(omitted, 'more matching result')} not shown" if omitted
-                     else 'More matching results may exist') + '; narrow or rephrase the query to see them')
+                     else 'More matching results may exist') + '; narrow or rephrase the query to see them',
+                    informational=True)
     if code == 'memory_channel_degraded':
         return _MEMORY_ROWS.get(str(notice.get('reason')), _MEMORY_DEFAULT)
     if code in _NOTICE_ROWS:
