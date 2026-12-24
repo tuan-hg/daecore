@@ -208,16 +208,17 @@ manually. Do not treat an unfamiliar account as trusted just to clear a finding.
 ### Setup waits for memory at the model check
 
 Setup checks each model by loading it once, so the check needs free memory while
-it runs. When other programs hold that memory, the progress screen shows
-`Waiting for free memory` with the free and needed figures, such as
-`325/432 MiB`, and the check tries again as memory frees. A first setup run at a
-terminal keeps waiting until memory frees or you press Ctrl-C. A setup run with
-`--yes` or without a terminal, or one on an installation whose models already
-passed, stops waiting after three minutes for each model. When setup turns on
-GPU acceleration before this check, the GPU check also stops waiting after three
-minutes; setup then checks the models on the CPU, which waits as above, and ends
-**Set up in part**. Daecore then runs on the CPU, and running `daecore setup`
-again tries the GPU once more.
+it runs. When other programs hold that memory, the model's row shows
+`waiting for free memory`, or `waiting for free GPU memory`, with the free and
+needed figures, such as `325/432 MiB`. The check tries again as memory frees.
+
+A first setup run at a terminal keeps waiting until memory frees or you press
+Ctrl-C. A setup run with `--yes` or without a terminal, or one on an installation
+whose models already passed, stops waiting after three minutes for each model.
+When setup turns on GPU acceleration before this check, the GPU check also stops
+waiting after three minutes; setup then checks the models on the CPU, which waits
+as above, and ends **Set up in part**. Daecore then runs on the CPU, and running
+`daecore setup` again tries the GPU once more.
 
 If setup stops with **Models — not enough free memory**, close programs that use
 a lot of memory, such as browsers, virtual machines or other model servers, then
@@ -235,7 +236,7 @@ device:
   waits at the check.
 
 The background service waits the same way when it starts while memory is
-short. `daecore status` then shows a `warming` row with the same figures, agents
+short. `daecore status` then shows a **Warming** row with the same figures, agents
 are told to retry shortly, and the service finishes starting by itself once
 memory frees.
 
@@ -327,8 +328,11 @@ workspace.
 
 ### Update progress and duration
 
-Update reports package preparation, installation, model work, data updates and
-verification as separate steps. Each timer applies to its current phase.
+An update that installs a runtime or changes stored data has six numbered steps,
+shown as `step 4 of 6`: check the installation, pause Daecore, save a recovery
+copy, prepare the new version or data, test it and restart Daecore. When nothing
+is to restart, the last step finishes the installation instead. Each finished
+step keeps its time, and a step that fails shows its cause.
 
 - When an update rebuilds the index in the foreground, each workspace shows its
   current step (**Finding files**, **Looking for changes**, **Indexing files**)
@@ -601,10 +605,9 @@ After an uninstall that keeps your memory, Daecore does not start again until
 `daecore setup` finishes rebuilding it. `daecore status` then shows
 `startup blocked by an uninstall`, and `daecore setup --check` says so too. Run
 `daecore setup`: the block lifts once the service, its agent connection and
-Doctor's checks pass, even if GPU acceleration did not finish. With Daecore
-0.3.1, a setup that did not finish GPU acceleration left the block in place; run
-`daecore update`, then `daecore setup`. An update that installs the version while
-startup is blocked reports that setup is required and exits with code 4.
+Doctor's checks pass, even if GPU acceleration did not finish. An update that
+installs the version while startup is blocked reports that setup is required and
+exits with code 4.
 
 Use the same data folder where uninstall kept your memory. If setup cannot
 read `orphaned.json`, restore access to the original file before trying again.
@@ -642,7 +645,7 @@ retention and cleanup blockers. Missing evidence stays unknown.
   uses.
 - The package cache in the `runtime` folder, which runtimes are installed from
   and share files with. Routine cleanup removes Daecore's own builds from it and
-  clears it once packages no runtime uses pass 2 GB; the next update then
+  clears it once packages no runtime uses pass 2 GiB; the next update then
   downloads its packages again. Where the CPU was faster than the GPU, it keeps
   no GPU software. A `UV_CACHE_DIR` you set is used instead and is never cleaned.
 - Runtimes without the package files Daecore never loads, such as the NVIDIA
@@ -669,10 +672,10 @@ retention and cleanup blockers. Missing evidence stays unknown.
   checkpoint needs room for a temporary database copy and its manifest; a
   snapshot already on disk is not counted again.
 - These checks cover one stage at a time, not a whole update: resolving and
-  compiling packages and building the index can need more, and input capture keeps
-its own storage budget and disk reserve. A later shortage fails
-  that stage while its recovery material stays protected, and a passed check does
-  not reserve space against other programs.
+  compiling packages and building the index can need more, and input capture
+  keeps its own storage budget and disk reserve. A later shortage fails that
+  stage while its recovery material stays protected, and a passed check does not
+  reserve space against other programs.
 
 **Database files and old index files**
 

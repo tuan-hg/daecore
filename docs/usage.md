@@ -185,9 +185,10 @@ Source selection and ignore rules belong in [the settings file](configuring.md).
 Repository-local `daecore.toml` and `.daecoreignore` files have no effect.
 
 To see why a file was or wasn't indexed and whether a source includes it now,
-run `daecore sources --path docs/previews.md` inside the workspace. From
-elsewhere, run `daecore sources -w your-project --path docs/previews.md`.
-The file path is relative to the workspace root.
+run `daecore sources --path docs/previews.md` inside the workspace. The file
+path is relative to your current folder. From elsewhere, name the workspace and
+give the path from its root:
+`daecore sources -w your-project --path docs/previews.md`.
 
 `daecore sources -w your-project --all` lists every stored file decision.
 If discovery left out a file made almost entirely of unreadable
@@ -202,9 +203,10 @@ its reason and any available fix. Empty files share one counted line. Partial
 and recovered reads are informational. For an ignored path, `--path` shows
 the matching rule and where it came from.
 
-A fixable refusal or a file or folder still awaiting attention after 24 hours
-can make `sources` and Doctor exit with code 3. Suggestions, unreadable-token
-exclusions and files with no text are informational.
+A fixable refusal, such as a scanned PDF with no text layer, or a file or folder
+still awaiting attention after 24 hours can make `sources` and Doctor exit with
+code 3. Suggestions, unreadable-token exclusions and empty files are
+informational.
 
 Below the rows, a `Suggestions` row counts the flagged files for each kind of
 suggestion. A file can have several suggestions.
