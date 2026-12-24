@@ -23,7 +23,7 @@ _INTERVAL = 0.1
 
 _NUMBER, _TEXT, _FLAG = (int, float), (str,), (bool,)
 _KINDS = {'label': _TEXT, 'done': _NUMBER, 'total': _NUMBER, 'note': _TEXT, 'unit': _TEXT, 'tally': _TEXT, 'place': _TEXT,
-          'heading': (list,), 'left': _NUMBER, 'counts': _FLAG, 'remote': _FLAG}
+          'heading': (list,), 'left': _NUMBER, 'counts': _FLAG, 'remote': _FLAG, 'step': _TEXT}
 _UNSAID = {field.name: field.default for field in fields(ProgressEvent) if field.name != 'label'}
 
 

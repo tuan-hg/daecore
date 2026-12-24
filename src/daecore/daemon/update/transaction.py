@@ -66,7 +66,7 @@ def _refuse_unstarted(journal: update_journal.Journal, summary: str, exc: BaseEx
 def _prepare_acceleration(journal: update_journal.Journal) -> None:
     from daecore.inference.accelerator import ensure_runtime_provider, runtime_install_plan
 
-    update_progress.progress_stage("Preparing acceleration support")
+    update_progress.show(update_progress.CHECK, 'the device for searches')
     selected, _, _, _ = update_convergence.select_profile(journal)
     ensure_runtime_provider(
         runtime_install_plan(selected.mode), python_executable=sys.executable,
@@ -160,7 +160,7 @@ def _recover_interrupted(config, journal: update_journal.Journal, *, restart_ser
     restores the previous version of an undecided update instead of finishing
     it: the forward work can take minutes, longer than a start may wait.
     """
-    update_progress.progress_stage("Recovering the interrupted update")
+    update_progress.show(update_progress.RESUME)
     if (cause := _undo_cause(journal.state, starting=not restart_service)) is not None:
         journal.record(decision="rollback", failure=cause)
     if journal.state.get("decision") == "rollback" and journal.state.get("failure"):
@@ -219,7 +219,7 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    update_progress.progress_stage("Pausing Daecore and waiting for active work to finish")
+    update_progress.show(update_progress.PAUSE, 'waiting for running work to finish')
     with (
         operation_scope(update_protocol.OPERATION, initiator=Initiator.INTERNAL) as operation,
         measure_update_phases('fence_entry', update_id=journal.id, record=timings) as next_phase,
@@ -270,7 +270,7 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
             # identity without calling the domain adapter again.
             update_recovery.record_decision(journal)
             evidence = {"update": journal.id, "decision": journal.state["decision"]}
-            update_progress.progress_stage("Verifying that Daecore can reopen safely")
+            update_progress.now('checking that Daecore can open again')
             with measure_update_step('reopen', update_id=journal.id):
                 if journal.forward:
                     fence.verify_current_and_reopen(evidence=evidence, held_reads=held_reads)
@@ -346,7 +346,6 @@ def run_candidate(arguments: list[str]) -> int:
     ``arguments`` are the journal id, the predecessor's process id and start identity, and
     ``--defer-service-start`` when the predecessor restarts the daemon itself.
     """
-    from daecore import term
     from daecore.held_lock import acquire_held_lock
 
     journal_id, restart_service = _dispatched_update(arguments)
@@ -354,13 +353,9 @@ def run_candidate(arguments: list[str]) -> int:
     if executor is None:
         raise RuntimeError("the update candidate is already executing")
     with executor:
-        # Indexing writes to stderr, while model preparation writes to stdout.
-        # This dedicated CLI worker has no stdout data protocol: its result is
-        # journaled. Give both existing renderers one stream and one child row;
-        # captured output uses the same child flow, so only problems print.
-        flow = term.ChildFlow(stream=sys.stderr)
-        with contextlib.redirect_stdout(sys.stderr), flow:
-            update_progress.progress_stage("Checking the prepared update")
+        # This dedicated CLI worker has no stdout data protocol: its result is journaled.
+        with contextlib.redirect_stdout(sys.stderr), update_progress.worker_screen(sys.stderr):
+            update_progress.show(update_progress.CHECK)
             try:
                 request, directory = update_journal.read_request(journal_id, executing=True)
                 _execute(request, directory, restart_service=restart_service)

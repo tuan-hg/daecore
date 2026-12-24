@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 from daecore import term
-from daecore.cli.commands.update.receipt import show_installation_check
+from daecore.daemon.runtime_switch import ActivationOutcome
+from daecore.daemon.update import progress as update_progress
 from tools.cli_gallery_memory import _answer_yes
 
 
@@ -27,34 +29,47 @@ def _installed(title: str) -> None:
     term.continue_screen(json.dumps({'started': screen.started}))
 
 
+_BEFORE_RESTART = (update_progress.CHECK, update_progress.PAUSE, update_progress.SAVE, update_progress.PREPARE,
+                   update_progress.TEST)
+
+
+@contextmanager
+def updating(*steps):
+    """An update's screen after these steps, from the launcher's rows on. The real owners draw it."""
+    from daecore.cli.commands.update.screen import UpdateScreen
+
+    title = r'Updating from C:\Users\person\daecore'
+    _installed(title)
+    with UpdateScreen() as screen:
+        flow = screen.begin(title, numbered=True)
+        for step in steps:
+            update_progress.show(step)
+        yield flow
+
+
 def update():
     from daecore.cli.commands.update.receipt import UpdateReceipt, render_receipt
 
     # Show a pause that requires the operator to repair the shared index.
-    paused = ('paused', {'detail': 'the index uses a different passage geometry',
+    paused = ('paused', {'detail': 'the index was built with older document settings',
                          'required_action': 'daecore refresh --all'})
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
-        _installed(r'Updating from C:\Users\person\daecore')
-        with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-            show_installation_check(flow)
-            term.step('info', 'Verifying installation', stream=sys.stdout)
-            render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
-                                         ok=True, remains_disabled=disabled, index_rebuild=rebuild), flow=flow)
-            flow.finish('complete', title='Updated')
+        last = update_progress.FINISH if disabled else update_progress.RESTART
+        with updating(*_BEFORE_RESTART, last) as flow:
+            render_receipt(UpdateReceipt('0.3.0', '0.3.1', restarted=not disabled, remains_disabled=disabled,
+                                         index_rebuild=rebuild), flow)
 
 
 def recovery():
-    """A prepared installation fails its recall check and the previous installation is restored."""
+    """The new version fails its real search, and the previous one is restored."""
     from daecore.cli.commands.update.receipt import render_activation_problem
-    from daecore.daemon.update.progress import VERIFICATION_STAGE
-    from daecore.daemon.update.proof import recall_failure
+    from daecore.daemon.update.proof import ProofFailed, recall_failure
 
-    _installed(r'Updating from C:\Users\person\daecore')
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
-        term.step('fail', VERIFICATION_STAGE,
-                  detail=recall_failure({'error': {'message': 'service unavailable'}}), elapsed='12.4s')
-        render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
+    with updating(*_BEFORE_RESTART) as flow:
+        update_progress.show_failure(ProofFailed(recall_failure({'error': {'message': 'service unavailable'}})))
+        update_progress.show(update_progress.RESTORE)
+        update_progress.show(update_progress.RESTART)
+        render_activation_problem(ActivationOutcome('failed-restored', '', daemon_restarted=True),
                                   flow=flow, remains_disabled=False)
 
 
@@ -77,26 +92,24 @@ def failure():
                                   'C:/Users/person/.daecore/models/managed', 'write')
     with mock.patch.object(paths, 'home', lambda: home), mock.patch.object(paths, 'models_home', lambda: home / 'models'):
         problem, remedy = custody_refusal(refusal)
-    _installed(r'Updating from C:\Users\person\daecore')
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
+    with updating(*_BEFORE_RESTART[:-1]) as flow:
         observe = model_preparation_observer(rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
-        render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=False),
-                                  flow=flow, remains_disabled=True)
+        update_progress.show_failure(update_progress.ShownFailure())
+        update_progress.show(update_progress.RESTORE)
+        update_progress.show(update_progress.FINISH)
+        render_activation_problem(ActivationOutcome('failed-restored', ''), flow=flow, remains_disabled=True)
 
 
 def refused():
     """A refusal before any change: the cause with its remedy, then an honest verdict."""
-    from daecore.cli.commands.update.receipt import render_not_applied
+    from daecore.cli.commands.update.receipt import render_activation_problem
 
-    _installed(r'Updating from C:\Users\person\daecore')
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
-        render_not_applied(SimpleNamespace(
-            notes=(), detail='Daecore could not be paused safely: it did not confirm the pause and is accepting work again',
-            repair='daecore disable, then daecore update'), flow=flow)
+    with updating(update_progress.CHECK, update_progress.PAUSE) as flow:
+        render_activation_problem(ActivationOutcome(
+            'failed', 'Daecore could not be paused safely: it did not confirm the pause and is accepting work again',
+            repair='daecore disable, then daecore update'), flow=flow, remains_disabled=False)
 
 
 def capacity():

@@ -48,6 +48,11 @@ def continue_screen(handoff: str | None) -> float | None:
     return started
 
 
+def continues_screen() -> bool:
+    """Whether the next titled flow goes on under a title that the install code wrote."""
+    return bool(_CONTINUED_FROM)
+
+
 class LifecycleFlow(Flow):
     """The staged register for staged or mutating foreground verbs.
 
@@ -69,7 +74,7 @@ class LifecycleFlow(Flow):
 
     def __enter__(self) -> LifecycleFlow:
         # The first titled flow on stdout continues an install screen's title instead of its own.
-        continued = self.title is not None and self._s is sys.stdout and bool(_CONTINUED_FROM)
+        continued = self.title is not None and self._s is sys.stdout and continues_screen()
         if continued:
             self._t0 = _CONTINUED_FROM.pop()
         else:
@@ -88,24 +93,39 @@ class LifecycleFlow(Flow):
         """Where this flow writes its rows and verdict."""
         return self._s
 
-    def stage(self, kind: str, label: str, *, detail: str | None = None, settled: str | None = None) -> None:
+    @property
+    def stage_label(self) -> str | None:
+        """What the current stage is called."""
+        return self._running.event.label if self._running is not None else None
+
+    def stage(self, kind: str, label: str, *, detail: str | None = None, settled: str | None = None, numbered: str = '',
+              began: float | None = None) -> None:
         """Advance a stage; an optional settled label records successful work.
 
         Only a successful advance or terminal success settles that label.
         Failure and cancellation never turn an unfinished stage into success.
+        ``numbered`` is the stage's place in a command that numbers its steps,
+        such as ``step 3 of 6``, and ``began`` its start when it began earlier.
         """
         kind = safe_text(kind)
         if kind in _ENDED:
-            self._drop()
+            self.drop_stage()
             step(_ENDED[kind], label, detail=detail, persistent=True, stream=self._s)
             return
         if self._settled:
             self.complete_stage()
         elif self._approving:
             self._persist_approval()
-        before, self._running = self._running, unmeasured(label, detail)
+        before, self._running = self._running, unmeasured(label, detail, step=numbered, began=began)
         self._approving, self._settled = kind == 'approval', safe_text(settled) if settled else None
         self._use.row.swap(before, self._running)
+
+    def describe(self, detail: str | None) -> None:
+        """Say what the current stage does now. Its row and its time go on."""
+        running = self._running
+        if running is not None:
+            running.update(replace(running.event, note=safe_text(detail or '')))
+            self._use.row.swap(running, running)
 
     def approval_granted(self, *, detail: str) -> None:
         """Settle the active approval row with evidence of granted intent.
@@ -120,7 +140,7 @@ class LifecycleFlow(Flow):
         self._running.update(replace(self._running.event, note=safe_text(detail)))
         self._persist_approval()
 
-    def _drop(self) -> None:
+    def drop_stage(self) -> None:
         """Take the current stage off the row without a trace."""
         running, self._running = self._running, None
         self._approving, self._settled = False, None
@@ -130,7 +150,7 @@ class LifecycleFlow(Flow):
     def _persist_approval(self) -> None:
         """Record a granted approval as one neutral row."""
         label, detail = self._running.words
-        self._drop()
+        self.drop_stage()
         step('info', label, detail=detail or None, persistent=True, stream=self._s)
 
     def complete_stage(self, *, timed: bool = True) -> None:
@@ -142,7 +162,7 @@ class LifecycleFlow(Flow):
         if not self._settled:
             return
         label, began = self._settled, self._running.began
-        self._drop()
+        self.drop_stage()
         elapsed = fmt_secs(max(0.0, time.monotonic() - began)) if timed else None
         step('ok', label, elapsed=elapsed, persistent=True, stream=self._s)
 
@@ -170,7 +190,7 @@ class LifecycleFlow(Flow):
             elapsed = fmt_secs(max(0.0, time.monotonic() - self._t0))
             # The last active row is transient. In particular, an approval that
             # never advanced must not become a false granted-approval receipt.
-            self._drop()
+            self.drop_stage()
         finally:
             self._close()
         verdict = Verdict(status, elapsed, title=safe_text(title) if title is not None else None,
@@ -188,7 +208,7 @@ class LifecycleFlow(Flow):
             return
         self._finished = True
         try:
-            self._drop()
+            self.drop_stage()
         finally:
             self._close()
 

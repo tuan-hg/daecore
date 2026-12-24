@@ -82,12 +82,16 @@ def activate_selected(*, daemon, runtime=None, first=False):
         yield note
 
 
-@contextmanager
-def enroll_reader(runtime=None):
-    """A setup or update checks the selected reader before use and reports a pause without failing the install."""
+def _warn(label: str, detail: str) -> None:
     from daecore import term
 
+    term.step('warn', label, detail=detail, stream=sys.stderr)
+
+
+@contextmanager
+def enroll_reader(runtime=None, *, warn=_warn):
+    """A setup or update checks the selected reader before use and reports a pause without failing the install."""
     with activate_selected(daemon=False, runtime=runtime, first=True) as note:
         if note:
-            term.step('warn', 'Document reader', detail=note, stream=sys.stderr)
+            warn('Document reader', note)
         yield note

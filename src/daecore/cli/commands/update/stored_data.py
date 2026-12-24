@@ -9,10 +9,14 @@ import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from daecore import runtime_use
 from daecore.cli.commands.update import installed_runtime
 from daecore.subprocesses import no_window_kwargs
+
+if TYPE_CHECKING:
+    from daecore.daemon.runtime_switch import ActivationOutcome
 
 
 @dataclass(frozen=True)
@@ -127,13 +131,12 @@ def converge_data_migrations(
     *,
     expected_version: str | None,
     update_lock,
-) -> str | None:
-    """Run ``rules`` through the transaction a new runtime uses, for packages that are already current. The answer
-    is why the stored data is still behind, or ``None``."""
+) -> ActivationOutcome:
+    """Run ``rules`` through the transaction a new runtime uses, for packages that are already current."""
+    from daecore.daemon.runtime_switch import ActivationOutcome
+
     if rules is None:
-        return 'the runtime could not inspect required data migrations'
-    if not rules:
-        return None
+        return ActivationOutcome('failed', 'the runtime could not inspect required data migrations')
     from types import SimpleNamespace
 
     from daecore.daemon.update import dispatch as update_dispatch
@@ -145,7 +148,7 @@ def converge_data_migrations(
     receipt = update_state.read_update_state()
     record = profile.load_state_strict()
     if receipt is None or record is None or expected_version is None:
-        return 'installed runtime provenance is required before data migration'
+        return ActivationOutcome('failed', 'installed runtime provenance is required before data migration')
     request = SimpleNamespace(
         candidate_version=expected_version, predecessor_exe=new_exe,
         requested_mode=record.requested_mode, requested_source=record.requested_source,
@@ -154,8 +157,7 @@ def converge_data_migrations(
     )
     update_dispatch.verify_protocol(candidate)
     journal_id = update_journal.prepare_request(request, candidate)
-    outcome = update_dispatch.dispatch(update_lock=update_lock, journal_id=journal_id)
-    return None if outcome.status == 'committed' else outcome.detail
+    return update_dispatch.dispatch(update_lock=update_lock, journal_id=journal_id)
 
 
 __all__ = [

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from daecore import package_build, term
 from daecore.cli.commands.update import installed_runtime
 from daecore.cli.commands.update.screen import stop
+from daecore.daemon.update import progress as update_progress
 from daecore.package_install import runtime_executable
 
 if TYPE_CHECKING:
@@ -32,9 +33,9 @@ class PublishedRelease:
         from daecore.daemon import release_notices
 
         active = active_version or plan.current_version
-        self.offer = f'Package index offered {term.version(plan.version)}'
-        # An installation newer than the index keeps its own version.
+        # An installation newer than the index keeps its own version, and the screen says why.
         self.version = plan.version if release_notices.version_is_newer(plan.version, active) else active
+        self.offer = f'the package index offers only {term.version(plan.version)}' if self.version != plan.version else None
         self.requirement = self.version
         self.release_notes = release_notices.CHANGELOG_URL
 
@@ -70,7 +71,7 @@ class LocalTree:
     """A source tree, identified by every byte its packages would ship."""
 
     is_local = True
-    offer = ''
+    offer = None
     release_notes = None
 
     def __init__(self, plan: UpdatePlan):
@@ -119,7 +120,7 @@ class LocalTree:
             built = source_build.build_wheels(
                 Path(self.path), wheels, uv=package_install.require_uv(sys.executable), python=sys.executable,
                 current=current,
-                say=lambda line: term.step('info', line, stream=sys.stdout),
+                say=lambda work: update_progress.now(work[:1].lower() + work[1:]),
             )
         except (OSError, RuntimeError) as exc:
             stop('Could not build the source tree', str(exc))

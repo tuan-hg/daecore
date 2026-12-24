@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import sys
+import time
 from contextlib import ExitStack
 from typing import NoReturn
 
 from daecore import exit_codes, term
+from daecore.daemon.update import progress as update_progress
 
 
 class UpdateStopped(Exception):
@@ -30,6 +32,12 @@ def refuse(label: str, detail: str, *, hint: str) -> NoReturn:
     raise UpdateStopped(exit_codes.USAGE)
 
 
+def close(flow, status: str, *, title: str | None = None, detail: str | None = None) -> None:
+    """End an update's screen: what it warned about, then its result directly beneath."""
+    update_progress.tell_warnings()
+    flow.finish(status, title=title, detail=detail)
+
+
 class UpdateScreen:
     """A loader while the update looks at the installation, then one flow once there is work to show.
 
@@ -38,26 +46,30 @@ class UpdateScreen:
 
     def __init__(self) -> None:
         self.flow: term.LifecycleFlow | None = None
-        self._loader = ExitStack()
+        self.began = time.time()
+        self._loader, self._work = ExitStack(), ExitStack()
 
     def __enter__(self) -> UpdateScreen:
         if sys.stdout.isatty():
             checking = self._loader.enter_context(term.ChildFlow(stream=sys.stdout))
-            checking.stage('preflight', 'Checking the installed version and update requirements')
+            # Beneath an install's own title the update was found already.
+            checking.stage('preflight', update_progress.CHECK.running if term.continues_screen() else 'Checking for updates')
         return self
 
     def __exit__(self, *failure) -> None:
         self.end_loader()
-        if self.flow is not None:
-            self.flow.__exit__(*failure)
+        self._work.__exit__(*failure)
 
     def end_loader(self) -> None:
         self._loader.close()
 
-    def begin(self, title: str) -> term.LifecycleFlow:
+    def begin(self, title: str, *, numbered: bool) -> term.LifecycleFlow:
+        """Open the flow. An update that goes through a runtime's transaction shows its ``numbered`` steps."""
         self.end_loader()
-        self.flow = term.lifecycle(title, stream=sys.stdout)
-        self.flow.__enter__()
+        self.flow = self._work.enter_context(
+            term.lifecycle(title, stream=sys.stdout, verdicts={'failed': 'Update failed'}))
+        if numbered:
+            self._work.enter_context(update_progress.numbered(self.flow))
         return self.flow
 
     def settle(self, code: int) -> None:
@@ -65,9 +77,9 @@ class UpdateScreen:
         if self.flow is None or self.flow.finished:
             return
         if code == exit_codes.OK:
-            self.flow.finish('complete', detail='update finished without a final check')
+            close(self.flow, 'complete', detail='update finished without a final check')
         else:
-            self.flow.finish('failed', detail='update stopped before it finished; see the error above')
+            close(self.flow, 'failed', detail='update stopped before it finished; see the error above')
 
 
-__all__ = ['UpdateScreen', 'UpdateStopped', 'refuse', 'stop']
+__all__ = ['UpdateScreen', 'UpdateStopped', 'close', 'refuse', 'stop']

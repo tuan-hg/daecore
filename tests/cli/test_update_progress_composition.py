@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 import sys
+import time
 from unittest import mock
 
 import pytest
@@ -10,7 +13,11 @@ import pytest
 from daecore import term
 from daecore.cli.commands.update import installed_runtime
 from daecore.cli.commands.update import receipt as update_receipt
+from daecore.cli.commands.update.screen import UpdateScreen
+from daecore.daemon.runtime_switch import ActivationOutcome
+from daecore.daemon.update import progress as update_progress
 from tests.term.shape import redrawn
+from tests.term.streams import Utf8Pipe
 
 
 class _InteractiveStream(io.StringIO):
@@ -20,44 +27,30 @@ class _InteractiveStream(io.StringIO):
         return True
 
 
-def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
-    output = _InteractiveStream()
-    source_build = '0.2.0+src' + ('a' * 64)
-
-    with mock.patch.object(sys, 'stdout', output):
-        update_receipt.render_receipt(update_receipt.UpdateReceipt(
-            '0.2.0',
-            source_build,
-            '1m 10s',
-            host_rc=0,
-            restarted=True,
-            ok=True,
-        ))
-
-    rendered = output.getvalue()
-    assert '+src' not in rendered
-    assert 'a' * 16 not in rendered
-    assert '0.2.0' in rendered
-    assert 'D A E C' not in rendered
-    assert rendered.count('Updated') == 1
-    assert 'open agent sessions reconnect' in rendered and 'recall ready' not in rendered
+def _ending(monkeypatch, *versions, **receipt) -> list[str]:
+    """What an update shows from its version on, as captured output."""
+    out = Utf8Pipe()
+    monkeypatch.setattr(sys, 'stdout', out)
+    with UpdateScreen() as screen:
+        flow = screen.begin('Updating from C:/source', numbered=True)
+        update_progress.show(update_progress.RESTART)
+        update_receipt.render_receipt(update_receipt.UpdateReceipt(*versions, **{'restarted': True, **receipt}), flow)
+    title, restarted, *rest = [re.sub(r'· [\d.]+s$', '· <t>', row) for row in out.getvalue().splitlines() if row]
+    assert (title, restarted) == ('Updating from C:/source', '    Daecore restarted · <t>')
+    return rest
 
 
-def test_disabled_update_receipt_names_the_enable_boundary() -> None:
-    with mock.patch.object(term, 'brand_panel') as panel, mock.patch.object(
-        term, 'summary',
-    ):
-        update_receipt.render_receipt(update_receipt.UpdateReceipt(
-            '0.1.0',
-            '0.2.0',
-            '1.0s',
-            host_rc=0,
-            restarted=False,
-            ok=True,
-            remains_disabled=True,
-        ))
+def test_a_source_build_shows_its_version_without_its_hash(monkeypatch) -> None:
+    assert _ending(monkeypatch, '0.2.0', '0.2.0+src' + 'a' * 64) == [
+        '  v0.2.0', '✓ Updated · <t>', '  Running · open agent sessions reconnect by themselves']
 
-    assert ('Disabled', 'run `daecore enable` when ready') in panel.call_args.args[1]
+
+@pytest.mark.parametrize(('left', 'said'), [
+    ({'restarted': False, 'remains_disabled': True}, '  Disabled · run `daecore enable` when ready'),
+    ({'restarted': False}, '  Stopped · starts on the next tool call'),
+])
+def test_the_result_says_how_daecore_was_left(monkeypatch, left, said) -> None:
+    assert _ending(monkeypatch, '0.1.0', '0.2.0', **left) == ['  v0.1.0 → v0.2.0', '✓ Updated · <t>', said]
 
 
 def test_final_failure_names_every_unfinished_step() -> None:
@@ -65,14 +58,14 @@ def test_final_failure_names_every_unfinished_step() -> None:
         host_rc=5,
         launcher_error='launcher failed',
         migration_error='migration failed',
+        service_error='restart failed',
         intent_error='intent failed',
         state_error='state failed',
     )
 
     assert issues.detail() == (
-        'Daecore was installed, but setup did not finish: agent connections, '
-        'the Daecore command, stored data, health-check settings, '
-        'the installed-version record'
+        'Still to do: agent connections, the Daecore command, stored data, cleaning up and starting Daecore, '
+        'health-check settings, the installed-version record'
     )
 
 
@@ -97,7 +90,6 @@ def test_unreadable_installation_fence_keeps_the_daemon_down() -> None:
 
 
 def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
-    from daecore.cli.commands.update.screen import UpdateScreen
     from daecore.term import live_region
     from daecore.term.live_region import _active_lifecycle_flow
 
@@ -106,9 +98,9 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     monkeypatch.setenv('NO_COLOR', '')
     with UpdateScreen() as screen:
         checking = _active_lifecycle_flow(output)
-        assert any('Checking the installed version' in row for row in redrawn(output))
-        flow = screen.begin('Updating from the published package')
-        assert checking.finished and not any('Checking the installed version' in row for row in redrawn(output))
+        assert any('Checking for updates' in row for row in redrawn(output))
+        flow = screen.begin('Updating from the published package', numbered=False)
+        assert checking.finished and not any('Checking for updates' in row for row in redrawn(output))
         flow.stage('apply', 'Installing the updated runtime')
         assert any('Installing the updated runtime...' in row for row in redrawn(output))
         flow.finish('complete')
@@ -116,18 +108,35 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     assert not live_region._LIVE_STREAMS
 
 
+def test_beneath_the_installed_row_the_first_step_goes_on_with_its_own_clock(monkeypatch):
+    out = _InteractiveStream()
+    for name, value in (('NO_COLOR', ''), ('FORCE_COLOR', '1'), ('COLUMNS', '100')):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, 'stdout', out)
+    term.continue_screen(json.dumps({'started': time.time() - 30}))
+    with UpdateScreen() as screen:
+        # The update was found before it was installed, so nothing checks for one again.
+        assert redrawn(out)[-1].endswith('Checking the installation... · 0s')
+        screen.began -= 4
+        flow = screen.begin('Updating from C:/source', numbered=True)
+        update_progress.show(update_progress.CHECK, began=screen.began)
+        assert redrawn(out)[-1].endswith('Checking the installation... · 4s · step 1 of 6')
+        assert 'Updating from' not in out.getvalue()
+        flow.finish('complete')
+    assert '· 30s' in redrawn(out)[-1]
+
+
 @pytest.mark.parametrize('code, closing', [
     (0, 'Update finished without a final check'), (1, 'Update stopped before it finished; see the error above'),
 ])
 def test_a_step_that_left_the_screen_open_is_closed_with_what_its_exit_code_says(monkeypatch, code, closing):
-    from daecore.cli.commands.update.screen import UpdateScreen
-    from tests.term.streams import Utf8Pipe
-
     out = Utf8Pipe()
     monkeypatch.setattr(sys, 'stdout', out)
     with UpdateScreen() as screen:
-        screen.begin('Updating from the published package')
+        screen.begin('Updating from the published package', numbered=True)
+        update_progress.warn('Cleanup', 'an old folder stayed')
         screen.settle(code)
+    assert '▲ Cleanup — an old folder stayed' in out.getvalue()
     assert closing in ' '.join(out.getvalue().split())
 
 
@@ -150,43 +159,19 @@ def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, 
     assert capsys.readouterr().err == ''
 
 
-def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
-    with mock.patch.object(term, 'brand_panel') as panel, mock.patch.object(term, 'summary'):
-        update_receipt.render_receipt(update_receipt.UpdateReceipt(
-            '0.1.0',
-            '0.2.0',
-            '1.0s',
-            host_rc=0,
-            restarted=True,
-            ok=True,
-            index_rebuild=('background', None),
-        ))
-
-    # Settings are queued, not observed work, so the receipt says queued and where to follow it.
-    (label, text), (hint_label, hint) = panel.call_args.args[1][-2:]
-    assert label == 'Workspace files'
-    assert text.startswith('update queued') and text.endswith('Daecore applies it in the background')
-    assert 'rebuilding' not in text
-    assert (hint_label, hint) == ('', 'follow it with `daecore status --watch`')
+def test_a_rebuild_the_new_version_needs_is_handed_to_the_background(monkeypatch) -> None:
+    # Settings wait, and no work is observed yet, so the result says who does it and where to follow it.
+    assert _ending(monkeypatch, '0.1.0', '0.2.0', index_rebuild=('background', None))[-2:] == [
+        '  Workspace files  Daecore updates them in the background',
+        '                   follow it with `daecore status --watch`']
 
 
-def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
+def test_a_paused_rebuild_names_its_action_instead_of_promising_one(monkeypatch) -> None:
     pause = {'detail': 'did not publish after 3 attempts', 'required_action': 'run `daecore sync` to retry'}
-    with (mock.patch.object(term, 'brand_panel') as panel, mock.patch.object(term, 'summary'),
-          mock.patch.object(term, 'step') as step):
-        update_receipt.render_receipt(update_receipt.UpdateReceipt(
-            '0.1.0',
-            '0.2.0',
-            '1.0s',
-            host_rc=0,
-            restarted=True,
-            ok=True,
-            index_rebuild=('paused', pause),
-        ))
-
-    assert all(row[0] != 'Workspace files' for row in panel.call_args.args[1])
-    step.assert_called_once_with('warn', 'Index rebuild paused', detail='did not publish after 3 attempts',
-                                 fix='run `daecore sync` to retry', stream=sys.stdout)
+    assert _ending(monkeypatch, '0.1.0', '0.2.0', index_rebuild=('paused', pause)) == [
+        '  v0.1.0 → v0.2.0',
+        '  ▲ Index rebuild paused — did not publish after 3 attempts', '    fix: run `daecore sync` to retry',
+        '✓ Updated · <t>', '  Running · open agent sessions reconnect by themselves']
 
 
 _DUE = {'corpus_pending': True, 'hard_refresh_required': False}
@@ -211,21 +196,17 @@ def test_only_a_rebuild_automatic_sync_will_run_is_handed_off(snapshot, expected
 
 
 @pytest.mark.parametrize(('restarted', 'disabled', 'note'), [
-    (True, False, 'Previous installation restored · Daecore is running it again'),
-    (False, True, 'Previous installation restored · Daecore stays disabled until `daecore enable`'),
-    (False, False, 'Previous installation restored · Daecore did not restart; `daecore restart` starts it'),
+    (True, False, 'Everything is as it was before, and Daecore is running'),
+    (False, True, 'Everything is as it was before; Daecore stays disabled until `daecore enable`'),
+    (False, False, 'Everything is as it was before, but Daecore did not restart; `daecore restart` starts it'),
 ])
 def test_a_restored_update_says_how_daecore_was_left_without_a_second_fix(restarted, disabled, note) -> None:
     # The failing step already closed with the one fix; resuming Daecore is not part of it.
-    from types import SimpleNamespace
-
-    from tests.term.streams import Utf8Pipe
-
     out = Utf8Pipe()
     with mock.patch.object(sys, 'stdout', out), mock.patch.object(sys, 'stderr', out), \
             term.lifecycle('Updating from C:/source', stream=out) as flow:
         update_receipt.render_activation_problem(
-            SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=restarted),
+            ActivationOutcome('failed-restored', 'the search failed', daemon_restarted=restarted),
             flow=flow, remains_disabled=disabled)
     shown = ' '.join(out.getvalue().split())
     assert 'fix:' not in shown

@@ -22,6 +22,7 @@ from daecore import exit_codes, term
 from daecore.cli.commands.update import activate, gpu_trial, model_repair, plan, receipt, surfaces
 from daecore.cli.commands.update.needs import UpdateNeeds, inspect_needs
 from daecore.cli.commands.update.screen import UpdateScreen, UpdateStopped, refuse, stop
+from daecore.daemon.update import progress as update_progress
 
 
 def cmd_update(args) -> int:
@@ -65,7 +66,7 @@ def _update(args, lock, screen: UpdateScreen) -> int:
 
     blocked = dispatch.unresolved_recovery(lock)
     if blocked is not None:
-        stop('Update recovery', blocked)
+        stop('The interrupted update is still unfinished', blocked)
     if getattr(args, 'models', False):
         screen.end_loader()
         return model_repair.repair_models(args)
@@ -101,12 +102,15 @@ def _begin(needs: UpdateNeeds, screen: UpdateScreen) -> term.LifecycleFlow:
     if needs.repairs:
         version = needs.installed.version
         title = f'Repairing {term.version(version)}' if version else 'Repairing Daecore'
-    flow = screen.begin(title)
+    # Only a runtime's transaction has the numbered steps. Anything else is one or two quick files.
+    numbered = needs.new_runtime or needs.execution.timing is not None or needs.installed.data_pending
+    flow = screen.begin(title, numbered=numbered)
     if packages.offer:
-        term.step('info', packages.offer, detail=f'selected {term.version(packages.version)}',
-                  persistent=True, stream=sys.stdout)
-    flow.stage('resolved', 'Verifying the update source', detail=packages.description)
-    flow.stage('preflight', 'Resolving required changes', detail=needs.change)
+        term.step('info', 'Your version is newer', detail=packages.offer, persistent=True, stream=sys.stdout)
+    if numbered:
+        update_progress.show(update_progress.CHECK, needs.change, began=screen.began)
+    else:
+        flow.stage('preflight', 'Checking what has changed', detail=needs.change)
     return flow
 
 

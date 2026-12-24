@@ -110,6 +110,9 @@ def test_process_spawn_site_census_is_exact() -> None:
         # Synchronous setup helpers own their descendants until cancellation
         # cleanup completes; test_subprocess_policies covers that boundary.
         'src/daecore/subprocesses.py::run_captured',
+        # The update's worker draws the screen while the command waits for it. It checks that this parent still holds
+        # the update lock, and the command ends it when the wait is interrupted.
+        'src/daecore/daemon/update/dispatch.py::dispatch',
         # The update's real search ends with its pipe; test_update_proof covers the survivor that recovery stops.
         'src/daecore/daemon/update/proof.py::_start',
         # The probe exchange reaps its plain control. The lifetime check also reaps its

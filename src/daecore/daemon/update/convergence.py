@@ -52,7 +52,7 @@ def rebuild_blocker(config) -> tuple[str, str] | None:
         owed = {rule.name for rule in plan_current(config)}
         if not owed:
             return None  # Nearly every update ends here.
-        update_progress.progress_stage("Checking that the search index can be rebuilt")
+        update_progress.show(update_progress.CHECK, 'whether the search index can be rebuilt')
         try:
             copies = served_copy_refusal(config) is None
         except ModelNotPrepared:
@@ -77,7 +77,7 @@ def _run_planned_migrations(config, fence, update_id: str) -> None:
         command = tuple(rules[0].command)
         if command != ("refresh", "--all"):
             raise RuntimeError(f"update has no owned implementation for migration {command}")
-        update_progress.progress_stage("Rebuilding the search index")
+        update_progress.show(update_progress.PREPARE, 'search index')
         with measure_update_step('index_rebuild', update_id=update_id):
             rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
 
@@ -89,7 +89,7 @@ def _build_missing_memory_index(config, store, fence, update_id: str) -> None:
 
     if index_exists(config.index_path) or store is None or not store.list_records(include_inactive=True):
         return
-    update_progress.progress_stage("Building the memory search index")
+    update_progress.show(update_progress.PREPARE, 'memory search')
     with measure_update_step('index_rebuild', update_id=update_id):
         rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
 
@@ -108,7 +108,7 @@ def _project_memories(config, store, fence, update_id: str) -> dict:
             embedder = make_embedder(model_id=config.embedder_model)
         return embedder.embed(texts)
 
-    update_progress.progress_stage("Checking memory search")
+    update_progress.show(update_progress.PREPARE, 'memory search')
     with (term.Progress("Checking memory search", None, tally="updated", stream=sys.stdout) as progress,
           measure_update_step('projection', update_id=update_id)):
         return converge_projection(config, store, fence=fence, embed_fn=embed, on_progress=progress.update)
@@ -121,10 +121,10 @@ def _compact_memory_store(store, update_id: str) -> None:
 
     with measure_update_step('memory_compaction', update_id=update_id):
         try:
-            sizes = store.compact(
-                on_start=lambda: update_progress.progress_stage("Removing unused space from memory storage"))
+            sizes = store.compact(on_start=lambda: update_progress.show(
+                update_progress.PREPARE, 'removing unused space from the memory store'))
         except BackupRestoreError as exc:
-            term.step("warn", "Memory storage", detail=f"kept as it was: {term.reason(exc)}", stream=sys.stdout)
+            update_progress.warn("Memory storage", f"kept as it was: {term.reason(exc)}")
             return
     if sizes is not None:
         before, after = map(term.format_bytes, sizes)
@@ -147,7 +147,7 @@ def _converge_data(config, fence) -> dict:
             _compact_memory_store(store, update_id)
         _build_missing_memory_index(config, store, fence, update_id)
         result = _project_memories(config, store, fence, update_id)
-        update_progress.progress_stage("Verifying the rebuilt data")
+        update_progress.show(update_progress.PREPARE, 'checking the stored data')
         if plan_current(config):
             raise RuntimeError("data drift remains after projection convergence")
         return result
@@ -163,7 +163,7 @@ def _prepare_profile(journal: update_journal.Journal):
 
     request = journal.request
     if "new_profile" not in journal.state:
-        update_progress.progress_stage("Verifying hardware and preparing acceleration support")
+        update_progress.show(update_progress.PREPARE, 'the device for searches')
         with measure_update_step('profile', update_id=journal.id):
             selected, mode, source, reason = select_profile(journal)
         if journal.state.get('verified_auto_profile', selected.profile_id) != selected.profile_id:
@@ -221,7 +221,7 @@ def _check_models(config):
     from daecore.inference.model_progress import prepare_or_refuse
     from daecore.retrieval.searcher import require_relevance_mapping
 
-    update_progress.progress_stage("Preparing and verifying the models")
+    update_progress.show(update_progress.PREPARE, 'models')
     return prepare_or_refuse(
         config, rerun="daecore update", stream=sys.stdout,
         collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
@@ -243,26 +243,22 @@ def _refuse_unservable_models(prepared) -> None:
 
 def show_gpu_timing_notice(record, gpu) -> None:
     """A stale or inconclusive timing still needs advice. A journaled candidate cannot start a new trial."""
-    from daecore import term
     from daecore.inference import profile
     from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
 
     due = profile.gpu_recheck_due(record, profile.load_speed_check(), adapter=gpu.detail, driver=gpu.driver)
     if due is not None:
-        term.step("warn", "GPU timing out of date", detail=due, fix=ACCELERATOR_RECHECK_COMMAND, stream=sys.stdout)
+        update_progress.warn("GPU timing out of date", due, ACCELERATOR_RECHECK_COMMAND)
 
 
 def _prepare_models(config, journal: update_journal.Journal, record, selected) -> None:
     """Reuse only proven model checks; persist the evidence of this attempt."""
-    from daecore import term
-    from daecore.inference.accelerator import model_runtime_notice
     from daecore.inference.hardware import detect_gpu_hardware
     from daecore.inference.model_preparation import PREPARE_READY
     from daecore.package_install import holds_unused_files
 
     with measure_update_step('hardware', update_id=journal.id):
         gpu = detect_gpu_hardware()
-    term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu.detail), stream=sys.stdout)
     show_gpu_timing_notice(record, gpu)
     fingerprint = model_evidence.model_fingerprint(config, record, gpu)
     prepared = None
@@ -270,9 +266,7 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
         reused = _models_already_proven(config, journal, fingerprint)
         if not reused:
             prepared = _check_models(config)
-    if reused:
-        term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)
-    else:
+    if not reused:
         _refuse_unservable_models(prepared)
         journal.state["model_preparation"] = [asdict(role) for role in prepared.roles]
     # A later update cannot rely on a check that used files left out of the release.
@@ -314,16 +308,16 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase, held
 
     # A cold candidate can need documents before the runtime pointer flips. Use its own packages and pin.
     with ExitStack() as reader:
+        update_progress.show(update_progress.PREPARE, 'document reader')
         with measure_update_step('reader', update_id=journal.id):
             remove_obsolete_workers(journal)
-            reader.enter_context(enroll_reader(journal.candidate))
+            reader.enter_context(enroll_reader(journal.candidate, warn=update_progress.warn))
         with measure_update_step('data', update_id=journal.id):
             journal.state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
-    update_progress.progress_stage("Trying a real search on the prepared installation")
+    update_progress.show(update_progress.TEST, 'running a real search')
     with measure_update_step('proof', update_id=journal.id):
         update_proof.prove(config, journal, held_reads)
-    update_progress.progress_stage("Activating the installation")
     with measure_update_step('activation', update_id=journal.id):
         runtime.publish_relay(journal.candidate)
         if runtime.current_target() != journal.candidate:
@@ -332,7 +326,7 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase, held
     profile.restore_record(record)
     update_state.write_update_state(update_state.update_state_from_payload(journal.request["new_update_state"]))
     update_state.clear_pending_update_state()
-    update_progress.progress_stage(update_progress.VERIFICATION_STAGE)
+    update_progress.show(update_progress.TEST, 'checking the models and stored data')
     with measure_update_step('verification', update_id=journal.id):
         verify_candidate(config, journal, plan_read_back=True)
     journal.record(data_verified=True)

@@ -23,7 +23,7 @@ class PublishedReleaseTests:
     def test_an_installation_newer_than_the_index_keeps_its_own_version(self, active, installs):
         packages = planned_packages(_plan(), active)
         assert (packages.version, packages.requirement) == (installs, installs)
-        assert packages.offer == 'Package index offered v1.2.3'
+        assert packages.offer == ('the package index offers only v1.2.3' if active == '1.3.0' else None)
 
     @pytest.mark.parametrize('runtime', [_RUNTIME, _RUNTIME.with_name('daecore-1.2.3+cuda')])
     def test_a_runtime_that_reports_the_version_holds_it_whatever_its_folder_is_called(self, runtime):

@@ -175,7 +175,7 @@ def test_a_losing_or_unavailable_gpu_leaves_a_verified_cpu_without_an_update(lap
     assert laptop.choices == [] and runtime.current_target() == laptop.old
     assert not journal.active_path().exists()
     shown = capsys.readouterr().out
-    assert 'Daecore is already up to date' in shown and 'Installation verified' not in shown
+    assert 'Daecore is already up to date' in shown and shown.count('Installation checked') == 1
     if outcome != 'cpu':
         assert 'daecore setup --accelerator auto' in shown
     assert profile.load_speed_check().outcome == ('unstable' if outcome == 'offline' else outcome)

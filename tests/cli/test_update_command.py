@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import sys
 import tempfile
 from argparse import Namespace
@@ -17,11 +16,10 @@ from unittest import mock
 import pytest
 
 from daecore import package_build, source_build
-from daecore.cli.commands.update import activate, installed_runtime
 from daecore.cli.commands.update import command as up
+from daecore.cli.commands.update import installed_runtime
 from daecore.cli.commands.update import packages as update_packages
 from daecore.cli.commands.update import plan as update_plan
-from daecore.cli.commands.update import receipt as update_receipt
 from daecore.cli.commands.update import stored_data as update_reconcile
 from daecore.daemon import activation, embedding_transition, runtime, runtime_change, runtime_switch
 from daecore.daemon.update import ownership as update_ownership
@@ -39,10 +37,7 @@ _OUTCOME_DETAIL = {
     'failed': 'candidate staging failed; the runtime pointer was not promoted',
     'failed-restored': 'RuntimeError: selected profile does not match the update candidate',
     'restoration-failed': 'the runtime pointer could not be returned',
-    'refused-downgrade': (
-        'the running daemon is 9.9.9 and the candidate runtime is 9.9.8'
-    ),
-    'refused-maintenance': 'lifecycle maintenance is active',
+    'refused-downgrade': '9.9.8 is older than the installed 9.9.9',
     'refused-state': 'the runtime pointer targets itself',
 }
 
@@ -140,8 +135,7 @@ class CmdUpdateFlowTests:
                   current_runtime_name=None, occupied_target_name=None, occupied_target_tracked=False,
                   latest_version='9.9.9', active_version='9.9.8', relay_repair=False,
                   served_compat_contract='__active__', profile_record=True,
-                  status='committed', notes=(), repair=False,
-                  maintenance_payload='__default__'):
+                  status='committed', repair=False):
         """Drive the adapter with its transaction owner mocked wholesale.
 
         `run_override` can replace one child-command result. The command runs
@@ -202,19 +196,7 @@ class CmdUpdateFlowTests:
                 if status == 'committed':
                     extra['target_dir'] = transition_target
                     extra['daemon_restarted'] = request.restart_daemon
-                if status == 'refused-maintenance':
-                    extra['maintenance_payload'] = (
-                        {
-                            'active': True,
-                            'mode': 'maintenance',
-                            'operation': 'uninstall',
-                            'retryable': True,
-                            'reason': 'a lifecycle owner holds the lease',
-                        }
-                        if maintenance_payload == '__default__'
-                        else maintenance_payload
-                    )
-                return _outcome(status, notes=tuple(notes), **extra)
+                return _outcome(status, **extra)
 
             # ExitStack keeps this heavily patched orchestration seam below
             # CPython's static block limit and restores every patch even when
@@ -665,14 +647,12 @@ class CmdUpdateFlowTests:
 
         stderr = io.StringIO()
         with mock.patch.object(sys, 'stderr', stderr):
-            rc, calls = self._run_full(
-                status='failed', notes=('a staged candidate was left behind',),
-            )
+            rc, calls = self._run_full(status='failed')
 
         assert rc == exit_codes.FAILED
-        rendered = stderr.getvalue()
-        assert 'Could not switch installations' in rendered
-        assert 'a staged candidate was left behind' in rendered
+        from tests.term.shape import shape
+        assert shape(stderr.getvalue()) == [
+            'FAIL Checking the installation - <ELAPSED> -- candidate staging failed; the runtime pointer was not promoted']
         assert self._marker_writes == 0
         assert calls == []
 
@@ -688,8 +668,9 @@ class CmdUpdateFlowTests:
         assert calls == []
         rendered = capsys.readouterr().out
         from tests.term.shape import closing_verdicts
-        assert any(row.startswith('Update failed \u2014 Previous installation restored') for row in closing_verdicts(rendered))
-        assert 'Installation verified' not in rendered
+        assert closing_verdicts(rendered) == [
+            'Update failed — Everything is as it was before, but Daecore did not restart; `daecore restart` starts it']
+        assert 'Installation checked' not in rendered
 
     def test_restoration_failure_is_not_rendered_as_an_ordinary_failure(self):
         from daecore import exit_codes
@@ -704,10 +685,8 @@ class CmdUpdateFlowTests:
         # One ordered fix: the next update resumes the recovery, and Doctor is the fallback.
         assert 'fix: run `daecore update`; if it fails again, run `daecore doctor`' in rendered
         assert rendered.count('fix:') == 1
-        assert 'Could not switch installations' not in rendered
-        assert 'the previous version was restored' not in rendered
+        assert 'as it was before' not in rendered
         assert self._marker_writes == 0
-
 
     def test_refused_downgrade_names_the_older_candidate(self):
         from daecore import exit_codes
@@ -718,8 +697,7 @@ class CmdUpdateFlowTests:
 
         assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
-        assert 'Older version refused' in rendered
-        assert 'the candidate runtime is 9.9.8' in rendered
+        assert '9.9.8 is older than the installed 9.9.9' in rendered
         assert self._marker_writes == 0
 
     def test_refused_state_reports_an_activation_refusal(self):
@@ -730,69 +708,15 @@ class CmdUpdateFlowTests:
             rc, _calls = self._run_full(status='refused-state')
 
         assert rc == exit_codes.FAILED
-        assert 'Could not switch installations' in stderr.getvalue()
+        assert 'the runtime pointer targets itself' in stderr.getvalue()
         assert 'downgrade' not in stderr.getvalue()
 
-    def test_refused_maintenance_emits_the_owner_lifecycle_payload(self):
-        """The external lifecycle lease linearizes update against uninstall.
-
-        A maintenance owner's refusal is a machine-readable state, not a
-        rendered failure line: the adapter forwards the owner's own decision
-        payload verbatim so a host can act on it.
-        """
-        from daecore import exit_codes
-
-        stderr = io.StringIO()
-        with mock.patch.object(sys, 'stderr', stderr):
-            rc, _calls = self._run_full(status='refused-maintenance')
-
-        assert rc == exit_codes.FAILED
-        payload = json.loads(stderr.getvalue().strip())
-        assert payload['kind'] == 'daecore.lifecycle.maintenance'
-        assert payload['mode'] == 'maintenance'
-        assert payload['operation'] == 'uninstall'
-        assert self._marker_writes == 0
-
-    def test_refusal_without_a_payload_still_declares_the_update_operation(self):
-        stderr = io.StringIO()
-        with mock.patch.object(sys, 'stderr', stderr):
-            self._run_full(status='refused-maintenance', maintenance_payload=None)
-
-        payload = json.loads(stderr.getvalue().strip())
-        assert payload['operation'] == 'update'
-        assert payload['active']
-        assert payload['retryable']
-        assert payload['reason'] == _OUTCOME_DETAIL['refused-maintenance']
-
-    def test_update_elapsed_spans_the_whole_transaction(self):
-        events = []
-        ticks = iter((10.0, 15.0))
-
-        def _clock():
-            events.append('clock')
-            return next(ticks)
-
-        with mock.patch.object(
-            activate,
-            'time',
-            SimpleNamespace(monotonic=_clock, time=lambda: 100.0),
-        ), \
-             mock.patch.object(update_receipt, 'render_receipt') as receipt:
-            rc, _calls = self._run_full()
-
-        assert rc == 0
-        assert events == ['clock', 'clock']
-        assert receipt.call_args.args[0].elapsed == '5.0s'
-
     # --- Post-commit convergence: still the installation's, not the pair's. ---
-
-
 
     def test_a_same_release_rebuild_explains_its_purpose_through_the_verdict(self, capsys):
         rc, _ = self._run_full(active_version='9.9.9', current_runtime_name='daecore-9.9.9', repair=True)
         assert rc == 0
         shown = capsys.readouterr().out
-        assert 'index offered v9.9.9' in shown and 'selected v9.9.9' in shown
         assert 'Repairing v9.9.9' in shown and 'Repaired v9.9.9' in shown
         assert 'new version' not in shown.lower()
 
@@ -878,8 +802,8 @@ class CmdUpdateFlowTests:
         assert self._marker_writes == 1
         assert self._transition_calls == 1
         rendered = capsys.readouterr().out
-        assert 'Update applied; completion needs attention' in rendered
-        assert 'Installation verified' not in rendered
+        assert 'Update not finished' in rendered and 'Still to do: agent connections' in rendered
+        assert '✓' not in rendered
 
     # --- Refusals and adoption before any transition starts. ---
 
@@ -950,7 +874,7 @@ class CmdUpdateFlowTests:
     def test_bare_published_same_version_is_a_true_noop(self):
         out = io.StringIO()
         self._assert_bare_published_same_version(out, offered='1.2.2')
-        assert 'index offered v1.2.2' in out.getvalue() and '(v1.2.3)' in out.getvalue()
+        assert 'the package index offers only v1.2.2' in out.getvalue() and '(v1.2.3)' in out.getvalue()
 
     def test_a_current_installation_still_names_a_timing_it_cannot_repeat(self):
         from daecore.inference import profile as execution_profile
@@ -1290,7 +1214,7 @@ class CmdUpdateFlowTests:
             with mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[_REFRESH_ACTION]) as probe, \
                  mock.patch.object(Path, 'cwd', return_value=cwd), \
-                 mock.patch.object(update_reconcile, 'converge_data_migrations', return_value=None) as converge, \
+                 mock.patch.object(update_reconcile, 'converge_data_migrations', return_value=_outcome('committed')) as converge, \
                  mock.patch('daecore.daemon.activation.run_update_transition') as install, \
                  mock.patch.object(installed_runtime, 'run_quietly') as child:
                 rc = up.cmd_update(self._args())
@@ -1316,11 +1240,11 @@ class CmdUpdateFlowTests:
 
 
 @pytest.mark.parametrize('reason, shown', [
-    ({'packages_current': False}, 'code update required'),
+    ({'packages_current': False}, None),
     ({'damage': 'the relay is damaged'}, 'installed files need repair · the relay is damaged'),
-    ({'accelerator_pending': True}, 'hardware support needs updating'),
+    ({'accelerator_pending': True}, 'searches move to another device'),
     ({'embedding_execution_change': True}, 'the search index needs rebuilding'),
-    ({'profile_state_pending': True}, 'the recorded hardware setup needs updating'),
+    ({'profile_state_pending': True}, 'the saved device choice needs updating'),
     ({}, 'agent connections or stored data need updating'),
 ])
 def test_an_update_names_the_change_it_makes(reason, shown):

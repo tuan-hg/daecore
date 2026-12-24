@@ -38,6 +38,7 @@ from daecore.term.formatting import (  # noqa: F401
 from daecore.term.lifecycle import (  # noqa: F401
     LifecycleFlow,
     continue_screen,
+    continues_screen,
     lifecycle,
 )
 from daecore.term.live_region import (  # noqa: F401

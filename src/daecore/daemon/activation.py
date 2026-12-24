@@ -377,7 +377,7 @@ def _refuse_older(candidate: str, current: str | None) -> None:
     if current is None:
         raise _Ended('refused-state', 'active package identity is unreadable')
     if is_downgrade(candidate, current):
-        raise _Ended('refused-downgrade', f'the active runtime is {current}; candidate {candidate} is older')
+        raise _Ended('refused-downgrade', f'{candidate} is older than the installed {current}')
 
 
 def _stage(request: UpdateActivationRequest, seams: ActivationSeams):

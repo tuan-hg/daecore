@@ -45,21 +45,21 @@ class UpdateNeeds:
                     and execution.measured_auto and (execution.timing or execution.accelerator_pending))
 
     @property
-    def change(self) -> str:
-        """The first change that applies, in the words the progress shows."""
+    def change(self) -> str | None:
+        """Why this update has work to do, in the words the progress shows. New packages need no reason."""
         if not self.packages_current:
-            return 'code update required'
+            return None
         if self.repairs:
             return f'installed files need repair · {self.damage}'
         execution = self.execution
         if execution.timing and not execution.timing.cached:
-            return 'checking whether searches run faster on the GPU'
+            return 'the GPU has not been timed yet'
         if execution.accelerator_pending:
-            return 'hardware support needs updating'
+            return 'searches move to another device'
         if execution.embedding_execution_change:
             return 'the search index needs rebuilding'
         if execution.profile_state_pending:
-            return 'the recorded hardware setup needs updating'
+            return 'the saved device choice needs updating'
         return 'agent connections or stored data need updating'
 
 

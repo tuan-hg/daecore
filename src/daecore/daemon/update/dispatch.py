@@ -13,18 +13,17 @@ from pathlib import Path
 
 from daecore import file_probe, runtime_use
 from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import progress as update_progress
 from daecore.daemon.update import protocol as update_protocol
 from daecore.daemon.update.protocol import PROTOCOL_VERSION
 from daecore.relay_support.environment import PROGRESS_HANDOFF, child_environment
 
 
-def _child_environment() -> dict[str, str]:
+def _child_environment(steps: dict[str, str]) -> dict[str, str]:
     from daecore.daemon.update.ownership import update_convergence_environment
 
-    handoff = update_convergence_environment()
-    if getattr(sys.stdout, 'draws_progress', False):
-        handoff = {**handoff, PROGRESS_HANDOFF: '1'}
-    env = child_environment(handoff=handoff)
+    drawn = {PROGRESS_HANDOFF: '1'} if getattr(sys.stdout, 'draws_progress', False) else {}
+    env = child_environment(handoff={**update_convergence_environment(), **drawn, **steps})
     for name in ("PYTHONPATH", "PYTHONHOME"):
         env.pop(name, None)
     return env
@@ -58,7 +57,6 @@ def verify_protocol(candidate: Path) -> None:
 
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
     """Run the selected candidate once; custody and execution use real locks."""
-    from daecore import term
     from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
     from daecore.daemon.update.ownership import update_lock_path
     from daecore.lifecycle_gate import process_start_identity
@@ -68,12 +66,14 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     if not update_lock.is_held or update_lock.path.resolve() != update_lock_path().resolve():
         raise RuntimeError("update continuation requires the actual held update lock")
     request, directory = update_journal.read_request(journal_id)
-    # The worker owns the terminal until it returns. Capturing its output hides
-    # real model/index progress and accumulates an unbounded transcript in RAM.
-    # Suspension transfers the existing live row; the durable result still owns
-    # success, failure and recovery, never terminal output.
-    with yield_operation_admission(), term.suspend_live_output(stream=sys.stdout):
-        completed = runtime_use.runtime_run(
+    # The worker owns the terminal from its first row until it returns. Capturing
+    # its output hides real model/index progress and accumulates an unbounded
+    # transcript in RAM. The durable result still owns success, failure and
+    # recovery, never terminal output.
+    with (
+        yield_operation_admission(),
+        update_progress.lent() as screen,
+        runtime_use.runtime_popen(
             [
                 candidate_exe(Path(request["candidate"]), "python"),
                 "-I",
@@ -89,22 +89,28 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
                 str(process_start_identity(os.getpid())),
                 *([] if restart_service else ["--defer-service-start"]),
             ],
-            env=_child_environment(),
+            env=_child_environment(screen.handoff),
             cwd=request["home"],
-            check=False,
             **console_handoff_kwargs(),
-        )
+        ) as worker,
+    ):
+        try:
+            with screen.drawn_by(worker):
+                returncode = worker.wait()
+        except BaseException:
+            worker.kill()
+            raise
         update_protocol.write_record(
             directory / "child-exit.json",
             {
                 "id": request["id"],
                 "request_sha256": update_protocol.digest(request),
-                "returncode": completed.returncode,
+                "returncode": returncode,
             },
         )
     # A crash cannot be converted into success by an older receipt.
     result_path = directory / "result.json"
-    if completed.returncode != 0 or not file_probe.path_is_file(result_path):
+    if returncode != 0 or not file_probe.path_is_file(result_path):
         return ActivationOutcome(
             "restoration-failed",
             "update was interrupted; its recovery evidence was kept. Retry `daecore update`.",

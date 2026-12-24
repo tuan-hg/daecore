@@ -66,13 +66,14 @@ class Canvas:
 class Running:
     """One piece of work in progress. Its clock starts once; a ``passing`` one, a routine event, shows
     only until its flow or other work moves on. ``told`` is what the last line about it showed, on a
-    terminal that gets lines."""
+    terminal that gets lines, and ``step`` the command's numbered step that it is part of."""
 
     def __init__(self, event: ProgressEvent, *, began: float | None = None, passing: bool = False) -> None:
         self.event = event
         self.began = time.monotonic() if began is None else began
         self.passing = passing
         self.told: tuple | None = None
+        self.step = event.step
         self._heard = self._counted = time.monotonic()
         self._from = event.done or 0
 
@@ -113,13 +114,20 @@ class Running:
         if self.is_measured:
             rows = self._measured(words, now, canvas)
         else:
-            rows = [canvas.leading(with_reason(words, event.note or None, canvas.stream))]
+            rows = [canvas.leading(self._unmeasured(words, canvas))]
         if event.heading is not None:
             title, detail = event.heading
             rows.insert(0, canvas.row(with_elapsed(style(title, 'bold', stream=canvas.stream), detail or '', canvas.stream)))
         if event.place:
             rows.append(canvas.ending(event.place))
         return '\n'.join(rows)
+
+    def _unmeasured(self, words: str, canvas: Canvas) -> str:
+        """Its words with the command's step and what it does now. The step is the first thing a narrow row gives up."""
+        numbered = with_reason(with_elapsed(words, self.step, canvas.stream), self.event.note or None, canvas.stream)
+        if visible_len(numbered) <= canvas.width - LABEL_COLUMN:
+            return numbered
+        return with_reason(words, self.event.note or None, canvas.stream)
 
     def _measured(self, words: str, now: float, canvas: Canvas) -> list[str]:
         """Its count beside its words, with a bar between them when the total is known. The bar starts where earlier

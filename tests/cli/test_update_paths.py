@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import subprocess
 from argparse import Namespace
 from dataclasses import replace
@@ -100,7 +101,7 @@ class Installation:
     def activate(self, request, *, notify, update_lock):
         assert update_lock.is_held
         self.requests.append(request)
-        notify('stage', 'Installing the updated runtime')
+        notify('install', 'Installing the updated runtime')
         notify('warn', 'Cleanup', 'an old folder stayed')
         target = request.runtime_root / f'daecore-{request.target_version}'
         if self.outcome['status'].startswith('committed'):
@@ -183,8 +184,10 @@ def test_a_newer_release_is_installed_and_its_agent_files_follow(machine, capsys
     shown = capsys.readouterr()
     assert machine.request.requirement_version == _RELEASE and machine.request.wheels == ()
     assert machine.ran[-1] == ['setup', '--refresh-templates', '--yes']
-    assert '▲ Cleanup — an old folder stayed' in shown.out and 'Installing the updated runtime' not in shown.out
-    assert 'Installation verified' in shown.out and 'Updated' in shown.out and not shown.err
+    checked, version, warned, updated, _service, _notes = [
+        row for row in shown.out.splitlines()[1:] if row.strip()]
+    assert re.fullmatch(r'    Installation checked · [\d.]+s', checked) and version == '  v1.1.0 → v1.2.0'
+    assert warned == '  ▲ Cleanup — an old folder stayed' and updated.startswith('✓ Updated ·') and not shown.err
 
 
 @pytest.mark.parametrize(('change', 'said'), [
@@ -195,7 +198,7 @@ def test_a_record_that_does_not_name_the_new_runtime_fails_the_update(machine, c
     machine.after_commit = lambda state: replace(state, **change)
     assert machine.update() == exit_codes.FAILED
     shown = capsys.readouterr()
-    assert 'Update receipt publication failed' in shown.err and said in shown.err and '✓' not in shown.out
+    assert 'The installed version was not recorded' in shown.err and said in shown.err and '✓' not in shown.out
 
 
 @pytest.mark.parametrize(('reports', 'said'), [
@@ -223,7 +226,7 @@ def test_the_index_rebuild_is_announced_only_by_a_service_that_runs(machine, cap
     machine.monkeypatch.setattr(status, 'build_snapshot', dict)
     machine.monkeypatch.setattr(status, 'rebuild_outlook', lambda _snapshot: ('background', None))
     assert machine.update() == exit_codes.OK
-    assert ('update queued' in capsys.readouterr().out) is restarted
+    assert ('Daecore updates them in the background' in capsys.readouterr().out) is restarted
 
 
 @pytest.mark.parametrize('damaged', [False, True])
@@ -253,7 +256,8 @@ def test_a_runtime_that_cannot_be_named_stops_the_update(machine, capsys):
 def test_an_unresolved_recovery_refuses_every_update(machine, capsys):
     machine.monkeypatch.setattr(dispatch, 'unresolved_recovery', lambda _lock: 'an earlier update is unfinished')
     assert machine.update() == exit_codes.FAILED
-    assert not machine.ran and 'Update recovery — an earlier update is unfinished' in capsys.readouterr().err
+    assert not machine.ran
+    assert 'The interrupted update is still unfinished — an earlier update is unfinished' in capsys.readouterr().err
 
 
 def test_a_plan_that_cannot_be_read_is_refused_with_the_way_to_start(machine, capsys):
@@ -283,7 +287,21 @@ def test_stored_data_moves_in_its_own_transaction_without_an_installation(machin
     assert not machine.requests and [options['journal_id'] for options in machine.moved_data] == ['journal']
     assert machine.checked == [machine.serving]
     assert ('Stored data updated' in shown.out) is (code == exit_codes.OK)
-    assert ('Stored data update — the index is busy' in shown.err) is (code != exit_codes.OK)
+    assert ('Checking the installation' in shown.err and '— the index is busy' in shown.err) is (code != exit_codes.OK)
+
+
+@pytest.mark.parametrize(('status', 'told', 'left'), [
+    ('failed-restored', False, 'stored data'), ('failed', True, 'stored data'),
+    ('committed-incomplete', True, 'cleaning up and starting Daecore'),
+])
+def test_an_unfinished_data_update_is_told_once_and_says_what_is_left(machine, capsys, status, told, left):
+    machine.serve(f'daecore-{_RELEASE}')
+    machine.data_moves(status)
+    assert machine.update() == exit_codes.FAILED
+    shown = capsys.readouterr()
+    # The worker of a restored update tells the failure itself.
+    assert ('the index is busy' in shown.err) is told and 'the index is busy' not in shown.out
+    assert 'Update not finished' in shown.out and f'Still to do: {left}' in shown.out
 
 
 def test_stored_data_does_not_move_without_a_record_of_what_is_installed(machine, capsys):
@@ -315,8 +333,8 @@ def test_stale_agent_files_are_rewritten_without_an_installation(machine, capsys
     assert machine.update() == (exit_codes.FAILED if setup_code else exit_codes.OK)
     shown = capsys.readouterr()
     assert not machine.requests and machine.ran[-1] == ['setup', '--refresh-templates', '--yes']
-    assert ('Configuration refreshed' in shown.out and '\n  v1.2.0\n' in shown.out) is (setup_code == 0)
-    assert ('Agent connection update — setup exited with code 9' in shown.out) is (setup_code == 9)
+    assert ('✓ Agent connections updated' in shown.out and '\n  v1.2.0\n' in shown.out) is (setup_code == 0)
+    assert ('Agent connections not updated — setup exited with code 9' in shown.out) is (setup_code == 9)
 
 
 @pytest.mark.parametrize('refused', [None, 'the saved request is unreadable'])
@@ -327,7 +345,9 @@ def test_waiting_health_check_settings_alone_are_applied(machine, capsys, refuse
     machine.monkeypatch.setattr(runtime_change, 'reconcile_assurance_intents', lambda: applied.append(1) or refused)
     assert machine.update() == (exit_codes.FAILED if refused else exit_codes.OK)
     assert applied == [1] and not machine.requests
-    assert (f'Health-check settings — {refused}' in capsys.readouterr().err) is bool(refused)
+    shown = capsys.readouterr()
+    assert (f'Health-check settings not saved — {refused}' in shown.err) is bool(refused)
+    assert ('✓ Installation repaired' in shown.out) is not bool(refused)
 
 
 def test_health_check_settings_are_left_alone_when_none_wait(machine):
@@ -368,7 +388,7 @@ def test_a_tree_that_cannot_be_built_installs_nothing(machine, capsys):
     assert machine.update(source=tree) == exit_codes.FAILED
     shown = capsys.readouterr()
     assert not machine.requests and 'Could not build the source tree — cargo is missing' in shown.err
-    assert '✗ Failed' in shown.out
+    assert '✗ Update failed' in shown.out
 
 
 def test_a_tree_edited_during_its_build_installs_nothing(machine, capsys):

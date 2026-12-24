@@ -263,4 +263,4 @@ def test_offline_transition_refuses_an_older_candidate_before_staging(
         lock.release()
 
     assert outcome.status == 'refused-downgrade'
-    assert 'active runtime is 2.0.0' in outcome.detail
+    assert outcome.detail == '1.0.0 is older than the installed 2.0.0'

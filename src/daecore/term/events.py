@@ -14,7 +14,8 @@ class ProgressEvent:
 
     ``left`` is the seconds of work that remain, once an estimate is steady. ``counts`` is false for a
     bar whose units mean nothing to a reader, which then shows only its percentage. ``remote`` says that the
-    count comes from another computer all the time, so a silence is worth telling."""
+    count comes from another computer all the time, so a silence is worth telling. ``step`` is this work's place in
+    a command that numbers its steps, such as ``step 3 of 6``."""
 
     label: str
     done: int | None = None
@@ -27,6 +28,7 @@ class ProgressEvent:
     left: float | None = None
     counts: bool = True
     remote: bool = False
+    step: str = ''
 
 
 _OUTPUT: ContextVar = ContextVar('daecore_progress_output', default=None)

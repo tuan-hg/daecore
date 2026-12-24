@@ -42,7 +42,7 @@ def _cleanup_committed(journal: update_journal.Journal):
         if state['decision'] == 'rollback' and old is not None:
             from daecore.decoder_activation import enroll_reader
 
-            with enroll_reader(old):
+            with enroll_reader(old, warn=update_progress.warn):
                 pass
         try:
             # The kit stays until the update has ended: one stopped before then finishes from it, offline too.
@@ -107,20 +107,22 @@ def complete_service(journal: update_journal.Journal, timings, *, restart_servic
     completion = Completion()
     selected_profile = journal.selected_profile
     profile_id = selected_profile["active_profile"] if selected_profile else None
-    try:
-        update_progress.progress_stage("Finishing recovery records and cleanup")
-        _cleanup_committed(journal)
-    except Exception as exc:  # noqa: BLE001 - data is decided; a cleanup failure is reported, never undone
-        completion.error = f"update data is decided, but cleanup failed: {term.reason(exc)}"
-    if (
+    restarts = (
         restart_service
         and (journal.request["restart_daemon"] or not journal.forward)
         and journal.state.get("daemon_was_running")
         and user_disabled_spawn_refusal() is None
         # Behind a finished uninstall Daecore starts again only from full setup.
         and not uninstall_blocks_startup()
-    ):
-        update_progress.progress_stage("Restarting Daecore and verifying readiness")
+    )
+    last = update_progress.RESTART if restarts else update_progress.FINISH
+    try:
+        update_progress.show(last, 'cleaning up')
+        _cleanup_committed(journal)
+    except Exception as exc:  # noqa: BLE001 - data is decided; a cleanup failure is reported, never undone
+        completion.error = f"update data is decided, but cleanup failed: {term.reason(exc)}"
+    if restarts:
+        update_progress.show(last, 'waiting until it answers')
         exe = candidate_exe(journal.selected_runtime)
         with measure_update_phases('restart', update_id=journal.id, record=timings):
             completion.restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)

@@ -12,7 +12,9 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli.commands.update import installed_runtime, receipt, stored_data
+from daecore.cli.commands.update.screen import close
 from daecore.daemon import runtime_change
+from daecore.daemon.update import progress as update_progress
 
 
 @dataclass(frozen=True)
@@ -89,7 +91,7 @@ def refresh_connections(daecore: str) -> int:
         return 0  # Full setup owns the agent files. The final startup check reports the block.
     code = installed_runtime.rewrite_connections(daecore)
     if code != 0:
-        term.step('fail', 'Agent connection update', detail=f'setup exited with code {code}',
+        term.step('fail', 'Agent connections not updated', detail=f'setup exited with code {code}',
                   fix='daecore setup --refresh-templates --yes', stream=sys.stdout)
     return code
 
@@ -98,13 +100,13 @@ def publish_command(runtime_dir: Path) -> str | None:
     """Point the stable ``daecore`` command at ``runtime_dir``; the reason when it could not be."""
     from daecore.daemon import runtime
 
-    return _published(runtime.publish_seed_launcher, runtime_dir, 'Daecore command update')
+    return _published(runtime.publish_seed_launcher, runtime_dir, 'Daecore command not updated')
 
 
 def _publish_relay(runtime_dir: Path) -> str | None:
     from daecore.daemon import runtime
 
-    return _published(runtime.publish_relay, runtime_dir, 'MCP relay update')
+    return _published(runtime.publish_relay, runtime_dir, 'MCP relay not updated')
 
 
 def _published(publish: Callable[[Path], object], runtime_dir: Path, label: str) -> str | None:
@@ -112,7 +114,7 @@ def _published(publish: Callable[[Path], object], runtime_dir: Path, label: str)
     try:
         publish(runtime_dir)
     except RuntimeError as exc:
-        term.step('fail', label, detail=str(exc), stream=sys.stderr)
+        term.step('fail', label, detail=str(exc), fix='daecore update', stream=sys.stderr)
         return str(exc)
     return None
 
@@ -121,7 +123,7 @@ def reconcile_intents() -> str | None:
     """Register the health checks this runtime owns; the reason when that failed."""
     error = runtime_change.reconcile_assurance_intents()
     if error is not None:
-        term.step('fail', 'Health-check settings', detail=error, stream=sys.stderr)
+        term.step('fail', 'Health-check settings not saved', detail=error, fix='daecore update', stream=sys.stderr)
     return error
 
 
@@ -129,14 +131,22 @@ def converge(installed: InstalledSurfaces, update_lock, flow) -> int:
     """Bring every surface that fell behind back in step, without reinstalling the current runtime."""
     issues = _converged(installed, update_lock, flow)
     if issues.failed:
-        flow.finish('failed', detail=issues.detail())
+        close(flow, 'failed', title='Update not finished', detail=issues.detail())
         return exit_codes.FAILED
     if (blocked := receipt.finish_blocked(installed.version, flow)) is not None:
         return blocked
+    flow.complete_stage()
     shown = receipt.display_version(installed.version)
     term.brand_panel(term.version(shown) if shown else 'version unavailable', stream=sys.stdout)
-    flow.finish('complete', title='Stored data updated' if installed.data_pending else 'Configuration refreshed')
+    close(flow, 'complete', title=_renewed(installed))
     return exit_codes.OK
+
+
+def _renewed(installed: InstalledSurfaces) -> str:
+    """The most important thing that was behind, as what is done about it now."""
+    if installed.data_pending:
+        return 'Stored data updated'
+    return 'Agent connections updated' if installed.connections_stale else 'Installation repaired'
 
 
 def _converged(installed: InstalledSurfaces, update_lock, flow) -> receipt.CompletionIssues:
@@ -146,24 +156,30 @@ def _converged(installed: InstalledSurfaces, update_lock, flow) -> receipt.Compl
     if installed.relay_pending:
         relay_error = _publish_relay(installed.runtime)
     if installed.connections_stale and relay_error is None:
-        flow.stage('apply', 'Updating agent connections', detail='installed connection files need an update')
+        if installed.data_pending:
+            update_progress.now('updating agent connections')
+        else:
+            flow.stage('apply', 'Updating agent connections')
         host_rc = refresh_connections(installed.executable)
     if installed.command_pending:
         command_error = publish_command(installed.runtime)
-    data_error = _converge_data(installed, update_lock) if installed.data_pending else None
+    data_problem = _converge_data(installed, update_lock) if installed.data_pending else {}
     intent_error = reconcile_intents() if installed.intents_pending else None
     return receipt.CompletionIssues(
-        host_rc=host_rc, relay_error=relay_error, launcher_error=command_error,
-        migration_error=data_error, intent_error=intent_error,
-    )
+        host_rc=host_rc, relay_error=relay_error, launcher_error=command_error, intent_error=intent_error, **data_problem)
 
 
-def _converge_data(installed: InstalledSurfaces, update_lock) -> str | None:
-    error = stored_data.converge_data_migrations(
+def _converge_data(installed: InstalledSurfaces, update_lock) -> dict[str, str]:
+    """Update the stored data, and return what that left undone."""
+    update_progress.changes('data')
+    outcome = stored_data.converge_data_migrations(
         installed.executable, installed.migrations, expected_version=installed.version, update_lock=update_lock)
-    if error is not None:
-        term.step('fail', 'Stored data update', detail=error, stream=sys.stderr)
-    return error
+    if outcome.status == 'committed':
+        return {}
+    # A restored update told its failure on the step that failed.
+    if outcome.status != 'failed-restored':
+        update_progress.fail(outcome.detail, outcome.repair or 'daecore update', otherwise=update_progress.PREPARE)
+    return {'service_error' if outcome.status == 'committed-incomplete' else 'migration_error': outcome.detail}
 
 
 __all__ = [

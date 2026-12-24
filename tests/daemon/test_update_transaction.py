@@ -40,17 +40,20 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
 
     from daecore.daemon.update.ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
+    from tests._helpers.update_worker import EndedWorker
 
-    real_run = subprocess.run
+    start = subprocess.Popen
     samples = []
+
     def child(command, **kwargs):
         prefix = command[1:command.index('-m')]
         assert '-I' in prefix
-        sample = real_run([sys.executable, *prefix, '-c', 'print("verified · café")'],
-                          env=kwargs['env'], capture_output=True, check=True)
-        samples.append(sample.stdout)
-        return SimpleNamespace(returncode=1)  # only exercise the actual launch boundary
-    monkeypatch.setattr(subprocess, 'run', child)
+        with start([sys.executable, *prefix, '-c', 'print("verified · café")'], env=kwargs['env'],
+                   stdout=subprocess.PIPE) as sample:
+            samples.append(sample.stdout.read())
+        return EndedWorker(1)  # only exercise the actual launch boundary
+
+    monkeypatch.setattr(subprocess, 'Popen', child)
     output = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
     monkeypatch.setattr(sys, 'stdout', output)
     with acquire_held_lock(update_lock_path(installation.home)) as lock:
@@ -236,7 +239,7 @@ def test_update_reader_failure_keeps_the_data_decision_and_checks_the_restored_r
         monkeypatch.setattr('daecore.daemon.update.proof.prove', reject_candidate)
     transaction._execute(item.payload, item.directory)
     result = json.loads((item.directory / 'result.json').read_bytes())
-    assert 'candidate reader unavailable' in capsys.readouterr().err
+    assert 'candidate reader unavailable' in capsys.readouterr().out
     assert result['status'] == ('failed-restored' if roll_back else 'committed')
     assert selected == [(item.candidate, item.old)] + ([(item.old, item.old)] if roll_back else [])
     if roll_back:
@@ -768,7 +771,7 @@ def test_provider_preparation_is_announced_before_any_install(installation, monk
         request['candidate'] = request['old_runtime']
     with pytest.raises(ReachedInstaller):
         transaction._execute(request, installation.directory)
-    assert 'Preparing acceleration support' in output[0]
+    assert 'Checking the installation — the device for searches' in output[0]
     assert not read_maintenance_status().active
 
 
@@ -963,7 +966,7 @@ def test_current_package_data_convergence_probes_before_handoff(installation, mo
         [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))],
         expected_version='0.2.0', update_lock=object(),
     )
-    assert result is None
+    assert result.status == 'committed'
     assert order == ['protocol', 'request', 'dispatch']
     assert requests[0].restart_daemon is True
 
@@ -1539,7 +1542,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
         capture_output=True,
         text=True,
         timeout=30,
-        env=update_dispatch._child_environment(),
+        env=update_dispatch._child_environment({}),
     )
     assert exposed.returncode != 0 and "shadow checkout executed" in exposed.stderr
     update_dispatch.verify_protocol(candidate)
@@ -1812,7 +1815,7 @@ def test_a_model_check_that_needed_the_files_left_out_is_no_evidence_for_the_nex
 
 
 def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_holds(
-    installation, monkeypatch, capsys, tmp_path
+    installation, monkeypatch, tmp_path
 ):
     import importlib
 
@@ -1850,12 +1853,10 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
 
     proved = update()
     assert prepared == ['GPU 0'] and leased == [] and 'model_fingerprint' in proved
-    capsys.readouterr()
     reused = update()
     assert prepared == ['GPU 0'] and leased == ['GPU 0']
     assert reused['model_fingerprint'] == proved['model_fingerprint']
     assert reused['detail'].endswith('models unchanged since the last verified update')
-    assert 'models unchanged since the last verified update' in capsys.readouterr().out
     # A new release label alone still requires a fresh lease, but no model load.
     import daecore
 

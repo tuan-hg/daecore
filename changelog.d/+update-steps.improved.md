@@ -1,0 +1,1 @@
+Improved `daecore update`: it shows six numbered steps, each with the time it took, instead of one line that changes. A failure stays on the step that stopped, with its cause and one fix, and the end of the update says how it left Daecore.

@@ -57,7 +57,7 @@ def test_an_update_rewrites_an_older_store_once(installation, old_store, capsys)
     assert (space.auto_vacuum, space.free_pages) == (2, 0)
     assert identity == old_store[1] and file != old_store[2]
     shown = capsys.readouterr().out
-    assert 'Removing unused space from memory storage' in shown and 'Memory storage' in shown
+    assert 'removing unused space from the memory store' in shown and 'Memory storage' in shown
     # The rewrite is timed on its own, so a slow update shows where its time went.
     steps = [json.loads(line) for line in (item.home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
     assert any(row.get('step') == 'memory_compaction' for row in steps)

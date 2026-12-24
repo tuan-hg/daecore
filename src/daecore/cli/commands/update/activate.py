@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import time
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +11,9 @@ from daecore import exit_codes, term
 from daecore.cli.commands.update import installed_runtime, surfaces
 from daecore.cli.commands.update import receipt as update_receipt
 from daecore.cli.commands.update.candidate import Candidate, prepare_candidate
-from daecore.cli.commands.update.screen import stop
+from daecore.cli.commands.update.screen import close, stop
 from daecore.daemon import runtime_change
+from daecore.daemon.update import progress as update_progress
 from daecore.package_install import runtime_executable
 
 if TYPE_CHECKING:
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 class _Attempt:
     candidate: Candidate
     outcome: ActivationOutcome
-    started: float
 
 
 def install(needs: UpdateNeeds, update_lock, flow) -> int:
@@ -54,19 +53,22 @@ def try_gpu(needs: UpdateNeeds, update_lock, flow) -> int | None:
 def _attempt(needs: UpdateNeeds, update_lock, flow) -> _Attempt:
     from daecore.daemon import activation
 
+    if needs.packages_current:
+        update_progress.changes('installation')
     needs.packages.build(needs.installed.runtime)
-    started = time.monotonic()
-    if not needs.execution.timing:
-        update_receipt.show_installation_check(flow)
     with ExitStack() as resources:
         candidate = prepare_candidate(needs, flow, resources)
-        outcome = activation.run_update_transition(candidate.request, notify=_show_step, update_lock=update_lock)
-    return _Attempt(candidate, outcome, started)
+        if candidate.request.target_version != needs.plan.runtime_name:
+            # The launcher installed only the runtime that its plan names.
+            update_progress.now('installing the packages')
+        outcome = activation.run_update_transition(candidate.request, notify=_show_notice, update_lock=update_lock)
+    return _Attempt(candidate, outcome)
 
 
-def _show_step(kind: str, label: str, detail: str | None = None) -> None:
-    # Subprocess stages update the live row without claiming completion.
-    term.step('warn' if kind == 'warn' else 'info', label, detail=detail, stream=sys.stdout)
+def _show_notice(kind: str, label: str, detail: str | None = None) -> None:
+    """The update numbers its own steps, so of the transition's events only a warning is shown."""
+    if kind == 'warn':
+        update_progress.warn(label, detail or '')
 
 
 def _finished(needs: UpdateNeeds, attempt: _Attempt, flow) -> int:
@@ -79,26 +81,20 @@ def _finished(needs: UpdateNeeds, attempt: _Attempt, flow) -> int:
         return failure
     version = installed_runtime.installed_version(outcome.target_dir)
     issues = _bring_along(outcome.target_dir, version, attempt.candidate.request.new_update_state)
-    elapsed = term.fmt_secs(time.monotonic() - attempt.started)
-    if not issues.failed and (blocked := update_receipt.finish_blocked(version, flow)) is not None:
+    if issues.failed:
+        close(flow, 'failed', title='Update not finished', detail=issues.detail())
+        return exit_codes.FAILED
+    if (blocked := update_receipt.finish_blocked(version, flow)) is not None:
         return blocked
-    receipt = update_receipt.UpdateReceipt(
+    update_receipt.render_receipt(update_receipt.UpdateReceipt(
         needs.installed.version,
         version,
-        elapsed,
-        host_rc=issues.host_rc,
         restarted=outcome.daemon_restarted,
-        ok=not issues.failed,
         repaired=needs.repairs,
         release_notes_url=needs.packages.release_notes,
         remains_disabled=stopped,
-        index_rebuild=_index_rebuild_outlook() if outcome.daemon_restarted and not issues.failed else None,
-    )
-    update_receipt.render_receipt(receipt, flow=flow)
-    if issues.failed:
-        flow.finish('failed', title='Update applied; completion needs attention', detail=issues.detail())
-        return exit_codes.FAILED
-    flow.finish('complete', title=receipt.success_title)
+        index_rebuild=_index_rebuild_outlook() if outcome.daemon_restarted else None,
+    ), flow)
     return exit_codes.OK
 
 
@@ -109,23 +105,16 @@ def _bring_along(runtime_dir: Path, version: str | None, recorded: dict) -> upda
     planned again: the candidate verified it under its exclusive fence, and writes accepted since then are not
     evidence that the decided update failed.
     """
-    term.step('info', 'Verifying installation', detail='updating agent connections', stream=sys.stdout)
+    update_progress.now('updating agent connections')
     host_rc = surfaces.refresh_connections(str(runtime_executable(runtime_dir, 'daecore')))
-    term.step('info', 'Updating the Daecore command', detail='keeping the stable command current')
+    update_progress.now('updating the daecore command')
     command_error = surfaces.publish_command(runtime_dir)
     intent_error = surfaces.reconcile_intents()
-    term.step('info', 'Verifying the installed version', detail='reading back the update record')
+    update_progress.now('checking the installed version')
     state_error = _record_problem(recorded, version)
     if state_error is not None:
-        term.step(
-            'fail',
-            'Update receipt publication failed',
-            detail=(
-                f'{state_error}; the runtime was installed, but its source '
-                'provenance was not recorded'
-            ),
-            stream=sys.stderr,
-        )
+        term.step('fail', 'The installed version was not recorded', detail=state_error, fix='daecore update',
+                  stream=sys.stderr)
     return update_receipt.CompletionIssues(
         host_rc=host_rc, state_error=state_error, launcher_error=command_error, intent_error=intent_error)
 

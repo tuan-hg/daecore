@@ -86,29 +86,22 @@ class RenderedTransitionOutcomeTests:
         result = self._render(runtime_switch.ActivationOutcome(
             status='failed-restored',
             detail='the candidate daemon never proved its profile',
-            notes=('the staged runtime directory was left in place',),
         ))
 
         assert result.rc == exit_codes.FAILED
         # The update worker showed the cause where it happened; the verdict
         # says what is running now.
-        assert 'Previous installation restored' in result.stdout
+        assert 'Everything is as it was before' in result.stdout
         assert 'never proved its profile' not in result.stdout + result.stderr
-        # Cleanup notes are advisory next to a healthy predecessor, so they
-        # ride the ordinary output stream, not the failure stream.
-        assert 'Recovery' in result.stdout
-        assert 'staged runtime directory' in result.stdout
 
     def test_incomplete_restoration_earns_its_own_lifecycle_verdict(self):
         result = self._render(runtime_switch.ActivationOutcome(
             status='restoration-failed',
             detail='the runtime pointer could not be returned to daecore-9.9.8',
-            notes=('the profile record still names the candidate',),
         ))
 
         assert result.rc == exit_codes.FAILED
         assert 'previous installation was not fully restored' in result.stderr
-        assert 'the profile record still names the candidate' in result.stderr
         # The lifecycle flow must close on the preserved journal, because the
         # next `daecore update` resumes recovery instead of starting fresh.
         assert 'the recovery record was kept' in result.stdout
@@ -121,8 +114,7 @@ class RenderedTransitionOutcomeTests:
 
         rendered = result.stderr
         assert 'previous installation was not fully restored' in rendered
-        assert 'the previous version was restored' not in rendered
-        assert 'Could not switch installations' not in rendered
+        assert 'as it was before' not in rendered + result.stdout
         assert 'fix: run `daecore update`; if it fails again, run `daecore doctor`' in rendered
 
     def test_unloadable_configuration_refuses_before_any_transition(self):

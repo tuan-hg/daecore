@@ -53,7 +53,6 @@ def _planned_packages(needs: UpdateNeeds, flow, _resources: ExitStack, *, restar
 
     packages, execution = needs.packages, needs.execution
     name = _runtime_name(needs)
-    term.step('info', 'Checking the installation', stream=sys.stdout)
     root = runtime_install.default_runtime_root()
     receipt = packages.receipt(root / f'daecore-{name}', replaces=needs.installed.runtime)
     return activation.UpdateActivationRequest(

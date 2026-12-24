@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from daecore.subprocesses import no_window_kwargs
+from tests._helpers.update_worker import run_worker_as
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows NUL is a tty without proving a console')
@@ -32,8 +33,7 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
     monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())
     monkeypatch.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=0))
-    run = Mock(return_value=SimpleNamespace(returncode=0))
-    monkeypatch.setattr(subprocess, 'run', run)
+    starts = run_worker_as(monkeypatch, lambda *_command, **_options: None)
     with open(os.devnull, 'w') as output, monkeypatch.context() as child:
         assert output.isatty()
         child.setattr(sys, 'stdout', output)
@@ -41,10 +41,10 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
         child.setattr(sys, 'stdin', None)
         outcome = update_dispatch.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path / 'update.lock'))
         assert outcome.status == 'restoration-failed'
-        assert run.call_args.kwargs['creationflags'] == subprocess.CREATE_NO_WINDOW
-        assert run.call_args.kwargs['stdin'] == subprocess.DEVNULL
-        assert run.call_args.kwargs['stdout'] is output
-        assert run.call_args.kwargs['stderr'] is output
+        [options] = starts
+        assert options['creationflags'] == subprocess.CREATE_NO_WINDOW
+        assert options['stdin'] == subprocess.DEVNULL
+        assert options['stdout'] is output and options['stderr'] is output
 
 
 def test_worker_output_arrives_before_completion(tmp_path):
@@ -77,15 +77,15 @@ from daecore.daemon.update import transaction as tx
 from daecore.daemon.update import dispatch as update_dispatch
 directory = Path(sys.argv[1])
 request = {'id': 'test', 'candidate': str(directory), 'home': str(directory)}
-run = subprocess.run
+start = subprocess.Popen
 def worker(command, **kwargs):
     assert '-u' in command
-    return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), update_protocol.digest(request)], **kwargs)
+    return start([sys.executable, '-u', '-c', sys.argv[2], str(directory), update_protocol.digest(request)], **kwargs)
 with patch.object(update_journal, 'read_request', return_value=(request, directory)), \
      patch('daecore.daemon.update.ownership.update_lock_path', return_value=directory/'update.lock'), \
      patch('daecore.daemon.runtime_switch.candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
-     patch.object(subprocess, 'run', worker):
+     patch.object(subprocess, 'Popen', worker):
     result = update_dispatch.dispatch(update_lock=SimpleNamespace(is_held=True, path=directory/'update.lock'))
     assert result.status == 'committed', result
 print('parent-receipt-verified', flush=True)
@@ -120,17 +120,17 @@ print('parent-receipt-verified', flush=True)
 
 
 def test_update_stage_is_visible_without_terminal_controls(capsys):
-    from daecore.daemon.update.progress import progress_stage
+    from daecore.daemon.update import progress
 
-    progress_stage('Backing up memories and settings')
+    progress.show(progress.SAVE, 'memories and settings')
     out = capsys.readouterr().out
-    assert 'Backing up memories and settings' in out
+    assert 'Saving a recovery copy' in out and 'memories and settings' in out
     assert '\x1b' not in out and '\r' not in out
 
 
 def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
     from daecore import term
-    from daecore.daemon.update.progress import progress_stage
+    from daecore.daemon.update import progress
     from tests.term.streams import ColorTTY
 
     output = ColorTTY()
@@ -142,10 +142,10 @@ def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
 
     monkeypatch.setattr('rich.live.Live.start', broken)
     with term.ChildFlow(stream=output):
-        progress_stage('Preparing acceleration support')
-        assert 'Preparing acceleration support' in output.getvalue()
-        progress_stage('Backing up memories and settings')
-        assert 'Backing up memories and settings' in output.getvalue()
+        progress.show(progress.CHECK, 'the device for searches')
+        assert 'Checking the installation' in output.getvalue()
+        progress.show(progress.SAVE, 'memories and settings')
+        assert 'Saving a recovery copy' in output.getvalue()
 
 
 @pytest.mark.parametrize('has_console', [False, True])
@@ -171,13 +171,7 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())
     if os.name == 'nt':
         monkeypatch.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=int(has_console)))
-    calls = []
-
-    def execute(*args, **kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(subprocess, 'run', execute)
+    calls = run_worker_as(monkeypatch, lambda *_command, **_options: None)
     with TemporaryFile() as output, monkeypatch.context() as child:
         child.setattr(sys, 'stdout', output)
         child.setattr(sys, 'stderr', output)
@@ -218,11 +212,11 @@ def test_a_failure_during_recovery_is_told_once_on_the_stage_it_stopped(monkeypa
         except Exception as exc:  # noqa: BLE001 - the handler needs what a real raise leaves behind
             return exc
 
-    worker.update_progress.progress_stage('Recovering the interrupted update')
-    recovery.update_progress.progress_stage('Restoring the previous version and data')
+    worker.update_progress.show(worker.update_progress.RESUME)
+    recovery.update_progress.show(recovery.update_progress.RESTORE)
     worker.update_progress.show_failure(raised(recovery.update_progress.ShownFailure('shown where it happened')))
     assert 'fail' not in [level for level, _label in told] and crashes == []
 
     failure = raised(RuntimeError('restore failed'))
     worker.update_progress.show_failure(failure)
-    assert told[-1] == ('fail', 'Restoring the previous version and data') and crashes == [failure]
+    assert told[-1] == ('fail', 'Restoring the previous installation') and crashes == [failure]

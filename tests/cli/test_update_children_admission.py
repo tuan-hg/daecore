@@ -24,6 +24,7 @@ from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.runtime import operation_scope
 from tests._helpers.processes import PROCESS_START
+from tests._helpers.update_worker import run_worker_as
 
 _SRC = str(Path(__file__).resolve().parents[2] / 'src')
 
@@ -137,8 +138,6 @@ def test_durable_maintenance_intent_refuses_real_children(
 def test_update_yields_shared_admission_to_its_candidate_owner(
     isolated_control, tmp_path, monkeypatch, restart_service,
 ):
-    from types import SimpleNamespace
-
     from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import protocol as update_protocol
@@ -149,6 +148,7 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
     }
     monkeypatch.setattr(update_journal, 'read_request', lambda *_a, **_kw: (payload, tmp_path))
     entered = []
+
     def child(_argv, **kwargs):
         assert _argv[1:8] == ['-I', '-X', 'utf8', '-u', '-m', 'daecore.entry', 'update']
         assert ('--defer-service-start' in _argv) is not restart_service
@@ -163,8 +163,8 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
             'id': payload['id'], 'request_sha256': update_protocol.digest(payload),
             'status': 'committed', 'detail': 'verified', 'daemon_restarted': False,
         })
-        return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setattr(update_dispatch.runtime_use.subprocess, 'run', child)
+
+    run_worker_as(monkeypatch, child)
     lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:
@@ -178,8 +178,6 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
 def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
     isolated_control, tmp_path, monkeypatch,
 ):
-    from types import SimpleNamespace
-
     from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import protocol as update_protocol
@@ -213,9 +211,8 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
             'detail': 'verified',
             'daemon_restarted': False,
         })
-        return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(update_dispatch.runtime_use.subprocess, 'run', child)
+    run_worker_as(monkeypatch, child)
     lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:

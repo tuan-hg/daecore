@@ -215,6 +215,9 @@ class LiveRow:
 
     def _draw(self) -> None:
         shown = None if self._pauses else self.top
+        if shown is not None:
+            # Work inside a numbered step belongs to that step.
+            shown.step = next((running.event.step for running in reversed(self._work) if running.event.step), '')
         try:
             self._display.show(shown)
         except Exception:  # noqa: BLE001 - a broken display never stops the work it shows
@@ -285,6 +288,6 @@ class Shown:
         self._row.update(self.running, event)
 
 
-def unmeasured(label: str, detail: str | None = None, **options) -> Running:
+def unmeasured(label: str, detail: str | None = None, *, step: str = '', **options) -> Running:
     """Work that is not measured, as the row shows it."""
-    return Running(ProgressEvent(safe_text(label), note=safe_text(detail or '')), **options)
+    return Running(ProgressEvent(safe_text(label), note=safe_text(detail or ''), step=step), **options)

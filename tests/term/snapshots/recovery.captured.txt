@@ -1,6 +1,11 @@
 Updating from C:\Users\person\daecore
     Installed · <t>
-  ✗ Verifying the installation, models and stored data · <t> — the prepared installation refused a recall: service unavailable
+    Installation checked · <t>
+    Daecore paused · <t>
+    Recovery copy saved · <t>
+    New version prepared · <t>
+  ✗ Testing the new version · <t> — the prepared installation refused a recall: service unavailable
+    Previous version restored · <t>
 
 ✗ Update failed · <t>
-  Previous installation restored · Daecore is running it again
+  Everything is as it was before, and Daecore is running

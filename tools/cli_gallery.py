@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from daecore import term  # noqa: E402
-from daecore.cli.commands.update.receipt import show_installation_check  # noqa: E402
 from daecore.cli.help_screens import render_front_door  # noqa: E402
 from daecore.cli.parser.builder import build_parser  # noqa: E402
+from daecore.daemon.update import progress as update_progress  # noqa: E402
 from tools.cli_gallery_installation import (  # noqa: E402
     _restart_rows,
     capacity,
@@ -400,18 +400,19 @@ def live():
     time.sleep(3.0)
     screen.done('Installed')
     term.continue_screen(json.dumps({'started': screen.started}))
-    with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        show_installation_check(flow)
-        time.sleep(1.5)
-        for label in ('Saving the previous index for recovery',
-                      'Verifying hardware and preparing acceleration support',
-                      'Preparing reranker — Checking files and running a model test'):
-            term.step('info', label, stream=sys.stdout)
-            time.sleep(2.5)
+    with (term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow,
+          update_progress.numbered(flow)):
+        for step, detail in ((update_progress.CHECK, None), (update_progress.PAUSE, 'waiting for running work to finish'),
+                             (update_progress.SAVE, 'memories and settings'), (update_progress.SAVE, 'search index'),
+                             (update_progress.PREPARE, 'search index')):
+            update_progress.show(step, detail)
+            time.sleep(2.0)
         with term.Progress('Rebuilding the search index', 400, stream=sys.stdout) as bar:
             for done in range(0, 401, 20):
                 bar.update(done)
                 time.sleep(0.15)
+        update_progress.show(update_progress.TEST, 'running a real search')
+        time.sleep(2.0)
         flow.finish('complete', title='Updated')
     with term.task('Loading reranker', stream=sys.stdout):
         time.sleep(2)

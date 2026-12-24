@@ -1,56 +1,74 @@
 Updating from C:\Users\person\daecore
     Installed · <t>
-    Installation verified
+    Installation checked · <t>
+    Daecore paused · <t>
+    Recovery copy saved · <t>
+    New version prepared · <t>
+    New version tested · <t>
+    Daecore restarted · <t>
 
   ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
   ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀
-  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0
+  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0 → v0.3.1
   ⠀⠙⢿⣷⣄⣠⣶⡶⠂⠀
   ⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀
-
-  Online  open agent sessions reconnect on their next request
 
 ✓ Updated · <t>
+  Running · open agent sessions reconnect by themselves
 Updating from C:\Users\person\daecore
     Installed · <t>
-    Installation verified
+    Installation checked · <t>
+    Daecore paused · <t>
+    Recovery copy saved · <t>
+    New version prepared · <t>
+    New version tested · <t>
+    Installation finished · <t>
 
   ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
   ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀
-  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0
+  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0 → v0.3.1
   ⠀⠙⢿⣷⣄⣠⣶⡶⠂⠀
   ⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀
-
-  Disabled  run daecore enable when ready
 
 ✓ Updated · <t>
+  Disabled · run daecore enable when ready
 Updating from C:\Users\person\daecore
     Installed · <t>
-    Installation verified
+    Installation checked · <t>
+    Daecore paused · <t>
+    Recovery copy saved · <t>
+    New version prepared · <t>
+    New version tested · <t>
+    Daecore restarted · <t>
 
   ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
   ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀
-  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0
+  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0 → v0.3.1
   ⠀⠙⢿⣷⣄⣠⣶⡶⠂⠀
   ⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀
 
-           Online  open agent sessions reconnect on their next request
-  Workspace files  update queued · Daecore applies it in the background
+✓ Updated · <t>
+  Running · open agent sessions reconnect by themselves
+
+  Workspace files  Daecore updates them in the background
                    follow it with daecore status --watch
-
-✓ Updated · <t>
 Updating from C:\Users\person\daecore
     Installed · <t>
-    Installation verified
+    Installation checked · <t>
+    Daecore paused · <t>
+    Recovery copy saved · <t>
+    New version prepared · <t>
+    New version tested · <t>
+    Daecore restarted · <t>
 
   ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
   ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀
-  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0
+  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0 → v0.3.1
   ⠀⠙⢿⣷⣄⣠⣶⡶⠂⠀
   ⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀
 
-  Online  open agent sessions reconnect on their next request
-  ▲ Index rebuild paused — the index uses a different passage geometry
+  ▲ Index rebuild paused — the index was built with older document settings
     fix: daecore refresh --all
 
 ✓ Updated · <t>
+  Running · open agent sessions reconnect by themselves

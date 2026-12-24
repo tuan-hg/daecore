@@ -44,14 +44,14 @@ def capture(config, journal: update_journal.Journal, fence, *, next_phase) -> No
 
     directory = journal.directory
     if journal.state.get("preimage_sha256"):
-        update_progress.progress_stage("Verifying the saved recovery copy")
+        update_progress.show(update_progress.SAVE, 'checking the saved copy')
         if FAMILY.snapshot_sha256(directory / "preimage") != journal.state["preimage_sha256"]:
             raise RuntimeError("update predecessor snapshot changed")
         return
     # Only the exclusive fence reaches this branch; no candidate mutation is
     # permitted before both the verified checkpoint and sealed preimage exist.
     capture_predecessor(journal, fence)
-    update_progress.progress_stage("Backing up memories and settings")
+    update_progress.show(update_progress.SAVE, 'memories and settings')
     crashpoint("update-before-checkpoint")
     key = resolve_master(config=config).key
     with measure_update_step('checkpoint', update_id=journal.id):
@@ -61,7 +61,7 @@ def capture(config, journal: update_journal.Journal, fence, *, next_phase) -> No
         ).ensure_pre_mutation(held_store=fence.store_read)
     if checkpoint is None:
         raise RuntimeError("update did not produce a canonical checkpoint")
-    update_progress.progress_stage("Saving the previous index for recovery")
+    update_progress.show(update_progress.SAVE, 'search index')
     staging = directory / ".preimage-stage"
     if file_probe.path_exists(staging):
         remove_control_tree(staging)
