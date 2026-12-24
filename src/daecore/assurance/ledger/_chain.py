@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 
 from daecore.assurance.events import (
@@ -13,6 +14,7 @@ from daecore.assurance.events import (
 )
 from daecore.digests import is_sha256
 from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION
+from daecore.sqlite_identity import update_with_rowset
 
 from . import _projections
 from ._records import (
@@ -29,6 +31,7 @@ from ._records import (
 )
 
 _HEAD = HeadFields(_HEAD_SEQUENCE_KEY, _HEAD_HASH_KEY, "assurance ledger")
+_GENESIS = LedgerHead(0, GENESIS_HASH)
 
 
 def head(conn) -> LedgerHead:
@@ -40,7 +43,7 @@ def _tip(conn) -> LedgerHead:
         "SELECT sequence, event_hash FROM assurance_ledger ORDER BY sequence DESC LIMIT 1"
     ).fetchone()
     if row is None:
-        return LedgerHead(0, GENESIS_HASH)
+        return _GENESIS
     try:
         sequence = int(row["sequence"])
         event_hash = row["event_hash"]
@@ -151,22 +154,34 @@ def append_event(conn, draft: EventDraft) -> AssuranceLedgerEvent:
     return event
 
 
-def verify(
-    conn,
-    *,
+@dataclass(frozen=True, slots=True)
+class ProvedRows:
+    """The rows a complete read proved: their last event and one digest of every stored value."""
+
+    head: LedgerHead
+    digest: str
+
+
+def _rows(conn) -> list[Any]:
+    return conn.execute("SELECT * FROM assurance_ledger ORDER BY sequence").fetchall()
+
+
+def _rows_digest(rows) -> str:
+    digest = sha256()
+    update_with_rowset(digest, rows)
+    return digest.hexdigest()
+
+
+def _follow(
+    after: LedgerHead,
+    rows,
+    durable: LedgerHead,
     collect: list[AssuranceLedgerEvent] | None = None,
 ) -> LedgerHead:
-    """Verify the chain; a caller that also needs the events passes ``collect``.
-
-    Decoding validates every payload, the dominant cost of a full proof,
-    so a proof that replays the events reuses these instead of decoding
-    them again from the same snapshot.
-    """
-    durable = head(conn)
-    rows = conn.execute("SELECT * FROM assurance_ledger ORDER BY sequence").fetchall()
-    previous = GENESIS_HASH
+    """Decode ``rows`` and check that they continue the chain from ``after`` to the durable head."""
+    previous = after.event_hash
     repeats = RepeatedObservations()
-    for expected_sequence, row in enumerate(rows, start=1):
+    for expected_sequence, row in enumerate(rows, start=after.sequence + 1):
         event = event_from_row(row, repeats=repeats)
         if event.sequence != expected_sequence:
             raise LedgerIntegrityError("assurance ledger sequence is truncated or non-contiguous")
@@ -177,7 +192,41 @@ def verify(
         previous = event.event_hash
         if collect is not None:
             collect.append(event)
-    actual = LedgerHead(len(rows), previous)
+    actual = LedgerHead(after.sequence + len(rows), previous)
     if actual != durable:
         raise LedgerIntegrityError("assurance ledger head is truncated or stale")
     return actual
+
+
+def verify(
+    conn,
+    *,
+    collect: list[AssuranceLedgerEvent] | None = None,
+) -> LedgerHead:
+    """Verify the chain; a proof that replays the events takes them from ``collect``.
+
+    Decoding them is most of a complete read's cost, so it is done once.
+    """
+    durable = head(conn)
+    return _follow(_GENESIS, _rows(conn), durable, collect)
+
+
+def prove(conn) -> ProvedRows:
+    """Verify the chain and keep what lets :func:`reverify` recognise its rows."""
+    durable = head(conn)
+    rows = _rows(conn)
+    return ProvedRows(_follow(_GENESIS, rows, durable), _rows_digest(rows))
+
+
+def reverify(conn, proved: ProvedRows | None) -> tuple[LedgerHead, list[str]]:
+    """Verify the chain again, decoding only rows added since ``proved``; also list every event hash.
+
+    Every stored row is still read, and one changed value in a proved row makes this a complete read.
+    """
+    durable = head(conn)
+    rows = _rows(conn)
+    start = _GENESIS
+    if proved is not None and _rows_digest(rows[: proved.head.sequence]) == proved.digest:
+        start = proved.head
+    actual = _follow(start, rows[start.sequence :], durable)
+    return actual, [row["event_hash"] for row in rows]

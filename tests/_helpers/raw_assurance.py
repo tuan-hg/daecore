@@ -68,3 +68,17 @@ def rebase_journal(connection, bases):
         previous = digest
     connection.execute("UPDATE daecore_meta SET value=? WHERE key='assurance_heartbeat_head_hash'", (previous,))
     connection.commit()
+
+
+def rechain(connection, *, first=1, previous='0' * 64):
+    """Hash the events again from ``first`` on, as if they followed ``previous``, and the head that names the last."""
+    rows = [dict(row) for row in connection.execute(
+        'SELECT * FROM assurance_ledger WHERE sequence>=? ORDER BY sequence', (first,))]
+    for row in rows:
+        envelope = {key: value for key, value in row.items() if key not in ('prev_hash', 'event_hash')}
+        digest = _chained(previous, {**envelope, 'payload': json.loads(row['payload'])})
+        connection.execute('UPDATE assurance_ledger SET prev_hash=?, event_hash=? WHERE sequence=?',
+                           (previous, digest, row['sequence']))
+        previous = digest
+    connection.execute("UPDATE daecore_meta SET value=? WHERE key='assurance_ledger_head_hash'", (previous,))
+    connection.commit()

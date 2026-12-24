@@ -207,7 +207,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
     def _estimate(self, health) -> tuple[CampaignEstimate, Any | None]:
         if health.provider_id != self.provider_id:
             raise ValueError("recovery provider received the wrong health contract")
-        self._ledger.verify_integrity()
+        self._ledger.reverify_integrity()
         latched = self._ledger.recovery_policy() is not None
         entries = self._eligible(self._clock()) if latched else ()
         entry = entries[0] if entries else None

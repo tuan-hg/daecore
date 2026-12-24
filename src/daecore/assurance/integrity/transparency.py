@@ -197,8 +197,7 @@ def write_signed_checkpoint(
     checkpoint_id: str | None = None,
 ) -> dict[str, Any]:
     """Anchor the verified assurance ledger in one signed Merkle checkpoint."""
-    events = ledger.verified_events()
-    event_hashes = [event.event_hash for event in events]
+    event_hashes = ledger.verified_event_hashes()
     root = merkle_root(event_hashes)
     timestamp = format_time(utc_now())
     identity = checkpoint_id or f"ckpt-{uuid4()}"

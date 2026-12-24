@@ -1,8 +1,11 @@
+"""How Doctor assembles one run: its lease, its authority and its reads of the health record."""
 from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from daecore.config import ResourcesConfig
 
@@ -30,6 +33,43 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     assert records['monitoring.repair.provider'].reason_code == 'authority_absent'
     assert records['runtime.settings.provider'].terminal.value == 'observed'
     assert records['observability.event-schema.provider'].terminal.value == 'observed'
+
+
+@pytest.mark.usefixtures("canonical_store_authority")
+def test_a_whole_run_decodes_an_old_event_only_in_its_first_and_last_reads(tmp_path, monkeypatch) -> None:
+    from daecore.assurance import events
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance_runtime.authority import resolve_assurance_master
+    from daecore.doctor.session import run_doctor
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    home.mkdir()
+    config = SimpleNamespace(resources=ResourcesConfig(), repo_root=tmp_path, index_path=home / "index.db")
+    old = {"decision_kind": "old.decision", "outcome": "accepted"}
+    meta = open_meta_store(home, bytes(resolve_assurance_master(home=home, config=config).key))
+    try:
+        ledger = meta.assurance_ledger()
+        ledger.append(AssuranceEventType.DECISION_COMMITTED, old, correlation_id="old")
+        # Every append also decodes the last event, so the counted one must not be last.
+        ledger.append(AssuranceEventType.RECOVERY_APPLICABILITY_LATCHED, {"state": "applicable"}, correlation_id="latched")
+    finally:
+        meta.close()
+    validate, decoded = events.validate_event_payload, []
+
+    def counted(kind, payload, **kwargs):
+        if payload == old:
+            decoded.append(kind)
+        return validate(kind, payload, **kwargs)
+
+    monkeypatch.setattr(events, "validate_event_payload", counted)
+
+    result = run_doctor(home_dir=home, config_override=config)
+
+    assert result.evidence_persisted, result.blocker
+    # The backup check, the second look and the signature compare the stored rows with the first
+    # read. The final proof starts from the stored events again.
+    assert len(decoded) == 2
 
 
 def test_session_holds_and_releases_one_campaign_lease(

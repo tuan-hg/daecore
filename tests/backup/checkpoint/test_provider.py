@@ -194,7 +194,7 @@ def test_semantic_recovery_provider_plans_space_and_defers_verified_receipt(tmp_
     )
 
     class Ledger:
-        def verify_integrity(self):
+        def reverify_integrity(self):
             return None
 
         def recovery_policy(self):
@@ -258,7 +258,7 @@ def test_semantic_recovery_provider_separates_missing_scratch_from_a_failed_chec
             raise CheckpointScratchUnavailable("another checkpoint scratch verification is active")
         raise CheckpointError("checkpoint payload failed its integrity check")
 
-    ledger = SimpleNamespace(verify_integrity=lambda: None, recovery_policy=lambda: {"state": "applicable"})
+    ledger = SimpleNamespace(reverify_integrity=lambda: None, recovery_policy=lambda: {"state": "applicable"})
     provider = RecoverySemanticProvider(
         ledger, SimpleNamespace(managed_inventory=lambda: (entry,)),
         master_key=b"k" * 32, verifier=verifier, clock=lambda: now,

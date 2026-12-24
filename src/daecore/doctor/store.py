@@ -70,7 +70,7 @@ class ReceiptStore:
         return self._ledger.head()
 
     def ledger_unchanged(self, watermark: LedgerHead) -> bool:
-        return self._ledger.verify_integrity() == watermark
+        return self._ledger.reverify_integrity() == watermark
 
     def seal_observation(
         self,

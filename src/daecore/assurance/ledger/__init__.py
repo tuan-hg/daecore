@@ -44,6 +44,7 @@ class AssuranceLedger:
     ) -> None:
         self._connection_factory = connection_factory
         self._lock = lock or threading.RLock()
+        self._proved: _chain.ProvedRows | None = None
 
     def _connection(self):
         conn = self._connection_factory()
@@ -104,13 +105,11 @@ class AssuranceLedger:
                         timestamp_was_supplied=timestamp is not None,
                     ),
                 )
-                # The row, its projection, and both head pointers are written
-                # but uncommitted. Dying here must leave the chain exactly as
-                # it was, never one event ahead of the head that names it.
+                # Dying before the commit must leave the chain exactly as it
+                # was, never one event ahead of the head that names it.
                 crashpoint("assurance-append-pre-commit")
                 conn.commit()
-                # Past the commit the event is durable. Dying here must leave
-                # a chain whose head, last row, and projection all agree.
+                # Dying after it must leave head, last row and projection agreeing.
                 crashpoint("assurance-append-committed")
                 return event
             except Exception:
@@ -131,18 +130,26 @@ class AssuranceLedger:
             return _chain.head(self._connection())
 
     def verify_integrity(self) -> LedgerHead:
+        """Verify every stored event, and remember the rows for :meth:`reverify_integrity`."""
         with self._lock, read_snapshot(self._connection()) as conn:
-            head = _chain.verify(conn)
-            self._verify_journal(conn, ledger_head=head)
-            return head
+            proved = _chain.prove(conn)
+            self._verify_journal(conn, ledger_head=proved.head)
+            self._proved = proved
+            return proved.head
 
-    def verified_events(self) -> tuple[AssuranceLedgerEvent, ...]:
-        """Return every event from the one snapshot whose chain and journal verified."""
+    def reverify_integrity(self) -> LedgerHead:
+        """Verify again, without decoding rows :meth:`verify_integrity` proved unless one has changed."""
+        return self._reverify()[0]
+
+    def verified_event_hashes(self) -> list[str]:
+        """Every event hash, in order, from the one snapshot that :meth:`reverify_integrity` verifies."""
+        return self._reverify()[1]
+
+    def _reverify(self) -> tuple[LedgerHead, list[str]]:
         with self._lock, read_snapshot(self._connection()) as conn:
-            events: list[AssuranceLedgerEvent] = []
-            head = _chain.verify(conn, collect=events)
+            head, event_hashes = _chain.reverify(conn, self._proved)
             self._verify_journal(conn, ledger_head=head)
-        return tuple(events)
+        return head, event_hashes
 
     def verify_hot_integrity(self) -> LedgerHead:
         """Verify constant-cost ledger state used by routine monitoring."""
@@ -240,12 +247,8 @@ class AssuranceLedger:
     ) -> tuple[LedgerHead, str, tuple[AssuranceLedgerEvent, ...]]:
         """Return one chain-verified projection boundary and its event rows.
 
-        The source connection may be the strict recovery/read-only opener used
-        by reports and Doctor. Replaying through a savepoint on that
-        connection still requires database write permission, even though the
-        savepoint is rolled back. Replay into an in-memory SQLite database
-        with the projection schemas so this proof cannot mutate the encrypted
-        authority or its WAL.
+        It replays into memory, because the connection may be read-only and even a savepoint
+        that is rolled back needs write permission.
         """
         with self._lock:
             with read_snapshot(self._connection()) as conn:

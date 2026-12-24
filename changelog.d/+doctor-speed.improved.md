@@ -1,0 +1,1 @@
+Improved how fast `daecore doctor` finishes. It reads the installation's whole health record several times to prove that nothing changed during the run, and those reads now take less than half as long on a record with a long history.
