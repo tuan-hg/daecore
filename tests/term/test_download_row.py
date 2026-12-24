@@ -15,7 +15,7 @@ MIB = 1 << 20
 @pytest.fixture
 def clock(monkeypatch):
     """The time a row reads, moved by hand."""
-    now = [time.monotonic()]
+    now = [1000.0]  # From a whole second, so that no added second is lost to rounding.
     monkeypatch.setattr(time, 'monotonic', lambda: now[0])
 
     def pass_(seconds):

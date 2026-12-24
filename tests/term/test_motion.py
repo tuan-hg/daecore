@@ -74,7 +74,7 @@ def _seconds(row: str) -> int:
 
 @pytest.mark.parametrize('kind', WORK)
 def test_no_row_stands_still_for_a_second_and_its_clock_only_goes_forward(monkeypatch, screen, kind):
-    now = [time.monotonic()]
+    now = [1000.0]
     monkeypatch.setattr(time, 'monotonic', lambda: now[0])
     frames = []
     with WORK[kind](screen) as report:
