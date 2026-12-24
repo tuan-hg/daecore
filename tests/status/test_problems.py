@@ -129,7 +129,7 @@ def test_an_operation_that_stopped_part_way_closes_on_a_warning(installed, owner
         assert 'owned by the running operation' in text
         assert closing.startswith('✓') and snapshot.degradation == ()
         return
-    assert 'recovery needs attention' in text and 'Retry the same `daecore memory restore` command' in text
+    assert 'Recovery needs attention' in text and 'Retry the same `daecore memory restore` command' in text
     assert closing.startswith('▲') and snapshot.as_dict()['degradation'] == ['maintenance_recovery_required']
     # The rows above already say what stopped and how to finish it.
     assert 'Needs attention' not in text and 'daecore doctor' not in text
@@ -225,7 +225,7 @@ def test_a_failed_background_task_is_not_sent_round_to_doctor(monkeypatch):
         **snapshot.background_tasks, 'failed_tasks': {'artifact_prune': {'failed_at': 1, 'retry_at': 2}}})
     snapshot = replace(snapshot, degradation=find_problems(snapshot, ()))
     text, closing = _screen(snapshot)
-    assert 'artifact prune' in text and 'automatic retry planned' in text and closing.startswith('▲')
+    assert 'Artifact prune' in text and 'automatic retry planned' in text and closing.startswith('▲')
     assert 'Needs attention' not in text and 'daecore doctor' not in text
 
 

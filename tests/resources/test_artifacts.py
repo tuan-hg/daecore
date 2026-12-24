@@ -126,7 +126,7 @@ def test_background_observation_never_opens_storage_or_resolves_keys(tmp_path, m
     assert items[str(update)]['cleanup'] == 'protected'
     rendered = io.StringIO()
     render_retained(value, stream=rendered)
-    assert 'unrecognized file' in rendered.getvalue() and 'unsupported format' in rendered.getvalue()
+    assert 'Unrecognized file' in rendered.getvalue() and 'unsupported format' in rendered.getvalue()
     assert _snapshot(home) == before
 
 
@@ -338,8 +338,8 @@ def test_retained_files_needing_attention_read_plainly_on_any_terminal(tmp_path,
     assert 'Retained files checked ' in text and ' ago (stale)' in text
     # One row per kind and reason, with how many and how much; the full list stays in JSON.
     dot = '·' if encoding == 'utf-8' else '-'
-    assert f'retained runtime 2 {dot} 512 MiB {dot} incompatible with this runtime' in text
-    assert f'retained runtime 256 MiB {dot} active process use is unknown' in text
+    assert f'Retained runtime 2 {dot} 512 MiB {dot} incompatible with this runtime' in text
+    assert f'Retained runtime 256 MiB {dot} active process use is unknown' in text
     assert '1 more retained file' in text and '`daecore status --json -v` for details' in text
     assert 'current' not in text and 'reader still holds' not in text
 
