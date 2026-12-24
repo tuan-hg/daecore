@@ -57,7 +57,7 @@ def test_tampered_lease_fails_closed_and_the_owner_can_repair_it(
 ) -> None:
     bundle = _bundle("role", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     lease = record_runtime_lease((bundle,), runtime_path=runtime)
@@ -81,7 +81,7 @@ def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
 ) -> None:
     bundle = _bundle("role", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     # The component exists: Windows drops "name/.." without looking, and other systems walk it.
     (models_home / "unused-component").mkdir()
     aliased = models_home / "unused-component" / ".."
@@ -100,7 +100,7 @@ def test_degraded_lease_write_preserves_prior_valid_bundles(
     second = _bundle("reranker", _REV_B, b"reranker")
     for bundle, content in ((first, b"embedder"), (second, b"reranker")):
         monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(content))
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((first, second), runtime_path=runtime)

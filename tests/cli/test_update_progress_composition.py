@@ -1,7 +1,6 @@
 """Terminal ownership when update composes child Daecore commands."""
 from __future__ import annotations
 
-import contextlib
 import io
 import sys
 from unittest import mock
@@ -42,38 +41,6 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     assert 'D A E C' not in rendered
     assert rendered.count('Updated') == 1
     assert 'open agent sessions reconnect' in rendered and 'recall ready' not in rendered
-
-
-def test_model_preparation_names_the_work_after_download(monkeypatch):
-    import threading
-    from types import SimpleNamespace
-
-    from daecore.inference.model import assets, stage_lock, staging
-    from daecore.inference.model_preparation import RolePrepareOutcome
-    from daecore.inference.model_progress import model_preparation_observer
-
-    notes = []
-    ready = threading.Event()
-
-    def note(text):
-        notes.append(text)
-        ready.set()
-
-    @contextlib.contextmanager
-    def task(*_args, **_kwargs):
-        yield SimpleNamespace(set_note=note, stop=lambda *_a, **_k: None)
-
-    bundle = SimpleNamespace(artifacts=(), dir=lambda: 'unused')
-    monkeypatch.setattr(term, 'task', task)
-    monkeypatch.setattr('daecore.inference.model.registry.embed_bundle', lambda _id: bundle)
-    monkeypatch.setattr(assets, 'expected_download_bytes', lambda _: 100)
-    monkeypatch.setattr(stage_lock, 'bundle_staging_dir', lambda _: 'unused')
-    monkeypatch.setattr(staging, 'bundle_staging_bytes', lambda _: 100)
-    observe = model_preparation_observer(SimpleNamespace(embedder_model='test'), rerun='daecore update')
-    with observe('embedder', 'ready') as report:
-        assert ready.wait(3), 'model preparation did not report staging progress'
-        report(RolePrepareOutcome('embedder', 'ready', 'ready'))
-    assert notes and set(notes) == {'Checking files and running a model test'}
 
 
 def test_disabled_update_receipt_names_the_enable_boundary() -> None:

@@ -25,6 +25,8 @@ _AFTER_COUNT = 22
 _CELLS, _FEWEST = 24, 10
 _GLIDE = 0.4
 """Seconds a bar takes to reach a new count."""
+_SILENCE = 10.0
+"""Seconds without a new count after which a row says that nothing arrives."""
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,7 @@ class Running:
         self.began = time.monotonic() if began is None else began
         self.passing = passing
         self.told: tuple | None = None
-        self._heard = self._counted = self.began
+        self._heard = self._counted = time.monotonic()
         self._from = event.done or 0
 
     @property
@@ -138,11 +140,21 @@ class Running:
         return [canvas.leading(_padded(words, start) + bar)]
 
     def _tail(self, full: str, now: float, canvas: Canvas) -> str:
-        """What follows the bar: the count, as wide as its last one, then the share and the time left."""
+        """What follows the bar: the count, as wide as its last one, then what stops the work, or the share and the
+        time left."""
         event = self.event
         count = measured(event.done, event.total, unit=event.unit).rjust(len(full)) if event.counts else ''
         share = f'{event.done * 100 // event.total if event.total else 0}%'
-        return f' {glyph("·", canvas.stream)} '.join(filter(None, (count, share.rjust(4), self._left(now))))
+        stopped = self._stopped(now)
+        rest = (stopped,) if stopped else (share.rjust(4), self._left(now))
+        return f' {glyph("·", canvas.stream)} '.join(filter(None, (count, *rest)))
+
+    def _stopped(self, now: float) -> str:
+        """Why the count does not move. A download that is silent looks like a slow one otherwise."""
+        silent = now - self._counted
+        if self.event.note or not self.event.remote or silent < _SILENCE:
+            return self.event.note
+        return f'no data for {fmt_clock(silent)}'
 
 
 def _padded(words: str, column: int) -> str:

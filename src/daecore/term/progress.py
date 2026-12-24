@@ -46,6 +46,8 @@ class Progress:
         heading: tuple[str, str | None] | None = None,
         settle: bool = True,
         started: float | None = None,
+        done: int = 0,
+        remote: bool = False,
     ) -> None:
         if (total is None) != (tally is not None):
             raise ValueError('a running count needs total=None and its tally word')
@@ -57,11 +59,14 @@ class Progress:
         self.show_eta = bool(show_eta) and tally is None
         self.counts, self.unit = bool(counts), unit
         self._settle = bool(settle)
-        # A bar that takes over a loader's wait under the same label keeps its time.
+        # A bar that takes over a loader's wait keeps its time. Its estimate starts from here: neither that wait nor
+        # work that was ``done`` before says how fast the rest goes.
         self._start = time.monotonic() if started is None else started
-        self._done = 0
-        self._place = ''
+        self._done = done
+        self._place = self._note = ''
+        self._remote = remote
         self._estimate = Estimate(self.total)
+        self._estimate.restart(time.monotonic() - self._start, done)
         self._closed = False
         self._in_flow = False
         self._use: RowUse | None = None
@@ -73,9 +78,9 @@ class Progress:
         return self.total > 0 or self.tally is not None
 
     def _event(self) -> ProgressEvent:
-        return ProgressEvent(self.label, self._done, None if self.tally is not None else self.total, unit=self.unit,
-                             tally=self.tally, place=self._place, heading=self.heading, left=self._estimate.seconds,
-                             counts=self.counts)
+        return ProgressEvent(self.label, self._done, None if self.tally is not None else self.total, note=self._note,
+                             unit=self.unit, tally=self.tally, place=self._place, heading=self.heading,
+                             left=self._estimate.seconds, counts=self.counts, remote=self._remote)
 
     def _show(self) -> None:
         """Give the row its first event, whether or not the bar was entered as a context."""
@@ -111,9 +116,11 @@ class Progress:
             self._place = text
             self._publish()
 
-    def update(self, done: int) -> None:
+    def update(self, done: int, *, note: str = '') -> None:
+        """Take a new count. ``note`` says what holds the work up, in place of its share and time left."""
         if self._closed or not self._has_work:
             return
+        self._note = safe_text(note)
         self._done = max(0, int(done)) if self.tally is not None else min(int(done), self.total)
         if self.show_eta:
             self._estimate.update(time.monotonic() - self._start, self._done, complete=self._done >= self.total)

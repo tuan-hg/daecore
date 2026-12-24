@@ -275,7 +275,7 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
         return str(path)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     original_lease = record_runtime_lease((bundle,), runtime_path=runtime)
     original_bytes = original_lease.read_bytes()
     plan = plan_relocate_home(source, target)

@@ -1,14 +1,7 @@
-"""Setup's model step: disclose the transfer, then prepare the models.
-
-Setup and update prepare models before activation, and startup never
-downloads or stages. The step starts by disclosing exactly what it would
-transfer. A failed step is retried with `daecore setup`; on an installed
-system `daecore update --models` runs this step to repair the models.
-"""
+"""The model step of setup and of `daecore update --models`: say what it needs, then prepare the models."""
 from __future__ import annotations
 
 import sys
-import time
 from contextlib import contextmanager, nullcontext
 
 from daecore import exit_codes
@@ -17,30 +10,13 @@ from daecore.term import format_bytes
 
 def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
                        rerun: str = 'daecore setup', memory_wait=None, on_failure=None) -> int:
-    """Download, verify, and probe the configured models; report honestly.
+    """Prepare both models and report how each ended: 0 when both are ready, 4 when search works without the reranker,
+    1 when a model it needs failed.
 
-    A rendering shell over the ONE shared orchestration
-    (`inference.model_preparation.prepare_models`) — setup calls this step,
-    `update --models` runs it for the installed version and a code update
-    prepares through the same function, so all produce the same on-disk state
-    for the same fault; a failure names ``rerun``. Exit codes: 0 when every configured role was delivered,
-    byte-verified, and functionally probed; 4 when a documented degradation
-    stands (no supported reranker accelerator, so fusion-only search); 1 when
-    a required component failed. A failed embedder stops the run. Probing runs on
-    EVERY invocation, even when the bytes already
-    verify: byte identity cannot prove a session still constructs after a
-    runtime change, and update prepares through the new runtime for exactly
-    that proof. A check refused for memory waits and tries again for as long
-    as ``memory_wait`` allows; left out, the shared bounded wait applies.
-    ``on_failure`` receives each failed role's outcome, so setup's receipt
-    can name the cause and its fix after this step's rows are gone. A
-    caller that passes it closes with that fix itself, so these rows carry
-    no fix of their own.
-    The daemon owns in-memory loading in
-    the background — a successful run means verified, servable bytes on
-    disk, never a warm daemon.
+    Every run tests the models, even when their files verify, because only a test shows that they still load after a
+    runtime change. ``on_failure`` receives each failed model's outcome for a caller that closes with the fix itself,
+    so the rows here then carry none.
     """
-    from daecore import term
     from daecore.artifact_cleanup import prepare_model_capacity
     from daecore.config import load_config
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
@@ -54,17 +30,14 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     # The plan and the run resolve bundles through the same status and registry authority, so what is shown is what is
     # staged. A provable shortfall refuses here, before any download starts.
     plan = preparation_plan(config)
-    if plan.transfers:
-        _disclose(plan)
+    _disclose(plan)
     capacity = prepare_model_capacity(config, initial=plan)
     if not report_capacity_preparation(capacity, rerun='the command again', stream=sys.stdout, error_stream=sys.stderr):
         return exit_codes.FAILED
-    with nullcontext() if connected else _opened(config, capacity.after.transfers) as flow:
-        started = time.perf_counter()
+    with nullcontext() if connected else _opened(capacity.after.transfers) as flow:
         result = _prepare(config, rerun=rerun, memory_wait=memory_wait, on_failure=on_failure)
-        elapsed = term.fmt_secs(time.perf_counter() - started)
         _report_cache(result.cache)
-        return _close(flow, result, elapsed)
+        return _close(flow, result)
 
 
 def _names_release_models(config) -> bool:
@@ -84,38 +57,23 @@ def _names_release_models(config) -> bool:
 
 
 def _disclose(plan) -> None:
-    """Every missing bundle, the expected bytes and the disk they need. A size nobody knows is reported as unknown."""
+    """What each missing model will download. A size nobody knows is reported as unknown."""
     from daecore import term
+    from daecore.inference.model_progress import model_name
 
     for transfer in plan.transfers:
         size = (f'{format_bytes(transfer.download_bytes)} to download' if transfer.download_bytes is not None
                 else 'download size unknown')
-        parts = term.count(len(transfer.artifacts), 'artifact') if transfer.artifacts else 'state unknown'
-        term.step('info', f'{transfer.role.capitalize()} model', detail=f'{transfer.identity} — {parts} · {size}',
-                  stream=sys.stdout)
-    free = plan.free_disk_bytes
-    room = f'{format_bytes(free)} free on the model volume' if free is not None else 'free disk space unknown'
-    term.step('info', 'Transfer total', detail=f'{_total(plan)} · {room}', stream=sys.stdout)
-
-
-def _total(plan) -> str:
-    """The bytes of every known transfer. An unknown one is flagged and never erases those that are known."""
-    if plan.has_unknown_sizes and not plan.known_download_bytes:
-        return 'total download size unknown'
-    remainder = ' plus an unknown remainder' if plan.has_unknown_sizes else ''
-    return f'{format_bytes(plan.known_download_bytes)} to download{remainder}'
+        term.step('info', model_name(transfer.role), detail=f'{size} · {transfer.identity}', stream=sys.stdout)
 
 
 @contextmanager
-def _opened(config, transfers):
+def _opened(transfers):
     from daecore import term
 
     title = f'Preparing {term.count(len(transfers), "local model")}' if transfers else 'Checking the local models'
     with term.lifecycle(title, stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving model bundles', detail=f'{config.embedder_model} · {config.reranker_model}')
-        flow.stage('preflight', 'Verifying registered artifacts',
-                   detail=('downloading only missing or unverified bytes' if transfers
-                           else 'all bundles verified; probing only'))
+        flow.stage('preflight', 'Checking the model files')
         yield flow
 
 
@@ -128,7 +86,7 @@ def _prepare(config, *, rerun: str, memory_wait, on_failure):
     from daecore.retrieval.searcher import require_relevance_mapping
 
     result = prepare_models(
-        config, observe=model_preparation_observer(config, rerun=rerun, fixes=on_failure is None),
+        config, observe=model_preparation_observer(rerun=rerun, fixes=on_failure is None),
         collect=lambda: collect_model_cache(runtime_targets=lease_runtime_targets),
         require_mapping=lambda reranker: require_relevance_mapping(reranker, config.embedder_model),
         memory_wait=memory_wait,
@@ -149,7 +107,7 @@ def _report_cache(cache) -> None:
     if cache is None:
         return
     if cache.deleted:
-        removed = f'removed {term.count(cache.deleted, "stale item")} · {format_bytes(cache.bytes_removed)} addressed bytes'
+        removed = f'removed {term.count(cache.deleted, "old file")} · {format_bytes(cache.bytes_removed)}'
         term.step('info', 'Model cache', detail=removed, stream=sys.stdout)
     elif cache.errors:
         term.step('warn', 'Model cache', detail=cache.errors[0], stream=sys.stdout)
@@ -157,25 +115,14 @@ def _report_cache(cache) -> None:
         term.step('info', 'Model cache', detail=cache.blockers[0], stream=sys.stdout)
 
 
-def _close(flow, result, elapsed: str) -> int:
+def _close(flow, result) -> int:
     from daecore.inference.model_preparation import PREPARE_DEGRADED, PREPARE_FAILED
 
-    failed, degraded = ([outcome.role for outcome in result.roles if outcome.state == state]
-                        for state in (PREPARE_FAILED, PREPARE_DEGRADED))
+    # The rows above already say which model it was, and why.
+    status, title, code = {
+        PREPARE_FAILED: ('failed', 'Models not ready', exit_codes.FAILED),
+        PREPARE_DEGRADED: ('partial', 'Models ready, with a warning', exit_codes.PARTIAL),
+    }.get(result.state, ('complete', 'Models ready', exit_codes.OK))
     if flow is not None:
-        _show_result(flow, failed, ', '.join(degraded), elapsed)
-    if failed:
-        return exit_codes.FAILED
-    return exit_codes.PARTIAL if degraded else exit_codes.OK
-
-
-def _show_result(flow, failed: list[str], degraded: str, elapsed: str) -> None:
-    if failed:
-        flow.finish('failed', detail=f'{failed[0]} bundle could not be verified')
-        return
-    flow.stage('verify', 'Verifying prepared bundles',
-               detail=f'degraded roles skipped: {degraded}' if degraded else 'registered manifests match')
-    if degraded:
-        flow.finish('partial', detail=f'prepared with degradation ({degraded}) in {elapsed}')
-    else:
-        flow.finish('complete', detail=f'models verified in {elapsed}')
+        flow.finish(status, title=title)
+    return code

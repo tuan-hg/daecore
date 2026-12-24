@@ -93,7 +93,8 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     # The probed reranker must have the relevance mapping fitted to it for this embedder.
     mapping.assert_called_once_with(reranker.return_value, _CONFIG.embedder_model)
     assert captured.out.splitlines().count('Checking the local models') == 1
-    assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1
+    [verdict] = closing_verdicts(captured.out)
+    assert verdict == 'Models ready'
     assert captured.err == ''
 
 
@@ -173,8 +174,8 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     assert rc == exit_codes.PARTIAL
     assert 'no supported accelerator' in out
     assert 'search ranks results without it' in out
-    assert 'Complete' not in out
-    assert 'Needs attention' in out
+    [verdict] = closing_verdicts(out)
+    assert verdict == 'Models ready, with a warning'
 
 
 def test_hard_reranker_failure_is_failure_not_degradation(capsys):
@@ -258,14 +259,10 @@ def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys)
         rc = cmd_models_prepare(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
-    assert 'Embedder model' in out
-    assert 'org/embed' in out
-    assert '150 MiB to download' in out
-    assert 'Reranker model' in out
-    assert '2 artifacts' in out
-    assert 'Transfer total' in out
-    assert '230 MiB to download' in out
-    assert 'free on the model volume' in out
+    assert 'Embedding model — 150 MiB to download · org/embed' in out
+    assert 'Reranker — 80 MiB to download · org/rerank' in out
+    # Both copies of a file are on the disk until the new one is in place.
+    assert 'Disk space — needs 461 MiB while it works, 230 MiB after · 1024.0 GiB available' in out
 
 
 def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
@@ -353,9 +350,8 @@ def test_prepare_refuses_unknown_sizes_and_space_before_download(capsys):
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert 'download size unknown' in captured.out
-    assert 'total download size unknown' in captured.out
-    assert 'free disk space unknown' in captured.out
+    assert 'Embedding model — download size unknown' in captured.out
+    assert 'available space unknown' in captured.out
     assert 'Cannot establish disk capacity' in captured.err
     embedder.assert_not_called()
 
@@ -377,7 +373,8 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert '2.0 GiB to download plus an unknown remainder' in captured.out
+    assert '2.0 GiB to download' in captured.out and 'download size unknown' in captured.out
+    assert 'needs at least 4.0 GiB while it works, at least 2.0 GiB after' in captured.out
     assert 'Not enough disk space' in captured.err
     assert 'requires at least' in captured.err
     embedder.assert_not_called()
@@ -398,7 +395,7 @@ def test_prepare_mixed_unknown_size_does_not_treat_a_lower_bound_as_a_fit(capsys
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert '150 MiB to download plus an unknown remainder' in captured.out
+    assert 'needs at least 301 MiB while it works, at least 150 MiB after' in captured.out
     assert 'Cannot establish disk capacity' in captured.err
     embedder.assert_not_called()
 
@@ -410,5 +407,5 @@ def test_prepare_shows_no_transfer_rows_when_everything_is_verified(capsys):
         rc = cmd_models_prepare(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
-    assert 'Transfer total' not in out
+    assert 'to download' not in out and 'Disk space' not in out
     assert 'Not enough disk space' not in out

@@ -33,7 +33,7 @@ def test_bundle_observation_discloses_leases_without_verifying_payloads(models_h
         return str(target)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     runtime = tmp_path / 'runtime'
     runtime.mkdir()
     record_runtime_lease((bundle,), runtime_path=runtime)
@@ -72,7 +72,7 @@ def test_a_bundle_that_misspells_a_digest_is_not_recognized(models_home, monkeyp
         return str(target)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     sentinel_path = bundle.dir() / BUNDLE_SENTINEL
     sentinel = json.loads(sentinel_path.read_text(encoding='utf-8'))
     if field == 'manifest':
@@ -96,7 +96,7 @@ def test_unreadable_model_age_keeps_an_otherwise_collectible_bundle(models_home,
         return str(target)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     runtime = tmp_path / 'runtime'
     runtime.mkdir()
     record_runtime_lease((), runtime_path=runtime)

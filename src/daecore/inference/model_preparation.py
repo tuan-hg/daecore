@@ -27,7 +27,6 @@ from types import SimpleNamespace
 
 from daecore import disk_capacity, exception_text
 from daecore.inference.model.cache import CacheCollectionReport
-from daecore.inference.model.staging import quiet_hub_download
 from daecore.relay_support.diagnostics import stderr_note
 
 PREPARE_READY = "ready"
@@ -141,7 +140,6 @@ def prepare_embedder(model_id: str) -> None:
     the release embedding-compatibility contract have executed on this
     machine before the installation reports ready.
     """
-    quiet_hub_download()
     from daecore.inference.model.registry import (
         filter_embed_providers,
         get_embed_spec,
@@ -205,7 +203,6 @@ def prepare_reranker(model_id: str):
     :class:`~daecore.inference.roles.lora_reranker.RerankerProviderUnavailable` when
     no supported provider exists — the caller treats that as the documented
     fusion-only degradation, not a failure."""
-    quiet_hub_download()
     from daecore.inference.providers import rerank_providers
     from daecore.inference.roles.lora_reranker import make_reranker
     # Probe the session shape the searcher actually serves from. Omitting
@@ -452,18 +449,18 @@ def _no_device_for_reranker(exc: Exception) -> bool:
 def _failed_outcome(role: str, model: str, exc: Exception) -> RolePrepareOutcome:
     """What a model's last error means for the run, and what clears it when something can."""
     from daecore.inference.failures import memory_refusal
+    from daecore.inference.model.hub_transfer import HubUnreachable
     from daecore.private_files import ControlCustodyError, custody_refusal
 
-    state, detail = PREPARE_FAILED, f'{model}: {exc}'
     if role == 'reranker' and _no_device_for_reranker(exc):
-        state, detail = PREPARE_DEGRADED, f'skipped — {exc}; search ranks results without it'
+        return RolePrepareOutcome(role, PREPARE_DEGRADED, f'{exc}; search ranks results without it')
+    if isinstance(exc, HubUnreachable):
+        return RolePrepareOutcome(role, PREPARE_FAILED, str(exc), remedy=exc.remedy or None)
     if isinstance(exc, ControlCustodyError):
         problem, remedy = custody_refusal(exc)
-        return RolePrepareOutcome(role, state, problem, exc.path, remedy)
-    refusal = memory_refusal(exc)
-    if refusal is not None:
-        return RolePrepareOutcome(role, state, refusal[0], remedy=refusal[1])
-    return RolePrepareOutcome(role, state, detail)
+        return RolePrepareOutcome(role, PREPARE_FAILED, problem, exc.path, remedy)
+    problem, remedy = memory_refusal(exc) or (f'{model}: {exc}', None)
+    return RolePrepareOutcome(role, PREPARE_FAILED, problem, remedy=remedy)
 
 
 class _Tries:

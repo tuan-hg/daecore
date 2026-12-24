@@ -58,34 +58,39 @@ class _Task:
         self,
         status: str = 'ok',
         *,
+        label: str | None = None,
         detail: str | None = None,
         path: str | None = None,
         fix: str | None = None,
+        lasting: bool = False,
     ) -> None:
-        """End the loader and report its result once. Inside a flow only a problem gets a row."""
+        """End the loader and report its result once, under ``label`` when the result has its own words. Inside a
+        flow only a problem gets a row, or a ``lasting`` result."""
         if self._done:
             return
         self._done = True
         elapsed = fmt_secs(time.monotonic() - self._t0) if status != 'skip' else None
         self._leave_row()
+        words = {'detail': detail, 'elapsed': elapsed, 'path': path, 'fix': fix, 'stream': self._s}
         if status in CANCELLED:
             if not self._in_flow:
-                step('skip', self.label, detail=detail or 'cancelled', elapsed=elapsed, path=path, fix=fix, stream=self._s)
+                step('skip', self.label, **words | {'detail': detail or 'cancelled'})
                 _mark_interrupt_receipt()
-        elif status != 'ok' or not self._in_flow:
-            step(status, self.label, detail=detail, elapsed=elapsed, path=path, fix=fix, stream=self._s)
+        elif status != 'ok' or lasting or not self._in_flow:
+            step(status, label or self.label, persistent=lasting, **words)
 
-    def measure(self, done: int, total: int, *, unit: str | None = None) -> None:
-        """Show a known amount of work as a bar while some of it remains."""
+    def measure(self, done: int, total: int, *, unit: str | None = None, note: str = '', remote: bool = False) -> None:
+        """Show a known amount of work as a bar while some of it remains. ``note`` says what holds it up."""
         if self._done:
             return
         if total <= 0 or done >= total:
             self._end_measure()
             return
         if self._bar is None:
-            self._bar = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0, settle=False)
+            self._bar = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0, settle=False,
+                                          done=done, remote=remote)
             self._bar.__enter__()
-        self._bar.update(done)
+        self._bar.update(done, note=note)
 
     def _end_measure(self) -> None:
         bar, self._bar = self._bar, None
@@ -94,14 +99,22 @@ class _Task:
 
     def set_note(self, text: str) -> None:
         """Update transient detail within the existing live row."""
-        text = safe_text(text or '').strip()
-        if text == self._note or self._done:
+        self.become(self.label, text)
+
+    def become(self, label: str, detail: str | None = None) -> None:
+        """Move on to the step's next part in the same row, whose clock keeps running."""
+        label, detail = safe_text(label), safe_text(detail or '').strip()
+        if self._done or (label, detail) == (self.label, self._note):
             return
         self._end_measure()
-        self._note = text
-        event = ProgressEvent(self.label, note=text)
+        moved, self.label, self._note = label != self.label, label, detail
+        event = ProgressEvent(label, note=detail)
         _notify(self._observer, event)
-        if self._shown is not None:
+        if self._shown is None:
+            return
+        if moved:
+            self._shown.become(label, detail, began=self._t0)
+        else:
             self._shown.update(event)
 
     def __exit__(self, exc_type, exc, tb) -> None:

@@ -4,7 +4,6 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from daecore.filesystem_walk import physical_path
 from daecore.inference.model.assets import (
     ArtifactFile,
     ModelAssetsReadOnly,
@@ -13,12 +12,9 @@ from daecore.inference.model.assets import (
     read_only_model_opens,
     verified_artifact_stamp,
 )
+from daecore.inference.model.hub_transfer import Transfer
 from daecore.inference.model.stage_lock import bundle_staging_dir, model_stage_lock
-from daecore.inference.model.staging import (
-    _quiet_hub_noise,
-    quiet_hub_progress,
-    stage_managed_bundle,
-)
+from daecore.inference.model.staging import stage_managed_bundle
 from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS, RerankBundleSpec
 from daecore.inference.sequence_budget import (
     content_tokenizer_fingerprint,
@@ -115,20 +111,11 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
 
 
 def _fetch_tokenizer(model_id: str, spec: RerankBundleSpec, artifact: ArtifactFile) -> None:
-    try:
-        from huggingface_hub import hf_hub_download
-    except ImportError as exc:  # pragma: no cover - a base dependency
-        raise RuntimeError("huggingface_hub is required to stage the reranker tokenizer") from exc
-    # Telemetry/symlink noise off, progress silence SCOPED: a quiet stage must not plant the sticky progress
-    # opt-out the interactive policy reads as operator intent (see `quiet_hub_download`).
-    _quiet_hub_noise()
     dest = spec.managed_bundle().dir()
     staging = bundle_staging_dir(dest)
     for folder in (dest, staging):
         folder.mkdir(parents=True, exist_ok=True)
-    with quiet_hub_progress():
-        fetched = Path(hf_hub_download(spec.hf_repo, artifact.source_path, revision=spec.revision,
-                                       local_dir=str(physical_path(staging))))
+    fetched = Transfer(artifact.download_bytes).fetch(spec.hf_repo, artifact, revision=spec.revision, folder=staging)
     try:
         if verified_artifact_stamp(fetched, artifact) is None:
             raise RuntimeError(f"staging reranker {model_id}: tokenizer bytes do not match "
@@ -157,14 +144,10 @@ def _verify_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> None:
 
 
 def stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
-    """Deliver the model's registered files through the shared stage.
-
-    It stays quiet even on an attached terminal: the reranker stages on serving paths whose progress rendering the
-    caller owns."""
+    """Deliver the model's registered files through the shared stage."""
     return stage_managed_bundle(
         spec.managed_bundle(),
         wait=wait,
-        quiet=True,
         verify_extra=lambda dest: _verify_tokenizer_identity(spec, dest),
         label=f"reranker {spec.bundle_id}",
     )

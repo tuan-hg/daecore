@@ -106,7 +106,7 @@ def test_managed_embedder_reports_exact_states(model_home, config, monkeypatch) 
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     bundle = registry.embed_bundle(_DEFAULT_EMBEDDER)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     record = embedder_status(config)
     assert record.ready and record.state == 'verified'
     assert record.location == str(bundle.dir())
@@ -192,7 +192,7 @@ def test_missing_download_bytes_cover_only_the_needed_artifacts(
     monkeypatch.setitem(registry.EMBED_MODEL_SPECS, _DEFAULT_EMBEDDER, spec)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     bundle = registry.embed_bundle(_DEFAULT_EMBEDDER)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     # Only config.json goes missing: the honest transfer estimate is its two
     # bytes, not the whole manifest's total.
     (bundle.dir() / 'config.json').unlink()

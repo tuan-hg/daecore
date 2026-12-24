@@ -99,18 +99,17 @@ def test_lifecycle_real_handler_tty():
         rendered = _render_lifecycle(out)
     plain = term.ANSI_RE.sub("", rendered)
     screen = terminal_screen(rendered)
-    # The stages ran in the live row; the finished screen keeps the title and verdict.
-    assert "Resolving model bundles" in plain and "Verifying registered artifacts" in plain
-    assert screen[0] == "Checking the local models" and screen[1].startswith("✓ Complete")
+    # The work ran in the live row; the finished screen keeps the title and verdict.
+    assert "Checking the model files" in plain
+    assert screen[0] == "Checking the local models" and screen[1].startswith("✓ Models ready")
     assert "[0.0s]" not in plain
 
 
 def test_lifecycle_real_handler_captured():
     rendered = _render_lifecycle(_Captured())
     assert "Checking the local models" in rendered
-    assert "resolved: Resolving model bundles" not in rendered
-    assert "preflight: Verifying registered artifacts" not in rendered
-    assert any(row.startswith('Complete — Models verified in') for row in closing_verdicts(rendered))
+    assert "Checking the model files" not in rendered
+    assert closing_verdicts(rendered) == ['Models ready']
     assert "\x1b[" not in rendered
 
 

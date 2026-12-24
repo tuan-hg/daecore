@@ -71,7 +71,7 @@ def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
     second = _bundle("reranker", _REV_B, b"reranker")
     for bundle, content in ((first, b"embedder"), (second, b"reranker")):
         monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(content))
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((first,), runtime_path=runtime)
@@ -97,7 +97,7 @@ def test_an_unchanged_claim_needs_no_lease_rewrite(
 ) -> None:
     bundle = _bundle("embedder", _REV_A, b"embedder")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"embedder"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     lease = record_runtime_lease((bundle,), runtime_path=runtime)
@@ -232,7 +232,7 @@ def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     current = tmp_path / "current"
     other = tmp_path / "other"
     current.mkdir()
@@ -262,7 +262,7 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     current = tmp_path / "current"
     other = tmp_path / "other"
     current.mkdir()
@@ -290,7 +290,7 @@ def test_another_versions_absence_record_restarts_the_clock(
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     current = tmp_path / "current"
     other = tmp_path / "other"
     current.mkdir()
@@ -394,7 +394,7 @@ def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
 ) -> None:
     bundle = _bundle("obsolete", _REV_A, b"payload")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     _age(bundle.dir(), 1_000.0)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
@@ -468,7 +468,7 @@ def test_read_only_model_home_never_reports_an_unprovable_active_stage(
 def test_a_lease_that_misspells_a_digest_keeps_what_it_names(models_home, monkeypatch, tmp_path, field):
     held = _bundle('held', _REV_A, b'held')
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _download(b'held'))
-    stage_managed_bundle(held, quiet=True)
+    stage_managed_bundle(held)
     current = tmp_path / 'runtime'
     current.mkdir()
     lease = record_runtime_lease((held,), runtime_path=current)
@@ -491,7 +491,7 @@ def test_a_lease_that_misspells_a_digest_keeps_what_it_names(models_home, monkey
 def test_an_unreadable_runtime_lease_blocks_collection(models_home, monkeypatch, tmp_path):
     held = _bundle('held', _REV_A, b'held')
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _download(b'held'))
-    stage_managed_bundle(held, quiet=True)
+    stage_managed_bundle(held)
     current = tmp_path / 'runtime'
     current.mkdir()
     lease = record_runtime_lease((held,), runtime_path=current)

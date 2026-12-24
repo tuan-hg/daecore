@@ -8,20 +8,17 @@ passes or fails exactly as registered.
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
-import sys
 import tempfile
 import threading
-import types
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from daecore.inference.model import assets, bundle_state, stage_lock, staging
+from daecore.inference.model import assets, bundle_state, stage_lock
 from daecore.inference.model import registry as mr
 
 MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
@@ -306,141 +303,6 @@ class StagingConcurrencyTests:
                     with pytest.raises(RuntimeError):
                         mr._stage_model(spec)
                 assert not models_staging_in_progress()
-
-
-class _FakeTTY:
-    def isatty(self):
-        return True
-
-
-class _FakePipe:
-    def isatty(self):
-        return False
-
-
-class StagingProgressTests:
-    """Progress belongs to an operator watching a terminal — and only there.
-
-    The posture helpers moved into the shared managed layer with the staging
-    engine; the behaviors they pin are unchanged.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _outside_the_server(self, monkeypatch):
-        monkeypatch.setattr(staging, "_SERVER_CONTEXT", False)
-
-    def _quiet(self, stream, env=None):
-        """Run quiet_hub_download against `stream`; return (env, enabled?)."""
-        base = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith("HF_HUB_DISABLE_")
-        }
-        base.update(env or {})
-        with mock.patch.dict("os.environ", base, clear=True), \
-                mock.patch.object(sys, "stderr", stream), \
-                mock.patch(
-                    "huggingface_hub.utils.enable_progress_bars",
-                ) as enable, \
-                mock.patch(
-                    "huggingface_hub.utils.disable_progress_bars",
-                ) as disable:
-            staging.quiet_hub_download()
-            return dict(os.environ), enable.called, disable.called
-
-    def test_tty_outside_a_server_shows_progress(self):
-        env, enabled, disabled = self._quiet(_FakeTTY())
-        assert "HF_HUB_DISABLE_PROGRESS_BARS" not in env
-        assert enabled   # undo any sticky disable from an earlier stage
-        assert not disabled
-        # Telemetry / symlink chatter stays suppressed either way.
-        assert env.get("HF_HUB_DISABLE_TELEMETRY") == "1"
-        assert env.get("HF_HUB_DISABLE_SYMLINKS_WARNING") == "1"
-
-    def test_server_context_suppresses_progress_even_on_a_tty(self):
-        staging.suppress_staging_progress()
-        env, enabled, disabled = self._quiet(_FakeTTY())
-        assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
-        assert disabled
-        assert not enabled
-
-    def test_redirected_stream_suppresses_progress(self):
-        env, enabled, disabled = self._quiet(_FakePipe())
-        assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
-        assert disabled
-        assert not enabled
-
-    def test_a_hub_that_cannot_import_fails_with_its_own_error(self, monkeypatch):
-        """Quieting never hides a broken hub install: the same import would only fail
-        again during the download, as an error that no longer names the cause."""
-        monkeypatch.setitem(sys.modules, "huggingface_hub.utils", None)
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
-        with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
-            with pytest.raises(ImportError, match="huggingface_hub.utils"):
-                with staging.quiet_hub_progress():
-                    pass
-            with pytest.raises(ImportError, match="huggingface_hub.utils"):
-                staging.quiet_hub_download()
-
-    def test_a_hub_without_the_progress_switches_is_left_as_it_is(self, monkeypatch):
-        # A stand-in module: hub 1.x resolves its utilities lazily, so they cannot be deleted.
-        monkeypatch.setitem(sys.modules, "huggingface_hub.utils", types.ModuleType("huggingface_hub.utils"))
-        clean ={k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
-        with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
-            with staging.quiet_hub_progress():
-                pass
-            staging.quiet_hub_download()
-            assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
-
-    @pytest.mark.parametrize("suppressed", [False, True])
-    def test_download_suspends_the_flow_only_while_progress_is_visible(
-        self, model_home, monkeypatch, suppressed,
-    ):
-        import importlib
-
-        spec, contents = _fixture_spec()
-        bundle = assets.ManagedBundle("progress", spec.hf_repo, spec.revision, spec.artifacts)
-        events = []
-        active = [False]
-
-        @contextlib.contextmanager
-        def suspend(*, stream):
-            assert isinstance(stream, _FakeTTY)
-            active[0] = True
-            events.append("enter")
-            try:
-                yield
-            finally:
-                active[0] = False
-                events.append("exit")
-
-        download = _fake_download(contents)
-
-        def observed_download(*args, **kwargs):
-            assert active[0] is (not suppressed)
-            events.append("download")
-            return download(*args, **kwargs)
-
-        monkeypatch.delenv("HF_HUB_DISABLE_PROGRESS_BARS", raising=False)
-        # Staging reaches the renderer only through the hook it registers on load.
-        monkeypatch.setattr(importlib.import_module("daecore.term.live_region"), "suspend_live_output", suspend)
-        monkeypatch.setattr(sys, "stderr", _FakeTTY())
-        monkeypatch.setattr("huggingface_hub.hf_hub_download", observed_download)
-        if suppressed:
-            staging.suppress_staging_progress()
-        result = staging.stage_managed_bundle(bundle)
-        assert (result / assets.BUNDLE_SENTINEL).is_file()
-        assert "download" in events and not active[0]
-        if suppressed:
-            assert set(events) == {"download"}
-        else:
-            assert events[0] == "enter" and events[-1] == "exit"
-
-    def test_explicit_operator_opt_out_outranks_the_terminal(self):
-        env, enabled, _disabled = self._quiet(
-            _FakeTTY(), env={"HF_HUB_DISABLE_PROGRESS_BARS": "1"},
-        )
-        assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
-        assert not enabled
 
 
 class RegisterRoutingTests:

@@ -140,6 +140,7 @@ PUBLIC_MODULES = {
         'daecore.inference.model.assets',
         'daecore.inference.model.bundle_state',
         'daecore.inference.model.cache',
+        'daecore.inference.model.hub_transfer',
         'daecore.inference.model.registry',
         'daecore.inference.model.stage_lock',
         'daecore.inference.model.staging',

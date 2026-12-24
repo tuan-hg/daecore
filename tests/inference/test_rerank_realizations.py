@@ -53,15 +53,11 @@ def shared_bundle(tmp_path, monkeypatch):
 
 def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle, monkeypatch):
     simulate_host(monkeypatch, 'linux')
-    import threading
-
-    from daecore.inference.model import staging
-    from daecore.inference.model_preparation import RolePrepareOutcome
-    from daecore.inference.model_progress import model_preparation_observer
+    from daecore.inference.model.hub_transfer import observe_transfers
     from daecore.inference.model_status import reranker_status
 
     spec, files = shared_bundle
-    downloads, sessions, owned = [], [], []
+    downloads, sessions, owned, heard = [], [], [], []
 
     def download(_repo, filename, *, local_dir, **_kwargs):
         path = Path(local_dir) / filename
@@ -77,10 +73,13 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     monkeypatch.setattr(reranker, "LoraOnnxReranker", construct)
     monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda bundle, **_kw: owned.append(bundle))
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__=ONNX_RUNTIME_VERSION))
-    results = [reranker.make_reranker(providers=[item.required_provider, "CPUExecutionProvider"])
-               for item in spec.realizations]
+    with observe_transfers(heard.append):
+        results = [reranker.make_reranker(providers=[item.required_provider, "CPUExecutionProvider"])
+                   for item in spec.realizations]
 
     assert sorted(downloads) == sorted(files)
+    # The row that shows this preparation hears the one download, and nothing for the second device.
+    assert heard[-1].done == heard[-1].total == heard[-1].fetched == sum(map(len, files.values()))
     assert owned == [spec.managed_bundle(), spec.managed_bundle()]
     assert sessions[0]["onnx_dir"] == sessions[1]["onnx_dir"] == spec.managed_bundle().dir()
     assert [session["weights_name"] for session in sessions] == ["model.onnx", "model.vulkan.onnx"]
@@ -96,19 +95,6 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     config = SimpleNamespace(reranker_model=spec.bundle_id)
     status = reranker_status(config)
     assert status.ready and status.realization == "vulkan-fp32"
-    progress_paths = []
-    progress_seen = threading.Event()
-
-    def progress(path):
-        progress_paths.append(path)
-        progress_seen.set()
-        return 0
-
-    monkeypatch.setattr(staging, 'bundle_staging_bytes', progress)
-    with model_preparation_observer(config, rerun='daecore update')('reranker', 'ready') as report:
-        assert progress_seen.wait(3), 'reranker staging progress did not run'
-        report(RolePrepareOutcome('reranker', 'ready', 'ready'))
-    assert progress_paths and set(progress_paths) == {spec.managed_bundle().dir()}
 
 
 def test_selection_follows_provider_order_and_refuses_cpu(shared_bundle, monkeypatch):

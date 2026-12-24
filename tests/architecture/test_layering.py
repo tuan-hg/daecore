@@ -12,9 +12,7 @@ resolution and the time/integrity validators have one definition),
 ``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
 modules share), ``evidence_identity`` (the reference grammar
 ``chunk_identity`` builds on), ``exit_codes`` (the exit-code vocabulary the
-shared verb parser in ``term`` exits with) and ``live_output`` (where ``term``
-registers how a direct terminal writer suspends its live rows, so model
-downloads never import ``term``) and ``stage_timings`` (the stdlib-only stage
+shared verb parser in ``term`` exits with) and ``stage_timings`` (the stdlib-only stage
 clock, so the code that reads a file can mark its own stage without importing
 ``observability``). Lazy imports remain available for optional
 dependencies, but a leaf's call-time imports may reach other leaves only: a
@@ -50,7 +48,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # among these leaves are named below; the import-loop guard also checks them.
 LEAF_IMPORTABLE_LEAVES = {
     "_exclusive_lock", "digests", "disk_capacity", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
-    "live_output", "named_references", "private_files", "relay_support", "runtime_use", "sqlite_identity", "sqlite_space",
+    "named_references", "private_files", "relay_support", "runtime_use", "sqlite_identity", "sqlite_space",
     "stage_timings",
 }
 

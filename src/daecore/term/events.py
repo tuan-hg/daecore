@@ -13,7 +13,8 @@ class ProgressEvent:
     """A loader has no counts. A running tally has only a completed count.
 
     ``left`` is the seconds of work that remain, once an estimate is steady. ``counts`` is false for a
-    bar whose units mean nothing to a reader, which then shows only its percentage."""
+    bar whose units mean nothing to a reader, which then shows only its percentage. ``remote`` says that the
+    count comes from another computer all the time, so a silence is worth telling."""
 
     label: str
     done: int | None = None
@@ -25,6 +26,7 @@ class ProgressEvent:
     heading: tuple[str, str | None] | None = None
     left: float | None = None
     counts: bool = True
+    remote: bool = False
 
 
 _OUTPUT: ContextVar = ContextVar('daecore_progress_output', default=None)

@@ -37,7 +37,7 @@ def prepared_bundle(monkeypatch, content=b'private serving bytes', *, model_id='
         return str(path)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     return bundle
 
 
@@ -233,7 +233,7 @@ def test_removing_a_pool_hardlink_does_not_claim_freed_allocation(models_home, t
 def test_all_sharing_bundles_must_release_their_repair_dependency(models_home, tmp_path, monkeypatch, fault):
     first = prepared_bundle(monkeypatch)
     other = ManagedBundle('other', 'example/other-model', 'b' * 40, first.artifacts)
-    stage_managed_bundle(other, quiet=True)
+    stage_managed_bundle(other)
     lease_current(monkeypatch, tmp_path, (first, other))
     pooled = pooled_path(models_home, first.artifacts[0].local_sha256)
     if fault == 'source':
@@ -251,7 +251,7 @@ def test_all_sharing_bundles_must_release_their_repair_dependency(models_home, t
     else:
         assert result.deleted_blobs == 0 and pooled.exists()
         assert result.blockers
-        stage_managed_bundle(other, quiet=True)
+        stage_managed_bundle(other)
         assert collect_model_cache(runtime_targets=lease_runtime_targets).deleted_blobs == 1
         assert not pooled.exists()
     assert bundle_ready(first) and bundle_ready(other)
@@ -270,7 +270,7 @@ def test_evicted_cache_repairs_by_download_and_reports_an_unavailable_source(mod
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', unavailable)
     with pytest.raises(ConnectionError, match='pinned model source is unavailable'):
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
     assert not bundle_ready(bundle)
     calls = []
 
@@ -279,7 +279,7 @@ def test_evicted_cache_repairs_by_download_and_reports_an_unavailable_source(mod
         return original_download(*args, **kwargs)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert len(calls) == 1 and calls[0][1]['revision'] == bundle.revision
     assert serving.read_bytes() == b'private serving bytes' and bundle_ready(bundle)
 
@@ -303,7 +303,7 @@ def test_failed_preparation_retains_retry_input_until_publication(models_home, t
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', interrupted)
     with pytest.raises(ConnectionError, match='download interrupted'):
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
     first = pooled_path(models_home, bundle.artifacts[0].local_sha256)
     assert first.exists()
     result = collect_model_cache(runtime_targets=lease_runtime_targets)
@@ -311,7 +311,7 @@ def test_failed_preparation_retains_retry_input_until_publication(models_home, t
     assert any('unfinished model preparation' in reason for reason in result.blockers)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     record_runtime_lease((bundle,), runtime_path=runtime)
     assert collect_model_cache(runtime_targets=lease_runtime_targets).deleted_blobs == 2
     assert bundle_ready(bundle)

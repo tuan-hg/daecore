@@ -58,7 +58,7 @@ def test_status_never_verifies_identity_that_changes_mid_hash(
         return str(target)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    staging.stage_managed_bundle(bundle, quiet=True)
+    staging.stage_managed_bundle(bundle)
     artifact = bundle.dir() / "model.onnx"
     stat = artifact.stat()
     os.utime(artifact, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))

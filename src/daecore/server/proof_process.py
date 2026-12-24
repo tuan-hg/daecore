@@ -75,7 +75,6 @@ def _serve(directory: Path, tell) -> None:
     from daecore.daemon.tls import generate_identity
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.inference.model.assets import enforce_read_only_model_opens
-    from daecore.inference.model.staging import suppress_staging_progress
     from daecore.server.application import create_application
     from daecore.server.frozen_reads import FrozenReads
     from daecore.server.lifecycle import serving_lifetime
@@ -92,7 +91,6 @@ def _serve(directory: Path, tell) -> None:
         pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         pin_daemon_config(config)
         enforce_read_only_model_opens()
-        suppress_staging_progress()
         serving.readiness.begin()
         readiness = serving.readiness.wait(SERVING_SECONDS)
         if not readiness.ready:

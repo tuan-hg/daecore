@@ -139,13 +139,6 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
 
     _open_memory_store(start_lifecycle_services)
 
-    # An undrained progress pipe can block the bind path.
-    try:
-        from daecore.inference.model.staging import suppress_staging_progress
-        suppress_staging_progress()
-    except Exception as exc:  # noqa: BLE001 — quieting is best-effort
-        stderr_note(f"daecore: staging progress not suppressed ({exc})")
-
     get_context().readiness.begin()
     try:
         get_context().run_background(

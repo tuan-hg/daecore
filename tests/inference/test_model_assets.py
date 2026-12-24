@@ -163,7 +163,7 @@ def test_stage_verifies_publishes_and_cleans_staging(model_home, monkeypatch) ->
         ),
     )
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    dest = stage_managed_bundle(bundle, quiet=True)
+    dest = stage_managed_bundle(bundle)
     assert dest == bundle.dir()
     assert (dest / 'model.onnx').read_bytes() == b'graph-bytes'
     assert (dest / 'tokenizer.json').read_bytes() == b'tok-bytes'
@@ -183,9 +183,9 @@ def test_stage_is_idempotent_and_never_refetches_verified_artifacts(
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download', _fake_download(contents, calls=calls),
     )
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert sorted(calls) == ['model.onnx', 'tok.json']
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert len(calls) == 2, 'a verified bundle must not re-download anything'
 
 
@@ -205,7 +205,7 @@ def test_stage_accepts_long_hub_temporary_filenames(model_home, monkeypatch) -> 
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
 
-    dest = stage_managed_bundle(bundle, quiet=True)
+    dest = stage_managed_bundle(bundle)
 
     assert (dest / 'model.onnx').read_bytes() == body
     assert bundle_ready(bundle)
@@ -213,12 +213,9 @@ def test_stage_accepts_long_hub_temporary_filenames(model_home, monkeypatch) -> 
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows staging scratch path boundary')
-def test_stage_counts_and_cleans_long_temporary_files(model_home) -> None:
+def test_stage_cleans_long_temporary_files(model_home) -> None:
     from daecore.filesystem_walk import physical_path
-    from daecore.inference.model.staging import (
-        bundle_staging_bytes,
-        cleanup_bundle_staging,
-    )
+    from daecore.inference.model.staging import cleanup_bundle_staging
 
     dest = _bundle('demo', {'model.onnx': b'graph'}).dir()
     staging = physical_path(bundle_staging_dir(dest))
@@ -226,7 +223,6 @@ def test_stage_counts_and_cleans_long_temporary_files(model_home) -> None:
     temporary = staging / ('x' * 180 + '.incomplete')
     temporary.write_bytes(b'partial-download')
 
-    assert bundle_staging_bytes(dest) == len(b'partial-download')
     cleanup_bundle_staging(dest)
     assert not staging.exists()
 
@@ -247,7 +243,7 @@ def test_interrupted_stage_resumes_without_refetching_finished_artifacts(
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', interrupted)
     with pytest.raises(ConnectionError):
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
     # No sentinel, not ready, but the first artifact and the staging dir
     # survive for the retry — from ANY process, the directory name is stable.
     assert not bundle_ready(bundle)
@@ -255,7 +251,7 @@ def test_interrupted_stage_resumes_without_refetching_finished_artifacts(
     assert bundle_staging_dir(bundle.dir()).exists()
     calls.clear()
     monkeypatch.setattr('huggingface_hub.hf_hub_download', inner)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert calls == ['tok.json'], 'the retry must fetch only the missing artifact'
     assert bundle_ready(bundle)
 
@@ -269,14 +265,14 @@ def test_stage_refuses_wrong_source_bytes_and_stays_retryable(
         _fake_download({'model.onnx': b'tampered-bytes'}),
     )
     with pytest.raises(RuntimeError, match='registered identity'):
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
     assert not bundle_ready(bundle)
     assert not (bundle.dir() / BUNDLE_SENTINEL).exists()
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download',
         _fake_download({'model.onnx': b'expected-bytes'}),
     )
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert bundle_ready(bundle)
 
 
@@ -295,7 +291,7 @@ def test_verify_extra_failure_blocks_the_sentinel(model_home, monkeypatch) -> No
         raise RuntimeError('extra identity mismatch')
 
     with pytest.raises(RuntimeError, match='registration inconsistency'):
-        stage_managed_bundle(bundle, verify_extra=refuse, quiet=True)
+        stage_managed_bundle(bundle, verify_extra=refuse)
     assert not (bundle.dir() / BUNDLE_SENTINEL).exists()
     assert not bundle_ready(bundle)
     # Every registered byte verified — what failed is the SPEC's own
@@ -306,7 +302,7 @@ def test_verify_extra_failure_blocks_the_sentinel(model_home, monkeypatch) -> No
     assert (bundle.dir() / 'model.onnx').exists()
     first = len(downloads)
     with pytest.raises(RuntimeError, match='registration inconsistency'):
-        stage_managed_bundle(bundle, verify_extra=refuse, quiet=True)
+        stage_managed_bundle(bundle, verify_extra=refuse)
     assert len(downloads) == first, 'verified bytes must not be re-fetched'
 
 
@@ -319,9 +315,9 @@ def test_a_publication_that_fails_leaves_nothing_a_retry_could_mistake(model_hom
     with monkeypatch.context() as fault:
         fault.setattr(staging, 'replace_file', lambda _source, _target: (_ for _ in ()).throw(ConnectionError('killed')))
         with pytest.raises(ConnectionError):
-            stage_managed_bundle(bundle, quiet=True)
+            stage_managed_bundle(bundle)
     assert not (bundle.dir() / 'model.onnx').exists() and not list(bundle_staging_dir(bundle.dir()).rglob('*.onnx'))
-    assert (stage_managed_bundle(bundle, quiet=True) / 'model.onnx').read_bytes() == b'graph'
+    assert (stage_managed_bundle(bundle) / 'model.onnx').read_bytes() == b'graph'
     assert bundle_ready(bundle)
 
 
@@ -336,7 +332,7 @@ def test_stage_hashes_each_artifact_once(model_home, monkeypatch) -> None:
     real = assets.sha256_file
     counted: list[Path] = []
     monkeypatch.setattr(assets, 'sha256_file', lambda p: counted.append(Path(p)) or real(p))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert sorted(path.name for path in counted) == ['model.onnx', 'tc.json']
 
 
@@ -348,7 +344,7 @@ def test_status_memoizes_hashing_behind_the_file_identity_stamp(
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     # Publication carries its exact byte proofs through the sentinel write and
     # records the coherent final stamp, so the first status probe is already
     # free of payload I/O.
@@ -375,7 +371,7 @@ def test_a_fresh_process_reuses_the_persisted_stamp_without_rehashing(
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert bundle_ready(bundle)  # publication already persisted the stamp
     assert (bundle.dir() / bundle_state._VERIFIED_STAMP).is_file()
     bundle_state._VERIFIED_MEMO.clear()  # simulate a fresh process
@@ -407,20 +403,20 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download', _fake_download(contents, calls=calls),
     )
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert bundle_ready(bundle)  # hashes once, persists the stamp
     bundle_state._VERIFIED_MEMO.clear()  # simulate a fresh process
     hashed: list[Path] = []
     real = assets.sha256_file
     monkeypatch.setattr(assets, 'sha256_file', lambda p: hashed.append(p) or real(p))
-    assert stage_managed_bundle(bundle, quiet=True) == bundle.dir()
+    assert stage_managed_bundle(bundle) == bundle.dir()
     assert hashed == [], 'a stamped unchanged bundle must not re-hash'
     monkeypatch.setattr(assets, 'sha256_file', real)
     # Same-size corruption bumps the stamp: the engine re-hashes and repairs.
     (bundle.dir() / 'model.onnx').write_bytes(b'grapX')
     bundle_state._VERIFIED_MEMO.clear()
     calls.clear()
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert calls == [], 'the independently verified pool copy repairs serving-file drift without network'
     assert (bundle.dir() / 'model.onnx').read_bytes() == b'graph'
 
@@ -432,7 +428,7 @@ def test_read_only_model_opens_never_write_the_stamp(model_home, monkeypatch, po
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     (bundle.dir() / bundle_state._VERIFIED_STAMP).unlink()
     bundle_state._VERIFIED_MEMO.clear()
     if policy == 'home':
@@ -447,7 +443,7 @@ def test_corruption_after_readiness_is_detected_exactly(model_home, monkeypatch)
     contents = {'model.onnx': b'graph', 'tok.json': b'tok'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert managed_bundle_status(bundle).state == 'verified'
     # Same-sized rewrite after readiness: status hashes, so it cannot pass.
     (bundle.dir() / 'model.onnx').write_bytes(b'grapX')
@@ -503,12 +499,12 @@ def test_read_only_home_serves_verified_bundles_and_refuses_staging(
     contents = {'model.onnx': b'graph'}
     ready = _bundle('ready', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    stage_managed_bundle(ready, quiet=True)
+    stage_managed_bundle(ready)
     monkeypatch.setenv('DAECORE_MODELS_READ_ONLY', '1')
-    assert stage_managed_bundle(ready, quiet=True) == ready.dir()
+    assert stage_managed_bundle(ready) == ready.dir()
     missing = _bundle('missing', {'model.onnx': b'graph'})
     with pytest.raises(RuntimeError, match='read-only model home'):
-        stage_managed_bundle(missing, quiet=True)
+        stage_managed_bundle(missing)
     assert not missing.dir().exists()
     assert not bundle_staging_dir(missing.dir()).exists()
 
@@ -522,11 +518,11 @@ def test_verified_fast_path_never_deletes_the_shared_staging_sibling(
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     staging = bundle_staging_dir(bundle.dir())
     staging.mkdir()
     (staging / 'partial').write_bytes(b'resumable')
-    assert stage_managed_bundle(bundle, quiet=True) == bundle.dir()
+    assert stage_managed_bundle(bundle) == bundle.dir()
     assert staging.exists(), 'serving must not discard another stage\'s resume state'
 
 
@@ -540,9 +536,9 @@ def test_revision_replacement_stages_beside_the_previous_bundle(
     old = _bundle('demo', old_contents, revision=_REV)
     new = _bundle('demo', new_contents, revision=_REV_B)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(old_contents))
-    stage_managed_bundle(old, quiet=True)
+    stage_managed_bundle(old)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(new_contents))
-    stage_managed_bundle(new, quiet=True)
+    stage_managed_bundle(new)
     # Rollback availability: the older pinned bundle still verifies offline.
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download',
@@ -580,12 +576,12 @@ def test_different_graph_manifests_never_share_a_directory(
         'huggingface_hub.hf_hub_download',
         _fake_download({item.source_path: b'x' * 8 for item in cuda.artifacts}),
     )
-    stage_managed_bundle(cuda, quiet=True)
+    stage_managed_bundle(cuda)
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download',
         _fake_download({item.source_path: b'y' * 8 for item in vulkan.artifacts}),
     )
-    stage_managed_bundle(vulkan, quiet=True)
+    stage_managed_bundle(vulkan)
     assert bundle_ready(cuda) and bundle_ready(vulkan)
 
 
@@ -749,7 +745,7 @@ def test_stage_refuses_to_queue_behind_a_running_stage(model_home) -> None:
     assert holder.wait(10)
     try:
         with pytest.raises(ModelStageBusy):
-            stage_managed_bundle(bundle, wait=False, quiet=True)
+            stage_managed_bundle(bundle, wait=False)
     finally:
         release.set()
         thread.join(timeout=10)
@@ -799,9 +795,9 @@ def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
 def test_a_connection_that_drops_for_a_moment_is_tried_again(model_home, monkeypatch) -> None:
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    from daecore.inference.model import staging
+    from daecore.inference.model import hub_transfer
 
-    monkeypatch.setattr(staging, '_FETCH_RETRY_SECONDS', 0.0)
+    monkeypatch.setattr(hub_transfer, '_PAUSE_SECONDS', 0.0)
     contents = {'model.onnx': b'graph-bytes'}
     bundle = _bundle('dropped', contents)
     faults = iter([LocalEntryNotFoundError('no connection')])
@@ -814,16 +810,16 @@ def test_a_connection_that_drops_for_a_moment_is_tried_again(model_home, monkeyp
         return deliver(*args, **kwargs)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', drops_once)
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     assert bundle_ready(bundle)
 
 
 def test_a_network_that_stays_down_fails_after_three_tries(model_home, monkeypatch) -> None:
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    from daecore.inference.model import staging
+    from daecore.inference.model import hub_transfer
 
-    monkeypatch.setattr(staging, '_FETCH_RETRY_SECONDS', 0.0)
+    monkeypatch.setattr(hub_transfer, '_PAUSE_SECONDS', 0.0)
     bundle = _bundle('offline', {'model.onnx': b'graph-bytes'})
     tries = []
 
@@ -832,8 +828,8 @@ def test_a_network_that_stays_down_fails_after_three_tries(model_home, monkeypat
         raise LocalEntryNotFoundError('no connection')
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', down)
-    with pytest.raises(LocalEntryNotFoundError):
-        stage_managed_bundle(bundle, quiet=True)
+    with pytest.raises(hub_transfer.HubUnreachable):
+        stage_managed_bundle(bundle)
     assert len(tries) == 3
     assert not bundle_ready(bundle)
 

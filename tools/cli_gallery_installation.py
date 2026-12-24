@@ -80,7 +80,7 @@ def failure():
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         show_installation_check(flow)
-        observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
+        observe = model_preparation_observer(rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=False),

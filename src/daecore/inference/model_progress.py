@@ -1,10 +1,12 @@
-"""Render model preparation outcomes and bounded staging progress."""
+"""Show what preparing the models takes, how far each one is, and how it ended."""
 from __future__ import annotations
 
 import contextlib
 import sys
 import threading
 
+from daecore import term
+from daecore.inference.model.hub_transfer import TransferState, observe_transfers
 from daecore.term import format_bytes
 
 
@@ -21,8 +23,6 @@ def report_capacity_preparation(preparation, *, rerun: str, stream, error_stream
 
 
 def _report_cleanup(preparation, stream, error_stream) -> None:
-    from daecore import term
-
     removed, errors, deferred = (preparation.cleanup[name] for name in ('bytes_removed', 'errors', 'deferred'))
     term.step('info', 'Cleanup',
               detail=f'removed {format_bytes(removed)} of file data' if removed else 'no file data removed', stream=stream)
@@ -38,20 +38,16 @@ def _report_cleanup(preparation, stream, error_stream) -> None:
 
 
 def _report_need(plan, stream) -> None:
-    from daecore import term
-
-    bound = 'at least ' if plan.has_unknown_sizes else ''
-    installed_bound = 'at least ' if any(item.installed_bytes is None for item in plan.transfers) else ''
-    free = plan.free_disk_bytes
+    at_least = 'at least ' if plan.has_unknown_sizes else ''
+    kept_at_least = 'at least ' if any(item.installed_bytes is None for item in plan.transfers) else ''
+    free, kept = plan.free_disk_bytes, plan.known_installed_bytes
+    after = f', {kept_at_least}{format_bytes(kept)} after' if kept else ''
     available = f'{format_bytes(free)} available' if free is not None else 'available space unknown'
-    term.step('info', 'Disk space',
-              detail=f'{installed_bound}{format_bytes(plan.known_installed_bytes)} installed output · '
-                     f'{bound}{format_bytes(plan.known_required_disk_bytes)} peak additional · {available}', stream=stream)
+    term.step('info', 'Disk space', stream=stream,
+              detail=f'needs {at_least}{format_bytes(plan.known_required_disk_bytes)} while it works{after} · {available}')
 
 
 def _refuse(preparation, rerun: str, stream) -> None:
-    from daecore import term
-
     if preparation.sufficient is None:
         term.step('fail', 'Cannot establish disk capacity for model preparation',
                   detail='required sizes or available space are unknown; nothing was downloaded',
@@ -64,6 +60,14 @@ def _refuse(preparation, rerun: str, stream) -> None:
               fix=f'free {format_bytes(needed - free)} on the model volume, then run {rerun}', stream=stream)
 
 
+_NAMES = {'embedder': 'the embedding model', 'reranker': 'the reranker'}
+
+
+def model_name(role: str) -> str:
+    """A model's name at the start of a row."""
+    return _NAMES[role].removeprefix('the ').capitalize()
+
+
 def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity, require_mapping):
     """Prepare the models, or refuse before downloading when the work
     cannot fit; ``None`` after a refusal. The caller supplies the shared
@@ -74,23 +78,9 @@ def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity, require_
     if not report_capacity_preparation(capacity(), rerun=rerun, stream=stream):
         return None
     return prepare_models(
-        config, observe=model_preparation_observer(config, rerun=rerun), collect=collect,
+        config, observe=model_preparation_observer(rerun=rerun), collect=collect,
         require_mapping=require_mapping,
     )
-
-
-class _RoleReport:
-    """What a role's row hears from preparation: each wait, then the outcome."""
-
-    def __init__(self, show_wait):
-        self.outcomes: list = []
-        self._show_wait = show_wait
-
-    def __call__(self, outcome) -> None:
-        self.outcomes.append(outcome)
-
-    def waiting(self, refusal) -> None:
-        self._show_wait(_waiting_note(refusal))
 
 
 def _is_terminal(stream) -> bool:
@@ -101,158 +91,102 @@ def _is_terminal(stream) -> bool:
 
 
 def _waiting_note(refusal) -> str:
-    """The row's words while a check waits out a temporary refusal: for
-    memory, what is free against what the check needs."""
+    """What a check waits for: for memory, with what is free against what the check needs."""
     from daecore.inference.failures import memory_kind
     from daecore.term.formatting import measured
 
     if not refusal.capacity_refused:
-        return 'Waiting for other model work'
+        return 'waiting for other model work'
     need, free = refusal.evidence.required_bytes, refusal.evidence.available_bytes
     figures = f' · {measured(free, need, unit="bytes")}' if need and free is not None else ''
-    return f'Waiting for free {memory_kind(refusal)}{figures}'
+    return f'waiting for free {memory_kind(refusal)}{figures}'
 
 
-def _staging_note(
-    task, bundle, stop: threading.Event, note_lock: threading.Lock, waiting: list,
-) -> None:
-    """Show the bytes staged so far as the row's bar while a bundle stages: a
-    lower bound, so the bar never runs ahead of the download. Once the bytes
-    are there the row says what the check is doing, or what it waits for.
+class _ModelRow:
+    """One model's row while preparation works on it: its download, its test and each wait, then how it ended.
 
-    ``note_lock`` serializes each note against the observer's final
-    ``task.stop`` — the walk below can outlast a bounded join, and a note
-    landing after the row was finalized would repaint a stale line over the
-    completed one."""
-    from daecore.inference.model.assets import (
-        artifact_path,
-        expected_download_bytes,
-    )
-    from daecore.inference.model.staging import bundle_staging_bytes
+    Every change and the end take one lock, because the download reports from a thread of its own: a late report must
+    not repaint a row that has ended."""
 
-    total = expected_download_bytes(bundle.artifacts)
-    dest = bundle.dir()
-    while not stop.wait(0.5):
-        try:
-            done = bundle_staging_bytes(dest)
-            for item in bundle.artifacts:
-                try:
-                    if artifact_path(dest, item.local_path).stat().st_size != item.local_bytes:
-                        continue
-                except OSError:
-                    continue
-                done += item.download_bytes
-            with note_lock:
-                if stop.is_set():
-                    return
-                if done < total:
-                    task.measure(done, total, unit='bytes')
-                else:
-                    task.set_note(waiting[0] or 'Checking files and running a model test')
-        except Exception:  # noqa: BLE001 — progress is cosmetic; a note fault
-            continue       # must never spray a traceback into live output
+    def __init__(self, task, role: str, fix) -> None:
+        self._task, self._role, self._name, self._fix = task, role, _NAMES[role], fix
+        self._outcome = None
+        self._transfer: TransferState | None = None
+        self._told_wait = self._ended = False
+        self._lock = threading.RLock()
+
+    def __call__(self, outcome) -> None:
+        self._outcome = outcome
+
+    def waiting(self, refusal) -> None:
+        note = _waiting_note(refusal)
+        with self._lock:
+            self._task.become(f'Testing {self._name}', note)
+        # Captured output shows no row until the check ends, so it gets one lasting line when the wait begins.
+        if not self._told_wait and not _is_terminal(sys.stdout):
+            term.step('info', note[:1].upper() + note[1:], persistent=True, stream=sys.stdout)
+        self._told_wait = True
+
+    def transfer(self, state: TransferState) -> None:
+        with self._lock:
+            if self._ended:
+                return
+            self._transfer = state
+            if state.done >= state.total:
+                self._task.become(f'Testing {self._name}')
+            elif state.waiting and not state.fetched:
+                self._task.become(f'Downloading {self._name}', state.waiting)
+            else:
+                self._task.become(f'Downloading {self._name}')
+                # Beside a bar there is room for the cause only.
+                cause = state.waiting.partition(',')[0]
+                self._task.measure(state.done, state.total, unit='bytes', note=cause, remote=state.steady)
+
+    def end(self, failure: BaseException | None) -> None:
+        with self._lock:
+            self._ended = True
+            if isinstance(failure, KeyboardInterrupt):
+                self._task.stop('interrupted')
+            else:
+                self._stop(None if failure is not None else self._outcome)
+
+    def _stop(self, outcome) -> None:
+        from daecore.inference.model_preparation import PREPARE_DEGRADED, PREPARE_READY
+
+        name, state = model_name(self._role), self._transfer
+        if outcome is None:
+            self._task.stop('fail', label=f'{name} not ready', detail='preparation did not complete')
+        elif outcome.state == PREPARE_READY:
+            fetched = f'{format_bytes(state.fetched)} downloaded' if state is not None and state.fetched else None
+            self._task.stop(label=f'{name} ready', detail=fetched, lasting=fetched is not None)
+        else:
+            missing = state is not None and state.done < state.total
+            problem = 'not used' if outcome.state == PREPARE_DEGRADED else 'not downloaded' if missing else 'not ready'
+            self._task.stop('warn' if outcome.state == PREPARE_DEGRADED else 'fail', label=f'{name} {problem}',
+                            detail=outcome.detail, path=outcome.path, fix=self._fix(outcome))
 
 
+def model_preparation_observer(*, rerun: str, fixes: bool = True):
+    """A ``prepare_models`` observer: one live row per model that says whether it is downloading, waiting or being
+    tested, and ends with the mark its outcome earned. A model that search can do without never ends as a failed one.
+    An outcome with a remedy closes with a fix that ends in ``rerun``, the command that prepares the models again,
+    unless ``fixes`` is false because the calling command closes with the fix."""
 
-def _tracked_bundle(role: str, config):
-    """The managed bundle a role's preparation would stage, or None.
-
-    Identity resolution only — no disk probes: this feeds the progress
-    ticker, which must not hash a present bundle just to learn whether a
-    role is managed."""
-    if role == 'embedder':
-        from daecore.inference.model.registry import embed_bundle
-
-        model_id = str(config.embedder_model)
-        return embed_bundle(model_id)
-    if role == 'reranker':
-        from daecore.inference.model_status import selected_reranker_realization
-        from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
-
-        model_id = str(config.reranker_model)
-        realization = selected_reranker_realization(model_id)
-        return RERANK_BUNDLE_SPECS[model_id].managed_bundle() if realization is not None else None
-    return None
-
-
-
-def model_preparation_observer(config, *, rerun: str, fixes: bool = True):
-    """A ``prepare_models`` observer: one live task row per role, with a byte
-    bar while the bundle stages, ending in the glyph the outcome earned —
-    ``✓`` ready, ``▲`` documented degradation, ``✗`` failure. A degraded role
-    must never render as a failed one: the ▲ row IS the honest record. A
-    check that waits for memory says so on its row while it waits. A refused
-    folder, or a check that never got its memory, follows its row with a fix
-    ending in ``rerun``, the command that prepares the models again, unless
-    ``fixes`` is false because the calling command closes with the fix."""
-    from daecore import term
-    from daecore.inference.model_preparation import PREPARE_DEGRADED, PREPARE_READY
+    def fix(outcome) -> str | None:
+        return f'{outcome.remedy}, then run {rerun}' if fixes and outcome.remedy else None
 
     @contextlib.contextmanager
-    def observe(role: str, detail: str):
-        label = 'Preparing embedding model' if role == 'embedder' else f'Preparing {role}'
-        with term.task(label, stream=sys.stdout) as task:
+    def observe(role: str, _model: str):
+        with term.task(f'Testing {_NAMES[role]}', stream=sys.stdout) as task:
+            row = _ModelRow(task, role, fix)
             try:
-                bundle = _tracked_bundle(role, config)
-            except Exception:  # noqa: BLE001 — progress is cosmetic, never gates work
-                bundle = None
-            stop = threading.Event()
-            note_lock = threading.Lock()
-            waiting: list = [None]
-
-            def show_wait(note: str) -> None:
-                with note_lock:
-                    first = waiting[0] is None
-                    waiting[0] = note
-                    if not stop.is_set():
-                        task.set_note(note)
-                # Output that is not a live terminal shows no row until the
-                # check ends, so it gets one line when the wait begins. The
-                # line is lasting: inside a command's flow, captured output
-                # keeps no passing row.
-                if first and not _is_terminal(sys.stdout):
-                    term.step('info', note, persistent=True, stream=sys.stdout)
-
-            ticker = None
-            if bundle is not None:
-                ticker = threading.Thread(
-                    target=_staging_note,
-                    args=(task, bundle, stop, note_lock, waiting),
-                    name=f'daecore-models-progress-{role}',
-                    daemon=True,
-                )
-                ticker.start()
-            report = _RoleReport(show_wait)
-            reported = report.outcomes
-            failure = None
-            try:
-                yield report
+                with observe_transfers(row.transfer):
+                    yield row
             except BaseException as exc:
-                failure = exc
+                # A display that fails here must not replace the preparation's own failure.
+                with contextlib.suppress(Exception):
+                    row.end(exc)
                 raise
-            finally:
-                stop.set()
-                if ticker is not None:
-                    ticker.join(timeout=2.0)
-                outcome = reported[0] if reported else None
-                # Under the note lock: the bounded join can return with the
-                # ticker still mid-walk, and its next note must not repaint
-                # a finalized row.
-                try:
-                    with note_lock:
-                        if isinstance(failure, KeyboardInterrupt):
-                            task.stop('interrupted')
-                        elif failure is not None or outcome is None:
-                            task.stop('fail', detail='preparation did not complete')
-                        elif outcome.state == PREPARE_READY:
-                            task.stop(detail=detail)
-                        else:
-                            task.stop('warn' if outcome.state == PREPARE_DEGRADED else 'fail',
-                                      detail=outcome.detail, path=outcome.path,
-                                      fix=f'{outcome.remedy}, then run {rerun}' if fixes and outcome.remedy
-                                      else None)
-                except Exception:  # noqa: BLE001 - final display failure must not replace preparation failure
-                    if failure is None:
-                        raise
+            row.end(None)
 
     return observe

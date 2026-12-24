@@ -268,9 +268,10 @@ class Shown:
     def __exit__(self, *_error) -> None:
         self._row.remove(self.running)
 
-    def become(self, label: str, detail: str | None = None) -> None:
-        """Move on to the next step in the same row. The same step again changes nothing, so its time keeps running."""
-        following = unmeasured(label, detail)
+    def become(self, label: str, detail: str | None = None, *, began: float | None = None) -> None:
+        """Move on to the next step in the same row, timed from ``began`` when it belongs to the step before it. The
+        same step again changes nothing, so its time keeps running."""
+        following = unmeasured(label, detail, began=began)
         if following.words != self.running.words:
             before, self.running = self.running, following
             self._row.swap(before, following)

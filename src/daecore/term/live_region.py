@@ -5,7 +5,6 @@ import logging
 import sys
 from contextlib import contextmanager, suppress
 
-from daecore import live_output
 from daecore.term.safety import safe_text
 
 # One live region per stream: a command's row, or a watch screen.
@@ -258,8 +257,3 @@ def screen(stream):
                 _stop_renderer(stream, renderer)
         finally:
             _release_live(stream)
-
-
-# A model download can write its own bar to stderr. It asks for this through the leaf, so model
-# loading code never imports the renderer.
-live_output.register(lambda: suspend_live_output(stream=sys.stderr))

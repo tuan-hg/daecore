@@ -82,14 +82,14 @@ def test_new_revision_reuses_verified_bytes_without_sharing_mutable_files(
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download", _download(content, calls)
     )
-    stage_managed_bundle(first, quiet=True)
+    stage_managed_bundle(first)
     assert calls == ["model.onnx"]
 
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("network used")),
     )
-    stage_managed_bundle(second, quiet=True)
+    stage_managed_bundle(second)
     digest = hashlib.sha256(content).hexdigest()
     assert not os.path.samefile(first.dir() / "model.onnx", second.dir() / "model.onnx")
     pooled = _pooled(models_home, digest)
@@ -133,7 +133,7 @@ def test_private_materialization_and_collection_preserve_the_legacy_rollback_bun
         sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     lease_path.write_text(json.dumps(lease), encoding='utf-8')
     monkeypatch.setattr('huggingface_hub.hf_hub_download', lambda *_a, **_kw: pytest.fail('verified legacy bytes were not reused'))
-    fresh = stage_managed_bundle(bundle, quiet=True)
+    fresh = stage_managed_bundle(bundle)
     assert fresh != legacy
     assert not os.path.samefile(fresh / 'model.onnx', pooled)
     record_runtime_lease((bundle,), runtime_path=current)
@@ -157,8 +157,8 @@ def test_filesystem_without_hardlinks_keeps_one_complete_bundle_per_revision(
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download", _download(content, calls)
     )
-    stage_managed_bundle(first, quiet=True)
-    stage_managed_bundle(second, quiet=True)
+    stage_managed_bundle(first)
+    stage_managed_bundle(second)
     assert calls == ["model.onnx"]
     assert len(_pooled(models_home, hashlib.sha256(content).hexdigest())) == 1
 
@@ -178,7 +178,7 @@ def test_collection_keeps_current_and_rollback_leases_only(
         monkeypatch.setattr(
             "huggingface_hub.hf_hub_download", _download(content)
         )
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
 
     current_runtime = tmp_path / "runtime-current"
     rollback_runtime = tmp_path / "runtime-rollback"
@@ -199,7 +199,7 @@ def test_collection_keeps_current_and_rollback_leases_only(
 
         enforce_read_only_model_opens()
         with pytest.raises(ModelAssetsReadOnly):
-            stage_managed_bundle(_bundle('missing', _REV_A, b'not prepared'), quiet=True)
+            stage_managed_bundle(_bundle('missing', _REV_A, b'not prepared'))
 
     report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=1.0)
     assert report.deleted_bundles == 1
@@ -220,7 +220,7 @@ def test_missing_rollback_lease_blocks_complete_bundle_collection(
         monkeypatch.setattr(
             "huggingface_hub.hf_hub_download", _download(content)
         )
-        stage_managed_bundle(bundle, quiet=True)
+        stage_managed_bundle(bundle)
         _age_tree(bundle.dir(), 1_000.0)
     current_runtime = tmp_path / "runtime-current"
     rollback_runtime = tmp_path / "runtime-old-without-lease"
@@ -242,7 +242,7 @@ def test_existing_runtime_in_a_shared_model_home_protects_its_bundle(
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download", _download(b"shared-runtime")
     )
-    stage_managed_bundle(shared, quiet=True)
+    stage_managed_bundle(shared)
     current_runtime = tmp_path / "runtime-current"
     other_runtime = tmp_path / "runtime-other-installation"
     current_runtime.mkdir()
@@ -284,7 +284,7 @@ def test_unreadable_runtime_pointer_state_blocks_collection(
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download", _download(b"payload")
     )
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     _age_tree(bundle.dir(), 1_000.0)
     monkeypatch.setattr("daecore.daemon.runtime.health", lambda: (_ for _ in ()).throw(RuntimeError("pointer unreadable")))
 
@@ -304,7 +304,7 @@ def test_damaged_rollback_marker_pauses_collection_until_removed(
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download", _download(b"rollback-model")
     )
-    stage_managed_bundle(bundle, quiet=True)
+    stage_managed_bundle(bundle)
     _age_tree(bundle.dir(), 1_000.0)
     # Record the actual test interpreter's lease in the isolated model home.
     record_runtime_lease(())
