@@ -158,10 +158,7 @@ def test_other_reranker_failure_is_a_failure_not_a_degradation(
 def test_a_broken_failure_check_reports_the_original_fault(
     model_home, config, monkeypatch,
 ):
-    # `classify_failure` raising must neither mask the role's real failure
-    # nor leave the outcome unbound (an UnboundLocalError escaping the run).
-    # Breaking the exception type the reranker's check compares against makes
-    # that check itself raise on entry.
+    # The object set below is no exception type, so the reranker's own failure check raises too.
     from daecore.inference.roles import lora_reranker
 
     def boom(model_id):
@@ -196,9 +193,7 @@ def test_prepare_models_refuses_disallowed_ids_before_any_work(
 def test_prepare_models_reports_every_outcome_through_the_observer(
     model_home, config, monkeypatch,
 ):
-    # The observer is presentation only: it wraps each role and receives the
-    # classified outcome — no exception may escape into it, so a renderer can
-    # end its row with the glyph the outcome earned.
+    # No exception may escape into the observer, so that a renderer can end its row with the outcome.
     def boom(model_id):
         raise RuntimeError('digest mismatch')
 
@@ -221,10 +216,7 @@ def test_prepare_models_reports_every_outcome_through_the_observer(
 
 
 def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypatch):
-    # The probe must construct the session shape the searcher serves from —
-    # the resolved provider chain, never the CPU default (which would leave
-    # the GPU-first session to pay its cold start on the first live query) —
-    # and execute a real full-envelope rerank at the serving batch size.
+    # A probe of the CPU default would leave the GPU session's cold start to the first search.
     from daecore.inference import providers
     from daecore.inference.roles import lora_reranker
 
@@ -545,6 +537,36 @@ def test_a_refusal_that_is_not_about_memory_never_waits_without_a_limit(model_ho
                             memory_wait=clock.wait(None))
     assert result.state == PREPARE_FAILED
     assert sum(clock.slept) == MemoryWait().seconds
+
+
+@pytest.mark.parametrize('ends, waited', [
+    pytest.param([None], 5.0, id='the-models-run'),
+    pytest.param([_memory_refusal(), _memory_refusal(), None], 15.0, id='they-run-later'),
+    pytest.param([TimeoutError('model probe exceeded its execution deadline')], 5.0, id='another-fault'),
+    pytest.param([_memory_refusal()] * 100, MemoryWait().seconds, id='refused-to-the-end'),
+])
+def test_waiting_for_the_models_to_run_ends_with_the_refusals_or_with_the_wait(
+    tmp_path, config, monkeypatch, ends, waited,
+):
+    from daecore.inference import placement
+
+    graph, clock, ends = tmp_path / 'model.onnx', _Clock(), list(ends)
+    graph.touch()
+
+    def probe(path, _providers):
+        assert path == graph
+        if (end := ends.pop(0)) is not None:
+            raise end
+
+    monkeypatch.setattr(placement, 'placement_failure', probe)
+    monkeypatch.setattr('daecore.inference.model.registry.staged_embed_onnx_path', lambda _model: graph)
+    monkeypatch.setattr('daecore.inference.model_status.reranker_status', lambda _config: SimpleNamespace(location=None))
+    for route in ('embedder_providers', 'query_path_providers', 'rerank_providers'):
+        monkeypatch.setattr(f'daecore.inference.providers.{route}', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(prepare_mod, 'MemoryWait', lambda: clock.wait(MemoryWait().seconds))
+
+    prepare_mod.wait_until_models_run(config)
+    assert clock.now == waited
 
 
 def _reading(monkeypatch, *, installed, used):

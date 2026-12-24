@@ -1,18 +1,4 @@
-"""Shared model preparation: download, verify, and functionally probe.
-
-One operation prepares the selected model roles, and every surface
-that needs prepared models — setup and update — calls these functions rather
-than owning a private staging path. Doctor diagnoses and names
-``daecore update --models``; it never prepares models. The daemon's first-use
-loaders use the staging layer directly and add the exact bundle they select to
-the runtime lease.
-
-Preparation is an on-disk concern: bytes are delivered through the shared
-managed-artifact layer, verified against exact registered manifests, and
-probed with one minimal inference per role. Nothing here loads a model into
-the daemon or claims the daemon is warm — in-memory residency belongs to the
-daemon's own background loading.
-"""
+"""Prepare Daecore's models on disk: download, verify and test them, the same way for setup and update."""
 from __future__ import annotations
 
 import contextlib
@@ -39,16 +25,10 @@ _STATE_SEVERITY = {PREPARE_READY: 0, PREPARE_DEGRADED: 1, PREPARE_FAILED: 2}
 
 @dataclass(frozen=True, slots=True)
 class MemoryWait:
-    """How long one model's check waits for memory or model work to free up.
+    """How long one model's check waits for memory or model work to free up, counted from its first refusal.
 
-    A refusal for memory is temporary: the budget counts other programs'
-    highest use of the last minute, so a refused check often passes once that
-    minute is over. ``seconds`` bounds the wait for one model, counted from
-    its first refusal, and defaults to three of those minutes. ``None`` lets a
-    required model wait for memory until its check passes or the person stops
-    the command, which only a run with someone at the terminal asks for; a
-    refusal that is not about memory keeps the default bound. The check is tried again every ``interval`` seconds.
-    """
+    The memory budget counts other programs' highest use of the last minute; the default is three of those minutes.
+    ``None`` waits for memory without a limit, which only a run with a person at the terminal asks for."""
 
     seconds: float | None = 180.0
     interval: float = 5.0
@@ -71,13 +51,7 @@ class RolePrepareOutcome:
 
 @dataclass(frozen=True, slots=True)
 class PrepareResult:
-    """Honest aggregate of one preparation run.
-
-    ``state`` is the worst per-role outcome: a run in which any requested
-    component failed is ``failed``, one serving a documented degraded posture
-    (reranker without a supported accelerator) is ``degraded``, and only a run
-    with every role verified and probed is ``ready``.
-    """
+    """What one preparation run did. Its ``state`` is that of its worst role."""
 
     roles: tuple[RolePrepareOutcome, ...]
     cache: CacheCollectionReport | None = None
@@ -132,14 +106,9 @@ def _probe_reranker(instance) -> None:
 
 
 def prepare_embedder(model_id: str) -> None:
-    """Deliver the release embedder's bytes and prove they load and serve.
+    """Deliver the release embedder and prove that it runs here.
 
-    Probes the active profile's corpus-embedding placement — the realization
-    bulk indexing actually runs — and, when that placement is accelerated,
-    additionally the CPU realization the query path serves, so both sides of
-    the release embedding-compatibility contract have executed on this
-    machine before the installation reports ready.
-    """
+    When indexing uses a GPU, the CPU route that search uses is tested too, because both must agree on this device."""
     from daecore.inference.model.registry import (
         filter_embed_providers,
         get_embed_spec,
@@ -194,15 +163,9 @@ def prepare_embedder(model_id: str) -> None:
 
 
 def prepare_reranker(model_id: str):
-    """Deliver the configured reranker's realization and execute one probe.
+    """Deliver the reranker, test it in the session that search uses, and return the identities its mapping needs.
 
-    Stages the release-fixed realization selected for this host's providers,
-    constructs the exact serving session, and runs a real full-envelope rerank
-    whose scores must be complete and finite. Returns the probed session's
-    identities, which bind its relevance mapping. Raises
-    :class:`~daecore.inference.roles.lora_reranker.RerankerProviderUnavailable` when
-    no supported provider exists — the caller treats that as the documented
-    fusion-only degradation, not a failure."""
+    Without a supported provider it raises ``RerankerProviderUnavailable``, which the caller counts as degraded."""
     from daecore.inference.providers import rerank_providers
     from daecore.inference.roles.lora_reranker import make_reranker
     # Probe the session shape the searcher actually serves from. Omitting
@@ -217,11 +180,8 @@ def prepare_reranker(model_id: str):
     from daecore.inference.accelerator import accelerator_label
     from daecore.inference.placement import placement_failure
 
-    # Prove the chain the realization declares: its accelerated provider,
-    # plus CPU only when it allows the shape/control borrowing ONNX Runtime
-    # needs. The proof runs on the exact served graph with the serving
-    # session already released: a CUDA session lives in this process, and
-    # two of them would hold the graph on the device twice.
+    # Prove the provider chain that the realization declares. The serving session goes first: a CUDA session lives in
+    # this process, and two of them would hold the graph on the device twice.
     required = getattr(instance, 'required_provider', None)
     if required is None:
         return identity
@@ -251,17 +211,9 @@ class PlannedTransfer:
 
 @dataclass(frozen=True, slots=True)
 class PreparePlan:
-    """What a preparation run would transfer, disclosed before any transfer.
+    """What a preparation run would download, shown before it starts: only missing or damaged files.
 
-    Derived from the same status authority (`inference.model_status`) whose
-    role and bundle resolution :func:`prepare_models` executes against, so
-    the disclosed bundles and sizes cannot diverge from the work. Healthy
-    verified bytes never appear here — only missing or corrupt artifacts are
-    owed. Sizes sum over what is KNOWN and flag the rest: one role with an
-    unknown remote size must not erase the gigabytes that are known, and the
-    known lower bound still proves a shortfall on its own. Unknown remainders
-    are reported as unknown, never invented.
-    """
+    Sizes add up what is known and flag the rest, because the known part alone can prove that the disk is too small."""
 
     transfers: tuple[PlannedTransfer, ...]
     free_disk_bytes: int | None
@@ -293,9 +245,7 @@ class PreparePlan:
 
     @property
     def disk_sufficient(self) -> bool | None:
-        """False only on a provable shortfall — the KNOWN bytes alone exceed
-        free space, whatever the unknown remainder adds; ``True`` only when
-        every size is known and fits; ``None`` otherwise."""
+        """False when the known bytes alone do not fit, True when every size is known and fits, else ``None``."""
         return disk_capacity.capacity_sufficient(
             self.known_required_disk_bytes, self.free_disk_bytes,
             complete=not self.has_unknown_sizes,
@@ -303,16 +253,9 @@ class PreparePlan:
 
 
 def preparation_plan(config) -> PreparePlan:
-    """Resolve the owed transfers for `config` from exact on-disk evidence.
+    """The downloads that ``config`` still needs, read without changing anything.
 
-    Reads through :func:`daecore.inference.model_status.model_role_statuses`
-    — the same registered-bundle resolution preparation stages — and probes
-    free space at the models home. Read-only: nothing is downloaded, staged,
-    or written. The plan trusts the persisted verification stamp exactly the
-    way the serving gate does, so disclosing "nothing owed" on a healthy
-    install never re-streams every bundle; the staging engine re-proves
-    under its lock before fetching anything.
-    """
+    It trusts the saved verification stamp, as serving does, so a healthy install is not read in full again."""
     from daecore.inference.model_status import model_role_statuses
     from daecore.paths import models_home
 
@@ -349,11 +292,9 @@ _NOT_WEIGHTS = ('.json', '.txt', '.md', '.lock')
 
 @dataclass(frozen=True, slots=True)
 class MemoryNeed:
-    """What the models a profile runs on the processor need in memory, beside
-    what this device has. ``needed_bytes`` is each such model's weights plus
-    the largest single row of work among them, from the release's registered
-    sizes; nothing here is a fixed figure. A device reading that could not be
-    taken is ``None``, and then neither answer below is claimed."""
+    """The memory that a profile's models on the processor need, beside what this device has (``None`` if unreadable).
+
+    The need is each model's weights plus the largest single row of work among them, from the registered sizes."""
 
     needed_bytes: int
     installed_bytes: int | None
@@ -388,9 +329,7 @@ def _processor_models(config, profile) -> Iterator[tuple[tuple, list]]:
 
 
 def processor_memory_need(config, profile) -> MemoryNeed | None:
-    """The memory ``profile`` needs for the models it runs on the processor,
-    read before anything is downloaded; ``None`` when it runs none there, as
-    a profile that keeps both models on a GPU does. Read-only."""
+    """The memory ``profile`` needs for the models it runs on the processor, or ``None`` when it runs none there."""
     from daecore.inference.hardware import CPU_PROVIDER
     from daecore.inference.memory_budget import MEMORY_BUDGET
 
@@ -417,11 +356,8 @@ def _null_observe(role: str, detail: str):
 def retry_with_every_file(exc: BaseException) -> bool:
     """Whether a model that could not run in this runtime is worth one more try.
 
-    This release leaves out the package files its models never loaded on the GPUs it was tested on
-    (`unused_package_files`). Another device may want one, so the first real failure puts them back.
-    Memory, a busy queue, a lock or a file problem says nothing about them. The model workers start
-    again, because a process does not look twice for a library it could not load.
-    """
+    This release leaves out package files that its models never loaded on the tested GPUs (`unused_package_files`).
+    Another device may need one, so they come back, and new workers start: a process looks for a library only once."""
     from daecore.inference.accelerator import restore_every_file
     from daecore.inference.failures import accelerator_failure
     from daecore.inference.sessions.model_worker import restart_model_workers
@@ -575,40 +511,10 @@ class _Preparation:
 
 def prepare_models(config, *, observe=None, collect, require_mapping,
                    memory_wait: MemoryWait | None = None) -> PrepareResult:
-    """Prepare every configured role; report what actually happened.
+    """Prepare both models and report what became of each. A model this release does not ship raises ``ValueError``.
 
-    THE preparation orchestration: setup and update both run their roles
-    through this function, so the same fault yields
-    the same on-disk state everywhere. The release-model
-    refusal raises ``ValueError`` before any network use — callers surface it
-    as a failure with the offending id. Per-role outcomes never collapse into
-    a blanket success: a failed embedder fails the run and stops it (nothing
-    downstream can serve without one); a hard reranker failure fails the run;
-    a provider-gated reranker degrades it.
-
-    ``observe`` customizes progress presentation only: ``observe(role,
-    detail)`` must return a context manager entered around that role's work,
-    whose value is called with the final :class:`RolePrepareOutcome` before
-    exit. No exception escapes into the observer: outcomes are decided here,
-    once. When that value has a ``waiting`` method it
-    also receives the refusal behind each wait below.
-
-    A check refused for memory, or because other model work holds the queue,
-    is temporary by the error's own account, so the role waits and tries
-    again for as long as ``memory_wait`` allows before the refusal counts as
-    its failure. A refusal for memory then reads as what the check needs
-    against what is free, with the change that clears it.
-
-    A model whose files are in place but that cannot run is tried once more
-    with the package files this release leaves out put back, in case this
-    device needs one (:func:`retry_with_every_file`).
-
-    ``collect`` runs cache collection once this runtime's ownership is
-    recorded. Collection must know the runtimes that runtime custody selects,
-    which loading code never imports, so every caller supplies it already
-    bound. ``require_mapping`` receives the probed reranker's identities and
-    raises when no packaged relevance mapping reads its scores; retrieval owns
-    that catalog, so it arrives bound the same way."""
+    ``observe(role, detail)`` returns a context manager whose value gets the outcome and, if it has ``waiting``, each
+    refusal waited out. ``collect`` and ``require_mapping`` come bound: loading code never imports their owners."""
     from daecore.storage.index import model_policy
 
     run = _Preparation(config, observe or _null_observe, memory_wait or MemoryWait())
@@ -633,13 +539,9 @@ def _role_bundles(embedder: str, reranker: str) -> tuple:
 
 
 def lease_prepared_models(config) -> bool:
-    """Bind this runtime to the configured models' bundles without preparing
-    or testing them again.
+    """Bind this runtime to the configured models' files without testing them again.
 
-    False, with nothing recorded, when a model has no managed bundle or a
-    bundle no longer verifies; the caller then prepares the models in full,
-    which reports any problem itself.
-    """
+    False, with nothing recorded, when they are not managed or no longer verify; the caller then prepares them."""
     from daecore.inference.model.cache import record_runtime_lease
 
     bundles = _role_bundles(str(config.embedder_model), str(config.reranker_model))
@@ -650,6 +552,26 @@ def lease_prepared_models(config) -> bool:
     except Exception:  # noqa: BLE001 - full preparation repeats and reports the lease
         return False
     return True
+
+
+def wait_until_models_run(config) -> None:
+    """Return once no model's test is refused for now, or when a :class:`MemoryWait` is over.
+
+    Any other fault ends the wait too, so that the caller's own check can name it."""
+    from daecore.assurance.providers import ObservationUnavailable
+    from daecore.inference.assurance_provider import inspect_model_execution
+
+    wait = MemoryWait()
+    refused_at = wait.clock()
+    while wait.clock() - refused_at < wait.seconds:
+        wait.sleep(wait.interval)
+        try:
+            inspect_model_execution(config)
+        except ObservationUnavailable:
+            continue
+        except Exception:  # noqa: BLE001 - the caller's own check names it
+            pass
+        return
 
 
 __all__ = [
@@ -669,4 +591,5 @@ __all__ = [
     "prepare_reranker",
     "processor_memory_need",
     "retry_with_every_file",
+    "wait_until_models_run",
 ]

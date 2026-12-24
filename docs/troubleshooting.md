@@ -220,6 +220,11 @@ waiting after three minutes; setup then checks the models on the CPU, which wait
 as above, and ends **Set up in part**. Daecore then runs on the CPU, and running
 `daecore setup` again tries the GPU once more.
 
+Setup tests the models a second time at the end, while Daecore runs, so that
+test needs the same memory again. If it is not free, setup shows
+`Waiting to test the models again`, waits up to three minutes and checks once
+more.
+
 If setup stops with **Models — not enough free memory**, close programs that use
 a lot of memory, such as browsers, virtual machines or other model servers, then
 run `daecore setup` again. Finished steps are kept, and a first setup connects

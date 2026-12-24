@@ -1,8 +1,4 @@
-"""Full installation verification in the interpreter that will serve agents.
-
-When setup runs in another runtime, it asks the selected one through the ``doctor`` entry of
-:mod:`daecore.entry`.
-"""
+"""Setup's final check of the whole installation, run by the runtime that will serve agents."""
 from __future__ import annotations
 
 import argparse
@@ -45,9 +41,8 @@ def _run_doctor(config, screen):
             progress.stop()
 
     result = run()
-    # A background write can change the memory store or the inputs to one
-    # of the checks Doctor actually ran. A change of installation identity
-    # or an unidentifiable change still ends verification immediately.
+    # A background write can change the memory store or what a check read. A change of installation, or one that
+    # cannot be identified, still ends verification at once.
     changed = result.scan.changed
     observations = {'project_stores', *(record.health_id for record in result.scan.providers)}
     if result.scan.completeness is ScanCompleteness.INVALIDATED and changed and observations.issuperset(changed):
@@ -71,7 +66,34 @@ def _notes(result) -> Iterator[str]:
             yield f'fix: {check.action}'
 
 
+def _refused_for_now(result) -> bool:
+    """Whether nothing failed but a model test that could not run for now, as when memory was short."""
+    from daecore.doctor.contracts import DoctorVerdict
+
+    failed = [check for area in result.areas for check in area.checks if check.verdict is DoctorVerdict.FAILED]
+    return (result.evidence_persisted and bool(failed)
+            and all(not check.available and check.reason_code == 'model_probe_unavailable' for check in failed))
+
+
 def _inspect(config, screen):
+    """Check everything, and once more after a wait when nothing failed but a model test refused for now.
+
+    That test loads each model beside the running service, so another program's short use of memory can refuse it."""
+    step = _inspect_once(config, screen, may_wait=True)
+    if step is None:
+        from daecore.inference.model_preparation import wait_until_models_run
+
+        label = 'Waiting to test the models again'
+        term.step('info', label, detail='memory was short or the accelerator busy', persistent=True, stream=sys.stdout)
+        with term.waiting(label, stream=screen):
+            # Only the model test repeats: each full check adds to the health record and holds up Daecore's own work.
+            wait_until_models_run(config)
+        step = _inspect_once(config, screen, may_wait=False)
+    return step
+
+
+def _inspect_once(config, screen, *, may_wait: bool) -> StepResult | None:
+    """One full check and its rows, or ``None``, with nothing shown, when it is worth waiting for another."""
     from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.render import WAITING, render_human
     from daecore.operations.contract import Initiator
@@ -81,6 +103,9 @@ def _inspect(config, screen):
                          on_wait=lambda: term.step('info', WAITING,
                                                    detail='Ctrl-C stops only verification', stream=sys.stderr)) as context:
         result = _run_doctor(config, screen)
+        if may_wait and _refused_for_now(result):
+            context.cli_exit_code = 1
+            return None
         # Setup's own flow and receipt carry the verdict; Doctor adds a row for each area with a problem.
         with term.child_flow(stream=sys.stdout) as flow:
             render_human(result, flow=flow, stream=sys.stdout, only_problems=True)
@@ -95,10 +120,7 @@ def _inspect(config, screen):
 def await_health_record(config) -> None:
     """Give a daemon started moments ago time to create its encrypted health record.
 
-    It creates the record as background work once it is listening, so readiness can
-    pass before the record exists, and Doctor reads an absent one as a failure. A
-    record that never appears stays Doctor's to report.
-    """
+    It does so in the background, after readiness can pass, and Doctor reads an absent record as a failure."""
     from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
     from daecore.assurance_runtime.authority import open_assurance_authority
 
