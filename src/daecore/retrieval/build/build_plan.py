@@ -148,6 +148,7 @@ def require_every_held_workspace(config, registry, plan: Plan) -> None:
     from daecore.retrieval.build.served_evidence import served_workspaces
     from daecore.retrieval.build.source_selection import LEFT_OUT, unread_refusal
     from daecore.retrieval.workspace_withdrawal import leftover_labels
+    from daecore.workspace.availability import left_out_now
 
     request = plan.request
     if plan.start.start == 'copy' or envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'):
@@ -156,9 +157,11 @@ def require_every_held_workspace(config, registry, plan: Plan) -> None:
         serving, _reusable = open_serving(request.serving_path, reuse_inference_artifacts=False, connections=stack)
         held = served_workspaces(serving)
     taken = {workspace.workspace_id for workspace in request.workspaces} - plan.unavailable.keys()
-    if held - taken:
+    if lost := held - taken:
+        # The plan's own reasons are worded for a report, and the refusal picks its advice by ``left_out``'s.
+        reasons = left_out_now([entry for entry in registry.enabled_workspaces() if entry.workspace_id in lost])
         unlisted = held - {entry.workspace_id for entry in registry.workspaces}
-        raise LossNotProven(unread_refusal({key: plan.unavailable.get(key, LEFT_OUT) for key in held - taken},
+        raise LossNotProven(unread_refusal(dict.fromkeys(lost, LEFT_OUT) | reasons,
                                            leftover_labels(registry, unlisted, config=config)))
 
 

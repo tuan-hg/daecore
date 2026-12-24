@@ -233,10 +233,11 @@ def test_an_update_allowed_to_lose_passages_drops_a_workspace_it_cannot_read(ind
     assert indexed.holds() == {'ws-notes': 1}
 
 
-def test_a_folder_lost_after_the_check_is_refused_by_the_build_and_the_update_is_undone(indexed, monkeypatch):
+@pytest.mark.parametrize('lost', ['copied', 'moved', 'replaced'])
+def test_a_folder_lost_after_the_check_is_refused_by_the_build_and_the_update_is_undone(indexed, monkeypatch, lost):
     def checked_then_lost(config):
         found = rebuild_blocker(config)
-        indexed.lose('moved')
+        indexed.lose(lost)
         return found
 
     monkeypatch.setattr(transaction.update_convergence, 'rebuild_blocker', checked_then_lost)
@@ -245,7 +246,9 @@ def test_a_folder_lost_after_the_check_is_refused_by_the_build_and_the_update_is
     result = indexed.update()
 
     assert (result['status'], indexed.pauses) == ('failed-restored', [1])
-    assert 'a full rebuild reads every file again, but the folder of photos cannot be read' in result['detail']
+    # The build refuses in the words the check would have used, had the folder been lost before it.
+    problem, fix = rebuild_blocker(indexed.config)
+    assert f'{problem}; {fix}, then try again' in result['detail']
     assert indexed.holds() == {'ws-notes': 1, 'ws-photos': 1}
 
 
