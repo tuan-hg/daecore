@@ -116,6 +116,30 @@ def test_a_new_lock_keeps_what_the_old_one_pinned(tmp_path, monkeypatch) -> None
     assert lock_runtime.locked_versions(upgraded)['kept'] == '1.1', 'without the old list uv picks the newest'
 
 
+def test_one_named_package_moves_and_the_rest_stay(tmp_path, monkeypatch) -> None:
+    """A security fix deep in the list must not bring every other new version with it."""
+    links = tmp_path / 'links'
+    for name in ('kept', 'moved'):
+        for version in ('1.0', '1.1'):
+            minimal_wheel(links, name, version)
+    monkeypatch.setenv('UV_NO_INDEX', '1')
+    monkeypatch.setenv('UV_FIND_LINKS', str(links))
+    previous = tmp_path / 'runtime.lock'
+    previous.write_bytes(lock_runtime.compile_list(
+        ['kept==1.0', 'moved==1.0'], python_version='3.14', previous=None).encode())
+
+    text = lock_runtime.compile_list(['kept', 'moved'], python_version='3.14', previous=previous, move=['moved'])
+
+    assert lock_runtime.locked_versions(text) == {'kept': '1.0', 'moved': '1.1'}
+
+
+def test_a_package_no_list_pins_cannot_be_moved(monkeypatch, capsys) -> None:
+    """uv says nothing about a misspelled name, so the list would come back unchanged."""
+    monkeypatch.setattr(lock_runtime, 'compile_list', lambda *args, **kwargs: pytest.fail('compiled a list'))
+    assert lock_runtime.main(['--upgrade-package', 'filelok']) == 1
+    assert 'no runtime list pins filelok' in capsys.readouterr().err
+
+
 def test_the_uv_that_builds_a_runtime_is_the_uv_inside_it() -> None:
     tools = lock_runtime.locked_versions(lock_runtime.TOOLS_LOCK.read_text(encoding='utf-8'))
     assert tools == {'uv': lock_runtime.locked_versions(RUNTIME)['uv']}

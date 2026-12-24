@@ -18,14 +18,15 @@ into hashed lists under ``src/daecore/_release``:
   written from wheels already built, with ``--core-wheels <folder>``.
 
 A run keeps every version the lists already pin while the inputs still allow it, so adding
-one package moves no other. ``--upgrade`` picks the newest of everything instead.
+one package moves no other. ``--upgrade-package NAME`` moves one package, such as one with a
+security notice, and ``--upgrade`` picks the newest of everything.
 
 One list serves every platform, so a version with wheels for only some of them would
 break the others. ``--check-platforms`` asks uv to resolve each list binary-only for each
 supported platform, without installing anything.
 
 Usage:
-    python scripts/lock_runtime.py [--upgrade]
+    python scripts/lock_runtime.py [--upgrade | --upgrade-package NAME ...]
     python scripts/lock_runtime.py --core-wheels <folder> [--require-all-platforms]
     python scripts/lock_runtime.py --check
     python scripts/lock_runtime.py --check-platforms
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -157,10 +159,10 @@ def handover_list(runtime: str) -> str:
 
 
 def compile_list(inputs: list[str], *, python_version: str, previous: Path | None,
-             constraints: Path | None = None) -> str:
+             constraints: Path | None = None, move: Sequence[str] = ()) -> str:
     """One ``uv pip compile`` of ``inputs``, as plain text with no machine-specific header.
 
-    uv keeps each version ``previous`` pins while ``inputs`` still allow it.
+    uv keeps each version ``previous`` pins while ``inputs`` still allow it, except for the packages in ``move``.
     """
     with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
         source = Path(directory) / 'requirements.in'
@@ -173,6 +175,7 @@ def compile_list(inputs: list[str], *, python_version: str, previous: Path | Non
             '--generate-hashes', '--python-version', python_version, '--no-header', '--no-annotate', '--quiet',
             '--output-file', str(output),
             *(['--constraint', str(constraints)] if constraints is not None else []),
+            *(argument for name in move for argument in ('--upgrade-package', name)),
         ]
         done = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False)
         if done.returncode:
@@ -189,16 +192,17 @@ def overlay_requirements() -> dict[str, tuple[str, ...]]:
     return {mode: requirements for mode, requirements in plans.items() if requirements}
 
 
-def compiled_lists(python_version: str, *, upgrade: bool = False) -> dict[Path, str]:
+def compiled_lists(python_version: str, *, upgrade: bool = False, move: Sequence[str] = ()) -> dict[Path, str]:
     """Every list that follows from the inputs; ``core.lock`` follows from built wheels instead.
 
-    Each keeps the versions its current list pins, unless ``upgrade``.
+    Each keeps the versions its current list pins, unless ``upgrade`` or the package is in ``move``.
     """
     def kept(path: Path) -> Path | None:
         return None if upgrade else path
 
+    _require_pinned(move)
     third_party = [raw for raw in runtime_group() if requirement_name(raw) != CORE]
-    runtime = compile_list(third_party, python_version=python_version, previous=kept(RUNTIME_LOCK))
+    runtime = compile_list(third_party, python_version=python_version, previous=kept(RUNTIME_LOCK), move=move)
     pinned = locked_versions(runtime)
     if 'uv' not in pinned:
         raise LockError('the runtime list must carry uv')
@@ -218,8 +222,17 @@ def compiled_lists(python_version: str, *, upgrade: bool = False) -> dict[Path, 
             overlay = RELEASE / f'overlay-{mode}.lock'
             lists[overlay] = compile_list(
                 list(requirements), python_version=python_version, previous=kept(overlay), constraints=constraints,
+                move=move,
             )
     return lists
+
+
+def _require_pinned(packages: Sequence[str]) -> None:
+    """uv ignores a name it does not find, so a misspelled package would look like one with nothing newer."""
+    listed = {name for path in (RUNTIME_LOCK, *RELEASE.glob('overlay-*.lock'))
+              for name in locked_versions(path.read_text(encoding='utf-8'))}
+    if unknown := sorted({normalized(name) for name in packages} - listed):
+        raise LockError(f'no runtime list pins {", ".join(unknown)}')
 
 
 def partly_used(overlay: Path, platform: str) -> dict[str, str]:
@@ -496,8 +509,8 @@ def _print_core_state() -> int:
     return 0
 
 
-def _write_lists(python_version: str, requirement: str, *, upgrade: bool) -> int:
-    for path, text in compiled_lists(python_version, upgrade=upgrade).items():
+def _write_lists(python_version: str, requirement: str, *, upgrade: bool, move: Sequence[str]) -> int:
+    for path, text in compiled_lists(python_version, upgrade=upgrade, move=move).items():
         _write(path, text)
     for path, text in _index_lists(python_version).items():
         _write(path, text)
@@ -519,7 +532,7 @@ def _run(args: argparse.Namespace) -> int:
     python_version = PYTHON_VERSION.read_text(encoding='utf-8').strip()
     if args.check_platforms:
         return _report(_index_problems(python_version))
-    return _write_lists(python_version, requirement, upgrade=args.upgrade)
+    return _write_lists(python_version, requirement, upgrade=args.upgrade, move=args.upgrade_package)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -530,7 +543,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--require-all-platforms', action='store_true', help='Refuse a core lock missing a platform.')
     parser.add_argument('--core-state', action='store_true',
                         help='Print whether this tree\'s core is the one core.lock names: pin-only, locked or changed.')
-    parser.add_argument('--upgrade', action='store_true', help='Pick the newest versions, not the locked ones.')
+    newer = parser.add_mutually_exclusive_group()
+    newer.add_argument('--upgrade', action='store_true', help='Pick the newest versions, not the locked ones.')
+    newer.add_argument('--upgrade-package', action='append', default=[], metavar='NAME',
+                       help='Pick the newest version of this package only; repeatable.')
     try:
         return _run(parser.parse_args(argv))
     except LockError as exc:
