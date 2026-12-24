@@ -15,6 +15,7 @@ from daecore.retrieval.assurance_provider.inspection import (
 from daecore.retrieval.assurance_provider.search_probe import probe_search
 from daecore.retrieval.build import state
 from daecore.retrieval.searcher import index_fault
+from daecore.retrieval.workspace_withdrawal import leftover_removals
 from daecore.sqlite_identity import require_database_integrity
 from daecore.storage.index import (
     errors,
@@ -59,7 +60,7 @@ def _look_everywhere(config: Any, generation: int | None, connection: Any) -> Re
     source_faults = _source_coverage_faults(connection)
     probes, probe_faults = probe_search(connection)
     return RetrievalInspection(
-        present=True, generation=generation, **counts, **against_settings,
+        present=True, generation=generation, leftovers=leftover_removals(config, connection, named=True), **counts, **against_settings,
         fts_faults=fts_faults, payload_faults=payload_faults, source_coverage_faults=source_faults,
         functional_probes=probes, functional_probe_faults=probe_faults,
         publication_faults=int(generation is None) + _handoff_faults(connection), index_faults=index_faults)

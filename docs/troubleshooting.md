@@ -306,6 +306,8 @@ it pauses Daecore, changes nothing and names the workspace.
   while every workspace is disabled.
 - If you no longer need the workspace, run `daecore remove WORKSPACE`. Saved
   memories and the original files stay.
+- If the workspace is not registered, someone deleted it from `workspaces.toml` by
+  hand. Run the `daecore remove` command that the update shows.
 
 Then run `daecore update` again. Other updates keep what the index already holds
 for such a workspace. `daecore refresh --all --cold` always needs every indexed
@@ -387,6 +389,17 @@ If the index itself is damaged, `daecore refresh` says so and builds a new one
 from your files and saved memories. Neither is changed. Searches wait until the
 new index is ready. A computer short of memory may refuse this rebuild; close
 other programs and run it again.
+
+### Files of a deleted workspace are left over
+
+`daecore doctor` reports this when the search index holds a workspace that
+`workspaces.toml` no longer names, usually after someone deleted it there by hand.
+Run the `daecore remove` command that Doctor shows. It clears the indexed files and
+the workspace's section of `daecore.toml`, and keeps saved memories and the original
+files. To keep the workspace instead, put its entries back in both files.
+
+A plain name always means a workspace that is still listed. When a listed and a
+deleted workspace share a name, Doctor shows the deleted one as `NAME@SUFFIX`.
 
 ### A file is missing or refresh finds no passages
 

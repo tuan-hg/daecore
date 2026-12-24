@@ -1,0 +1,1 @@
+Fixed a workspace deleted by hand from `workspaces.toml` staying in the search index with no way to clear it. `daecore remove` now finishes the deletion, and `daecore doctor` and `daecore update` show the command to run.

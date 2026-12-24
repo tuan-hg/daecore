@@ -1,12 +1,14 @@
-"""Prepare one corpus withdrawal without opening models or other source roots."""
+"""Withdraw one workspace, listed or left over, without opening models or other source roots."""
 from __future__ import annotations
 
 import hashlib
 import time
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from daecore.storage.index import connections, file_ledger, generations, metadata, pointer
 from daecore.storage.index.document_writers import replace_workspace_documents
@@ -137,8 +139,6 @@ def plan_removal(entry) -> RemovalPlan:
     """Resolve the exact configuration and indexed file impact without changing either."""
     from dataclasses import replace
 
-    import tomlkit
-
     from daecore.config import (
         authority_config_path,
         config_from_authority,
@@ -159,9 +159,7 @@ def plan_removal(entry) -> RemovalPlan:
     original = parse_authority_document(preimage, source=path)
     validate_authority_document(original, registry)
     expected_config_hash = config_from_authority(original, registry=registry).registry_signature
-    document = tomlkit.parse(preimage.decode('utf-8'))
-    del document['workspace'][entry.workspace_id]
-    postimage = tomlkit.dumps(document).encode('utf-8')
+    postimage = _without_sections(preimage, {entry.workspace_id})
     remaining = replace(registry, workspaces=tuple(
         item for item in registry.workspaces if item.workspace_id != entry.workspace_id
     ))
@@ -229,3 +227,199 @@ def finish_removal(entry, *, confirm_absence=None, approve=None, plan: RemovalPl
         raise RemovalDeferred(settled.detail)
     return {'workspace_id': entry.workspace_id, 'removed_chunks': withdrawal.removed_chunks,
             'already_removed': False}
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """A workspace that the index or the settings still hold after someone deleted its entry from the workspace list
+    by hand. Its name is None when the memory store's projects do not keep it."""
+
+    workspace_id: str
+    display_name: str | None
+    availability: ClassVar[str] = 'unlisted'
+
+
+@dataclass(frozen=True)
+class LeftoverPlan:
+    """What removing one leftover changes, as the person reviews it."""
+
+    entry: Leftover
+    label: str
+    registry: Any
+    config: Any
+    config_path: Path
+    preimage: bytes
+    postimage: bytes
+    inventory: RemovalInventory
+    descriptor: Any
+
+    @property
+    def in_settings(self) -> bool:
+        return self.postimage != self.preimage
+
+
+def _indexed_leftovers(config, registry) -> set[str]:
+    """The workspaces the served index holds and the list does not name."""
+    from daecore.retrieval.build.served_evidence import served_workspaces
+
+    if not generations.index_exists(config.index_path):
+        return set()
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as serving:
+        return served_workspaces(serving) - {entry.workspace_id for entry in registry.workspaces}
+
+
+def leftover_labels(registry, workspace_ids: Collection[str], *, config=None) -> dict[str, str]:
+    """What `daecore remove` takes for each leftover: its name if that is known and no other workspace has it."""
+    if not workspace_ids:
+        return {}
+    projects = _projects(registry, config)
+    return _labels(registry, {key: getattr(projects.get(key), 'display_name', None) for key in workspace_ids})
+
+
+def leftover_removals(config, connection, *, named: bool) -> tuple[str, ...]:
+    """The command that clears each workspace this index holds and the list does not name. Only ``named`` reads the
+    memory store, for the names; without it each command gives the ID."""
+    from daecore.retrieval.build.served_evidence import workspace_ids
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import command_argument
+
+    try:
+        registry = load_registry()
+    except (OSError, ValueError):
+        return ()  # A list that cannot be read proves nothing left over.
+    unlisted = workspace_ids(connection) - {entry.workspace_id for entry in registry.workspaces}
+    labels = leftover_labels(registry, unlisted, config=config) if named else dict(zip(unlisted, unlisted, strict=True))
+    return tuple(f'daecore remove {command_argument(label)}' for label in sorted(labels.values()))
+
+
+def find_leftover(registry, selector: str) -> LeftoverPlan | None:
+    """Plan the removal of the leftover this selector names, or None when it names none.
+
+    Ask only after the list itself has no such workspace: a plain name always means the listed one.
+    """
+    from daecore.workspace.scope import AmbiguousWorkspaceError
+
+    try:
+        settings = _Settings.read(registry)
+    except FileNotFoundError:
+        return None  # Nothing was set up here, so nothing is left over.
+    projects = _projects(registry, settings.config)
+    names = {}
+    for key in settings.unlisted | _indexed_leftovers(settings.config, registry):
+        names[key] = getattr(projects.get(key), 'display_name', None)
+    text = selector.strip()
+    matches = [Leftover(key, name) for key, name in sorted(names.items()) if text in _selectors(key, name)]
+    if len(matches) > 1:
+        raise AmbiguousWorkspaceError(text, tuple(matches))
+    if not matches:
+        return None
+    entry, = matches
+    key = entry.workspace_id
+    return LeftoverPlan(entry, _labels(registry, names)[key], registry, settings.config, settings.path,
+                        settings.payload, settings.without(key), removal_inventory(settings.config, key),
+                        projects.get(key))
+
+
+def finish_leftover_removal(plan: LeftoverPlan, *, approve: Callable[[int], bool]) -> dict:
+    """Withdraw the leftover's passages, then its section of the settings file. A removal that stops between the two
+    leaves a smaller leftover, which the next one finishes."""
+    from daecore.workspace.config_transaction import finish_unlisted_removal
+
+    key = plan.entry.workspace_id
+    if not approve(plan.inventory.chunk_count):
+        return {'workspace_id': key, 'cancelled': True}
+    generations.refuse_next_generation_candidate(plan.config.index_path)
+    if removal_inventory(plan.config, key) != plan.inventory:
+        raise ValueError('indexed files changed after removal approval; review a new plan')
+    _release_links(plan)
+    with prepare_workspace_withdrawal(plan.config, key, expected_config_hash=plan.config.registry_signature,
+                                      expected_inventory=plan.inventory) as withdrawal:
+        finish_unlisted_removal(key, expected_registry=plan.registry, preimage=plan.preimage,
+                                postimage=plan.postimage, before_publish=withdrawal.commit)
+    return {'workspace_id': key, 'removed_chunks': withdrawal.removed_chunks, 'already_removed': False}
+
+
+def _release_links(plan: LeftoverPlan) -> None:
+    """Free the projects linked to it, as an ordinary removal does, so that another folder can take them.
+
+    First, because the memory store's lock may not be taken under the index lease that the withdrawal holds. If the
+    withdrawal is refused after all, nothing in use is lost: a link to an unlisted workspace already counts for nothing.
+    """
+    from daecore.workspace.availability import RemovalDeferred
+    from daecore.workspace.config_transaction import configuration_writer_locks
+    from daecore.workspace.project_membership import apply_project
+    from daecore.workspace.registry import load_registry
+
+    with configuration_writer_locks():
+        if load_registry() != plan.registry or plan.config_path.read_bytes() != plan.preimage:
+            raise RemovalDeferred('configuration changed after removal approval; review a new plan')
+        if plan.descriptor is not None and plan.descriptor.minted_here:
+            apply_project(plan.registry, plan.descriptor, removed=True, config=plan.config)
+
+
+@dataclass(frozen=True)
+class _Settings:
+    """The settings file, and the configuration it gives once the sections of unlisted workspaces are ignored: with
+    one of them the file does not load."""
+
+    path: Path
+    payload: bytes
+    unlisted: frozenset[str]
+    config: Any
+
+    @classmethod
+    def read(cls, registry) -> _Settings:
+        from daecore.config import (
+            authority_config_path,
+            config_from_authority,
+            parse_authority_document,
+            validate_authority_document,
+        )
+
+        path = authority_config_path()
+        payload = path.read_bytes()
+        unlisted = frozenset(parse_authority_document(payload, source=path).stanzas) - {
+            entry.workspace_id for entry in registry.workspaces}
+        listed = parse_authority_document(_without_sections(payload, unlisted), source=path)
+        validate_authority_document(listed, registry)
+        return cls(path, payload, unlisted, config_from_authority(listed, registry=registry))
+
+    def without(self, workspace_id: str) -> bytes:
+        return _without_sections(self.payload, self.unlisted & {workspace_id})
+
+
+def _without_sections(payload: bytes, workspace_ids: Collection[str]) -> bytes:
+    import tomlkit
+
+    if not workspace_ids:
+        return payload
+    document = tomlkit.parse(payload.decode('utf-8'))
+    for key in workspace_ids:
+        del document['workspace'][key]
+    return tomlkit.dumps(document).encode('utf-8')
+
+
+def _projects(registry, config) -> Mapping[str, Any]:
+    """The projects saved memories belong to, which keep a name after the list has lost it. An ID needs none, so a
+    memory store that cannot be read only costs the names."""
+    from daecore.workspace import project_membership
+
+    try:
+        return project_membership.read_projects(registry, config=config).descriptors
+    except Exception:  # noqa: BLE001 - the workspace ID still selects it
+        return {}
+
+
+def _selectors(workspace_id: str, name: str | None) -> tuple[str, ...]:
+    from daecore.workspace.identity import qualified_name
+
+    return (workspace_id,) if name is None else (workspace_id, name, qualified_name(name, workspace_id))
+
+
+def _labels(registry, names: Mapping[str, str | None]) -> dict[str, str]:
+    from daecore.workspace.identity import qualified_name
+    from daecore.workspace.project_links import UNKNOWN_PROJECT
+
+    uses = Counter([*(entry.display_name for entry in registry.workspaces), *names.values()])
+    return {key: key if name in (None, UNKNOWN_PROJECT) else name if uses[name] == 1 else qualified_name(name, key)
+            for key, name in names.items()}

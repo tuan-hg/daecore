@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import term
+from daecore import envconf, term
 from daecore.config import Config
 from daecore.retrieval.build import candidate_start
 from daecore.retrieval.build.candidate_start import CandidateRequest, LedgerStart
-from daecore.retrieval.build.loss_checks import EmptyRebuildError
+from daecore.retrieval.build.loss_checks import EmptyRebuildError, LossNotProven
 from daecore.retrieval.build.workspaces import CandidateWorkspace
 from daecore.retrieval.index_state import derived_index_artifacts_exist, memory_only_index_exists
 
@@ -137,6 +138,30 @@ def plan_candidate(config, registry, enabled, request: CandidateRequest, approva
     return plan
 
 
+def require_every_held_workspace(config, registry, plan: Plan) -> None:
+    """Refuse a build that starts empty and leaves out a workspace the served index holds.
+
+    The build refuses this too, but only once its candidate exists, and a candidate left behind blocks the
+    `daecore remove` that the refusal asks for.
+    """
+    from daecore.retrieval.build.pipeline import open_serving
+    from daecore.retrieval.build.served_evidence import served_workspaces
+    from daecore.retrieval.build.source_selection import LEFT_OUT, unread_refusal
+    from daecore.retrieval.workspace_withdrawal import leftover_labels
+
+    request = plan.request
+    if plan.start.start == 'copy' or envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'):
+        return
+    with ExitStack() as stack:
+        serving, _reusable = open_serving(request.serving_path, reuse_inference_artifacts=False, connections=stack)
+        held = served_workspaces(serving)
+    taken = {workspace.workspace_id for workspace in request.workspaces} - plan.unavailable.keys()
+    if held - taken:
+        unlisted = held - {entry.workspace_id for entry in registry.workspaces}
+        raise LossNotProven(unread_refusal({key: plan.unavailable.get(key, LEFT_OUT) for key in held - taken},
+                                           leftover_labels(registry, unlisted, config=config)))
+
+
 @dataclass(frozen=True)
 class _PlanInputs:
     """What each attempt at a plan is made from: the saved settings, the approvals given for the build, if any, and
@@ -183,4 +208,5 @@ class _PlanInputs:
         return tuple(workspaces), selections
 
 
-__all__ = ['Plan', 'current_settings', 'enabled_workspaces', 'plan_candidate', 'select_refresh']
+__all__ = ['Plan', 'current_settings', 'enabled_workspaces', 'plan_candidate', 'require_every_held_workspace',
+           'select_refresh']

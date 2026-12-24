@@ -142,6 +142,7 @@ def rebuild_index_leased(config, registry, *, workspace_id=None, cold=False, wor
     if plan.start is None:
         return results.publication_result(mode='workspace', skipped=[scope], unavailable_workspaces=plan.unavailable,
                                           publication_incomplete='workspace-unavailable')
+    build_plan.require_every_held_workspace(config, registry, plan)
     hooks = CallerHooks(precommit_validator=precommit_validator, documents_sealed=documents_sealed,
                         on_first_search=on_first_search, embedder_factory=embedder_factory,
                         yield_to_manual_priority=yield_to_manual_priority)

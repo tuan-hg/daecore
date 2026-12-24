@@ -576,5 +576,6 @@ def validate_against_registry(doc: AuthorityDocument, registry) -> None:
             doc.path,
             'stanza(s) for unregistered workspace(s): '
             + ', '.join(unknown)
-            + '; remove the stanza or absorb the workspace',
+            + '; run ' + ' and '.join(f'`daecore remove {key}`' for key in unknown)
+            + f' to finish removing {"it" if len(unknown) == 1 else "them"}',
         )

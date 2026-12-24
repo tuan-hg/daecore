@@ -151,10 +151,15 @@ def test_settings_check_names_the_keys_the_settings_file_carries_in_vain(tmp_pat
     assert result.details == ("old_table", "setup.daemon.bind_host")
 
 
-def test_settings_check_bounds_any_number_and_length_of_ignored_keys(tmp_path) -> None:
+def test_settings_check_bounds_any_number_and_length_of_ignored_keys(tmp_path, monkeypatch) -> None:
     from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+    from tests._helpers.workspace_registry import save_registry
 
-    long_stanza = f'[workspace.ws-{"a" * 600}]\n' + ''.join(f'old_{n} = 1\n' for n in range(25))
+    long_id = f'ws-{"a" * 600}'
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    save_registry(Registry(workspaces=(WorkspaceEntry(long_id, 'notes', str(tmp_path)),)))
+    long_stanza = f'[workspace.{long_id}]\n' + ''.join(f'old_{n} = 1\n' for n in range(25))
     (tmp_path / "daecore.toml").write_text('schema_version = 2\n' + long_stanza, encoding="utf-8")
 
     result = SettingsFileProvider(tmp_path).observe(

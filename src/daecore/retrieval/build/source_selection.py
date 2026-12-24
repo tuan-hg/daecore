@@ -120,6 +120,7 @@ def build_blocker(config, *, copies: bool) -> tuple[str, str] | None:
     from daecore import envconf, file_probe
     from daecore.retrieval.build.global_build import resolve_rebuild_source
     from daecore.retrieval.build.served_evidence import served_workspaces
+    from daecore.retrieval.workspace_withdrawal import leftover_labels
     from daecore.storage.index import connections
     from daecore.workspace.availability import left_out_now
     from daecore.workspace.registry import load_registry
@@ -134,8 +135,10 @@ def build_blocker(config, *, copies: bool) -> tuple[str, str] | None:
         unread = {entry.workspace_id: 'disabled' for entry in registry.workspaces
                   if entry.disabled and entry.workspace_id in held}
         unread |= left_out_now([entry for entry in enabled if entry.workspace_id in held])
+        listed = {entry.workspace_id for entry in registry.workspaces}
+        unread |= dict.fromkeys(held - listed, LEFT_OUT)
         if unread:
-            return describe_unread(registry, unread)
+            return describe_unread(registry, unread, leftover_labels(registry, held - listed, config=config))
     if registry.workspaces and not enabled:
         one = selector_argument(registry.workspaces[0], registry) if len(registry.workspaces) == 1 else None
         return 'every workspace is disabled', (f'run `daecore enable {one}`' if one else
@@ -143,27 +146,29 @@ def build_blocker(config, *, copies: bool) -> tuple[str, str] | None:
     return None
 
 
-def unread_refusal(unread: Mapping[str, str]) -> str:
+def unread_refusal(unread: Mapping[str, str], labels: Mapping[str, str] | None = None) -> str:
     """Why a build that starts empty cannot go on without the workspaces in ``unread``, and what helps."""
     from daecore.workspace.registry import load_registry
 
-    problem, fix = describe_unread(load_registry(), unread)
+    problem, fix = describe_unread(load_registry(), unread, labels)
     return f'{problem}; {fix}, then try again' if fix else problem
 
 
-def describe_unread(registry, unread: Mapping[str, str]) -> tuple[str, str]:
+def describe_unread(registry, unread: Mapping[str, str], labels: Mapping[str, str] | None = None) -> tuple[str, str]:
     """Why a build that starts empty cannot read each workspace in ``unread``, and what the person can do about it.
 
-    ``unread`` gives each workspace's ID with the reason found: one of ``left_out``'s, or the build's own.
+    ``unread`` gives each workspace's ID with the reason found: one of ``left_out``'s, or the build's own. ``labels``
+    names those the registry no longer does; one without a label goes by its ID.
     """
     from daecore.workspace.scope import command_argument, display_label
 
-    problems, folders, replaced, disabled, removing = [], [], [], [], []
+    problems, folders, replaced, disabled, removing, leftovers = [], [], [], [], [], []
     for key, why in sorted(unread.items()):
         entry = registry.get(key)
-        name = key if entry is None else display_label(entry, registry)
+        name = (labels or {}).get(key, key) if entry is None else display_label(entry, registry)
         if entry is None:
             problems.append(f'{name} is not registered')
+            leftovers.append(name)
         elif entry.disabled:
             problems.append(f'{name} is disabled')
             disabled.append(name)
@@ -194,4 +199,6 @@ def describe_unread(registry, unread: Mapping[str, str]) -> tuple[str, str]:
                      'if you no longer need it')
     if removing:
         fixes.append(f'run `daecore remove {command(removing)}` to finish removing it')
+    if leftovers:
+        fixes.append(f'run `daecore remove {command(leftovers)}` to clear what is left of it')
     return f'a full rebuild reads every file again, but {"; ".join(problems)}', '; '.join(fixes)

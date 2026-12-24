@@ -22,13 +22,29 @@ def settings_port(home: Path) -> int:
     return build_setup_config(document.raw.get("setup") or {}).daemon_port
 
 
+class _WorkspacesDiffer(ValueError):
+    """The settings file is sound, but it does not load beside the workspace list."""
+
+
 def _load_settings_document(path: Path):
-    """Parse the settings file and check each value as runtime readers will."""
-    from daecore.config import load_authority_document, resolve_authority_values
-    from daecore.workspace.registry import Registry
+    """Parse the settings file and check each value, and its workspaces, as runtime readers will."""
+    from daecore.config import (
+        load_authority_document,
+        resolve_authority_values,
+        validate_against_registry,
+    )
+    from daecore.workspace.registry import Registry, load_registry
 
     document = load_authority_document(path)
     resolve_authority_values(document, Registry())
+    try:
+        registry = load_registry(path.parent)
+    except (OSError, ValueError):
+        return document  # An unreadable list is no fault of this file.
+    try:
+        validate_against_registry(document, registry)
+    except ValueError as exc:
+        raise _WorkspacesDiffer from exc
     return document
 
 
@@ -53,19 +69,20 @@ class SettingsFileProvider(Check):
     """
 
     provider_id = "runtime.settings.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(self, home: Path, *, document_loader: Callable[[Path], object] | None = None, clock=utc_now) -> None:
         super().__init__(clock=clock)
         self._path = Path(home) / "daecore.toml"
+        self._workspace_list = Path(home) / "workspaces.toml"
         self._document_loader = document_loader or _load_settings_document
-        # A saved settings file is re-checked on the background service's next pass.
+        # A saved settings file or workspace list is re-checked on the background service's next pass.
         self._watch = SubjectWatch(clock)
         self.evidence_changed_at = self._watch.evidence_changed_at
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_own(health)
-        self._watch.look((self._path,))
+        self._watch.look((self._path, self._workspace_list))
         from daecore.workspace.registry import (
             RegistryRenameRequiredError,
             require_current_registry_name,
@@ -82,8 +99,10 @@ class SettingsFileProvider(Check):
         except Exception as exc:  # noqa: BLE001 - an invalid file is the evidence
             from daecore.config import setting_at_fault
 
-            fault = setting_at_fault(exc, self._path)
-            return self._failed("configuration_authority_invalid", 1, (fault,) if fault else ())
+            differ = isinstance(exc, _WorkspacesDiffer)
+            fault = setting_at_fault(exc.__cause__ if differ else exc, self._path)
+            return self._failed("configuration_workspaces_differ" if differ else "configuration_authority_invalid", 1,
+                                (fault,) if fault else ())
         if not ignored_keys:
             return self._result(ObservationVerdict.PASS, "settings_file_verified", {"configuration_files": 1})
         # Names only, never values: a key path is structure, not content.

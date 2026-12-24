@@ -92,6 +92,10 @@ FINDINGS: dict[str, Finding] = {
         "The settings file could not be read.",
         fix="Run `daecore setup --check`.",
     ),
+    "configuration_workspaces_differ": Finding(
+        "The settings file and the workspace list do not name the same workspaces, so the settings do not load.",
+        fix="Do what the message here says, then run `daecore doctor` again.",
+    ),
     "configuration_keys_ignored": Finding(
         "The settings file has keys this version ignores.",
         fix="Correct or remove the listed keys in `daecore.toml`.",
@@ -448,6 +452,14 @@ FINDINGS: dict[str, Finding] = {
             Count("unlisted_folders", "folder Daecore cannot list", "folders Daecore cannot list"),
             Count("overdue_folders", "for more than 24 hours", "for more than 24 hours"),
         ),
+    ),
+    "workspace_leftovers": Finding(
+        "The search index still holds files of a workspace that the workspace list no longer names.",
+        fix=(
+            "Run the `daecore remove` command shown here. It clears what is left of the workspace and keeps saved "
+            "memories and the original files."
+        ),
+        counts=(Count("leftover_workspaces", "workspace left over", "workspaces left over"),),
     ),
     "workspace_rules_pending": Finding(
         "The search index does not follow the current file rules of every workspace yet.",

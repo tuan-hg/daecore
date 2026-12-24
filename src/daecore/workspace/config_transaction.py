@@ -301,6 +301,47 @@ def run_removal_transaction(entry, *, expected_registry, compose_authority, befo
     )
 
 
+def finish_unlisted_removal(workspace_id, *, expected_registry, preimage, postimage, before_publish) -> None:
+    """Drop the settings section of a workspace the registry no longer names, after its corpus withdrawal commits.
+
+    ``before_publish`` commits that withdrawal under the configuration locks. No journal is needed: whatever a crash
+    leaves is still a leftover, and removing it again finishes.
+    """
+    from daecore import file_probe
+    from daecore._atomic_file import atomic_write_bytes
+    from daecore.config import (
+        AuthorityConfigError,
+        authority_config_path,
+        parse_authority_document,
+        recovery_copy_path,
+        update_recovery_copy,
+        validate_authority_document,
+    )
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION, effect=Effect.MUTATE,
+    ), configuration_writer_locks():
+        if file_probe.path_exists(config_transaction_path()):
+            raise OSError('an earlier workspace change needs recovery before removal')
+        path, registry = authority_config_path(), workspace_registry.load_registry()
+        if registry.get(workspace_id) is not None or registry != expected_registry or path.read_bytes() != preimage:
+            raise ValueError('configuration changed after removal approval; review a new plan')
+        before_publish()
+        if postimage == preimage:
+            return
+        if not atomic_write_bytes(path, postimage):
+            raise OSError(f'could not write {path}')
+        try:
+            validate_authority_document(parse_authority_document(postimage, source=path), registry)
+        except AuthorityConfigError:
+            return  # Another leftover's section keeps the file from loading, so it is no copy to fall back on.
+        update_recovery_copy(postimage, recovery_copy_path())
+
+
 def _run_membership_transaction(
     entry, *, expected_registry, compose_authority, remove=False, before_publish=None,
 ):
@@ -763,6 +804,7 @@ __all__ = [
     'authority_config_lock_path',
     'configuration_writer_locks',
     'config_transaction_path',
+    'finish_unlisted_removal',
     'provision_authority',
     'recover_config_transaction',
     'replace_workspace_if_current',

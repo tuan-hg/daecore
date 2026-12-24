@@ -30,7 +30,7 @@ from daecore.storage.index import connections, metadata, pointer
 from daecore.workspace.filesystem import parse_root_identity, root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry
 from daecore.workspace.scope import command_argument
-from tests._helpers.workspace_registry import register_workspace
+from tests._helpers.workspace_registry import register_workspace, save_registry
 from tests.daemon.test_update_transaction import installation as _installation_fixture
 
 installation = _installation_fixture
@@ -75,6 +75,11 @@ class _Indexed:
         """Leave the update nothing to read for ``photos``."""
         if how == 'disabled':
             assert self.run('disable photos') == 0
+        elif how == 'unlisted':  # Deleted by hand from the workspace list and the settings.
+            from tests.indexing.test_global_build import _sync_stanzas
+
+            save_registry(Registry(workspaces=tuple(e for e in load_registry().workspaces if e.display_name != 'photos')))
+            _sync_stanzas()
         elif how == 'deleted':
             shutil.rmtree(self.folders['photos'])
         elif how == 'replaced':  # As by a fresh clone. The copy exists beside the original, so it is another folder.
@@ -148,6 +153,8 @@ _DISABLED_FIX = ('run `daecore enable photos`, or `daecore remove photos` if you
      'run `daecore add {folder}` to use the folder that is there now, then run `daecore update`', 'add'),
     ('disabled', 'photos is disabled', _DISABLED_FIX, 'enable'),
     ('disabled', 'photos is disabled', _DISABLED_FIX, 'remove'),
+    ('unlisted', 'ws-photos is not registered',
+     'run `daecore remove ws-photos` to clear what is left of it, then run `daecore update`', 'remove'),
 ])
 def test_an_update_that_cannot_read_every_file_changes_nothing_until_its_advice_is_followed(
         indexed, monkeypatch, lost, problem, advice, fix):
@@ -158,9 +165,9 @@ def test_an_update_that_cannot_read_every_file_changes_nothing_until_its_advice_
     result = indexed.update()
 
     photos = load_registry().get('ws-photos')
-    folder = photos.root_path
+    folder = photos.root_path if photos else ''
     # A move is proven by the folder's number and creation time, which not every system gives.
-    moved = 'has moved' if all(parse_root_identity(photos.root_identity)[1:3]) else 'is missing'
+    moved = 'has moved' if photos and all(parse_root_identity(photos.root_identity)[1:3]) else 'is missing'
     assert (result['status'], indexed.pauses) == ('failed', [])
     assert result['detail'] == ('the search index cannot be rebuilt for this version: a full rebuild reads every file '
                                 f'again, but {problem.format(folder=folder, moved=moved)}')
@@ -293,4 +300,5 @@ def test_the_message_names_every_workspace_and_gives_each_kind_of_problem_its_ow
                    'or `daecore remove <workspace>` if it is gone; '
                    "run `daecore add 'D:/my tools'` to use the folder that is there now; "
                    "run `daecore enable 'old site'`, or `daecore remove 'old site'` if you no longer need it; "
-                   'run `daecore remove drafts` to finish removing it')
+                   'run `daecore remove drafts` to finish removing it; '
+                   'run `daecore remove ws-6` to clear what is left of it')

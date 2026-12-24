@@ -35,6 +35,8 @@ class RetrievalInspection:
     # Workspaces still to follow the current rules, None when the rules cannot be read. The service or a sync applies
     # them in place, so this is work to come, not a fault of the generation.
     workspaces_owing_rules: int | None = 0
+    # The command that clears each workspace the index holds and the workspace list no longer names.
+    leftovers: tuple[str, ...] = ()
     # The generation cannot serve both search lanes under the installed models,
     # so the daemon refuses every content call until it is rebuilt.
     index_faults: int = 0
@@ -56,6 +58,8 @@ class RetrievalInspection:
             counts['index_faults'] = self.index_faults
         if self.workspaces_owing_rules:
             counts['workspaces_owing_rules'] = self.workspaces_owing_rules
+        if self.leftovers:
+            counts['leftover_workspaces'] = len(self.leftovers)
         if self.functional_probes == 1:
             counts['keyword_probe_skipped'] = 1
         counts |= self._consistency()
@@ -135,10 +139,12 @@ def capture_served(index_path: Path) -> tuple[Any | None, dict[str, object]]:
 
 def _look_quickly(config: Any, generation: int | None, connection: Any) -> RetrievalInspection:
     from daecore.retrieval.searcher import index_fault
+    from daecore.retrieval.workspace_withdrawal import leftover_removals
 
     if index_fault(connection, config.embedder_model) is not None:
         return RetrievalInspection(present=True, generation=generation, index_faults=1)
-    return RetrievalInspection(present=True, generation=generation, **settings_faults(config, connection))
+    return RetrievalInspection(present=True, generation=generation, leftovers=leftover_removals(config, connection, named=False),
+                               **settings_faults(config, connection))
 
 
 def settings_faults(config: Any, connection: Any) -> dict[str, int | None]:

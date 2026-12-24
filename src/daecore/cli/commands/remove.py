@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -10,7 +11,12 @@ from daecore.cli import machine
 
 
 def cmd_remove(args) -> int:
-    from daecore.retrieval.workspace_withdrawal import finish_removal, plan_removal
+    from daecore.retrieval.workspace_withdrawal import (
+        find_leftover,
+        finish_leftover_removal,
+        finish_removal,
+        plan_removal,
+    )
     from daecore.storage.index.generations import GenerationLeaseHeldError
     from daecore.workspace.availability import RemovalDeferred, cancel_removal
     from daecore.workspace.recovery import (
@@ -18,7 +24,12 @@ def cmd_remove(args) -> int:
         require_settled_configuration,
     )
     from daecore.workspace.registry import load_registry
-    from daecore.workspace.scope import display_label, resolve_selector
+    from daecore.workspace.scope import (
+        AmbiguousWorkspaceError,
+        WorkspaceSelectorError,
+        display_label,
+        resolve_selector,
+    )
 
     as_json = bool(getattr(args, 'json', False))
     dry_run = bool(getattr(args, 'dry_run', False))
@@ -42,8 +53,18 @@ def cmd_remove(args) -> int:
             else:
                 recover_workspace_configuration()
             registry = load_registry()
-            entry = resolve_selector(registry, args.workspace)
-            label = display_label(entry, registry)
+            leftover = None
+            try:
+                entry = resolve_selector(registry, args.workspace)
+                label = display_label(entry, registry)
+            except AmbiguousWorkspaceError:
+                raise
+            except WorkspaceSelectorError:
+                with term.loading('Looking for what is left of it', flow=flow):
+                    leftover = find_leftover(registry, args.workspace)
+                if leftover is None:
+                    raise
+                entry, label = leftover.entry, leftover.label
             if cancel:
                 if dry_run:
                     result = {'workspace_id': entry.workspace_id, 'action': 'preview', 'change': 'cancel_removal',
@@ -55,8 +76,12 @@ def cmd_remove(args) -> int:
                 from daecore.retrieval.rebuild import wait_for_manual_build
                 from daecore.storage.index.generations import manual_build_priority
 
-                with term.loading('Reading the workspace inventory', flow=flow):
-                    plan = plan_removal(entry)
+                if leftover is not None:
+                    plan, finish = leftover, partial(finish_leftover_removal, leftover)
+                else:
+                    with term.loading('Reading the workspace inventory', flow=flow):
+                        plan = plan_removal(entry)
+                    finish = partial(finish_removal, entry, plan=plan)
                 if dry_run:
                     result = {'workspace_id': entry.workspace_id, 'action': 'preview', 'change': 'remove',
                               'chunk_count': plan.inventory.chunk_count,
@@ -89,7 +114,7 @@ def cmd_remove(args) -> int:
                                 priority.enter_context(manual_build_priority('workspace removal'))
                         return decision.approved
 
-                    result = wait_for_manual_build(lambda: finish_removal(entry, approve=approve, plan=plan))
+                    result = wait_for_manual_build(lambda: finish(approve=approve))
                 if result.get('cancelled'):
                     from daecore.approval import close_unapproved
 
@@ -155,9 +180,13 @@ def _render_plan(plan, label: str, *, stream) -> None:
     """The removal as aligned rows, as setup's review shows its plan: what goes and what stays."""
     chunks, files = plan.inventory.chunk_count, len(plan.inventory.documents)
     dot = term.glyph('·', stream)
+    unlisted = plan.entry.availability == 'unlisted'
+    section = f' {dot} its section of daecore.toml' if unlisted and plan.in_settings else ''
     rows = [
-        ('Workspace', label), ('Folder', str(Path(plan.entry.root_path))),
-        ('Removes', f'{term.count(files, "file")} {dot} {term.count(chunks, "passage")} from Daecore'),
+        ('Workspace', label),
+        ('Found', 'only what is left of it; the workspace list no longer names it') if unlisted
+        else ('Folder', str(Path(plan.entry.root_path))),
+        ('Removes', f'{term.count(files, "file")} {dot} {term.count(chunks, "passage")} from Daecore{section}'),
         ('Keeps', 'saved memories, and the original files on disk'),
     ]
     if plan.entry.availability == 'removing':

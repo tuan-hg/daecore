@@ -75,7 +75,7 @@ class RetrievalProvider:
         return ProviderResult(
             verdict, digest_evidence(self.provider_id, verdict, reason, counts), reason_code=reason, counts=counts,
             observed_at=self._clock(), measures=inspection.measures(),
-            details=(inspection.unknown_format,) if inspection.unknown_format else ())
+            details=(inspection.unknown_format,) if inspection.unknown_format else inspection.leftovers[:20])
 
     def _judge(self, inspection: RetrievalInspection) -> tuple[ObservationVerdict, str]:
         if not inspection.present:
@@ -90,6 +90,8 @@ class RetrievalProvider:
             return ObservationVerdict.FAIL, "retrieval_index_unusable"
         if inspection.consistency_faults:
             return ObservationVerdict.FAIL, "retrieval_generation_inconsistent"
+        if inspection.leftovers:
+            return ObservationVerdict.WARN, "workspace_leftovers"
         if inspection.workspaces_owing_rules:
             return ObservationVerdict.WARN, "workspace_rules_pending"
         return ObservationVerdict.PASS, "retrieval_generation_verified"

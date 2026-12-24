@@ -16,8 +16,11 @@ This is the settings file for the whole installation and its registered
 workspaces. There is no `--config` flag. Repository-local `daecore.toml` and
 `.daecoreignore` files have no effect; setup and `add` do not import them.
 
-`workspaces.toml` is a separate, machine-written registry. Do not put settings
-in it. A leftover `<home>/config.toml` is refused even beside `workspaces.toml`:
+`workspaces.toml` is a separate, machine-written registry. Do not edit it: use
+`daecore add` and `daecore remove`. If a workspace was deleted from it by hand,
+`daecore remove WORKSPACE` still clears what Daecore holds of it.
+
+A leftover `<home>/config.toml` is refused even beside `workspaces.toml`:
 
 1. Stop the daemon.
 2. Rename the old registry to `workspaces.toml`. If both exist, keep them and
