@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.term.clock import fixed_clock  # noqa: E402
 from tests.term.shape import strip_ansi  # noqa: E402
 
 # One moment and one time zone for every screen, so that "12 min ago" and a date stay as drawn on every computer.
@@ -288,16 +289,14 @@ class Still:
 
     def text(self, columns: int, stream) -> str:
         """The command and its screen as a terminal ``columns`` wide shows them, without elapsed times."""
-        from daecore import resources, time_utils
-        from daecore.resources import artifacts
+        from daecore import time_utils
         from daecore.term.live_row import LiveRow, Silent
         from daecore.term.wrapping import wrap_row
 
         quiet = LiveRow(stream, display=Silent())  # no loader, however long a slow computer takes
         with (patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}),
               patch.object(time_utils, '_machine_calendar', time_utils.UTC_CALENDAR),
-              patch.object(time_utils, 'utc_now', lambda: NOW), patch.object(resources, 'utc_now', lambda: NOW),
-              patch.object(artifacts, 'utc_now', lambda: NOW), redirect_stdout(stream), redirect_stderr(stream)):
+              fixed_clock(NOW), redirect_stdout(stream), redirect_stderr(stream)):
             self.show()
         quiet.close()
         screen = _ELAPSED.sub('', stream.getvalue()).strip('\n')
