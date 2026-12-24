@@ -1,8 +1,7 @@
-"""Render the README's retained local observations through the terminal facade.
+"""Draw the documentation's terminal pictures in light and dark SVG, or verify them with --check.
 
-Run with the development Python and PYTHONPATH=src. This reads only the reviewed
-example.json and writes SVG/HTML artwork; no product command or store is opened.
-Render each HTML at its declared viewport, at device scale 2, to make the PNG.
+Run with the development Python and PYTHONPATH=src. It draws example data through the commands' own screen code and
+opens no store. The `add` animation also gets an HTML page, whose frames are captured at device scale 2.
 """
 from __future__ import annotations
 
@@ -11,6 +10,7 @@ import io
 import json
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +29,11 @@ from daecore.term.loader import frame as loader_frame
 from daecore.term.running import Canvas, Running
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.terminal_screens import STILLS  # noqa: E402
+
 OUTPUT = ROOT / 'assets' / 'terminal'
 FRAMES = ROOT / 'dist' / 'terminal-frames'
 # Arms each box-drawing glyph extends to its cell edges: up, right, down, left.
@@ -133,24 +138,6 @@ def record_ingestion(sample: dict, columns: int) -> list[tuple[str, int]]:
     return recording.frames
 
 
-def record_status(panels: list[dict], columns: int) -> list[tuple[str, int]]:
-    recording = Recording('daecore status', columns)
-    recording.add(recording.prompt.rstrip(), 180)
-    for block in panels:
-        term.panel(block['title'], block['rows'], stream=recording.stream)
-        recording.add(recording.prompt + recording.stream.getvalue().lstrip('\n').rstrip(), 450)
-    recording.frames[-1] = (recording.frames[-1][0], 4500)
-    return recording.frames
-
-
-def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]]:
-    """Illustrate a condensed command flow with recorded counts, omitting timing."""
-    with patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}):
-        if name == 'ingestion':
-            return record_ingestion(sample['ingestion'], columns)
-        return record_status(sample['status_panels'], columns)
-
-
 @dataclass(frozen=True)
 class Look:
     """One appearance of the pictures. ``dim`` replaces the terminal's own dim on a light ground."""
@@ -160,23 +147,26 @@ class Look:
     foreground: tuple[int, int, int]
     cyan: tuple[int, int, int]
     green: tuple[int, int, int]
+    yellow: tuple[int, int, int]
+    red: tuple[int, int, int]
     border: str
     dim: str | None = None
 
     @property
     def theme(self) -> TerminalTheme:
         palette = [self.foreground] * 8
-        palette[2], palette[6] = self.green, self.cyan
+        palette[1], palette[2], palette[3], palette[6] = self.red, self.green, self.yellow, self.cyan
         return TerminalTheme(self.background, self.foreground, palette, palette)
 
 
 LOOKS = (
-    Look('dark', (16, 23, 20), (238, 234, 226), (112, 207, 207), (75, 151, 108), '#2a3b33'),
-    Look('light', (245, 243, 237), (22, 40, 31), (0, 101, 107), (40, 117, 69), '#d5d0c3', dim='#59685e'),
+    Look('dark', (16, 23, 20), (238, 234, 226), (112, 207, 207), (75, 151, 108), (224, 176, 72), (240, 120, 110),
+         '#2a3b33'),
+    Look('light', (245, 243, 237), (22, 40, 31), (0, 101, 107), (40, 117, 69), (138, 97, 0), (176, 42, 36), '#d5d0c3', dim='#59685e'),
 )
 
 
-def export_frame(frame: str, columns: int, rows: int, look: Look, title: str) -> str:
+def export_frame(frame: str, columns: int, rows: int, look: Look) -> str:
     console = Console(file=io.StringIO(), record=True, width=columns, height=1000,
                       force_terminal=True, color_system='truecolor', legacy_windows=False, _environ={})
     text = Text.from_ansi(frame)
@@ -186,7 +176,7 @@ def export_frame(frame: str, columns: int, rows: int, look: Look, title: str) ->
     rendered_rows = len(console.render_lines(text, pad=False))
     console.print(text)
     console.print('\n' * max(0, rows - rendered_rows), end='')
-    svg = console.export_svg(title=title, theme=look.theme, clear=False, font_aspect_ratio=0.55)
+    svg = console.export_svg(title='', theme=look.theme, clear=False, font_aspect_ratio=0.55)
     svg = re.sub(r'@font-face\s*\{.*?\}', '', svg, flags=re.S)
     svg = svg.replace('Fira Code, monospace', 'Consolas, "Liberation Mono", monospace')
     return re.sub(r'<circle[^>]*/>', '', svg)
@@ -194,6 +184,8 @@ def export_frame(frame: str, columns: int, rows: int, look: Look, title: str) ->
 
 SVG = 'http://www.w3.org/2000/svg'
 CELL = 11
+# The room Rich leaves at the top for a window title, which these pictures do not have.
+_TITLE_BAR = 26
 
 
 class Glyphs:
@@ -253,10 +245,12 @@ def fixed_cells(svg: str, height: float, *, border_color: str) -> str:
     ET.register_namespace('', SVG)
     root = ET.fromstring(svg)
     width = root.attrib['viewBox'].split()[2]
-    root.set('viewBox', f'0 0 {width} {height}')
+    height -= _TITLE_BAR
+    root.set('viewBox', f'0 {_TITLE_BAR} {width} {height}')
     root.set('width', width)
     root.set('height', str(height))
     for rect in root.findall(f'{{{SVG}}}rect'):
+        rect.set('y', str(_TITLE_BAR + 1))
         rect.set('height', str(height - 2))
         rect.set('stroke', border_color)
         rect.set('stroke-width', '1')
@@ -305,38 +299,59 @@ def player(artwork: list[str], durations: list[int], look: Look, width: str, hei
             'if(location.search.includes("play"))window.play();</script>')
 
 
-TITLES = {'ingestion': 'Add documents', 'status': 'Selected status output'}
+def pictures(look: Look, suffix: str, columns: int):
+    """Each picture's file name and frames. A still has one frame."""
+    with patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}):
+        sample = json.loads((OUTPUT / 'example.json').read_text(encoding='utf-8'))
+        yield f'ingestion{suffix}-{look.name}', record_ingestion(sample['ingestion'], columns)
+        for still in STILLS:
+            yield f'{still.key}{suffix}-{look.name}', [(still.text(columns, Terminal()), 0)]
 
 
-def draw(sample: dict, name: str, columns: int, look: Look, stem: str) -> None:
-    """Write one picture: its last frame as SVG, and every frame for the animation."""
-    frames = render_frames(sample, name, columns)
+def draw(frames: list[tuple[str, int]], columns: int, look: Look) -> list[str]:
     measurement = Console(width=columns, height=1000, _environ={})
     rows = max(len(measurement.render_lines(Text.from_ansi(frame), pad=False)) for frame, _ in frames)
-    artwork = [export_frame(frame, columns, rows, look, TITLES[name]) for frame, _ in frames]
+    artwork = [export_frame(frame, columns, rows, look) for frame, _ in frames]
     tallest = max(float(re.search(r'viewBox="0 0 [\d.]+ ([\d.]+)"', svg)[1]) for svg in artwork)
-    artwork = [fixed_cells(svg, tallest, border_color=look.border) for svg in artwork]
-    (OUTPUT / f'{stem}.svg').write_text(artwork[-1], encoding='utf-8')
-    width, height = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', artwork[-1]).groups()
-    durations = [duration for _, duration in frames]
+    return [fixed_cells(svg, tallest, border_color=look.border) for svg in artwork]
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--assemble-gifs', action='store_true')
+    parser.add_argument('--check', action='store_true', help='fail if a picture is missing, stale or unexpected')
+    args = parser.parse_args(argv)
+    if args.assemble_gifs:
+        assemble_gifs()
+        return 0
+    drawn = {}
+    for look in LOOKS:
+        for suffix, columns in (('', 76), ('-mobile', 44)):
+            for stem, frames in pictures(look, suffix, columns):
+                # A row that fills the drawing's whole width would wrap in it, so it gets one more column.
+                artwork = draw(frames, columns + 1, look)
+                drawn[OUTPUT / f'{stem}.svg'] = artwork[-1].encode('utf-8')
+                if len(frames) > 1 and not args.check:
+                    write_player(stem, artwork, [duration for _, duration in frames], look)
+    if args.check:
+        stale = [path.name for path, data in drawn.items() if not path.is_file() or path.read_bytes() != data]
+        extra = [path.name for path in OUTPUT.glob('*.svg') if path not in drawn]
+        for name in stale + extra:
+            print(f'out of date: assets/terminal/{name}', file=sys.stderr)
+        return 1 if stale or extra else 0
+    for path, data in drawn.items():
+        path.write_bytes(data)
+    print(f'wrote {len(drawn)} pictures to {OUTPUT.relative_to(ROOT).as_posix()}')
+    return 0
+
+
+def write_player(stem: str, artwork: list[str], durations: list[int], look: Look) -> None:
+    """The page from which the animation's frames are captured."""
+    width, height = re.search(r'viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"', artwork[-1]).groups()
     (FRAMES / stem).mkdir(parents=True, exist_ok=True)
     (FRAMES / stem / 'frames.json').write_text(json.dumps({'durations': durations}), encoding='utf-8')
     (OUTPUT / f'{stem}.html').write_text(player(artwork, durations, look, width, height), encoding='utf-8')
-    print(f'{stem}: {width} x {height}')
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--assemble-gifs', action='store_true')
-    if parser.parse_args().assemble_gifs:
-        assemble_gifs()
-        return
-    sample = json.loads((OUTPUT / 'example.json').read_text(encoding='utf-8'))
-    for look in LOOKS:
-        for suffix, columns in (('', 76), ('-mobile', 40)):
-            for name in TITLES:
-                draw(sample, name, columns, look, f'{name}{suffix}-{look.name}')
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

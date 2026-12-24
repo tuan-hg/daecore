@@ -47,6 +47,15 @@ daecore remember "Cedar builds previews in a temporary directory to protect the 
 daecore search "Why do Cedar previews use a temporary directory?"
 ```
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/search-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/search-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/search-dark.svg">
+  <img src="../assets/terminal/search-light.svg" alt="daecore search answers with two results. The saved memory comes first, then a passage from docs/previews.md. Each shows its text, a short ID, its estimated usefulness and its date." width="640">
+</picture>
+
+*Example data. The second result comes from an indexed document.*
+
 `daecore remember` also reads text from standard input. Check its result
 before relying on the new memory.
 
@@ -355,6 +364,27 @@ uses, with a warning when retained files need attention. `daecore status -v`
 adds each model, a breakdown of memory and disk use, tool use, retained files
 and the number of current saved memories returned by recall in the last 30 days.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/status-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/status-dark.svg">
+  <img src="../assets/terminal/status-light.svg" alt="daecore status shows that Daecore is online, its last update and backups, and the RAM, GPU memory and disk space it uses. Then it shows two connected agent sessions, 982 saved memories, 266 agent memories and two workspaces with their searchable files and passages." width="640">
+</picture>
+
+*Example data; these are the main sections of the output.*
+
+`daecore memory health` shows what your saved memory is made of. It starts with
+the memories that need attention, when there are any.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/memory-health-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/memory-health-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/memory-health-dark.svg">
+  <img src="../assets/terminal/memory-health-light.svg" alt="daecore memory health shows what 982 saved memories are made of: how many cite a source and return in recall, and bars for their age, the app that saved them and the model that wrote them." width="640">
+</picture>
+
+*Example data; these are selected sections of the output.*
+
 To watch RAM use, run `daecore status -v --watch` in a terminal. The total
 counts the service, its workers and the connections that agent apps start.
 Each process counts once. If the system withholds a reading, Daecore shows
@@ -389,21 +419,6 @@ On Linux, `ps -eo pid,comm` can show `daecore-host` and `daecore-relay`.
 Names take effect after setup or an update and, for existing connections,
 when the agent reconnects. Some systems still show Python or list workers
 separately.
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.png">
-  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="../assets/terminal/status-mobile-light.png">
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-dark.png">
-  <source media="(prefers-reduced-motion: reduce)" srcset="../assets/terminal/status-light.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/status-mobile-dark.gif">
-  <source media="(max-width: 600px)" srcset="../assets/terminal/status-mobile-light.gif">
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/status-dark.gif">
-  <source srcset="../assets/terminal/status-light.gif">
-  <img src="../assets/terminal/status-light.gif" alt="Type daecore status to see two connected agent sessions with 145 recorded MCP calls in the last 24 hours, 1,645 saved memories, 910 agent memories, and two workspaces with 923 searchable files and 8,482 passages in total." width="854">
-</picture>
-
-*Local installation snapshot; workspace names are anonymized. These are selected
-sections of the full status output.*
 
 | To | Run |
 |---|---|

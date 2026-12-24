@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 26 865 414.4" width="865" height="414.4">
+    
+    <style>
+
+    
+    
+
+    .terminal-3502595088-matrix {
+        font-family: Consolas, "Liberation Mono", monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-3502595088-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .terminal-3502595088-r1 { fill: #59685e }
+.terminal-3502595088-r2 { fill: #16281f }
+.terminal-3502595088-r3 { fill: #16281f;font-weight: bold }
+.terminal-3502595088-r4 { fill: #287545 }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-3502595088-clip-terminal">
+      <rect x="0" y="0" width="846.0" height="389.4" />
+    </clipPath>
+    <clipPath id="terminal-3502595088-line-0">
+    <rect x="0" y="1.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-1">
+    <rect x="0" y="25.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-2">
+    <rect x="0" y="50.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-3">
+    <rect x="0" y="74.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-4">
+    <rect x="0" y="99.1" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-5">
+    <rect x="0" y="123.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-6">
+    <rect x="0" y="147.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-7">
+    <rect x="0" y="172.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-8">
+    <rect x="0" y="196.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-9">
+    <rect x="0" y="221.1" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-10">
+    <rect x="0" y="245.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-11">
+    <rect x="0" y="269.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-12">
+    <rect x="0" y="294.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-13">
+    <rect x="0" y="318.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3502595088-line-14">
+    <rect x="0" y="343.1" width="847" height="24.65" />
+            </clipPath>
+    </defs>
+
+    <rect fill="#f5f3ed" stroke="#d5d0c3" stroke-width="1" x="1" y="27" width="863" height="412.4" rx="8" />
+            <g transform="translate(26,22)">
+            
+            
+            
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#terminal-3502595088-clip-terminal)">
+    
+    <g class="terminal-3502595088-matrix">
+    <text class="terminal-3502595088-r1" x="0.0 11.0" y="20" clip-path="url(#terminal-3502595088-line-0)">$ </text><text class="terminal-3502595088-r2" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0" y="20" clip-path="url(#terminal-3502595088-line-0)">daecore search "Why do Cedar previews use a temporary directory?"</text><text class="terminal-3502595088-r2" x="847.0" y="20" clip-path="url(#terminal-3502595088-line-0)">
+</text><text class="terminal-3502595088-r2" x="847.0" y="44.4" clip-path="url(#terminal-3502595088-line-1)">
+</text><text class="terminal-3502595088-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="68.8" clip-path="url(#terminal-3502595088-line-2)">1. Saved memory</text><text class="terminal-3502595088-r2" x="847.0" y="68.8" clip-path="url(#terminal-3502595088-line-2)">
+</text><text class="terminal-3502595088-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0" y="93.2" clip-path="url(#terminal-3502595088-line-3)">     Cedar builds previews in a temporary directory to protect the live</text><text class="terminal-3502595088-r2" x="847.0" y="93.2" clip-path="url(#terminal-3502595088-line-3)">
+</text><text class="terminal-3502595088-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0" y="117.6" clip-path="url(#terminal-3502595088-line-4)">     site.</text><text class="terminal-3502595088-r2" x="847.0" y="117.6" clip-path="url(#terminal-3502595088-line-4)">
+</text><text class="terminal-3502595088-r1" x="55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0" y="142" clip-path="url(#terminal-3502595088-line-5)">mem_70c2d9e4 · estimated usefulness 94% · recorded 20 Oct 15:04</text><text class="terminal-3502595088-r2" x="847.0" y="142" clip-path="url(#terminal-3502595088-line-5)">
+</text><text class="terminal-3502595088-r2" x="847.0" y="166.4" clip-path="url(#terminal-3502595088-line-6)">
+</text><text class="terminal-3502595088-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0" y="190.8" clip-path="url(#terminal-3502595088-line-7)">2. Where a preview is built</text><text class="terminal-3502595088-r1" x="319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0" y="190.8" clip-path="url(#terminal-3502595088-line-7)"> · docs/previews.md</text><text class="terminal-3502595088-r2" x="847.0" y="190.8" clip-path="url(#terminal-3502595088-line-7)">
+</text><text class="terminal-3502595088-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0 781.0 792.0 803.0" y="215.2" clip-path="url(#terminal-3502595088-line-8)">     Each preview gets a temporary directory of its own. A failed build is</text><text class="terminal-3502595088-r2" x="847.0" y="215.2" clip-path="url(#terminal-3502595088-line-8)">
+</text><text class="terminal-3502595088-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0" y="239.6" clip-path="url(#terminal-3502595088-line-9)">     thrown away with it, so the help pages that visitors read never</text><text class="terminal-3502595088-r2" x="847.0" y="239.6" clip-path="url(#terminal-3502595088-line-9)">
+</text><text class="terminal-3502595088-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0" y="264" clip-path="url(#terminal-3502595088-line-10)">     change until a build has passed.</text><text class="terminal-3502595088-r2" x="847.0" y="264" clip-path="url(#terminal-3502595088-line-10)">
+</text><text class="terminal-3502595088-r1" x="55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0" y="288.4" clip-path="url(#terminal-3502595088-line-11)">corp_4be19c07 · file passage · estimated usefulness 88% · dated 18</text><text class="terminal-3502595088-r2" x="847.0" y="288.4" clip-path="url(#terminal-3502595088-line-11)">
+</text><text class="terminal-3502595088-r1" x="55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0" y="312.8" clip-path="url(#terminal-3502595088-line-12)">Oct in the document</text><text class="terminal-3502595088-r2" x="847.0" y="312.8" clip-path="url(#terminal-3502595088-line-12)">
+</text><text class="terminal-3502595088-r2" x="847.0" y="337.2" clip-path="url(#terminal-3502595088-line-13)">
+</text><text class="terminal-3502595088-r4" x="0.0" y="361.6" clip-path="url(#terminal-3502595088-line-14)">✓</text><text class="terminal-3502595088-r4" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0" y="361.6" clip-path="url(#terminal-3502595088-line-14)">2 results</text><text class="terminal-3502595088-r2" x="847.0" y="361.6" clip-path="url(#terminal-3502595088-line-14)">
+</text>
+    </g>
+    </g>
+</svg>

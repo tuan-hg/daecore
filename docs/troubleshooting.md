@@ -49,6 +49,15 @@ daecore doctor
   wait for conflicting work, and Ctrl-C stops Doctor without cancelling that
   work.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/doctor-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/doctor-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/doctor-dark.svg">
+  <img src="../assets/terminal/doctor-light.svg" alt="daecore doctor lists nine areas. Eight pass. Backups &amp; recovery failed because no verified backup exists, and the row beneath it gives the fix." width="640">
+</picture>
+
+*Example of a run that found one problem. Times are left out.*
+
 Doctor checks that Daecore works, not what memory holds: `daecore memory health`
 lists the memories whose sources need a second look.
 
@@ -238,6 +247,9 @@ win selects the GPU, and a tie or a slower GPU selects the CPU. If the timing
 cannot finish or varies too much to decide, setup keeps the same GPU profile
 if it was already serving, or uses the CPU. `daecore status` shows the result
 and reason below **Compute**.
+
+When the CPU is faster, Daecore deletes the GPU software it downloaded for the
+comparison. A later comparison downloads it again.
 
 In automatic mode, `daecore update` also compares the two devices when it
 has no usable measurement or detects a different GPU, driver or runtime.
@@ -631,8 +643,8 @@ retention and cleanup blockers. Missing evidence stays unknown.
 - The package cache in the `runtime` folder, which runtimes are installed from
   and share files with. Routine cleanup removes Daecore's own builds from it and
   clears it once packages no runtime uses pass 2 GB; the next update then
-  downloads its packages again. A `UV_CACHE_DIR` you set is used instead and is
-  never cleaned.
+  downloads its packages again. Where the CPU was faster than the GPU, it keeps
+  no GPU software. A `UV_CACHE_DIR` you set is used instead and is never cleaned.
 - Runtimes without the package files Daecore never loads, such as the NVIDIA
   libraries for image models. If a model cannot run on your device, setup and
   updates put those files back and check it again, which can download them.
