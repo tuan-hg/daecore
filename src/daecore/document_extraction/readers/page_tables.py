@@ -8,6 +8,8 @@ from operator import itemgetter
 from daecore.document_extraction.readers.page_elements import is_hidden, tag_of
 from daecore.documents.native.pieces import Cell, Piece
 
+_ROW_GROUPS = frozenset({'thead', 'tbody', 'tfoot'})
+
 
 def table_rows(table, read: Callable[..., list[Piece]], names: Callable[..., list[Piece]]) -> list[list[Cell]]:
     """The rows a page shows. A row's own names open its first cell."""
@@ -19,6 +21,19 @@ def table_rows(table, read: Callable[..., list[Piece]], names: Callable[..., lis
             cells[0] = Cell([*named, *cells[0].pieces], cells[0].rows, cells[0].columns)
         rows.append(cells)
     return rows
+
+
+def stray_pieces(element, read: Callable[..., list[Piece]]) -> list[Piece]:
+    """What a table holds outside its cells and captions, which a browser shows before the table."""
+    pieces: list[Piece] = [element.text or '']
+    for child in element:
+        tag = tag_of(child)
+        if tag in _ROW_GROUPS | {'tr'} and not is_hidden(child):
+            pieces.extend(stray_pieces(child, read))
+        elif tag not in {'td', 'th', 'caption'}:
+            pieces.extend(read(child))
+        pieces.append(child.tail or '')
+    return pieces
 
 
 def _rows_with_room(table) -> Iterator[tuple]:
@@ -40,7 +55,7 @@ def _belongs(row, table) -> bool:
 
 def _group(row, table):
     parent = row.getparent()
-    return parent if tag_of(parent) in {'thead', 'tbody', 'tfoot'} else table
+    return parent if tag_of(parent) in _ROW_GROUPS else table
 
 
 def _column_span(cell) -> int:

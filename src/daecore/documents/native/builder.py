@@ -60,9 +60,11 @@ class NativeBuilder:
     def table(self, rows: Sequence[Sequence[Cell]], location: Mapping[str, Any]) -> bool:
         """A table from its authored cells, row by row; False when no cell holds text. A row with no text is left
         out."""
-        lines = [row for row in TableGrid(rows, self._writer.write, self._admit_cells)
-                 if any(cell.written.text for cell in row)]
+        grid = list(TableGrid(rows, self._writer.write, self._admit_cells))
+        lines = [row for row in grid if any(cell.written.text for cell in row)]
         if not lines:
+            self._pending.extend(name for cell in dict.fromkeys(cell for row in grid for cell in row)
+                                 for _offset, name in cell.written.anchors)
             return False
         start = self._open_unit()
         cells: list[dict] = []

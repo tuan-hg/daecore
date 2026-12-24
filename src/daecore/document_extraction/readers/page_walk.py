@@ -13,13 +13,12 @@ from daecore.document_extraction.readers.page_elements import (
     BLOCKS,
     HEADINGS,
     is_entered,
-    is_hidden,
     is_left_out,
     is_structural,
     is_walked,
     tag_of,
 )
-from daecore.document_extraction.readers.page_tables import table_rows
+from daecore.document_extraction.readers.page_tables import stray_pieces, table_rows
 from daecore.documents.native.builder import NativeBuilder
 from daecore.documents.native.pieces import Piece
 
@@ -72,8 +71,7 @@ class PageWalk:
     def _read(self, element) -> None:
         tag = tag_of(element)
         if tag in HEADINGS:
-            if not self._builder.heading(self._linked(self._inline(element)), int(tag[1]), self._location()):
-                self._name(element)
+            self._builder.heading(self._linked(self._inline(element)), int(tag[1]), self._location())
         elif tag == 'table':
             self._read_table(element)
         elif not is_entered(element):
@@ -103,15 +101,11 @@ class PageWalk:
     def _read_table(self, table) -> None:
         location = self._location()
         self._name(table)
+        self._builder.block('paragraph', self._linked(stray_pieces(table, self._inline)), location)
         # A caption is read before the table's rows, where a page writes it.
-        for caption in table:
-            if tag_of(caption) == 'caption' and not is_hidden(caption):
-                self._builder.block('paragraph', self._linked(self._inline(caption)), location)
-        rows = table_rows(table, lambda cell: self._linked(self._inline(cell)), self._names)
-        if not self._builder.table(rows, location):
-            for piece in (piece for row in rows for cell in row for piece in cell.pieces):
-                if not isinstance(piece, str) and piece[0] == 'anchor':
-                    self._builder.anchor(piece[1])
+        for caption in table.iterchildren('caption'):
+            self._builder.block('paragraph', self._linked(self._inline(caption)), location)
+        self._builder.table(table_rows(table, lambda cell: self._linked(self._inline(cell)), self._names), location)
 
     def _location(self) -> dict:
         return {'block': max(1, self._ordinal)}

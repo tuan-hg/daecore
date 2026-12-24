@@ -54,7 +54,7 @@ character (U+FFFD), and `daecore sources` counts it as a replaced character.
 | Format | Outside the extraction boundary |
 |---|---|
 | PDF | OCR, images, drawings, non-link annotations and visual layout reconstruction. Multi-column reading order and unusual font encodings can be imperfect. |
-| HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. When a page marks a `main` or `article` region, the rest of the page, such as navigation and footers, is left out and counted. |
+| HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. When a page marks a `main` region, or holds a single `article`, the rest of the page, such as navigation and footers, is left out and counted. A page with several articles and no `main` is read whole. |
 | Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Where a character style and a paragraph style both set hiding, Word shows the text, but Daecore still leaves it out. Automatic list numbering is not reconstructed; list text remains. |
 | PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
 

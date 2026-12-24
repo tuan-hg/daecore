@@ -7,13 +7,16 @@ SKIPPED = frozenset({'script', 'style', 'template', 'iframe', 'object', 'embed',
 # The elements read whole, and the kind of unit each becomes.
 BLOCKS = {'p': 'paragraph', 'li': 'list item', 'pre': 'code', 'blockquote': 'paragraph',
           'dt': 'paragraph', 'dd': 'paragraph', 'td': 'paragraph', 'th': 'paragraph'}
-_CONTAINERS = frozenset({'div', 'section', 'article', 'header', 'footer', 'nav', 'main', 'aside', 'ul', 'ol', 'dl', 'table'})
+_CONTAINERS = frozenset({'div', 'section', 'article', 'header', 'footer', 'nav', 'main', 'aside', 'ul', 'ol', 'dl', 'table',
+                         'center', 'dialog', 'menu', 'search'})
 HEADINGS = ('h1', 'h2', 'h3', 'h4', 'h5', 'h6')
 # An element holding any of these, such as a figure or a details element around a heading, is read for its structure.
 _STRUCTURE = (*BLOCKS, *_CONTAINERS, *HEADINGS)
-# Elements whose words stand apart from the words around them when an element is read as one line of text.
+# Elements whose words stand apart from the words around them when an element is read as one line of text: those a
+# browser without stylesheets starts on a line of their own, and the controls it draws as boxes.
 APART = frozenset(_STRUCTURE) | {'tr', 'caption', 'details', 'summary', 'figure', 'figcaption', 'form', 'fieldset',
-                                 'legend', 'address', 'hgroup'}
+                                 'legend', 'address', 'hgroup', 'title', 'hr', 'optgroup', 'option', 'select', 'button',
+                                 'textarea'}
 
 
 def tag_of(element) -> str:
@@ -33,8 +36,9 @@ def is_left_out(element) -> bool:
 
 def is_structural(element) -> bool:
     """Whether the walk reads an element for its structure: a block, a container or a heading, or one holding any
-    of them."""
-    return tag_of(element) in _STRUCTURE or _holds(element, _STRUCTURE)
+    of them. A page's head is not: its title is one line, whatever else the head holds."""
+    tag = tag_of(element)
+    return tag in _STRUCTURE or (tag != 'head' and _holds(element, _STRUCTURE))
 
 
 def is_entered(element) -> bool:
