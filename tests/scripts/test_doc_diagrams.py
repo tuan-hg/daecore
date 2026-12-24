@@ -23,3 +23,9 @@ def test_each_page_shows_its_diagram_in_both_themes_with_the_generators_alt_text
     assert f'assets/diagrams/{diagram.key}-dark.svg"' in page
     assert f'assets/diagrams/{diagram.key}-light.svg"' in page
     assert f'alt="{html.escape(diagram.alt)}"' in page
+
+
+@pytest.mark.parametrize('diagram', render_doc_diagrams.diagrams(), ids=lambda diagram: diagram.key)
+def test_no_label_mixes_code_with_plain_text(diagram):
+    # The renderer sets a whole line as code, so a backtick inside a line would show on the page.
+    assert '`' not in diagram.svg('light')

@@ -437,7 +437,7 @@ def _saving_diagram() -> Diagram:
     saving.node('publish', 3, 0.5, ['Publish', 'a background worker', 'updates the index'])
     saving.node('ranked', 4, 0.5, ['Searchable', 'in ranked results'], 'end')
     saving.node('related', 1, 2, ['Related memories', f'up to {shown} with', f'cosine ≥ {cosine:.2f}'], 'quiet')
-    saving.node('inspect', 2, 2, ['Read by ID', 'use `inspect`', 'immediately'], 'quiet')
+    saving.node('inspect', 2, 2, ['Read by ID', '`inspect`', 'reads it at once'], 'quiet')
     saving.node('retry', 3, 2, ['Retried', 'if the index fails;', 'the save stands'], 'quiet')
     saving.edge('remember', 'commit').edge('commit', 'saved').edge('saved', 'publish').edge('publish', 'ranked')
     saving.edge('saved', 'inspect', kind='down').edge('publish', 'retry', kind='down').edge('saved', 'related', kind='down')
