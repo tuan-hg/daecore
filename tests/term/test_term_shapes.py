@@ -263,7 +263,7 @@ class StepShapeTests(unittest.TestCase):
         piped = Plain()
         term.panel('', rows, stream=piped)
         self.assertEqual(piped.getvalue().splitlines()[1:], [
-            '   Source  Claude Code', r'  Folders  C:\work\one\memory', r'           C:\work\two\memory'])
+            '  Source   Claude Code', r'  Folders  C:\work\one\memory', r'           C:\work\two\memory'])
         with mock.patch.dict(os.environ, {'COLUMNS': '30', 'NO_COLOR': '1'}, clear=False):
             narrow = PlainTTY()
             term.panel('', rows, stream=narrow)
@@ -709,25 +709,35 @@ class LazyRichTests(unittest.TestCase):
 
 
 class ExcerptTests(unittest.TestCase):
-    """Search card bodies: prose reflows; fields and structure keep their rows."""
+    """The start of a quoted text: running rows on a terminal, all of it in a pipe, and whether more exists."""
 
-    def test_fields_keep_their_rows_and_soft_wrapped_prose_joins(self):
+    def _shown(self, text, *, columns=40, complete=True):
+        with mock.patch.dict(os.environ, {'COLUMNS': str(columns), 'NO_COLOR': '1'}, clear=False):
+            s = ColorTTY()
+            more = term.excerpt(text, max_lines=3, indent=5, complete=complete, stream=s)
+        return more, s.getvalue().splitlines()
+
+    def test_a_text_that_fits_shows_whole(self):
+        self.assertEqual(self._shown('Decision: use one loader.\n- every screen shares it'),
+                         (False, ['     Decision: use one loader. - every', '     screen shares it']))
+
+    def test_a_longer_text_stops_at_a_whole_word_within_the_width(self):
+        for columns in range(24, 60):
+            more, rows = self._shown('word ' * 90, columns=columns)
+            self.assertTrue(more and len(rows) == 3 and rows[-1].endswith('word …'))
+            self.assertLessEqual(max(map(len, rows)), columns)
+
+    def test_a_cut_text_says_so_even_when_its_start_fits(self):
+        self.assertEqual(self._shown('The opening.', complete=False), (True, ['     The opening …']))
+
+    def test_a_pipe_gets_all_of_the_text_on_one_row(self):
         s = Plain()
-        text = ('Decision: use one loader\nReason: every screen shares\nthe same row\n'
-                '**Why:** fewer moving parts\n\nPlain prose that was\nwrapped by its author.\n- a list item')
-        term.excerpt(text, max_lines=10, inspect='daecore search --inspect mem_x', stream=s)
-        self.assertEqual(s.getvalue().splitlines(), [
-            '    Decision: use one loader',
-            '    Reason: every screen shares the same row',
-            '    **Why:** fewer moving parts',
-            '',
-            '    Plain prose that was wrapped by its author.',
-            '    - a list item',
-        ])
+        self.assertFalse(term.excerpt('word ' * 90, max_lines=3, indent=5, stream=s))
+        self.assertEqual(s.getvalue(), '     ' + ' '.join(['word'] * 90) + '\n')
 
     def test_empty_excerpt_prints_nothing(self):
         s = Plain()
-        term.excerpt('', max_lines=6, inspect='daecore search --inspect mem_x', stream=s)
+        self.assertFalse(term.excerpt('', max_lines=3, indent=5, stream=s))
         self.assertEqual(s.getvalue(), '')
 
     def test_a_stream_without_isatty_reads_as_captured(self):
@@ -744,8 +754,8 @@ class ExcerptTests(unittest.TestCase):
                 pass
 
         s = Bare()
-        term.excerpt('one\ntwo', max_lines=6, inspect='daecore search --inspect mem_x', stream=s)
-        self.assertEqual(''.join(s.parts), '    one two\n')
+        term.excerpt('one\ntwo', max_lines=3, indent=5, stream=s)
+        self.assertEqual(''.join(s.parts), '     one two\n')
 
 
 if __name__ == '__main__':  # pragma: no cover

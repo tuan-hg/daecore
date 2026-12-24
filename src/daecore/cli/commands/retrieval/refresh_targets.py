@@ -10,10 +10,7 @@ from . import refresh_reporting as report
 
 
 def workspace_root(args) -> Path:
-    """Resolve the workspace root `refresh` acts on: an explicit internal
-    override (the daemon convergence pass), else the invocation directory.
-    Workspace policy itself comes from the configuration authority; the root
-    only selects WHICH registered workspace the scoped refresh targets."""
+    """The folder a refresh acts on: the one an internal caller names, else the current one."""
     explicit_root = getattr(args, 'workspace_root', None)
     if explicit_root is not None:
         return Path(explicit_root).expanduser().resolve()
@@ -28,7 +25,6 @@ def workspace_root(args) -> Path:
     return Path.cwd().resolve()
 
 
-
 def title(args) -> str:
     """The flow header names what a refresh rebuilds."""
     if getattr(args, 'rebuild_global', False):
@@ -36,20 +32,10 @@ def title(args) -> str:
     return f'Refreshing {workspace_root(args)}'
 
 
-
 def require_registered(args):
-    """Intake gate for `refresh`: refuse an unregistered or disabled workspace.
+    """The workspace a refresh works on, or the exit code of its refusal, already told.
 
-    A workspace daecore has never absorbed is not silently intaken into the
-    shared global memory — nor built into a throwaway per-repo index — just
-    because `refresh` ran in it. `absorb` is the deliberate, trust-gated intake
-    verb (its confirm panel is the trust gate); `refresh` only re-indexes what
-    has already been intaken.
-
-    Returns the registered workspace entry to proceed, or the exit code to
-    abort with (guidance already printed). Returning the entry rather than
-    ``None`` is what keeps the scoped build's target and the header's name one
-    resolved fact instead of two lookups that can disagree.
+    A refresh indexes only what `daecore add` added: a folder it merely runs in is never added.
     """
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import (
@@ -61,14 +47,8 @@ def require_registered(args):
     root = workspace_root(args)
     reg = load_registry()
     if reg is None or not reg.workspaces:
-        # No registered workspace at all. `refresh` re-indexes what `absorb` (or
-        # the confirm-gated `install`) has deliberately intaken; it does NOT
-        # silently absorb the current directory. Refuse and point the operator
-        # at the intake verb rather than building a throwaway per-repo index.
         report.no_workspace_registered(stream=sys.stderr)
         return exit_codes.FAILED
-    # Running from a subdirectory carries the same workspace evidence as every
-    # other request-local resolver. The deepest registered root owns it.
     registered = workspace_owning_path(reg, root)
     if registered is not None:
         if registered.disabled:
@@ -84,16 +64,5 @@ def require_registered(args):
             return exit_codes.DISABLED
         return registered
 
-    from daecore.workspace.identity import default_display_name
-
-    term.panel(
-        'Workspace',
-        [
-            ('workspace', default_display_name(root)),
-            ('root', str(root)),
-        ],
-        stream=sys.stderr,
-    )
-    term.step('fail', 'Workspace is not registered', stream=sys.stderr)
-    term.fix_hint('daecore add <path>', stream=sys.stderr)
+    term.step('fail', 'This folder is not a workspace', path=root, fix='daecore add', stream=sys.stderr)
     return exit_codes.FAILED

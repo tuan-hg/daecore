@@ -22,6 +22,8 @@ CHANGE_DAYS = 7
 # A worklist line quotes at most this much of a memory's opening, so an id,
 # its reason and the opening fit one 80-column line.
 OPENING_CHARS = 40
+# Why a section that the read budget cut off is missing.
+OUT_OF_TIME = 'the time to read it ran out'
 # A section in one of these states is a whole answer.
 _COMPLETE_STATES = frozenset({'available', 'not_applicable'})
 
@@ -79,7 +81,7 @@ def _section(read) -> dict:
     except _NotApplicable as exc:
         return {'state': 'not_applicable', 'reason': str(exc)}
     except ReadBudgetExceeded:
-        return {'state': 'unavailable', 'error': 'the report reached its read deadline'}
+        return {'state': 'unavailable', 'error': OUT_OF_TIME}
     except Exception as exc:  # noqa: BLE001 - one unreadable section never hides the others
         return {'state': 'unavailable', 'error': exception_text.reason(exc)}
 
@@ -232,4 +234,4 @@ def _stats(store, query) -> dict:
     return result
 
 
-__all__ = ['AGE_BOUNDS', 'CHANGE_DAYS', 'build_memory_health', 'report_complete']
+__all__ = ['AGE_BOUNDS', 'CHANGE_DAYS', 'OUT_OF_TIME', 'build_memory_health', 'report_complete']

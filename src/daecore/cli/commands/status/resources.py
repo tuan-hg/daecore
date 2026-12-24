@@ -70,7 +70,7 @@ def resource_rows(snapshot, dot):
     rows = [('RAM', _ram_label(memory, dot) if memory is not None else 'unavailable')]
     if (snapshot.daemon.execution_profile or {}).get('mode') in GPU_MODES:
         rows.append(('GPU memory', _gpu_label(memory['gpu']) if memory is not None else 'unavailable'))
-    rows.append(('disk', _disk_label(snapshot.resources.get('disk', {}), dot)))
+    rows.append(('Disk', _disk_label(snapshot.resources.get('disk', {}), dot)))
     return rows
 
 
@@ -94,7 +94,7 @@ def render_retained_note(artifacts, stream) -> None:
 
 def total_row(value: str) -> tuple:
     """A panel's whole, bold so it stands apart from the parts listed beneath it."""
-    return ('total', value, ('bold',), ('bold',))
+    return ('Total', value, ('bold',), ('bold',))
 
 
 def memory_use_rows(memory, dot):
@@ -112,14 +112,14 @@ def memory_use_rows(memory, dot):
         count += ' found'
     rows = [total_row(f'{_total_ram(total)} {dot} {count}')]
     if service['processes']:
-        rows.append(('service', detail(service)))
+        rows.append(('Service', detail(service)))
     if workers['processes']:
         gpu = memory['gpu']
         held = None if gpu is None else ('GPU memory not measured' if gpu['used_bytes'] is None
                                          else f"{term.format_bytes(gpu['used_bytes'])} GPU memory")
-        rows.append(('workers', detail(workers, term.count(workers['processes'], 'process', 'processes'), held)))
+        rows.append(('Workers', detail(workers, term.count(workers['processes'], 'process', 'processes'), held)))
     if connections['processes']:
-        rows.append(('agent connections', detail(connections, f"{connections['processes']:,} connected")))
+        rows.append(('Agent connections', detail(connections, f"{connections['processes']:,} connected")))
     return rows
 
 

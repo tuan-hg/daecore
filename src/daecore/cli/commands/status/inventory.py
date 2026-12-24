@@ -47,8 +47,8 @@ def render_memory(snapshot, dot, *, verbose, stream):
         by_agent = ''.join(f" {dot} {provider['name']} {provider['usable']:,}"
                            for provider in counts['providers'].values() if provider['usable'])
         rows = [
-            ('saved', f"{saved['current']:,}"),
-            ('agent memory', f"{imported['usable']:,}{by_agent}"),
+            ('Saved', f"{saved['current']:,}" if saved['current'] else 'none yet'),
+            ('Agent memory', f"{imported['usable']:,}{by_agent}" if imported['usable'] else 'none yet'),
         ]
         if verbose:
             rows.append(recent_returns_row(counts['returned_in_last_30_days']))
@@ -59,27 +59,33 @@ def render_memory(snapshot, dot, *, verbose, stream):
     _inventory_notes(snapshot.inventory.get('memory'), 'Memory', settings=snapshot.settings, stream=stream)
 
 
+def _searchable(corpus, count, dot) -> str:
+    if corpus is None:
+        return 'file totals unavailable'
+    if not count.get('files'):
+        return 'no searchable files yet'
+    return f"{term.count(count['files'], 'searchable file')} {dot} {term.count(count.get('chunks') or 0, 'passage')}"
+
+
+def _file_states(count) -> list[str]:
+    """How many files need something. A count of zero says nothing; one that could not be read says so."""
+    states, flagged = count.get('state_counts'), count.get('flagged_files')
+    known = [(states[state], state.replace('_', ' ')) for state in ('out_of_date', 'not_indexed_yet', 'left_out')
+             ] if states is not None else []
+    said = [f'{number:,} {label}' for number, label in (*known, (flagged, 'flagged for review')) if number]
+    return [*(['file state counts unknown'] if states is None else []), *said,
+            *(['review count unknown'] if flagged is None else [])]
+
+
 def _workspace_detail(workspace, corpus, count, dot) -> str:
     """One workspace's searchable files and passages, then its switch, its folder or its file states."""
-    if corpus is None:
-        detail = 'file totals unavailable'
-    else:
-        detail = (f"{term.count(count.get('files') or 0, 'searchable file')} {dot} "
-                  f"{term.count(count.get('chunks') or 0, 'passage')}")
     if workspace['disabled']:
-        return f'{detail} {dot} disabled'
-    if workspace['availability'] != 'available':
-        return f"{detail} {dot} {workspace['availability'].replace('_', ' ')}"
-    if corpus is None:
-        return detail
-    states = count.get('state_counts')
-    if states is None:
-        detail += f" {dot} file state counts unknown"
+        states = ['disabled']
+    elif workspace['availability'] != 'available':
+        states = [workspace['availability'].replace('_', ' ')]
     else:
-        for state in ('out_of_date', 'not_indexed_yet', 'left_out'):
-            detail += f" {dot} {states[state]:,} {state.replace('_', ' ')}"
-    flagged = count.get('flagged_files')
-    return detail + (f" {dot} {flagged:,} flagged for review" if flagged is not None else f" {dot} review count unknown")
+        states = _file_states(count) if corpus is not None else []
+    return f' {dot} '.join([_searchable(corpus, count, dot), *states])
 
 
 def render_workspaces(snapshot, dot, *, verbose, stream):

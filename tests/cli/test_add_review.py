@@ -259,7 +259,7 @@ def test_the_review_shows_a_row_only_for_what_the_look_found(tmp_path, monkeypat
     out = capsys.readouterr().out
     assert looked and not looked[0]['groups']
     assert 'Suggestions' not in out and 'daecore sources --review' not in out
-    assert ('Not checked  Could not preview 2 files.' in out) == (found == 'unreadable')
+    assert ('Not checked Could not preview 2 files.' in ' '.join(out.split())) == (found == 'unreadable')
 
 
 def test_an_interactive_preview_shows_the_plan_without_reading_the_files(tmp_path, monkeypatch, capsys):
@@ -272,7 +272,7 @@ def test_an_interactive_preview_shows_the_plan_without_reading_the_files(tmp_pat
     monkeypatch.setattr(intake, 'review_intake', lambda *_: pytest.fail('a preview measured the files'))
     assert cmd_add(SimpleNamespace(path=str(root), yes=False, dry_run=True)) == exit_codes.OK
     out = capsys.readouterr().out
-    assert 'Files  1 to index' in out and 'Suggestions' not in out
+    assert 'Files 1 to index' in ' '.join(out.split()) and 'Suggestions' not in out
     assert closing_verdicts(out) == ['Preview only — Nothing was added']
     assert not load_registry().workspaces
 

@@ -46,8 +46,8 @@ def _render_system(snapshot, dot, stream) -> None:
     # stable enough to repeat from the hourly hardware observation.
     hardware = [(name, detail.split(f' {dot} ')[0] if name == 'Memory' else detail) for name, detail in hardware]
     uptime = snapshot.daemon.uptime_sec
-    term.panel('System', [*(hardware or [('hardware', 'not yet measured')]),
-                          ('running for', _uptime(uptime) if uptime is not None else 'not running')], stream=stream)
+    term.panel('System', [*(hardware or [('Hardware', 'not yet measured')]),
+                          ('Running for', _uptime(uptime) if uptime is not None else 'not running')], stream=stream)
 
 
 def _render_memory_use(memory, dot, stream) -> None:
@@ -93,7 +93,7 @@ def render_details(snapshot, dot, stream):
     _render_disk_coverage(disk, stream)
     render_tool_use(snapshot.tool_usage, dot, stream)
     term.panel('Service', [
-        ('address', f'{daemon.host}:{daemon.port}' if daemon.host and daemon.port else 'not running'),
-        ('search index', _index_label(snapshot.index)),
-        ('workspace here', _workspace_here(snapshot.workspace, dot)),
+        ('Address', f'{daemon.host}:{daemon.port}' if daemon.host and daemon.port else 'not running'),
+        ('Search index', _index_label(snapshot.index)),
+        ('Workspace here', _workspace_here(snapshot.workspace, dot)),
     ], stream=stream)

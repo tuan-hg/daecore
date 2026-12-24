@@ -1,8 +1,8 @@
 Exporting memories
 
-      Memories  1,204
+  Memories      1,204
   Not included  documents, settings and agent app connections
-        Folder  E:\
+  Folder        E:\
 
 Export 1,204 memories to E:\? [y/N] y
   · Approve export — you answered yes

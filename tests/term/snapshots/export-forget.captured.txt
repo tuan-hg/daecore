@@ -5,9 +5,9 @@ Exporting memories
 Erase these 2 memories now, before exporting? It can't be undone. [y/N] y
   · Approve erasure — you answered yes
 
-      Memories  1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved memories
+  Memories      1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved memories
   Not included  documents, settings and agent app connections
-        Folder  E:\
+  Folder        E:\
 
 Export 1,204 memories to E:\? [y/N] y
   · Approve export — you answered yes

@@ -237,7 +237,7 @@ on Daecore's own models. The reranker's speed decides the result. A clear GPU
 win selects the GPU, and a tie or a slower GPU selects the CPU. If the timing
 cannot finish or varies too much to decide, setup keeps the same GPU profile
 if it was already serving, or uses the CPU. `daecore status` shows the result
-and reason below **compute**.
+and reason below **Compute**.
 
 In automatic mode, `daecore update` also compares the two devices when it
 has no usable measurement or detects a different GPU, driver or runtime.
@@ -271,7 +271,7 @@ retrying.
 
 Until a later update, full `daecore setup` or `daecore setup --accelerator`
 succeeds, `daecore status` shows why the newest update did not finish under
-**last update**, with its fix. If an update stops before it
+**Last update**, with its fix. If an update stops before it
 changes anything, Daecore closes it as undone. If it stops after its rollback
 copy, the next service start undoes it and serves the version already installed
 so agent apps are not kept waiting; run `daecore update` again to retry. An
@@ -325,7 +325,7 @@ verification as separate steps. Each timer applies to its current phase.
   keyword search**.
 - When new settings leave workspace indexing to automatic sync, update reports
   that workspace files are queued and points to `daecore status --watch`, where
-  the **workspace files** row shows the background progress.
+  the **Workspace files** row shows the background progress.
 
 An update from source compiles the core only when its build inputs change, and
 otherwise reuses a verified cached core. Missing or incompatible cache evidence

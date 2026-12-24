@@ -317,7 +317,7 @@ def test_a_rename_preview_shows_no_copy_and_no_old_copy(monkeypatch, tmp_path, c
 
     rendered = capsys.readouterr().out
     rows = [line.strip() for line in rendered.splitlines()]
-    assert 'How  the folder is renamed on its drive; nothing is copied' in rows
+    assert 'How the folder is renamed on its drive; nothing is copied' in [' '.join(row.split()) for row in rows]
     assert not any(row.startswith(('Space', 'Afterwards')) for row in rows)
 
 

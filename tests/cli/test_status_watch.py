@@ -88,7 +88,7 @@ def test_watch_emits_only_changed_states_and_keeps_watching_after_completion(mon
         assert rows[2]['daemon']['pid'] == 987
     else:
         assert output.out.count('Daecore status') == 3
-        assert 'last update  succeeded' in output.out and '\x1b' not in output.out
+        assert 'Last update        succeeded' in output.out and '\x1b' not in output.out
     assert output.err == '' and closed == [True]
 
 

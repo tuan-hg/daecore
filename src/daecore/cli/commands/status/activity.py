@@ -12,23 +12,25 @@ def agent_rows(snapshot, dot, *, verbose=False):
     daemon, usage = snapshot.daemon, snapshot.tool_usage
     attachments = (daemon.attachments or {}).get('attachments')
     if isinstance(attachments, dict):
-        sessions = f"{int(attachments.get('conversation') or 0):,} connected now"
+        connected = int(attachments.get('conversation') or 0)
+        sessions = f"{connected:,} connected now" if connected else 'none connected now'
     else:
         sessions = 'none while Daecore is stopped' if daemon.state == 'stopped' else 'unavailable'
-    rows = [('sessions', sessions)]
+    rows = [('Sessions', sessions)]
     if usage.get('state') != 'available':
-        rows.append(('tool calls', 'not yet recorded' if usage.get('state') == 'not_started' else 'unavailable'))
+        rows.append(('Tool calls', 'not yet recorded' if usage.get('state') == 'not_started' else 'unavailable'))
         return rows
     recent = usage['recent']
     last = recent.get('last_call')
-    rows.append(('last call', f"{term.format_ago(usage['observed_at'] - last['at'])} {dot} {last['tool']}"
+    rows.append(('Last call', f"{term.format_ago(usage['observed_at'] - last['at'])} {dot} {last['tool']}"
                  if last else 'none recorded'))
     calls = (f"{term.count(recent['calls'], 'recorded MCP call')} {dot} "
-             f"{recent['tools']:,} of {term.count(len(MCP_ENTRYPOINT_OPERATION_TYPES), 'tool')}")
-    rows.append(('last 24 hours', calls + ('' if recent['complete_window'] else ' (partial coverage)')))
+             f"{recent['tools']:,} of {term.count(len(MCP_ENTRYPOINT_OPERATION_TYPES), 'tool')}"
+             if recent['calls'] else 'no recorded MCP calls')
+    rows.append(('Last 24 hours', calls + ('' if recent['complete_window'] else ' (partial coverage)')))
     recall = recent.get('recall_ms')
     if verbose and recall:
-        rows.append(('recall speed', f"median {term.format_duration_ms_with_seconds(recall['median'])} {dot} slowest "
+        rows.append(('Recall speed', f"median {term.format_duration_ms_with_seconds(recall['median'])} {dot} slowest "
                                      f"{term.format_duration_ms_with_seconds(recall['slowest'])} {dot} "
                                      f"{term.count(recall['calls'], 'recall')}"))
     return rows

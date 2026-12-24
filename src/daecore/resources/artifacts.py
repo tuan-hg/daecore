@@ -120,7 +120,7 @@ def render_retained(value: dict, *, stream) -> None:
             total = size(members)
             parts = [*([f'{len(members):,}'] if len(members) > 1 else []),
                      term.format_bytes(total) if total is not None else 'size unmeasured', reason]
-            rows.append((kind, f' {dot} '.join(parts)))
+            rows.append((kind.capitalize(), f' {dot} '.join(parts)))
         term.panel('Retained files', rows, subtitle=f"checked {observed_ago(value['observed_at'])}", stream=stream)
         others = len(items) - sum(map(len, groups.values()))
         if others:

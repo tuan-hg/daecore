@@ -112,8 +112,8 @@ class TestStatusHelpers:
         index_version = f"v{SCHEMA_VERSION}"
         term.panel("ctx", [("version", "0.1.0"), ("index", index_version)], stream=out)
         text = out.getvalue()
-        assert "ctx" in text and "version  0.1.0" in text
-        assert f"index  {index_version}" in text
+        assert "ctx" in text and f"  {'version':<17}  0.1.0" in text
+        assert f"  {'index':<17}  {index_version}" in text
         for ch in "╭╮╰╯│+|":  # no border chars on any tier
             assert ch not in text
 

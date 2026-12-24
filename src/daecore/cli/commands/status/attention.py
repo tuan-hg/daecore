@@ -40,9 +40,9 @@ def render_work(snapshot, stream):
         _render_custody_refusal(maintenance_custody_refusal(), stream)
     elif maintenance.get('active'):
         term.panel('Work in progress', [
-            ('operation', _operation_name(maintenance.get('operation'))),
-            ('phase', str(maintenance.get('phase') or 'unknown').replace('_', ' ')),
-            ('recovery', 'needs attention' if maintenance.get('recovery_required') else 'owned by the running operation'),
+            ('Operation', _operation_name(maintenance.get('operation'))),
+            ('Phase', str(maintenance.get('phase') or 'unknown').replace('_', ' ')),
+            ('Recovery', 'needs attention' if maintenance.get('recovery_required') else 'owned by the running operation'),
         ], stream=stream)
         if maintenance.get('action'):
             term.step('warn', maintenance['action'], stream=stream)
@@ -96,12 +96,16 @@ def render_attention(snapshot, stream):
         term.fix_hint('daecore doctor', stream=stream)
 
 
+def _total(number: int, one: str, many: str) -> str:
+    return term.count(number, one, many) if number else f'no {many}'
+
+
 def render_closing(snapshot, dot, stream):
     text = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation
-            else term.count(len(snapshot.workspaces), 'workspace'))
+            else _total(len(snapshot.workspaces), 'workspace', 'workspaces'))
     counts = snapshot.inventory.get('memory', {}).get('data')
     if counts is not None:
-        text += f" {dot} {term.count(counts['usable'], 'usable memory', 'usable memories')}"
+        text += f" {dot} {_total(counts['usable'], 'usable memory', 'usable memories')}"
     if incomplete(snapshot):
         text += f' {dot} incomplete'
     term.summary(text, ok=None if snapshot.degradation or incomplete(snapshot) else True, stream=stream)

@@ -12,6 +12,7 @@ from daecore import exit_codes
 from daecore.cli.commands.memory import health
 from daecore.cli.commands.memory.health import render_memory_health
 from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+from daecore.status.memory_health import OUT_OF_TIME
 from tests._helpers.evidence_ids import mem_ref
 from tests.term.streams import Utf8Pipe
 
@@ -62,6 +63,11 @@ def _screen(report=REPORT, **kwargs) -> list[str]:
     return [line.rstrip() for line in stream.getvalue().splitlines()]
 
 
+def _row(label: str, value: str) -> str:
+    """One aligned row, in the label column that every block of a screen shares."""
+    return f'  {label:<17}  {value}'
+
+
 def _changed(**sections) -> dict:
     report = copy.deepcopy(REPORT)
     for name, value in sections.items():
@@ -81,6 +87,20 @@ def test_the_worklist_comes_first_and_lists_a_few_memories_by_their_opening():
     assert lines[start + 8] == '    … 2 more · `daecore memory health -v` for details'
     assert lines[start + 9] == '    fix: ask your agent to recheck the citations Daecore flagged'
     assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck')
+
+
+def test_one_row_tells_a_cause_that_several_parts_share():
+    late = {'state': 'unavailable', 'error': OUT_OF_TIME}
+    lines = _screen(_changed(code_references=late, composition=late, recall_returns=late, age=late, clients=late,
+                             models=late, changes={'state': 'unavailable', 'error': 'the store is busy'}))
+    start = lines.index('  ▲ Parts of this report are missing — the time to read it ran out')
+    assert lines[start - 1] == 'Needs attention' and lines[start + 1:start + 3] == [
+        '    Missing: code references, totals, recall returns, ages, who saved them, who wrote them',
+        '    fix: run `daecore memory health` again']
+    # A cause of its own keeps its own row, and what was read still shows.
+    assert [line for line in lines if 'unavailable' in line] == ['  ▲ Recent changes unavailable — the store is busy']
+    assert sum(OUT_OF_TIME in line for line in lines) == 1
+    assert any('6 citations to recheck' in line for line in lines) and 'incomplete' in lines[-1]
 
 
 def test_verbose_lists_every_memory_that_needs_attention():
@@ -176,17 +196,17 @@ def test_zero_counts_are_never_mentioned():
     # No moved citations, no 1–4 week memories, nothing readopted or reverted.
     assert re.search(r'\bmoved\b', text) is None and '1–4 weeks' not in text
     assert 'readopted' not in text and 'undone' not in text
-    assert '  changes  9 saved · 2 corrected · 1 saved again' in text
+    assert _row('Changes', '9 saved · 2 corrected · 1 saved again') in text
 
 
 def test_composition_reads_as_plain_counts():
     lines = _screen()
-    assert '           saved  40' in lines
-    assert '    agent memory  12 · Claude Code 12' in lines
+    assert _row('Saved', '40') in lines
+    assert _row('Agent memory', '12 · Claude Code 12') in lines
     assert not any(line.strip().startswith('in use') for line in lines)
-    assert '   cite a source  6 of 40 saved (15%)' in lines
-    assert '  recall returns  12 saved memories in the last 30 days' in lines
-    assert '    between apps  3 of 8 returned to another agent app' in lines
+    assert _row('Cite a source', '6 of 40 saved (15%)') in lines
+    assert _row('Recall returns', '12 saved memories in the last 30 days') in lines
+    assert _row('Between apps', '3 of 8 returned to another agent app') in lines
     # Memories with no recorded saving app are counted once, under Saved from.
     assert not any('saving app unknown' in line for line in lines)
 
@@ -194,13 +214,13 @@ def test_composition_reads_as_plain_counts():
 def test_a_few_cited_memories_among_many_never_read_as_none():
     composition = {**REPORT['composition'], 'cited': 5}
     composition['saved'] = {**composition['saved'], 'current': 1000}
-    assert '   cite a source  5 of 1,000 saved (<1%)' in _screen(_changed(composition=composition))
+    assert _row('Cite a source', '5 of 1,000 saved (<1%)') in _screen(_changed(composition=composition))
 
 
 def test_unreadable_return_counts_leave_the_totals_shown():
     lines = _screen(_changed(recall_returns={'state': 'unavailable', 'error': 'a forget is due'}))
-    assert 'saved  40' in [line.strip() for line in lines]
-    assert not any('recall returns' in line or 'between apps' in line for line in lines)
+    assert _row('Saved', '40') in lines
+    assert not any('Recall returns' in line or 'Between apps' in line for line in lines)
     assert '  ▲ Recall return counts unavailable — a forget is due' in lines
     assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck · incomplete')
 

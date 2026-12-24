@@ -1,9 +1,9 @@
 Replacing a memory
 
-    Memory  mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
+  Memory    mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
             The nightly sync runs at 2 a.m.
   New text  The nightly sync runs at 3 a.m.
-    Reason  the schedule moved
+  Reason    the schedule moved
 
   · Approve correction — approved by --yes
 

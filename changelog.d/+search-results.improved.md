@@ -1,0 +1,1 @@
+Changed `daecore search` to show each result in about five lines: its heading and file first, three lines of text, then its ID, estimated usefulness and date. One line at the end says how to read a longer result in full.

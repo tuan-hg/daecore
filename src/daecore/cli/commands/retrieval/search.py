@@ -1,6 +1,7 @@
 """The search command and faithful evidence rendering."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -67,42 +68,34 @@ def _check_inspection_options(args):
 def _request_from_args(args):
     from daecore.retrieval.contracts import RetrievalRequest
 
-    reference = getattr(args, 'inspect', None)
-    query = getattr(args, 'query', None)
-    if reference and query:
-        raise ValueError('provide a query or --inspect REF, not both')
-    if not reference and not query:
-        raise ValueError('provide a query or --inspect REF')
+    reference, query = getattr(args, 'inspect', None), getattr(args, 'query', None)
+    include_bodies, cursor = bool(getattr(args, 'include_bodies', False)), getattr(args, 'cursor', None)
+    if bool(reference) == bool(query):
+        raise ValueError('provide a query or --inspect REF' + (', not both' if query else ''))
     cwd = str(Path.cwd().resolve())
     if reference:
         _check_inspection_options(args)
-        return RetrievalRequest.inspect(
-            reference,
-            include_bodies=bool(getattr(args, 'include_bodies', False)),
-            cursor=getattr(args, 'cursor', None),
-            cwd=cwd,
-        )
-    if getattr(args, 'include_bodies', False) or getattr(args, 'cursor', None):
+        return RetrievalRequest.inspect(reference, include_bodies=include_bodies, cursor=cursor, cwd=cwd)
+    if include_bodies or cursor:
         raise ValueError('--include-bodies and --cursor require --inspect')
-    return RetrievalRequest.search(
-        query,
-        workspaces=('all' if getattr(args, 'all_workspaces', False)
-                    else getattr(args, 'workspace', None) or 'current'),
-        id_prefix=_TYPE_PREFIXES.get(getattr(args, 'result_type', None)),
-        cwd=cwd,
-    )
+    return RetrievalRequest.search(query, workspaces=_asked_workspaces(args),
+                                   id_prefix=_TYPE_PREFIXES.get(getattr(args, 'result_type', None)), cwd=cwd)
+
+
+def _asked_workspaces(args):
+    if getattr(args, 'all_workspaces', False):
+        return 'all'
+    return getattr(args, 'workspace', None) or 'current'
 
 
 # `--type` keeps its words; the request names kinds by id prefix.
 _TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 
-def section_label(section_path: str) -> str:
-    """Show the headings above a passage in their original order."""
-    return ' > '.join(part.strip() for part in section_path.split(' > ') if part.strip())
-
-
 _KINDS = {'owned_memory': 'saved memory', 'imported_memory': 'agent memory', 'corpus': 'file passage'}
+# How many rows of a result's text a card shows; `--inspect` shows all of it.
+_CARD_ROWS = 3
+_FENCE = re.compile(r'\s*```')
 _PREFIX_KINDS = {'mem_': 'saved memory', 'imp_': 'agent memory', 'corp_': 'file passages'}
 
 
@@ -207,48 +200,52 @@ def _ranking_row(status: str | None, reranker_state: str | None, *, explained: b
     return 'warn', _NO_ESTIMATES
 
 
-def _render_card(item, label, dot):
-    head = term.style(f"{int(item['rank'])}.", 'bold')
+def _running_text(text: str, *, headed: bool) -> str:
+    """A passage's words in a row: its lists and tables run together, and a heading that the card already shows is left
+    out, with the lines that hold no words."""
+    if headed:
+        text = re.sub(r'\A\s*#.*', '', text)
+    return ' '.join(line.strip() for line in text.splitlines() if re.search(r'\w', line) and not _FENCE.match(line))
+
+
+def _render_card(item, label: str) -> bool:
+    """One result: its heading or kind and where it is, the start of its text, and its id with the facts about it.
+    Returns whether it has more text than that."""
+    kind, place = _KINDS[item['kind']], item.get('source_path')
+    heading = (item.get('section_path') or '').rpartition(' > ')[2].strip('# ')
+    title = heading or place or kind.capitalize()
+    term.card_title(int(item['rank']), title, place if heading else None, stream=sys.stdout)
+    more = term.excerpt(_running_text(item.get('excerpt') or '', headed=bool(heading)), max_lines=_CARD_ROWS, indent=5,
+                        complete=not item.get('truncated'), stream=sys.stdout)
     probability = item.get('usefulness_probability')
-    estimate = (f'estimated usefulness {probability:.0%}' if probability is not None
-                else 'usefulness estimate unavailable')
-    detail = f"{_KINDS[item['kind']]} {dot} {estimate}"
-    term.block('', stream=sys.stdout)
-    # Keep operands on one emitted line; terminals may soft-wrap them.
-    term.block('  ' + head + f' {label}', stream=sys.stdout, styled=True)
-    term.paragraph(term.style(detail, 'dim'), indent=4, stream=sys.stdout, styled=True)
-    term.paragraph(date_label(item, term.format_when), indent=4, stream=sys.stdout)
-    location = item.get('source_path')
-    section = section_label(item.get('section_path') or '')
-    if location:
-        term.block('    ' + str(location) + (f' {dot} {section}' if section else ''), stream=sys.stdout)
-    term.excerpt(item.get('excerpt') or '', max_lines=6, complete=not item.get('truncated'),
-                 inspect=f'daecore search --inspect {label}', stream=sys.stdout)
+    facts = (kind if heading or place else None,
+             f'estimated usefulness {probability:.0%}' if probability is not None else None,
+             date_label(item, term.format_when))
+    term.card_facts(label, [fact for fact in facts if fact], indent=5, stream=sys.stdout)
+    return more
 
 
 def _render_search(response, *, verbose: bool) -> None:
-    from daecore.evidence_identity import abbreviate_many
+    from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH, abbreviate_many
 
     items = response.items
-    dot = term.glyph('·', sys.stdout)
-    labels = abbreviate_many([str(entry['reference']) for entry in items])
-    for item, label in zip(items, labels, strict=True):
-        _render_card(item, label, dot)
+    # As short as `--inspect` takes it, and longer only where two results would share it.
+    labels = abbreviate_many([str(entry['reference']) for entry in items], minimum=MINIMUM_LOOKUP_LENGTH)
+    longer = [label for item, label in zip(items, labels, strict=True) if _render_card(item, label)]
     attention = _render_notices(response, verbose=verbose)
     if verbose:
         _search_details(response)
-    summary = f"{len(items):,} result{'' if len(items) == 1 else 's'}" if items else 'No matches'
-    term.summary(summary, ok=None if attention else True, stream=sys.stdout)
+    term.summary(term.count(len(items), 'result') if items else 'No matches', ok=None if attention else True,
+                 notes=(f'Read one in full: `daecore search --inspect {longer[0]}`',) if longer else (), stream=sys.stdout)
 
 
 def _render_notices(response, *, verbose: bool) -> bool:
-    items = response.items
-    status = (response.selection or {}).get('status')
-    reranker_state = (response.ranking or {}).get('reranker_state')
+    """Tell what changed these results, each cause once. Returns whether any of it needs attention."""
     notices = _notice_rows(response)
-    ranking = _ranking_row(status if items else None, reranker_state,
+    ranking = _ranking_row((response.selection or {}).get('status') if response.items else None,
+                           (response.ranking or {}).get('reranker_state'),
                            explained=any(row.unestimated for row in notices))
-    if items and (ranking or notices):
+    if response.items and (ranking or notices):
         term.block('', stream=sys.stdout)
     if ranking:
         _show_ranking(ranking, notices, verbose=verbose)
@@ -269,27 +266,25 @@ def _show_notice(row, codes, *, verbose):
               stream=sys.stderr)
 
 
-def _search_details(response):
-    request = response.request
-    prefixes = request.get('id_prefix') or tuple(_PREFIX_KINDS)
-    ranking_info = response.ranking or {}
-    pipeline, state = ranking_info.get('pipeline'), ranking_info.get('reranker_state')
-    ranking = _PIPELINES.get(pipeline, str(pipeline or 'unknown'))
+def _ranking_words(pipeline, state) -> str:
+    """How the matches were found and put in order."""
     if pipeline == 'lexical_fallback' and state in {'served', 'partial'}:
-        ranking = 'keywords, then reranked'
-    term.panel(
-        'Search details',
-        [
-            ('workspaces', ', '.join(request['workspaces']) if isinstance(request.get('workspaces'), list)
-             else str(request.get('workspaces'))),
-            ('kinds', ', '.join(_PREFIX_KINDS.get(prefix, prefix) for prefix in prefixes)),
-            ('ranking', ranking),
-            ('reranker', _RERANKER_STATES.get(state, str(state or 'unknown'))),
-            ('index generation', str(ranking_info.get('generation') or 'none')),
-            ('ranking identity', str(ranking_info.get('identity') or 'unknown')),
-        ],
-        stream=sys.stdout,
-    )
+        return 'keywords, then reranked'
+    return _PIPELINES.get(pipeline, str(pipeline or 'unknown'))
+
+
+def _search_details(response):
+    asked, ranking = response.request, response.ranking or {}
+    workspaces, state = asked.get('workspaces'), ranking.get('reranker_state')
+    prefixes = asked.get('id_prefix') or tuple(_PREFIX_KINDS)
+    term.panel('Search details', [
+        ('Workspaces', ', '.join(workspaces) if isinstance(workspaces, list) else str(workspaces)),
+        ('Kinds', ', '.join(_PREFIX_KINDS.get(prefix, prefix) for prefix in prefixes)),
+        ('Ranking', _ranking_words(ranking.get('pipeline'), state)),
+        ('Reranker', _RERANKER_STATES.get(state, str(state or 'unknown'))),
+        ('Index generation', str(ranking.get('generation') or 'none')),
+        ('Ranking identity', str(ranking.get('identity') or 'unknown')),
+    ], stream=sys.stdout)
 
 
 def _render_inspection(response) -> None:

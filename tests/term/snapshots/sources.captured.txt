@@ -1,7 +1,7 @@
 Sources
 
 Workspaces
-  Atlas  124 searchable files · 986 passages
+  Atlas              124 searchable files · 986 passages
 
 Files in Atlas
   ▲ notes/scan.pdf — left out · no extractable text
@@ -10,7 +10,7 @@ Files in Atlas
 
 Agent memory
   Claude Code · Atlas  200 memories
-                Codex  66 memories
+  Codex                66 memories
   · 1 more Claude Code memory folder found, not connected — `daecore sources -v` for details
 
 ▲ automatic sync on · 1 workspace · 2 agent memory sources · needs attention · <t>

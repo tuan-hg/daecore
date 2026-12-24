@@ -1,12 +1,12 @@
 Scheduling permanent erasure
 
-    Erases  3 memories · memory mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
+  Erases    3 memories · memory mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
   Includes  1 direct match · 2 older revisions · newer replacements only if
             selected directly
   Memories  mem_00a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3,
             mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3,
             mem_20a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
-     Waits  24 hours · undo is available until erasure begins
+  Waits     24 hours · undo is available until erasure begins
 
   Erasure is permanent. Daecore's own restore, import, replay and rebuild never
   bring it back, and no recovery snapshot is kept. Copies managed outside

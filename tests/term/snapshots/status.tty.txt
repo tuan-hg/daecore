@@ -1,33 +1,32 @@
 Daecore v0.3.0
 
 Installation
-             state  online · recall ready
-       last update  succeeded
-  automatic backup  20 Oct 10:00
-     manual backup  none yet · daecore memory backup <path>
-    automatic sync  on
-           compute  NVIDIA GeForce RTX 3060 Ti · CUDA · 2 models ready
+  State              online · recall ready
+  Last update        succeeded
+  Automatic backup   20 Oct 10:00
+  Manual backup      none yet · daecore memory backup <path>
+  Automatic sync     on
+  Compute            NVIDIA GeForce RTX 3060 Ti · CUDA · 2 models ready
 
 Resources
-         RAM  459 MiB total · service and workers 401 MiB · 3 agent connections
-              58 MiB
-  GPU memory  1.8 GiB of 8.0 GiB
-        disk  10.2 GiB · measured 4 days ago (stale)
+  RAM                459 MiB total · service and workers 401 MiB · 3 agent
+                     connections 58 MiB
+  GPU memory         1.8 GiB of 8.0 GiB
+  Disk               10.2 GiB · measured 4 days ago (stale)
   ▲ 6 retained files need attention
       checked 4 days ago (stale); daecore status -v for details
 
 Agents
-       sessions  2 connected now
-      last call  2 min ago · recall
-  last 24 hours  75 recorded MCP calls · 8 of 12 tools
+  Sessions           2 connected now
+  Last call          2 min ago · recall
+  Last 24 hours      75 recorded MCP calls · 8 of 12 tools
 
 Memory
-         saved  982
-  agent memory  266 · Claude Code 200 · Codex 66
+  Saved              982
+  Agent memory       266 · Claude Code 200 · Codex 66
 
 Workspaces
-  repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet
-        · 0 left out · 2 flagged for review
+  repo               124 searchable files · 986 passages · 2 flagged for review
   · Workspace file updates — 2 queued · 1 in progress
 
 ✓ 1 workspace · 1,248 usable memories · <t>

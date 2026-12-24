@@ -387,7 +387,7 @@ def test_refresh_refuses_when_registry_exists_but_workspace_absent(
     assert rc == 1
     err = capsys.readouterr().err
     assert "add" in err
-    assert "not registered" in err.lower()
+    assert "This folder is not a workspace" in err
 
 
 def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):

@@ -7,7 +7,6 @@ from contextlib import closing
 import pytest
 
 from daecore.chunking.packer import pack_text
-from daecore.cli.commands.retrieval.search import section_label
 from daecore.config import load_config
 from daecore.documents.identity import document_id
 from daecore.documents.locators import locate_citation, mapped_span
@@ -178,7 +177,7 @@ def test_a_heading_written_with_the_path_mark_stays_a_section_of_its_own(tmp_pat
 def test_search_shows_a_packed_passage_by_its_heading_titles(packed):
     _index_path, rows, _outline = packed
     # The title has no text of its own, so it makes no passage: each section's label names it.
-    assert {section_label(row['section_path']) for row in rows} == {
+    assert {row['section_path'] for row in rows} == {
         'Guide > Small', 'Guide > Long', 'Guide > Code'}
 
 

@@ -1,9 +1,9 @@
 Previewing removal of Atlas
 
   Workspace  Atlas
-     Folder  C:\work\Atlas
-    Removes  124 files · 986 passages from Daecore
-      Keeps  saved memories, and the original files on disk
+  Folder     C:\work\Atlas
+  Removes    124 files · 986 passages from Daecore
+  Keeps      saved memories, and the original files on disk
 
 ✓ Preview only · <t>
   Nothing was removed

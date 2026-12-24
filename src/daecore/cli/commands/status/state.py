@@ -46,7 +46,7 @@ def warming_rows(snapshot):
     readiness = snapshot.daemon.readiness or {}
     if (snapshot.daemon.state == 'running' and readiness.get('phase') in {'pending', 'warming'}
             and readiness.get('detail')):
-        return (('warming', readiness['detail']),)
+        return (('Warming', readiness['detail']),)
     return ()
 
 

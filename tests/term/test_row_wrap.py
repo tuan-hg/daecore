@@ -31,19 +31,3 @@ def test_a_longer_row_keeps_its_margin_and_continues_two_columns_deeper():
     first, second = _screen(label=label)
     assert first.startswith('  ▲ A retained index generation') and len(first) <= 78
     assert second.startswith('      ') and not second.startswith('       ')
-
-
-@pytest.mark.parametrize('item', ['- ', '* ', '-   ', '  - '])
-@pytest.mark.parametrize('columns', range(40, 45))
-def test_a_wrapped_list_item_stays_inside_the_terminal_and_under_its_own_text(monkeypatch, item, columns):
-    # Five widths, one word's length, so one of them fills a row to its last column.
-    monkeypatch.setenv('COLUMNS', str(columns))
-    text = ' '.join(['word'] * 30)
-    stream = ColorTTY()
-    term.excerpt(item + text, max_lines=20, inspect='daecore search --inspect mem_x', stream=stream)
-    first, *rest = stream.getvalue().splitlines()
-    assert first.startswith('    ' + item + 'word') and len(rest) > 2
-    assert max(map(len, [first, *rest])) <= columns
-    # A nested item keeps its own spacing, so a space at a wrap can start its next row.
-    assert min(len(row) - len(row.lstrip()) for row in rest) == 4 + len(item)
-    assert ' '.join([first.strip()[len(item.strip()):], *rest]).split() == text.split()

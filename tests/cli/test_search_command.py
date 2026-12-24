@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -465,7 +466,7 @@ def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
     assert cmd_search(_args()) == 0
     output = capsys.readouterr().out
     assert full.strip() in output
-    assert 'more line' not in output
+    assert 'Read one in full' not in output
     assert 'Usefulness estimates unavailable' in output
 
 
@@ -487,10 +488,10 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     assert cmd_search(_args()) == 0
     text = capsys.readouterr().out
-    assert '1. mem_' in text and 'saved memory' in text
+    assert '  1. Saved memory\n' in text and '\n     mem_' in text
     assert 'Quoted evidence: owned_memory and 0.93 stay verbatim.' in text
     if probability is None:
-        assert 'usefulness estimate unavailable' in text and '%' not in text
+        assert 'estimated usefulness' not in text and '%' not in text
     else:
         assert f'estimated usefulness {probability:.0%}' in text
     # An installation without a reranker is told so plainly, not warned of a fault.
@@ -500,14 +501,14 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
     assert ('Usefulness estimates unavailable' in text) is (status == 'ranking_degraded')
 
 
-def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
+def test_card_bodies_wrap_to_three_lines_and_pipes_ignore_width(monkeypatch):
     import io
     import sys
     from dataclasses import replace
 
     from rich.cells import cell_len
 
-    from daecore.evidence_identity import abbreviate
+    from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
 
     class Stream(io.StringIO):
         encoding = 'utf-8'
@@ -530,56 +531,110 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
             monkeypatch.setenv('COLUMNS', str(width))
             assert cmd_search(_args()) == 0
             text = stream.getvalue()
-            reference_line = f"  1. {abbreviate('mem_' + 'a' * 64)}"
-            pointer = [line for line in text.splitlines() if line.lstrip().startswith('… ')]
-            assert reference_line in text.splitlines()  # Copyable, including at 24 columns.
-            if tty:
-                lines = text.split(reference_line)[1].splitlines()
-                start = next(i for i, line in enumerate(lines) if 'Quoted' in line)
-                end = next((i for i, line in enumerate(lines) if line in pointer), None)
-                if end is None:
-                    end = next(i for i in range(start, len(lines)) if not lines[i].strip())
-                    assert ''.join(''.join(lines[start:end]).split()) == ''.join(body.split())
-                else:
-                    assert end - start <= 6 and 'daecore search --inspect' in lines[end]
-                    assert ''.join(body.split()).startswith(''.join(''.join(lines[start:end]).split()))
-                assert all(line == line.rstrip() and not line[4:5].isspace() for line in lines[start:end])
-                # The pointer carries a copyable command, so it may exceed the width.
-                assert max(cell_len(line) for line in text.splitlines()
-                           if line not in (reference_line, *pointer)) <= width
-            else:
-                assert body.strip() in text and not pointer
+            lines = text.splitlines()
+            reference = 'mem_' + 'a' * MINIMUM_LOOKUP_LENGTH
+            assert any(line.strip().startswith(reference) for line in lines)  # Copyable, including at 24 columns.
+            hints = [line for line in lines if 'daecore search --inspect' in line]
+            if not tty:
+                assert body.strip() in text and not hints
+                continue
+            start = next(i for i, line in enumerate(lines) if 'Quoted' in line)
+            end = next(i for i, line in enumerate(lines) if reference in line)
+            shown = lines[start:end]
+            assert len(shown) == 3 and shown[-1].endswith(' …')
+            assert len(hints) == 1 and f'`daecore search --inspect {reference}`' in hints[0]
+            assert ''.join(body.split()).startswith(''.join(''.join(shown).removesuffix('…').split()))
+            assert all(line == line.rstrip() and line.startswith('     ') and not line[5:6].isspace() for line in shown)
+            # The id and the hint's command stay whole to copy, so they may exceed the width.
+            assert max(cell_len(line) for line in lines if line not in (lines[end], *hints)) <= width
 
 
-def test_wrapped_quote_keeps_indentation_and_spaces_and_inspection_command(monkeypatch, capsys):
+def _shown_cards(monkeypatch, capsys, *items, columns=100) -> list[str]:
+    """What search shows on a terminal for results with these fields, from the first result on."""
     import sys
     from dataclasses import replace
 
-    from daecore.evidence_identity import abbreviate
+    corpus = {'kind': 'corpus', 'channel': 'corpus', 'memory_revision': None, 'reference': 'corp_' + 'b' * 64}
 
-    body = '    child(argument_one,  argument_two, argument_three)\n        nested_body()'
     def execute(request, **_waits):
         response = _search_response(request)
-        return replace(response, items=({**response.items[0], 'excerpt': body,
-                       'original_length': len(body) + 20, 'truncated': True},))
+        shown = tuple({**response.items[0], 'original_length': len(item['excerpt']),
+                       **(corpus if 'source_path' in item else {}), **item, 'rank': rank}
+                      for rank, item in enumerate(items, start=1))
+        delivered = {lane: {**facts, 'attempted': True, 'delivered': sum(item['channel'] == lane for item in shown)}
+                     for lane, facts in response.channels.items()}
+        return replace(response, items=shown, channels=delivered,
+                       selection={**response.selection, 'depth': len(shown)})
+
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
-    monkeypatch.setenv('COLUMNS', '24')
+    monkeypatch.setenv('COLUMNS', str(columns))
     monkeypatch.setenv('NO_COLOR', '1')
     assert cmd_search(_args()) == 0
-    rows = capsys.readouterr().out.splitlines()
-    first = next(i for i, row in enumerate(rows) if row.lstrip().startswith('child('))
-    nested = next(i for i, row in enumerate(rows) if row.lstrip().startswith('nested'))
-    pointer = next(i for i, row in enumerate(rows) if row.lstrip().startswith('… '))
-    assert all(row.startswith('        ') for row in rows[first:nested])
-    assert ''.join(row[8:] for row in rows[first:nested]) == body.splitlines()[0][4:]
-    assert all(row.startswith('            ') for row in rows[nested:pointer])
-    assert ''.join(row[12:] for row in rows[nested:pointer]) == body.splitlines()[1][8:]
-    assert rows[pointer].endswith(f"daecore search --inspect {abbreviate('mem_' + 'a' * 64)}` for details")
+    lines = capsys.readouterr().out.splitlines()
+    return lines[next(index for index, line in enumerate(lines) if line.startswith('  1. ')):]
+
+
+_STEPS = """### Rolling back a release
+
+Stop the rollout first.
+
+1. Pause the pipeline.
+2. Redeploy the previous tag.
+
+| Check | Limit |
+|---|---|
+| errors | 1% |
+
+```
+deploy --back
+```
+"""
+
+
+def test_a_card_opens_with_its_nearest_heading_and_runs_its_lists_together(monkeypatch, capsys):
+    lines = _shown_cards(monkeypatch, capsys, {
+        'source_path': 'docs/release.md', 'section_path': 'Runbooks > Rolling back a release', 'excerpt': _STEPS,
+        'recorded_at': '2026-10-18', 'time_basis': 'dated_in_document'})
+    assert lines[0] == '  1. Rolling back a release · docs/release.md'
+    # The heading is said once, and a table's rule and a code fence hold no words.
+    assert ' '.join(line.strip() for line in lines[1:3]) == (
+        'Stop the rollout first. 1. Pause the pipeline. 2. Redeploy the previous tag. | Check | Limit | '
+        '| errors | 1% | deploy --back')
+    assert lines[3] == '     corp_bbbbbbbb · file passage · dated 18 Oct in the document'
+    # Nothing was cut, so there is nothing to read in full.
+    assert not any('--inspect' in line for line in lines)
+
+
+def test_one_hint_names_the_first_result_that_has_more(monkeypatch, capsys):
+    long = 'A passage that needs more than three rows of this terminal. ' * 9
+    lines = _shown_cards(monkeypatch, capsys,
+                         {'reference': 'mem_' + 'a' * 64, 'excerpt': 'Short.'},
+                         {'reference': 'mem_' + 'b' * 64, 'excerpt': long},
+                         {'reference': 'mem_' + 'c' * 64, 'excerpt': 'Cut by the service', 'truncated': True,
+                          'original_length': 4000})
+    hints = [line for line in lines if '--inspect' in line]
+    assert hints == ['  Read one in full: `daecore search --inspect mem_bbbbbbbb`']
+    assert lines[lines.index('  3. Saved memory') + 1] == '     Cut by the service …'
+
+
+def test_two_results_with_the_same_start_show_longer_ids_that_tell_them_apart(monkeypatch, capsys):
+    first, second = 'mem_' + 'a' * 63 + '1', 'mem_' + 'a' * 12 + '7' + '0' * 51
+    lines = _shown_cards(monkeypatch, capsys, {'reference': first, 'excerpt': 'One.'},
+                         {'reference': second, 'excerpt': 'Two.'})
+    shown = [line.split()[0] for line in lines if line.startswith('     mem_')]
+    assert shown == [first[:4 + 13], second[:4 + 13]]
+
+
+def test_a_place_that_does_not_fit_beside_its_heading_stays_whole_on_its_own_line(monkeypatch, capsys):
+    place = 'docs/a folder with spaces/' + 'deep/' * 8 + 'Release notes.md'
+    lines = _shown_cards(monkeypatch, capsys, {
+        'source_path': place, 'section_path': 'Verification', 'excerpt': 'A passing check.'}, columns=60)
+    assert lines[:3] == ['  1. Verification', '     ' + place, '     A passing check.']
 
 
 @pytest.mark.parametrize('source_indent', [20, 2000])
-def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(monkeypatch, capsys, source_indent):
+def test_deeply_indented_evidence_takes_no_more_rows_than_other_text(monkeypatch, capsys, source_indent):
     import sys
     from dataclasses import replace
 
@@ -592,9 +647,7 @@ def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(mon
     monkeypatch.setenv('COLUMNS', '24')
     monkeypatch.setenv('NO_COLOR', '1')
     assert cmd_search(_args()) == 0
-    output = capsys.readouterr().out
-    assert '    ' + body in output.splitlines()
-    assert len(output) < len(body) + 1000
+    assert len([row for row in capsys.readouterr().out.splitlines() if 'xxx' in row]) == 3
 
 
 def test_unavailable_index_shows_a_notice_without_inventing_a_match(monkeypatch, capsys):
@@ -687,19 +740,17 @@ def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, jso
 
 
 @pytest.mark.parametrize(('stored', 'shown'), [
-    ('2. Settled decisions > 2.2 Rendering', '2. Settled decisions > 2.2 Rendering'),
-    ('Verification', 'Verification'),
+    ('2. Settled decisions > 2.2 Rendering', '2.2 Rendering · notes.md'),
+    ('Verification', 'Verification · notes.md'),
     # Nothing writes split counters, so a heading whose own words look like one is shown as written.
-    ('part 2/3', 'part 2/3'),
-    ('chunk', 'chunk'),
-    ('Release > Notes (part 3/3)', 'Release > Notes (part 3/3)'),
-    ('#Tags > ## Literal marks', '#Tags > ## Literal marks'),
-    ('', ''),
+    ('Release > Notes (part 3/3)', 'Notes (part 3/3) · notes.md'),
+    # An imported memory keeps the marks of its headings.
+    ('# Guide > ## Install', 'Install · notes.md'),
+    ('', 'notes.md'),
 ])
-def test_a_card_names_its_section_by_the_heading_titles_as_written(stored, shown):
-    from daecore.cli.commands.retrieval.search import section_label
-
-    assert section_label(stored) == shown
+def test_a_card_is_named_by_its_nearest_heading(monkeypatch, capsys, stored, shown):
+    lines = _shown_cards(monkeypatch, capsys, {'section_path': stored, 'source_path': 'notes.md', 'excerpt': 'Text.'})
+    assert lines[:2] == [f'  1. {shown}', '     Text.']
 
 
 @pytest.mark.parametrize(('fields', 'shown'), [
@@ -790,8 +841,8 @@ def test_a_failed_reranker_is_told_once(monkeypatch, capsys, verbose):
     rows = [line for line in (captured.out + captured.err).splitlines() if line.startswith('  ▲')]
     assert rows == ['  ▲ Reranking failed: matches are in search order'
                     + (' — gpu_memory_insufficient' if verbose else '')]
-    assert 'usefulness estimate unavailable' in captured.out
-    assert ('reranker  failed' in captured.out) is verbose
+    assert 'estimated usefulness' not in captured.out
+    assert (re.search(r'Reranker +failed', captured.out) is not None) is verbose
 
 
 @pytest.mark.parametrize('verbose', [False, True])
@@ -816,7 +867,7 @@ def test_a_device_too_slow_to_rerank_is_not_told_as_a_failure(monkeypatch, capsy
     assert rows == ['  ▲ Reranking did not fit in the time a search allows on this device: matches are in search '
                     'order' + (' — rerank_time_limited' if verbose else '')]
     assert 'failed' not in captured.out + captured.err
-    assert ('reranker  not finished: too slow for the time limit' in captured.out) is verbose
+    assert (re.search(r'Reranker +not finished: too slow for the time limit', captured.out) is not None) is verbose
 
 
 def test_a_search_reranked_from_its_top_candidates_says_so(monkeypatch, capsys):

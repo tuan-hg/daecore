@@ -179,7 +179,7 @@ def test_status_exposes_failed_background_work_without_mutating_it(
     assert 'private input detail' not in json.dumps(payload)
     assert cmd_status(Namespace(json=False)) == 0
     output = capsys.readouterr().out
-    assert 'artifact prune' in output and 'automatic retry planned' in output
+    assert 'Artifact prune' in output and 'automatic retry planned' in output
     assert '--apply' not in output
     assert _tree_digest(home) == before
 
@@ -691,9 +691,9 @@ def test_status_shows_why_auto_kept_the_cpu_and_when_to_time_again(tmp_path, mon
 
 @pytest.mark.parametrize('saved, running, shown', [
     # A stopped service applies the saved setting only once it starts; a running one within a tick.
-    (True, False, 'automatic sync on · starts with Daecore'),
-    (True, True, 'automatic sync on '),
-    (False, False, 'automatic sync off '),
+    (True, False, 'Automatic sync on · starts with Daecore'),
+    (True, True, 'Automatic sync on '),
+    (False, False, 'Automatic sync off '),
 ])
 def test_status_shows_the_saved_sync_setting_and_whether_it_is_in_effect(
         tmp_path, monkeypatch, capsys, saved, running, shown) -> None:

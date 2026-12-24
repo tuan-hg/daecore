@@ -191,13 +191,22 @@ class PanelTests(unittest.TestCase):
             term.panel('t', [('k', 'v')], stream=s)
             out = s.getvalue()
         self.assertNotIn('\x1b[', out)                   # no ANSI in a captured stream
-        self.assertEqual(out.splitlines(), ['', 't', '  k  v'])
+        self.assertEqual(out.splitlines(), ['', 't', f"  {'k':<17}  v"])
 
-    def test_two_tuple_rows_still_supported(self):
-        s = _Plain()
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
-            term.panel('t', [('k', 'v')], stream=s)      # legacy 2-tuple: no crash
-        self.assertIn('v', s.getvalue())
+    def test_the_titled_blocks_of_a_screen_share_one_label_column(self):
+        def value_columns(columns, *blocks):
+            with mock.patch.dict(os.environ, {'COLUMNS': str(columns), 'NO_COLOR': '1'}, clear=False):
+                s = _ColorTTY()
+                for title, label in blocks:
+                    term.panel(title, [(label, 'value')], stream=s)
+            return [line.index('value') for line in s.getvalue().splitlines() if 'value' in line]
+
+        self.assertEqual(value_columns(100, ('Resources', 'RAM'), ('Memory use', 'Agent connections')), [21, 21])
+        # A longer label moves only its own block, and a review page fits its column to its own labels.
+        self.assertEqual(value_columns(100, ('Workspaces', 'a-workspace-of-25-letters'), ('Memory', 'Saved'), ('', 'Files')),
+                         [29, 21, 9])
+        # Without room for the shared column, a block keeps its own.
+        self.assertEqual(value_columns(40, ('Resources', 'RAM')), [7])
 
     def test_width_clamp_no_line_overflows(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '30', 'NO_COLOR': '1'}, clear=False):

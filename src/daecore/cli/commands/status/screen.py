@@ -25,7 +25,7 @@ def _render_background(snapshot, stream) -> None:
     render_watcher(snapshot.live_updates, pending_unknown=False, stream=stream)
     failed = snapshot.background_tasks['failed_tasks']
     if failed:
-        term.panel('Background tasks', [(name.replace('_', ' '), 'last run failed; automatic retry planned')
+        term.panel('Background tasks', [(name.replace('_', ' ').capitalize(), 'last run failed; automatic retry planned')
                                         for name in failed], stream=stream)
 
 

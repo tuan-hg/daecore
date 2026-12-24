@@ -1,5 +1,4 @@
-"""`daecore memory health`: memories that need an agent's attention, and how
-saved memory is made up. Read-only; agents make the repairs it points to."""
+"""`daecore memory health`: memories that need an agent's attention, and how saved memory is made up."""
 from __future__ import annotations
 
 import sys
@@ -12,6 +11,7 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.cli.commands.memory.common import recent_returns_row
 from daecore.status.memory_health import (
+    OUT_OF_TIME,
     build_memory_health,
     report_complete,
 )
@@ -26,7 +26,11 @@ _REASONS = {'gone': 'removed', 'changed': 'changed', 'unresolved': 'unresolved',
 _CHANGES = (('created', 'saved'), ('corrected', 'corrected'), ('cited', 'cited'), ('annotated', 'annotated'),
             ('reaffirmed', 'saved again'), ('readopted', 'readopted'), ('reverted', 'corrections undone'),
             ('reinforced', 'arrived again'))
-_AGES = ('past week', '1–4 weeks', '1–3 months', 'older')
+_AGES = ('Past week', '1–4 weeks', '1–3 months', 'Older')
+# What one row calls each part of the report when the same cause kept several from being read.
+_PARTS = {'citations': 'citations', 'code_references': 'code references', 'composition': 'totals',
+          'recall_returns': 'recall returns', 'age': 'ages', 'clients': 'who saved them', 'models': 'who wrote them',
+          'changes': 'recent changes'}
 
 
 def cmd_health(args) -> int:
@@ -61,12 +65,14 @@ class _Screen:
     """Where one report is drawn, and the rows held for its first two groups.
 
     Rows that need attention come first, each with its work list and fix. The notes on the background
-    checks follow in their own group, since they need no action.
+    checks follow in their own group, since they need no action. ``told`` holds the causes that one row
+    tells for several parts, so no part repeats them.
     """
 
     stream: Any
     verbose: bool
     dot: str
+    told: frozenset[str] = frozenset()
     problems: list[Callable[[], None]] = field(default_factory=list)
     notes: list[Callable[[], None]] = field(default_factory=list)
 
@@ -80,10 +86,24 @@ class _Screen:
         term.fix_hint(action, stream=self.stream)
 
     def problem(self, label: str, detail: str) -> None:
-        self.problems.append(lambda: self.step('warn', label, detail))
+        if detail not in self.told:
+            self.problems.append(lambda: self.step('warn', label, detail))
+
+    def unread(self, label: str, section) -> None:
+        """A part of the report that could not be read, in the place where it would stand."""
+        if section['error'] not in self.told:
+            self.step('warn', label, section['error'])
 
     def note(self, label: str, detail: str | None = None) -> None:
         self.notes.append(lambda: self.step('info', label, detail))
+
+    def hold_shared_cause(self, cause: str, parts: list[str]) -> None:
+        def show() -> None:
+            self.step('warn', 'Parts of this report are missing', cause)
+            self.line('Missing: ' + ', '.join(parts))
+            self.fix('run `daecore memory health` again' if cause == OUT_OF_TIME else 'daecore doctor')
+
+        self.problems.append(show)
 
     def show_held_rows(self) -> None:
         for title, rows in (('Needs attention', self.problems), ('Checks', self.notes)):
@@ -98,6 +118,15 @@ class _Screen:
     def nonzero(self, parts) -> str:
         """The parts worth saying: a zero count is left out."""
         return self.joined(f'{count:,} {label}' for count, label in parts if count)
+
+
+def _shared_causes(report) -> dict[str, list[str]]:
+    """Each cause that kept two or more parts of the report from being read, with those parts."""
+    causes: dict[str, list[str]] = {}
+    for name, part in _PARTS.items():
+        if cause := report[name].get('error'):
+            causes.setdefault(cause, []).append(part)
+    return {cause: parts for cause, parts in causes.items() if len(parts) > 1}
 
 
 def _short_ids(ids) -> list[str]:
@@ -222,14 +251,14 @@ def _hold_code_reference_rows(screen: _Screen, names) -> None:
 
 def _saved_rows(screen: _Screen, composition) -> list[tuple[str, str]]:
     current = composition['saved']['current']
-    rows = [('saved', f'{current:,}' if current else 'none yet')]
+    rows = [('Saved', f'{current:,}' if current else 'none yet')]
     if composition['imported']:
-        rows.append(('agent memory', screen.joined(
+        rows.append(('Agent memory', screen.joined(
             (f"{composition['imported']:,}",
              *(f"{provider['name']} {provider['count']:,}" for provider in composition['providers'])))))
     if current:
         share = term.share(composition['cited'], current)
-        rows.append(('cite a source', f"{composition['cited']:,} of {current:,} saved ({share})"))
+        rows.append(('Cite a source', f"{composition['cited']:,} of {current:,} saved ({share})"))
     return rows
 
 
@@ -238,7 +267,7 @@ def _return_rows(returns) -> list[tuple[str, str]]:
     shared = returns['shared']
     rows = [recent_returns_row(returns['returned_in_last_30_days'])]
     if shared['saved_and_returned_to_agent_apps']:
-        rows.append(('between apps', f"{shared['returned_to_another_app']:,} of "
+        rows.append(('Between apps', f"{shared['returned_to_another_app']:,} of "
                      f"{shared['saved_and_returned_to_agent_apps']:,} returned to another agent app"))
     return rows
 
@@ -250,18 +279,18 @@ def _composition(screen: _Screen, composition, returns) -> None:
         rows.extend(_saved_rows(screen, composition))
         nothing_saved = not composition['saved']['current']
     else:
-        screen.step('warn', 'Memory totals unavailable', composition['error'])
+        screen.unread('Memory totals unavailable', composition)
     if returns['state'] == 'available' and not nothing_saved:
         rows.extend(_return_rows(returns))
     if rows:
         term.panel('Composition', rows, stream=screen.stream)
     if returns['state'] != 'available':
-        screen.step('warn', 'Recall return counts unavailable', returns['error'])
+        screen.unread('Recall return counts unavailable', returns)
 
 
 def _ages(screen: _Screen, age) -> None:
     if age['state'] != 'available':
-        screen.step('warn', 'Ages unavailable', age['error'])
+        screen.unread('Ages unavailable', age)
         return
     counts = [bucket['count'] for bucket in age['buckets']]
     term.distribution('Age of saved memories',
@@ -273,7 +302,7 @@ def _creators(screen: _Screen, section, title: str, noun: str) -> None:
     from daecore.cli.client_names import client_label
 
     if section['state'] != 'available':
-        screen.step('warn', f'{title} unavailable', section['error'])
+        screen.unread(f'{title} unavailable', section)
         return
     label = client_label if noun == 'client' else str
     counts = sorted(section['counts'], key=lambda item: (-item['count'], item['name']))
@@ -290,11 +319,11 @@ def _creators(screen: _Screen, section, title: str, noun: str) -> None:
 
 def _recent_changes(screen: _Screen, changes) -> None:
     if changes['state'] != 'available':
-        screen.step('warn', 'Recent changes unavailable', changes['error'])
+        screen.unread('Recent changes unavailable', changes)
         return
     said = screen.nonzero((changes['actions'].get(action, 0), label) for action, label in _CHANGES)
     if said:
-        term.panel(f"Last {changes['days']} days", [('changes', said)], stream=screen.stream)
+        term.panel(f"Last {changes['days']} days", [('Changes', said)], stream=screen.stream)
 
 
 def _verdict(screen: _Screen, report, attention: int) -> None:
@@ -322,8 +351,11 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     from daecore.cli.client_names import explain_same_app
 
     stream = stream or sys.stdout
-    screen = _Screen(stream, verbose, term.glyph('·', stream))
+    shared = _shared_causes(report)
+    screen = _Screen(stream, verbose, term.glyph('·', stream), told=frozenset(shared))
     term.header('Memory health', stream=stream)
+    for cause, parts in shared.items():
+        screen.hold_shared_cause(cause, parts)
     attention = _hold_citation_rows(screen, report['citations'])
     _hold_code_reference_rows(screen, report['code_references'])
     screen.show_held_rows()

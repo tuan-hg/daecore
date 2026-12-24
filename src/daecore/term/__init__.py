@@ -56,6 +56,8 @@ from daecore.term.prompts import confirm  # noqa: F401
 from daecore.term.rendering import (  # noqa: F401
     STATUS_MARKS,
     block,
+    card_facts,
+    card_title,
     command_timing,
     excerpt,
     fix_hint,

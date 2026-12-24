@@ -1,8 +1,8 @@
 Removing Daecore · memory stays in C:\Users\person\.daecore
 
   Removes  Daecore's runtime, search index, models, settings and backups
-   Agents  Daecore's connection, from 4 files
-    Keeps  your memory: 1,204 records, encrypted, for a later daecore setup
+  Agents   Daecore's connection, from 4 files
+  Keeps    your memory: 1,204 records, encrypted, for a later daecore setup
 
 Remove Daecore from this device? Your memory stays. [y/N] y
   · Approve removal — you answered yes

@@ -1,7 +1,7 @@
 Adding C:\Users\person\atlas
 
-     Workspace  atlas
-         Files  124 to index
+  Workspace     atlas
+  Files         124 to index
   Agent memory  Claude Code memory for this folder connects at the next sync, unless you disconnected it or left it unticked in setup
 
 Add atlas and index its 124 files? [y/N] y

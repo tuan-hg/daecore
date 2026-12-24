@@ -204,7 +204,7 @@ cannot replay an older snapshot over them.
   service start restores the previous version so agent apps do not time out
   waiting, while `daecore update` run by hand finishes the interrupted update
   instead. Until a later update succeeds, `daecore status` reports the newest
-  failure and its fix under **last update**.
+  failure and its fix under **Last update**.
 - **Pre-update copies and receipts:** verified forward completion and verified
   restoration both release their large pre-update copies. Cleanup retries
   blocked removals independently and keeps the five newest terminal receipts;

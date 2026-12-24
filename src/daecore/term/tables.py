@@ -17,7 +17,18 @@ def _wrap_width(stream) -> int:
 
 # With less room than this for its detail, the aligned two-column layout would
 # crush it into a few-character ribbon, so the detail stacks beneath its label.
-_MIN_VALUE_WIDTH = 24
+_MIN_VALUE_WIDTH = 20
+# The label column that the titled blocks of a screen share, so that they line up: as wide as ``Agent connections``.
+_SCREEN_LABELS = 17
+
+
+def _label_column(labels, *, titled: bool, width: int) -> int:
+    """How wide a block's labels stand: its widest one, or the screen's column when the block has a title, no longer
+    label and room for both."""
+    widest = max(map(visible_len, labels), default=0)
+    if not titled or 0 < width < _SCREEN_LABELS + 4 + _MIN_VALUE_WIDTH:
+        return widest
+    return max(widest, _SCREEN_LABELS)
 
 
 def _checklist_rows(row, *, margin: str, label_w: int, width: int, stream) -> list[str]:
@@ -41,20 +52,11 @@ def _checklist_rows(row, *, margin: str, label_w: int, width: int, stream) -> li
 
 
 def report(rows, *, stream=None, indent: int = 2) -> None:
-    """Aligned status rows — ``  ✓ label   detail`` — the checklist shape.
+    """A checklist: aligned ``(status, label, detail)`` rows, ``  ✓ label   detail``.
 
-    Unlike step lines, every row keeps its status glyph: in a checklist the
-    per-row state IS the data. Labels pad to one column; details render dim
-    beside them. A detail too long for the line wraps with a hanging indent
-    on an interactive terminal; a captured/redirected stream gets one
-    un-wrapped line per row, so piped and CI output stays stable and
-    grep-able. On a terminal too narrow for the aligned column the detail
-    stacks beneath its label instead.
-
-    ``rows`` is a sequence of ``(status, label, detail)``; ``status`` keys
-    into the shared glyph/color map (ok | fail | warn | skip | info).
-    ``indent`` widens the left margin (default 2) — rows rendered beneath a
-    :func:`section` header pass 4 so the hierarchy reads in the indentation.
+    Every row keeps its mark, because in a checklist the state is what a reader looks for. A
+    detail wraps in its own column, or beneath its label on a narrow terminal; a pipe keeps
+    each row whole. Rows beneath a :func:`section` pass ``indent`` 4.
     """
     s = _resolve(stream)
     norm = [
@@ -81,7 +83,7 @@ def _panel_field(row) -> tuple[str, tuple[str, ...], tuple[str, ...], tuple[str,
 
 def _panel_rows(field, *, label_w: int, width: int, stream) -> list[str]:
     label, lines, value_styles, label_styles = field
-    prefix = '  ' + ' ' * (label_w - visible_len(label)) + label + '  '
+    prefix = '  ' + label + ' ' * (label_w - visible_len(label)) + '  '
     column = visible_len(prefix)
     if width and width - column < _MIN_VALUE_WIDTH:
         return [*('  ' + style(chunk, *label_styles, stream=stream) for chunk in wrap_text(label, width - 2)),
@@ -92,32 +94,21 @@ def _panel_rows(field, *, label_w: int, width: int, stream) -> list[str]:
             *(' ' * column + marked(chunk, value_styles, stream) for chunk in rest)]
 
 
-def panel(
-    title: str,
-    rows,
-    *,
-    title_styles=('bold',),
-    subtitle: str | None = None,
-    stream=None,
-) -> None:
-    """A flat titled block: a bold title, then aligned ``label  value`` rows.
+def panel(title: str, rows, *, subtitle: str | None = None, stream=None) -> None:
+    """A flat block of aligned ``label  value`` rows beneath a bold ``title`` and a dim ``subtitle``.
 
-    The box border is retired (flat-minimal register) — hierarchy comes from
-    weight and dimming. A ``subtitle`` renders dim beneath the title. Each row
-    is ``(label, value)``, ``(label, value, value_styles)`` or ``(label, value,
-    value_styles, label_styles)``; the third element colors just that value
-    (e.g. green ``ready`` / red ``down``) and the fourth replaces the dim label,
-    as for a bold total. A value that is a sequence of lines puts each line
-    beneath the first, in the value column, as a list of folders reads. Labels
-    right-align to one column. Narrow terminals wrap or stack complete fields;
-    pipes keep full rows.
+    Labels stand at the left, in one column that every titled block of a screen shares. Each row
+    is ``(label, value)``, ``(label, value, value_styles)`` or ``(label, value, value_styles,
+    label_styles)``; the last replaces the dim label, as for a bold total. A value that is a
+    sequence of lines puts each line beneath the first, as a list of folders reads. Narrow
+    terminals wrap or stack complete fields; pipes keep full rows.
     """
     s = _resolve(stream)
     width = _wrap_width(s)
     fields = [_panel_field(row) for row in rows]
-    label_w = max((visible_len(label) for label, *_ in fields), default=0)
+    label_w = _label_column([label for label, *_ in fields], titled=bool(title), width=width)
     out = ['']
-    for text, styles in ((title, title_styles), (subtitle, ('dim',))):
+    for text, styles in ((title, ('bold',)), (subtitle, ('dim',))):
         if text:
             out.extend(style(row, *styles, stream=s) for row in wrap_text(safe_text(text), width - 1))
     for field in fields:
@@ -162,25 +153,21 @@ def bar_cells(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
-def distribution(title: str, rows, *, total: int, subtitle: str | None = None, stream=None) -> None:
+def distribution(title: str, rows, *, total: int, stream=None) -> None:
     """A titled share of a whole: each part's bar cells, percentage and count.
 
     ``rows`` holds ``(label, count)`` pairs in display order and ``total`` is
-    the whole they share. Labels align like a :func:`panel`'s; the bar is the
-    progress row's own cells, so colour reaches only a capable terminal and a
-    pipe keeps the same glyphs without escape codes.
+    the whole they share. Labels stand in a :func:`panel`'s column.
     """
     s = _resolve(stream)
     norm = [(safe_text(label), int(count)) for label, count in rows]
     if not norm:
         return
-    label_w = max(visible_len(label) for label, _ in norm)
+    label_w = _label_column([label for label, _ in norm], titled=True, width=_wrap_width(s))
     count_w = max(len(f'{count:,}') for _, count in norm)
     out = ['', style(safe_text(title), 'bold', stream=s)]
-    if subtitle:
-        out.append(style(safe_text(subtitle), 'dim', stream=s))
     for label, count in norm:
-        prefix = '  ' + ' ' * (label_w - visible_len(label)) + label + '  '
+        prefix = '  ' + label + ' ' * (label_w - visible_len(label)) + '  '
         out.append(style(prefix, 'dim', stream=s) + bar_cells(count, total, _DISTRIBUTION_CELLS, stream=s)
                    + f'  {share(count, total):>4}  {count:>{count_w},}')
     emit_text(s, '\n'.join(out) + '\n')

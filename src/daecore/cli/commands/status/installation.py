@@ -82,7 +82,7 @@ def _old_folder_rows(old, dot, *, verbose: bool):
     """The folder the last move left, while it is still being removed or still holds files that were never Daecore's."""
     from daecore.cli.old_folder import describe_old_folder
 
-    return (('old folder', describe_old_folder(old, dot, verbose=verbose)),) if old else ()
+    return (('Old folder', describe_old_folder(old, dot, verbose=verbose)),) if old else ()
 
 
 def _sync_label(snapshot, dot):
@@ -137,19 +137,19 @@ def render_installation(snapshot, dot, *, verbose, stream):
     rebuild = corpus.get('index_rebuild')
     problem = state_problem(snapshot)
     term.panel('Installation', [
-        ('state', installation_state(snapshot, problem).replace('·', dot)),
+        ('State', installation_state(snapshot, problem).replace('·', dot)),
         *state_problem_rows(snapshot, problem),
         *warming_rows(snapshot),
         *refusal_rows(snapshot),
         *search_timeout_rows(snapshot),
-        ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
+        ('Last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         *_update_problem_rows(snapshot.last_update),
-        ('automatic backup', _automatic_backup(snapshot)),
-        ('manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
+        ('Automatic backup', _automatic_backup(snapshot)),
+        ('Manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
                                         never=f'none yet {dot} daecore memory backup <path>')),
-        ('automatic sync', _sync_label(snapshot, dot)),
-        *((('workspace files', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
-        ('compute', compute_label(snapshot, dot)),
+        ('Automatic sync', _sync_label(snapshot, dot)),
+        *((('Workspace files', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
+        ('Compute', compute_label(snapshot, dot)),
         *_acceleration_rows(snapshot.acceleration_check),
         *_old_folder_rows(snapshot.old_folder, dot, verbose=verbose),
     ], stream=stream)

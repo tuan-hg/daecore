@@ -16,8 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from daecore.term.capabilities import _resolve, glyph, live_width, style, term_width
-from daecore.term.evidence import wrap_evidence
-from daecore.term.formatting import count, fmt_secs
+from daecore.term.formatting import fmt_secs
 from daecore.term.live_region import _active_lifecycle_flow
 from daecore.term.loader import LABEL_COLUMN
 from daecore.term.output import emit_text, is_terminal
@@ -26,7 +25,6 @@ from daecore.term.styled_text import (
     command,
     fix_lines,
     fix_text,
-    for_details,
     marked,
     with_elapsed,
     with_reason,
@@ -161,24 +159,50 @@ def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, 
     emit_text(s, '\n'.join(margin + row for row in rows) + '\n')
 
 
-def excerpt(text: str, *, max_lines: int, inspect: str, complete: bool = True, indent: int = 4,
-            stream=None) -> None:
-    """Quoted evidence as a card body: prose reflowed to the terminal, lists,
-    headings and code on their own lines, at most ``max_lines`` rows, then a
-    pointer to the full record. The words are never changed."""
+def card_title(number: int, title: str, place: str | None = None, *, stream=None) -> None:
+    """A blank line, then one result's number, its title and where it is. A place that does not fit beside the title
+    gets its own line, so that it stays whole to copy."""
     s = _resolve(stream)
-    rows = wrap_evidence(safe_text(text), max(1, term_width(s) - indent) if is_terminal(s) else 0)
+    head = f'{_MARGIN}{style(f"{number}. {safe_text(title)}", "bold", stream=s)}'
+    hang = ' ' * (len(_MARGIN) + len(f'{number}. '))
+    place = safe_text(place) if place else ''
+    beside = head + style(f' {glyph("·", s)} {place}', 'dim', stream=s) if place else head
+    if not is_terminal(s) or visible_len(beside) <= live_width(s):
+        rows = [beside]
+    else:
+        rows = [wrap_row(head, live_width(s), hang=hang), *([hang + style(place, 'dim', stream=s)] if place else [])]
+    emit_text(s, '\n' + '\n'.join(rows) + '\n')
+
+
+def card_facts(identity: str, facts, *, indent: int, stream=None) -> None:
+    """A result's id, then the facts about it, dim. The id is never broken, so that it stays whole to copy."""
+    s = _resolve(stream)
+    width = live_width(s) - indent if is_terminal(s) else 0
+    first, dot = [identity], f' {glyph("·", s)} '
+    if width and visible_len(identity) > width:
+        rows = first + wrap_text(safe_text(dot.join(facts)), max(8, width))
+    else:
+        rows = wrap_text(safe_text(dot.join([*first, *facts])), width)
+    emit_text(s, ''.join(f'{" " * indent}{style(row, "dim", stream=s)}\n' for row in rows))
+
+
+def excerpt(text: str, *, max_lines: int, indent: int, complete: bool = True, stream=None) -> bool:
+    """The start of quoted evidence as running text, at most ``max_lines`` rows of a terminal. A pipe has no rows, so it
+    gets all of the text. Returns whether there is more, which `` …`` at the end shows."""
+    s = _resolve(stream)
+    width = max(8, live_width(s) - indent) if is_terminal(s) else 0
+    rows = wrap_text(' '.join(safe_text(text).split()), width)
+    more = len(rows) > max_lines or not complete
     shown = rows[:max_lines]
-    while shown and not shown[-1].strip():
-        shown.pop()
-    margin = ' ' * indent
-    lines = [margin + row if row else '' for row in shown]
-    hidden = len([row for row in rows[max_lines:] if row.strip()])
-    if hidden or not complete:
-        more = count(hidden, 'more line') if hidden else 'more text'
-        lines.append(margin + marked(f'{glyph("…", s)} {more} {glyph("·", s)} {for_details(safe_text(inspect))}', ('dim',), s))
-    if lines:
-        emit_text(s, '\n'.join(lines) + '\n')
+    if more:
+        ending = f' {glyph("…", s)}'
+        last = shown[-1]
+        while width and ' ' in last and visible_len(last + ending) > width:
+            last = last.rpartition(' ')[0]
+        shown[-1] = last.rstrip(' .,;:') + ending
+    if any(shown):
+        emit_text(s, '\n'.join(' ' * indent + row for row in shown) + '\n')
+    return more
 
 
 def _step_head(status: str, label: str, stream) -> str:

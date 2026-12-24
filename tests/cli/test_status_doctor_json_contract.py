@@ -205,9 +205,9 @@ def test_status_human_view_uses_the_same_snapshot(capsys) -> None:
     text = ' '.join(output.split())
     assert code == exit_codes.OK
     assert "Daecore status" in output
-    assert "address 127.0.0.1:7424" in text
-    assert "search index rebuild pending" in text
-    assert "workspace here repo · enabled" in text
+    assert "Address 127.0.0.1:7424" in text
+    assert "Search index rebuild pending" in text
+    assert "Workspace here repo · enabled" in text
     assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is True
 

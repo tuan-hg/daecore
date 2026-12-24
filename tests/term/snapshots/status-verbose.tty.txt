@@ -1,84 +1,86 @@
 Daecore v0.3.0                                                 /state/daecore
 
 Installation
-             state  online · recall ready
-       last update  succeeded
-  automatic backup  20 Oct 10:00
-     manual backup  none yet · daecore memory backup <path>
-    automatic sync  on
-           compute  NVIDIA GeForce RTX 3060 Ti · CUDA · 2 models ready
+  State              online · recall ready
+  Last update        succeeded
+  Automatic backup   20 Oct 10:00
+  Manual backup      none yet · daecore memory backup <path>
+  Automatic sync     on
+  Compute            NVIDIA GeForce RTX 3060 Ti · CUDA · 2 models ready
 
 Resources
-         RAM  459 MiB total · service and workers 401 MiB · 3 agent connections
-              58 MiB
-  GPU memory  1.8 GiB of 8.0 GiB
-        disk  10.2 GiB · measured 4 days ago (stale)
+  RAM                459 MiB total · service and workers 401 MiB · 3 agent
+                     connections 58 MiB
+  GPU memory         1.8 GiB of 8.0 GiB
+  Disk               10.2 GiB · measured 4 days ago (stale)
 
 Agents
-       sessions  2 connected now
-      last call  2 min ago · recall
-  last 24 hours  75 recorded MCP calls · 8 of 12 tools
-   recall speed  median <t> · slowest <t> · 14 recalls
+  Sessions           2 connected now
+  Last call          2 min ago · recall
+  Last 24 hours      75 recorded MCP calls · 8 of 12 tools
+  Recall speed       median <t> · slowest <t> · 14 recalls
 
 Local models
-  Embedding  daecore/embeddinggemma-300m-memory-ft-v2 · ready · on GPU (CUDA)
-  Reranking  daecore/ettin-150m-memory-reranker-ft-v1 · ready · on GPU (CUDA)
+  Embedding          daecore/embeddinggemma-300m-memory-ft-v2 · ready · on GPU
+                     (CUDA)
+  Reranking          daecore/ettin-150m-memory-reranker-ft-v1 · ready · on GPU
+                     (CUDA)
 
 Memory
-           saved  982
-    agent memory  266 · Claude Code 200 · Codex 66
-  recall returns  84 saved memories in the last 30 days
+  Saved              982
+  Agent memory       266 · Claude Code 200 · Codex 66
+  Recall returns     84 saved memories in the last 30 days
 
 Workspaces
-  repo  124 searchable files · 986 passages · 0 out of date · 0 not indexed yet
-        · 0 left out · 2 flagged for review · /work/repo
+  repo               124 searchable files · 986 passages · 2 flagged for review
+                     · /work/repo
 
 System
-     hardware  not yet measured
-  running for  5 h 14 min
+  Hardware           not yet measured
+  Running for        5 h 14 min
 
 Memory use
-              total  459 MiB · 6 processes
-            service  341 MiB · peak 1.0 GiB
-            workers  60 MiB · peak 1.2 GiB · 2 processes · 1.8 GiB GPU memory
-  agent connections  58 MiB · peak 126 MiB · 3 connected
+  Total              459 MiB · 6 processes
+  Service            341 MiB · peak 1.0 GiB
+  Workers            60 MiB · peak 1.2 GiB · 2 processes · 1.8 GiB GPU memory
+  Agent connections  58 MiB · peak 126 MiB · 3 connected
   · Private memory, as Task Manager shows it
       a peak is the most held since start, shared memory included
 
 Disk use
-           Runtimes  6.0 GiB
+  Runtimes           6.0 GiB
   Relocation copies  2.0 GiB
-             Models  768 MiB
-           Recovery  768 MiB
-            Indexes  512 MiB
-             Memory  256 MiB
+  Models             768 MiB
+  Recovery           768 MiB
+  Indexes            512 MiB
+  Memory             256 MiB
   · Measured in /state/daecore and /state/daecore-previous
       shared files counted once
 
 MCP tool use · all time
-     total  75 calls since 27 Sep 2025 19:06 · 1 error · 4 refused
-   inspect  38 calls · 51 ms avg.
-    recall  21 calls · <t> avg.
-  remember  16 calls · 759 ms avg.
+  Total              75 calls since 27 Sep 2025 19:06 · 1 error · 4 refused
+  inspect            38 calls · 51 ms avg.
+  recall             21 calls · <t> avg.
+  remember           16 calls · 759 ms avg.
 
 Agent apps
-       claude-code  52 calls
-  codex-mcp-client  23 calls
+  claude-code        52 calls
+  codex-mcp-client   23 calls
   · Recorded MCP calls only — times exclude network delivery
 
 Service
-         address  127.0.0.1:7424
-    search index  rebuild pending
-  workspace here  repo · enabled
+  Address            127.0.0.1:7424
+  Search index       rebuild pending
+  Workspace here     repo · enabled
 
 Retained files
 checked 4 days ago (stale)
-   rollback runtime  3.0 GiB · active process use is unknown
-    relocation copy  2.0 GiB · relocation is awaiting verified completion
-     retained model  256 MiB · no pinned download source is recorded
-  quarantined index  256 MiB · no verified replacement publication is recorded
-     managed backup  256 MiB · incompatible with this runtime
-  unrecognized file  256 MiB · unsupported format
+  Rollback runtime   3.0 GiB · active process use is unknown
+  Relocation copy    2.0 GiB · relocation is awaiting verified completion
+  Retained model     256 MiB · no pinned download source is recorded
+  Quarantined index  256 MiB · no verified replacement publication is recorded
+  Managed backup     256 MiB · incompatible with this runtime
+  Unrecognized file  256 MiB · unsupported format
   · 5 more retained files — daecore status --json -v for details
   · Workspace file updates — 2 queued · 1 in progress
 
