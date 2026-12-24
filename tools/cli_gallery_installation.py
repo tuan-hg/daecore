@@ -34,11 +34,10 @@ _BEFORE_RESTART = (update_progress.CHECK, update_progress.PAUSE, update_progress
 
 
 @contextmanager
-def updating(*steps):
+def updating(*steps, title=r'Updating from C:\Users\person\daecore'):
     """An update's screen after these steps, from the launcher's rows on. The real owners draw it."""
     from daecore.cli.commands.update.screen import UpdateScreen
 
-    title = r'Updating from C:\Users\person\daecore'
     _installed(title)
     with UpdateScreen() as screen:
         flow = screen.begin(title, numbered=True)

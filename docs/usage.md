@@ -184,6 +184,18 @@ same too, so `--yes` cannot answer that, and `add` then changes nothing.
 Source selection and ignore rules belong in [the settings file](configuring.md).
 Repository-local `daecore.toml` and `.daecoreignore` files have no effect.
 
+`daecore sources` shows what Daecore reads: your workspaces, their files that
+need attention, and connected agent memory.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/sources-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/sources-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/sources-dark.svg">
+  <img src="../assets/terminal/sources-light.svg" alt="daecore sources lists the workspaces cedar and handbook with their searchable files and passages. In cedar, notes/scan.pdf was left out because it has no text layer, and the row beneath it gives the fix. The connected Claude Code and Codex memory follows." width="640">
+</picture>
+
+*Example data. The scanned PDF holds only images, so it has no text to index.*
+
 To see why a file was or wasn't indexed and whether a source includes it now,
 run `daecore sources --path docs/previews.md` inside the workspace. The file
 path is relative to your current folder. From elsewhere, name the workspace and
@@ -445,6 +457,17 @@ search before your agents switch. If Daecore is turned off, nothing is indexed,
 a security alert blocks reads or a forget request is due, the update can finish
 without that search. The result names the reason. Follow the reported recovery
 action if the update fails or is interrupted.
+
+A finished update lists its steps and the old and new version:
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/update-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/update-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/update-dark.svg">
+  <img src="../assets/terminal/update-light.svg" alt="daecore update has finished. Its rows run from Installed to Daecore restarted. Then come the logo with the change from v0.3.13 to v0.3.14, Updated, and a link to the release notes." width="640">
+</picture>
+
+*Example of an update to a newer release. Times are left out.*
 
 > [!IMPORTANT]
 > Upgrading the uv or pipx package alone does not update the runtime your agents

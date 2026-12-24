@@ -210,6 +210,45 @@ def _setup_ready() -> None:
         first_run()
 
 
+def _update() -> None:
+    from daecore import _handover
+    from daecore.cli.commands.update.receipt import UpdateReceipt, render_receipt
+    from daecore.daemon.release_notices import CHANGELOG_URL
+    from daecore.daemon.update import progress
+    from tools.cli_gallery_installation import updating
+
+    steps = (progress.CHECK, progress.PAUSE, progress.SAVE, progress.PREPARE, progress.TEST, progress.RESTART)
+    with updating(*steps, title=_handover.install_title({'mode': 'update'}, VERSION)) as flow:
+        render_receipt(UpdateReceipt('0.3.13', VERSION, restarted=True, release_notes_url=CHANGELOG_URL), flow)
+
+
+def _sources() -> None:
+    from daecore.cli.commands.sources import render_sources
+    from daecore.status.sources import _file_entry
+
+    # A scanned PDF as the file ledger records it. The report finds the words and the fix.
+    scan = _file_entry({'source_path': 'notes/scan.pdf', 'state': 'left_out', 'reason': 'unsupported',
+                        'detail': 'no_text_layer', 'attempt_cause': None, 'pending': None, 'notes': None,
+                        'partial': False, 'recovered': False, 'since': None, 'passage_count': None,
+                        'needs_attention': True})
+    connected = {'consent': 'consented', 'availability': 'available', 'lifecycle': 'current', 'enabled': 'enabled',
+                 'repair': None, 'decisions': None, 'decisions_error': None}
+
+    def workspace(name, files, passages, **more):
+        return {**connected, 'kind': 'corpus', 'family': 'workspace', 'display_attribution': name,
+                'searchable_files': files, 'indexed_count': passages, 'suggestions': {}, **more}
+
+    def memory(family, name, count, **more):
+        return {**connected, 'kind': 'native', 'family': family, 'display_attribution': name, 'imported_count': count, **more}
+
+    render_sources({'policy': {'automatic': True}, 'sections': {}, 'scope': {}, 'watcher': None, 'pending_unknown': False,
+                    'complete': True, 'needs_action': True, 'sources': [
+                        workspace('cedar', 781, 8701, decisions={'entries': [scan]}, suggestions={'copy': 2}),
+                        workspace('handbook', 124, 986),
+                        memory('claude', 'cedar', 200), memory('codex', 'Codex', 66),
+                        memory('claude', 'Claude Code', None, consent='unconsented')]})
+
+
 @dataclass(frozen=True)
 class Still:
     """One picture. ``command`` is what a person typed, or ``None`` for a page that takes the whole screen. ``blocks``
@@ -276,4 +315,11 @@ STILLS = (
     Still('doctor', 'docs/troubleshooting.md', 'daecore doctor',
           'daecore doctor lists nine areas. Eight pass. Backups & recovery failed because no verified backup exists, and '
           'the row beneath it gives the fix.', _doctor),
+    Still('sources', 'docs/usage.md', 'daecore sources',
+          'daecore sources lists the workspaces cedar and handbook with their searchable files and passages. In cedar, '
+          'notes/scan.pdf was left out because it has no text layer, and the row beneath it gives the fix. The connected '
+          'Claude Code and Codex memory follows.', _sources),
+    Still('update', 'docs/usage.md', 'daecore update',
+          'daecore update has finished. Its rows run from Installed to Daecore restarted. Then come the logo with the '
+          'change from v0.3.13 to v0.3.14, Updated, and a link to the release notes.', _update),
 )
