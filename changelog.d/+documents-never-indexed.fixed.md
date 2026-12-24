@@ -1,1 +1,0 @@
-Fixed documents that were never indexed: Word and PowerPoint files with a missing picture or another fault away from their text, Word files with an unnamed style, PowerPoint files with ink or with a shape that has no outline, and files with a table that begins with an empty row.

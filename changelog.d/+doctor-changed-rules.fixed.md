@@ -1,1 +1,0 @@
-Fixed `daecore doctor` reporting a configuration mismatch and asking for `daecore refresh --all` after an update or an ignore rule changed which files Daecore reads. Daecore had already applied the change by itself.

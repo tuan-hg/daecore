@@ -1,1 +1,0 @@
-Fixed Word files losing symbols, non-breaking hyphens and aligned tabs: `20 °C`, `555-1234` and the arrow that Word makes from `-->` now read as you see them. PowerPoint symbols become readable too. A symbol with no normal character shows as `�`, and `daecore sources` counts it.

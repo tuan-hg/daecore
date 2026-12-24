@@ -1,1 +1,0 @@
-Fixed GPU software staying on disk after setup or an update found the CPU faster, about 1.3 GB with an NVIDIA card. Daecore now deletes it right after the comparison, and the daily cleanup removes what an earlier version left.

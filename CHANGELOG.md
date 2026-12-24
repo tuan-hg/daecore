@@ -6,6 +6,37 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.14 · December 24, 2026
+
+### Improved
+
+- Changed which part of an HTML file Daecore reads when the page has several articles and no main part, as many changelogs do: it reads the whole page, not only the first article.
+- Improved `annotate_memory`: when a saved memory gets its fourth and last note, the reply suggests rewriting the memory and its notes as one text, so agents do not have to piece together the current rule.
+- Improved how every command looks: long work shows each step with its time, results are shorter and line up in columns, and the last line says in green or red how it ended. Windows Terminal also shows the progress on its tab and taskbar button.
+- Improved how fast Daecore reads Word and PowerPoint files: most take about a quarter of the time, and long Word files even less.
+- Improved how fast `daecore doctor` finishes. It reads the installation's whole health record several times to prove that nothing changed during the run, and those reads now take less than half as long on a record with a long history.
+- Reduced the installation by four packages, about 18 MB on Windows. Daecore now reads Word and PowerPoint files itself, without python-docx and python-pptx.
+
+### Fixed
+
+- Fixed GPU software staying on disk after setup or an update found the CPU faster, about 1.3 GB with an NVIDIA card. Daecore now deletes it right after the comparison, and the daily cleanup removes what an earlier version left.
+- Fixed HTML files losing their text when a page leaves out the optional `</head>` and `<body>` tags and starts with an element such as `<main>` or `<article>`.
+- Fixed PDF, Word, PowerPoint and HTML files not being read after a Windows feature update, even after a restart. Uninstalling Daecore or moving its folder failed for the same reason.
+- Fixed PowerPoint text boxes that hold an equation: the words around the equation were missing from search without a note.
+- Fixed Word files losing symbols, non-breaking hyphens and aligned tabs: `20 °C`, `555-1234` and the arrow that Word makes from `-->` now read as you see them. PowerPoint symbols become readable too. A symbol with no normal character shows as `�`, and `daecore sources` counts it.
+- Fixed Word headings in a custom style, such as `Section Heading`, being read as plain text. Search results now show them as the heading of their section.
+- Fixed Word text that was missing from search without a note: paragraphs that Word stores in two forms for older and newer versions, table cells marked as merged with no merged cell above them, and text that Word shows because a paragraph style and a character style both hide it.
+- Fixed `daecore doctor` reporting a configuration mismatch and asking for `daecore refresh --all` after an update or an ignore rule changed which files Daecore reads. Daecore had already applied the change by itself.
+- Fixed `daecore refresh --all --cold` advising you to reconnect a workspace folder that had been replaced at the same path, such as by a fresh clone. It now says to run `daecore add`.
+- Fixed `daecore remove` being refused after `daecore refresh --all --cold` had stopped because of a disabled workspace or a missing folder.
+- Fixed `daecore sources` reporting left-out external resources for a Word file that only names the template it was made from.
+- Fixed `daecore update --source` without a folder, which built the current folder and then refused to install it. It now installs that folder.
+- Fixed a workspace deleted by hand from `workspaces.toml` staying in the search index with no way to clear it. `daecore remove` now finishes the deletion, and `daecore doctor` and `daecore update` show the command to run.
+- Fixed documents that were never indexed: Word and PowerPoint files with a missing picture or another fault away from their text, Word files with an unnamed style, PowerPoint files with ink or with a shape that has no outline, and files with a table that begins with an empty row.
+- Fixed search missing words that a Word, PowerPoint or HTML file writes with soft hyphens. Daecore reads these files again once after the update.
+- Fixed what an update or a model download does without an internet connection: it filled the screen with raw output and gave no fix, and an update stopped at the optional graphics card timing. Daecore now names the server it could not reach and what to do.
+- Fixed words of an HTML file running together when only a line, button, list option or page title separated them, so that search could not find them.
+
 ## 0.3.13 · December 23, 2026
 
 ### Improved

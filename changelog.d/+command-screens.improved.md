@@ -1,1 +1,0 @@
-Improved how every command looks: long work shows each step with its time, results are shorter and line up in columns, and the last line says in green or red how it ended. Windows Terminal also shows the progress on its tab and taskbar button.
