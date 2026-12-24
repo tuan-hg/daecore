@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,15 @@ from daecore.document_formats import READER_PACKAGES
 def test_reader_proof_covers_the_platform_policy_and_every_reader():
     assert set(document_reader.PROTECTIONS) == set(protections(sys.platform))
     assert set(document_reader.FORMATS) == set(READER_PACKAGES)
+
+
+@pytest.mark.usefixtures('held_decoder')
+def test_every_format_is_read_with_only_what_an_installation_has(tmp_path, monkeypatch):
+    """The check runs inside an installation, which has no library that writes Word or PowerPoint files."""
+    for library in ('docx', 'pptx'):
+        monkeypatch.setitem(sys.modules, library, None)
+    fixtures = runpy.run_path(str(Path(__file__).resolve().parents[3] / document_reader.FIXTURES))
+    assert document_reader.read_formats(fixtures, tmp_path) == dict.fromkeys(document_reader.FORMATS, True)
 
 
 @pytest.mark.parametrize('profile', profiles.names())

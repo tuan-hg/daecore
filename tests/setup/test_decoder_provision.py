@@ -800,6 +800,9 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
         started = time.perf_counter()
         assert owner.select(None, full=False) is not None
         print(f'enrolled_start_repair={time.perf_counter() - started:.3f}s')
+        # An installation has neither library.
+        for library in ('docx', 'pptx'):
+            monkeypatch.setitem(sys.modules, library, None)
         assert document_reader.probe(root, vars(extracted_documents)) == {
             'level': 'held', 'protections': dict.fromkeys(document_reader.PROTECTIONS, 'denied'),
             'formats': dict.fromkeys(('pdf', 'docx', 'pptx', 'html'), True),

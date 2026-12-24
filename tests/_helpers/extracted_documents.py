@@ -183,6 +183,18 @@ def html(path: Path) -> Path:
     return path
 
 
+def sample(path: Path) -> Path:
+    """A document of this path's format that holds TEXT, written with the standard library alone: checks write it inside
+    an installation, which has neither python-docx nor python-pptx."""
+    if path.suffix == '.docx':
+        path.write_bytes(word_file(f'<w:p><w:r><w:t>{TEXT}</w:t></w:r></w:p>'))
+    elif path.suffix == '.pptx':
+        path.write_bytes(slides_file(f'<p:sp><p:txBody><a:p><a:r><a:t>{TEXT}</a:t></a:r></a:p></p:txBody></p:sp>'))
+    else:
+        (pdf if path.suffix == '.pdf' else html)(path)
+    return path
+
+
 def decoded(path: Path):
     """A native document as a build reads it: decoded in a decoder process of its own and checked by the parent.
 

@@ -66,24 +66,16 @@ def main() -> None:
         from daecore.document_formats import document_format
         from daecore.documents.native.check import read_native
 
-        text = fixtures['TEXT']
-        written = {
-            'docx': fixtures['word_file'](f'<w:p><w:r><w:t>{text}</w:t></w:r></w:p>'),
-            'pptx': fixtures['slides_file'](f'<p:sp><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>')}
         with reader['held_program'](workspace):
             for suffix in ('pdf', 'html', 'htm', 'docx', 'pptx'):
-                path = workspace / f'guide.{suffix}'
-                if suffix in written:
-                    path.write_bytes(written[suffix])
-                else:
-                    fixtures['html' if suffix == 'htm' else suffix](path)
+                path = fixtures['sample'](workspace / f'guide.{suffix}')
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 extracted = extract_document(path, suffix=path.suffix, sha256=digest)
                 if extracted.disposition != 'parsed':
                     raise RuntimeError(f'{suffix}: {extracted.disposition}: {extracted.reason}')
                 result = read_native(extracted.document, format=document_format(path.suffix),
                                      input_digest=bytes.fromhex(digest), stem=path.stem)
-                if text not in result.document.text:
+                if fixtures['TEXT'] not in result.document.text:
                     raise RuntimeError(f'{suffix}: the document text is missing')
                 located = (unit.location.page or unit.location.slide or unit.location.block for unit in result.units)
                 if not result.units or not all(located):

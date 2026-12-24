@@ -39,16 +39,21 @@ def probe(runtime, fixtures):
         if evidence != dict.fromkeys(PROTECTIONS, 'denied'):
             return result
         with tempfile.TemporaryDirectory(dir=decoder.store.pool) as folder:
-            for fmt in FORMATS:
-                path = fixtures[fmt](Path(folder) / f'guide.{fmt}')
-                read = fixtures['decoded'](path)
-                result['formats'][fmt] = (
-                    read.disposition == 'parsed' and fixtures['TEXT'] in read.text
-                    and bool(read.result.units)
-                    and all(unit.location.page or unit.location.slide or unit.location.block
-                            for unit in read.result.units)
-                )
+            result['formats'] = read_formats(fixtures, Path(folder))
     return result
+
+
+def read_formats(fixtures, folder):
+    """Whether the reader returns the text and the locations of a small document, for each format."""
+    results = {}
+    for fmt in FORMATS:
+        read = fixtures['decoded'](fixtures['sample'](folder / f'guide.{fmt}'))
+        results[fmt] = (
+            read.disposition == 'parsed' and fixtures['TEXT'] in read.text
+            and bool(read.result.units)
+            and all(unit.location.page or unit.location.slide or unit.location.block for unit in read.result.units)
+        )
+    return results
 
 
 def installed_probe():
