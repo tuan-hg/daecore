@@ -337,6 +337,12 @@ digest. For a stable version, converting the pre-release into a release
 publishes those same files to PyPI and verifies them there. Publish the core
 before the Daecore version that requires it. [Releasing](releasing.md) has the steps.
 
+**Every Monday,** the [`lock advisories`](../../.github/workflows/lock-advisories.yml)
+workflow looks up every pinned Python package in the public vulnerability
+database OSV. It fails only when a newer version fixes a security notice.
+[Dependency updates](dependencies.md#security-notices-in-the-locked-lists) has the
+steps.
+
 **A test that fails in a hosted run** is run once more, alone, in its own
 process, by `scripts/ci_pytest.py`:
 

@@ -16,6 +16,10 @@ Python driver and OpenSSL. The `engine pins` workflow checks them once a month
 and fails when one is behind its release line
 ([below](#the-bundled-storage-engine)).
 
+Dependabot also cannot read the locked lists that Daecore installs from. The
+`lock advisories` workflow checks them for security notices every Monday
+([below](#security-notices-in-the-locked-lists)).
+
 ## What each update needs
 
 | Update | Before it lands |
@@ -44,6 +48,24 @@ dependency-constraint tests and resolution of third-party dependencies on Linux
 for Python 3.12, 3.13 and 3.14. The merge push then runs the verification on all
 three platforms. Only packages listed in the
 [coverage policy](../../scripts/ci_policy.py) qualify.
+
+### Security notices in the locked lists
+
+`python scripts/check_lock_advisories.py` looks up every version pinned in
+`src/daecore/_release`, `.github` and `core/build-tools.lock` in the public
+vulnerability database OSV. The weekly run fails when a newer version fixes a
+notice, and its summary names that version. A notice that no version fixes yet is
+listed as waiting and does not fail the run.
+
+To move one package and leave the rest:
+
+- For the lists that Daecore ships, run
+  `python scripts/lock_runtime.py --upgrade-package <name>`.
+- For a list in `.github` or `core/`, run the command in its header with
+  `--upgrade-package <name>` added.
+
+Check that only the named package changed, then run its tests from the table
+above. A shipped list reaches users with the next release.
 
 ### Model download libraries
 

@@ -1,0 +1,29 @@
+name: lock advisories
+
+# GitHub's alerts read pyproject.toml but none of the locked lists, which name
+# the exact Python packages that a runtime, the tests and a release install.
+# Once a week this run asks the public OSV database about every pinned version
+# and fails when an update would clear a security notice. The failed run is the
+# report. No push, pull request or release reads its result, because a new
+# notice can name a commit that was clean the day before.
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lock-advisories:
+    name: lock advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: No pinned Python package has a security fix waiting
+        run: python scripts/check_lock_advisories.py
