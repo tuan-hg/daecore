@@ -203,6 +203,13 @@ def _setup_device() -> None:
             cuda, notice, downloads=Downloads(models=726 * MIB, gpu=872 * MIB, trial=True)))
 
 
+def _setup_agents() -> None:
+    from daecore.setup.detection import HostSignal
+    from daecore.setup.hosts import HOST_KEYS
+
+    _setup_page(lambda wizard: wizard.hosts({key: HostSignal(key, key in {'claude', 'codex'}) for key in HOST_KEYS}))
+
+
 def _setup_ready() -> None:
     from tools.cli_gallery_installation import first_run
 
@@ -314,6 +321,10 @@ STILLS = (
           'The first page of setup lists the system, processor, memory and GPU that it found. Beneath, it says how Daecore '
           'will run: searches on the NVIDIA GPU or the CPU, whichever proves faster, its folder, and a download of about '
           '1.6 GiB.', _setup_device),
+    Still('setup-agents', 'docs/quickstart.md', None,
+          'The second page of setup lists the supported agents. Claude Code and Codex CLI come first and are selected, each '
+          'with the note Settings found. The others follow, not selected, each with the note No settings found.',
+          _setup_agents),
     Still('setup-ready', 'docs/quickstart.md', 'daecore setup',
           'daecore setup has finished. Its rows say that the models are ready, the agents are connected, search uses the '
           'NVIDIA GPU and everything is checked. Then come the logo with the version, Ready on this device, and two next '

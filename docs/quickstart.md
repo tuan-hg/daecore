@@ -131,6 +131,18 @@ The next pages ask two separate questions:
   preselected, so review the paths and untick any you want to leave out. The
   original files stay in place.
 
+The first question lists every supported agent. Those whose settings it found
+come first and are already selected:
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/setup-agents-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/setup-agents-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/setup-agents-dark.svg">
+  <img src="../assets/terminal/setup-agents-light.svg" alt="The second page of setup lists the supported agents. Claude Code and Codex CLI come first and are selected, each with the note Settings found. The others follow, not selected, each with the note No settings found." width="640">
+</picture>
+
+*Example of a device with Claude Code and Codex.*
+
 The first run includes the downloads and model checks; later starts reuse the
 prepared files.
 

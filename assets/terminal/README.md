@@ -13,8 +13,8 @@ agents use memory through MCP.
   illustration is not read as a benchmark. `cedar` is a neutral example path.
 - **Every other picture:** a still of one invented installation.
   `tools/terminal_screens.py` holds its example data and draws each screen with
-  the command's own code, setup's full-screen first page included. A picture can
-  show selected sections of a long screen; elapsed times are left out.
+  the command's own code, setup's full-screen pages included. A picture can show
+  selected sections of a long screen; elapsed times are left out.
 
 `example.json` contains only the reviewed counts of the ingestion animation. It
 types the command, shows its selected stages, pauses on the result and repeats.
