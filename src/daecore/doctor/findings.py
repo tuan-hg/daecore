@@ -394,7 +394,6 @@ FINDINGS: dict[str, Finding] = {
         "Parts of the search index do not match each other.",
         fix="Run `daecore refresh --all`.",
         counts=(
-            Count("config_hash_faults", "configuration mismatch", "configuration mismatches"),
             Count("fts_faults", "word index mismatch", "word index mismatches"),
             Count("payload_faults", "shared retrieval payload fault", "shared retrieval payload faults"),
             Count("authority_hash_faults", "passage settings mismatch", "passage settings mismatches"),
@@ -449,6 +448,11 @@ FINDINGS: dict[str, Finding] = {
             Count("unlisted_folders", "folder Daecore cannot list", "folders Daecore cannot list"),
             Count("overdue_folders", "for more than 24 hours", "for more than 24 hours"),
         ),
+    ),
+    "workspace_rules_pending": Finding(
+        "The search index does not follow the current file rules of every workspace yet.",
+        fix="Run `daecore sync`.",
+        counts=(Count("workspaces_owing_rules", "workspace to update", "workspaces to update"),),
     ),
     "workspace_folders_unlisted": Finding(
         counts=(Count("unlisted_folders", "folder Daecore cannot list", "folders Daecore cannot list"),),

@@ -160,9 +160,8 @@ def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
     detail = detail_for_counts(
         "retrieval_generation_inconsistent",
         {
-            "config_hash_faults": 1,
             "fts_faults": 0,
-            "authority_hash_faults": 0,
+            "authority_hash_faults": 1,
             "workspace_ledger_faults": 0,
             "source_coverage_faults": 0,
             "functional_probe_faults": 0,
@@ -173,5 +172,5 @@ def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
     )
 
     assert detail == (
-        "1 configuration mismatch · 17,435 indexed passages · 303 sources"
+        "1 passage settings mismatch · 17,435 indexed passages · 303 sources"
     )

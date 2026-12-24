@@ -20,7 +20,7 @@ from daecore.time_utils import utc_now
 
 class RetrievalProvider:
     provider_id = "index.retrieval.provider"
-    provider_version = "5"
+    provider_version = "6"
 
     def __init__(self, config: Any, master_key: bytes, *, workspace_count: int | None,
                  inspector: Callable[[], RetrievalInspection] | None = None,
@@ -90,6 +90,8 @@ class RetrievalProvider:
             return ObservationVerdict.FAIL, "retrieval_index_unusable"
         if inspection.consistency_faults:
             return ObservationVerdict.FAIL, "retrieval_generation_inconsistent"
+        if inspection.workspaces_owing_rules:
+            return ObservationVerdict.WARN, "workspace_rules_pending"
         return ObservationVerdict.PASS, "retrieval_generation_verified"
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:

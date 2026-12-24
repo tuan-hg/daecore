@@ -158,7 +158,7 @@ def test_full_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_pat
     report = _retrieval_inspection(cfg)
     assert report.fts_faults >= 1
     assert report.chunk_count > 0 and report.ledger_workspaces > 0
-    assert report.config_hash_faults == 0
+    assert report.workspaces_owing_rules == 0
     assert report.functional_probe_faults >= 1
     # Incomplete keyword coverage makes the daemon refuse; corrupt pages surface only here.
     assert report.index_faults == int(damage != 'component')

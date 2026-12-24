@@ -13,6 +13,7 @@ from daecore.config.application import (
     project_corpus_plane,
     runtime_config_stamp_payload,
     startup_refresh_required,
+    workspaces_owing_rules,
     write_runtime_config_stamp,
     write_setup_config_stamp,
 )
@@ -152,6 +153,7 @@ __all__ = [
     "project_corpus_plane",
     "runtime_config_stamp_payload",
     "startup_refresh_required",
+    "workspaces_owing_rules",
     "write_runtime_config_stamp",
     "write_setup_config_stamp",
     # the authority file on disk

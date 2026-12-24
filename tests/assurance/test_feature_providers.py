@@ -299,7 +299,7 @@ def test_retrieval_provider_names_an_index_the_installed_models_cannot_serve() -
         object(),
         b"r" * 32,
         workspace_count=1,
-        inspector=lambda: RetrievalInspection(present=True, generation=29, index_faults=1, config_hash_faults=1),
+        inspector=lambda: RetrievalInspection(present=True, generation=29, index_faults=1, authority_hash_faults=1),
     )
 
     result = provider.observe(_health(provider.provider_id))
@@ -323,16 +323,16 @@ def test_retrieval_provider_names_generation_consistency_faults() -> None:
             generation=29,
             chunk_count=17_441,
             source_count=304,
-            config_hash_faults=1,
             fts_faults=1,
             authority_hash_faults=1,
+            workspaces_owing_rules=1,
         ),
     )
 
     result = provider.observe(_health(provider.provider_id))
 
     assert result.reason_code == "retrieval_generation_inconsistent"
-    assert result.counts["config_hash_faults"] == 1
+    assert result.counts["workspaces_owing_rules"] == 1
     assert result.counts["fts_faults"] == 1
     assert result.counts["authority_hash_faults"] == 1
     # Freshness reads the recorded generation to notice a replaced index, so
@@ -371,81 +371,6 @@ def test_retrieval_campaign_identity_ignores_empty_sqlite_wal_creation(
     generation.with_name(generation.name + "-wal").touch()
 
     assert provider.campaign_estimate(health).identity_digest == before
-
-
-def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
-    tmp_path, monkeypatch,
-) -> None:
-    from types import SimpleNamespace
-
-    from daecore.retrieval.assurance_provider.inspection import inspect_retrieval_generation
-    from daecore.security import key_material as keys
-    from daecore.storage.index import connections
-    from daecore.storage.index import generations as index_generations
-
-    generation_path = tmp_path / 'index.db.gen-0028'
-    generation_path.touch()
-
-    class _Cursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    class _Connection:
-        def execute(self, sql, params=()):
-            if 'FROM daecore_meta' in sql:
-                assert params == ('config_hash',)
-                return _Cursor(('stale-configuration',))
-            if 'COUNT(DISTINCT source)' in sql:
-                return _Cursor((304,))
-            if 'FROM chunks_fts' in sql:
-                return _Cursor((17_441,))
-            if 'FROM chunks' in sql:
-                return _Cursor((17_441,))
-            raise AssertionError(f'unexpected inspection query: {sql}')
-
-        @staticmethod
-        def close():
-            return None
-
-    monkeypatch.setattr(
-        index_generations,
-        'capture_generation_snapshot',
-        lambda _base: SimpleNamespace(path=generation_path, generation=28),
-    )
-    monkeypatch.setattr(
-        connections,
-        'open_db_readonly',
-        lambda *_args, **_kwargs: _Connection(),
-    )
-    # The generation serves under the installed models; only its configuration hash is stale.
-    monkeypatch.setattr('daecore.retrieval.searcher.index_fault', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(keys, 'derive_index_key', lambda _key: b'index-key')
-    monkeypatch.setattr(
-        'daecore.sqlite_identity.require_database_integrity',
-        lambda _connection: None,
-    )
-    config = SimpleNamespace(
-        index_path=tmp_path / 'index.db',
-        embedder_model='embedder',
-        registry_signature='current-configuration',
-        is_global=True,
-        authority_geometry_hash=None,
-    )
-
-    inspection = inspect_retrieval_generation(
-        config,
-        b'm' * 32,
-    )
-
-    assert inspection.consistency_faults == 1
-    assert inspection.config_hash_faults == 1
-    assert inspection.fts_faults is None
-    assert inspection.authority_hash_faults == 0
-    assert inspection.chunk_count is None
-    assert inspection.source_count is None
 
 
 def test_host_provider_keeps_customization_visible_as_attention() -> None:

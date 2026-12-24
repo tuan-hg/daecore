@@ -11,8 +11,8 @@ from daecore import file_probe
 
 # The invariants that tell whether the parts of one generation match each other.
 _CONSISTENCY = (
-    'config_hash_faults', 'fts_faults', 'payload_faults', 'authority_hash_faults', 'workspace_ledger_faults',
-    'functional_probe_faults', 'publication_faults', 'source_coverage_faults',
+    'fts_faults', 'payload_faults', 'authority_hash_faults', 'workspace_ledger_faults', 'functional_probe_faults',
+    'publication_faults', 'source_coverage_faults',
 )
 
 
@@ -24,7 +24,6 @@ class RetrievalInspection:
     source_count: int | None = None
     ledger_workspaces: int | None = None
     # A fault count is None when this inspection did not look for it.
-    config_hash_faults: int = 0
     fts_faults: int | None = None
     payload_faults: int | None = None
     authority_hash_faults: int = 0
@@ -33,6 +32,9 @@ class RetrievalInspection:
     publication_faults: int | None = None
     source_coverage_faults: int | None = None
     functional_probes: int | None = None
+    # Workspaces still to follow the current rules, None when the rules cannot be read. The service or a sync applies
+    # them in place, so this is work to come, not a fault of the generation.
+    workspaces_owing_rules: int | None = 0
     # The generation cannot serve both search lanes under the installed models,
     # so the daemon refuses every content call until it is rebuilt.
     index_faults: int = 0
@@ -52,6 +54,8 @@ class RetrievalInspection:
         counts = {'consistency_faults': self.consistency_faults}
         if self.index_faults:
             counts['index_faults'] = self.index_faults
+        if self.workspaces_owing_rules:
+            counts['workspaces_owing_rules'] = self.workspaces_owing_rules
         if self.functional_probes == 1:
             counts['keyword_probe_skipped'] = 1
         counts |= self._consistency()
@@ -137,12 +141,19 @@ def _look_quickly(config: Any, generation: int | None, connection: Any) -> Retri
     return RetrievalInspection(present=True, generation=generation, **settings_faults(config, connection))
 
 
-def settings_faults(config: Any, connection: Any) -> dict[str, int]:
-    """Whether the index was built under the settings in force now."""
-    from daecore.config import AUTHORITY_GEOMETRY_HASH_META
+def settings_faults(config: Any, connection: Any) -> dict[str, int | None]:
+    """Whether the index follows the settings in force now.
 
-    expected = config.registry_signature if bool(getattr(config, "is_global", False)) else config.index_signature()
-    faults = {'config_hash_faults': int(_read_meta(connection, "config_hash") != expected), 'authority_hash_faults': 0}
+    Each workspace's own record answers for its rules. The index's `config_hash` cannot: only a build writes it, while
+    the service applies changed rules in place.
+    """
+    from daecore.config import AUTHORITY_GEOMETRY_HASH_META, workspaces_owing_rules
+
+    try:
+        owing = len(workspaces_owing_rules(connection))
+    except (OSError, ValueError):
+        owing = None  # A damaged settings file or workspace list is the finding of the checks that read those files.
+    faults = {'authority_hash_faults': 0, 'workspaces_owing_rules': owing}
     if authority := getattr(config, "authority_geometry_hash", None):
         faults['authority_hash_faults'] = int(_read_meta(connection, AUTHORITY_GEOMETRY_HASH_META) != authority)
     return faults

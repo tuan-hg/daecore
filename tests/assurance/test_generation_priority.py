@@ -36,7 +36,7 @@ def evidence(tmp_path, canonical_store_authority):
         generation = pointer.generation if pointer else None
         calls.append(generation)
         return RetrievalInspection(present=pointer is not None, generation=generation,
-                                   config_hash_faults=int(failed[0]))
+                                   authority_hash_faults=int(failed[0]))
 
     publish(1)
     store = open_meta_store(tmp_path, b"m" * 32)
