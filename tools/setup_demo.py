@@ -41,7 +41,8 @@ from tools.cli_gallery_installation import setup_receipt, short_of_memory  # noq
 HOME = 'Example/Daecore'
 MIB = 1 << 20
 FOUND = {'claude', 'codex'}
-CARD = profile.HardwareSnapshot('win32', 'AMD64', True, 'NVIDIA GeForce RTX 3060 Ti', 'nvidia', None)
+# As the driver reports a card, so that a page showing this raw text is seen here too.
+CARD = profile.HardwareSnapshot('win32', 'AMD64', True, 'GPU 0: NVIDIA GeForce RTX 3060 Ti (UUID: GPU-00000000-1111)', 'nvidia', None)
 
 
 def _plan() -> InstallPlan:
