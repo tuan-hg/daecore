@@ -172,10 +172,9 @@ approval policy still applies to the tools' read-only and destructive hints.
 
 ## Sessions open during an update
 
-Daecore updates the connection it manages for each host. The first
-update to the Rust relay changes the startup command. Reconnect once
-or restart the agent app if it saved the old command. For a manually
-configured host, copy the new command from `daecore setup --guide`.
+Daecore updates the connection it manages for each host. For a host you
+[connected by hand](#setup-skill-and-other-mcp-hosts), `daecore setup --guide`
+prints the current entry.
 
 An open connection can keep working across an update. The host may
 still have older descriptions of the tools.

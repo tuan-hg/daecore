@@ -57,9 +57,9 @@ the terminal app also loads Claude Code's copy of the instructions.
 ## Grok Build's own memory
 
 Grok Build's desktop app documents no memory of its own. Its terminal app has an
-experimental memory, off by default, kept as Markdown files under
-`~/.grok/memory/`; Daecore does not sync it. Agents in Grok Build can still save
-to Daecore directly.
+experimental memory, off by default, kept as Markdown files under `~/.grok/`;
+Daecore does not sync it. Agents in Grok Build can still save to Daecore
+directly.
 
 ## Troubleshooting
 

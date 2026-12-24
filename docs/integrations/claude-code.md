@@ -24,13 +24,14 @@ Claude Code's own tool permissions still apply to Daecore's tools.
 |---|---|
 | `~/.claude/rules/daecore-continuity.md` | The shared instructions, which Claude Code loads in every new session across your projects |
 | `~/.claude.json` | The `mcpServers.daecore` connection |
+| `~/.claude/skills/daecore-management/` | The setup and diagnosis skill, which setup installs whichever agents you connect |
 
 Claude Code saves `~/.claude.json` often while it runs. Setup holds only the
 `mcpServers.daecore` entry to what you approved, so it can run while Claude Code
 is open and keeps what Claude Code saved.
 
-With `CLAUDE_CONFIG_DIR` set, setup writes `rules/daecore-continuity.md` and
-`.claude.json` inside that folder instead. Setup adds no section to your `CLAUDE.md`, does not change
+With `CLAUDE_CONFIG_DIR` set, setup writes all three inside that folder
+instead. Setup adds no section to your `CLAUDE.md`, does not change
 `settings.json` and installs no Claude hooks.
 
 ## Claude Code's own memory
@@ -61,6 +62,8 @@ That is separate from this connection: setup asks which memory to connect. See
    nothing else is in it.
 2. Remove the `mcpServers.daecore` entry from `.claude.json`, keeping your other
    servers.
+3. Delete the `skills/daecore-management/` folder. The next `daecore setup`
+   writes it again.
 
 To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
 

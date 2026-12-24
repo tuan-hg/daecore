@@ -9,14 +9,15 @@ tool discovery and managed files.
 
 > [!IMPORTANT]
 > Start Hermes once before you run setup. Hermes creates `config.yaml` and
-> `SOUL.md` itself, and setup only edits them. Until both files exist, setup
-> reports them as waiting, changes nothing for Hermes and finishes as incomplete.
+> `SOUL.md` itself, and setup only edits them. Setup skips a file that does not
+> exist yet, reports it as waiting and finishes as incomplete. Start Hermes, then
+> run setup again.
 
 ```bash
 daecore setup --host hermes
 ```
 
-1. Start a new Hermes session, or run `/reload-mcp` in an open one.
+1. Start a new Hermes session, or run `/reload mcp` in an open one.
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable. The tools appear as
    `mcp__daecore__<tool>`.
