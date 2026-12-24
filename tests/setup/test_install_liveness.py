@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,38 @@ def finished_uninstall():
     record = staged_uninstall()
     commit_uninstall_transaction(record)
     complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+
+
+STILL_BLOCKED = "The earlier uninstall keeps Daecore from starting again until setup finishes."
+
+
+def setup_ending(plan, result) -> str:
+    """What setup shows from its verdict on, as one line."""
+    from daecore.setup.bootstrap.receipt import completion_verdict, render_completion
+
+    screen = io.StringIO()
+    render_completion(plan, result, stream=screen, home="home")
+    shown = " ".join(screen.getvalue().split())
+    return shown[shown.index(completion_verdict(result)[1]):]
+
+
+def gpu_that_cannot_register(monkeypatch):
+    """A device change that takes effect, but whose health registration fails."""
+    from daecore.inference import profile
+
+    selected = profile.get_profile("vulkan.r1")
+
+    def change(mode, _flow, *, requested_source, **_kwargs):
+        profile.write_activation(
+            requested_mode=mode, requested_source=requested_source, profile=selected, runtime_target=None,
+            onnx_runtime_version="test-runtime", selection_reason="test", verification_detail="test")
+        raise RuntimeError("the health registration failed")
+
+    monkeypatch.setattr("daecore.inference.profile.resolve_requested",
+                        lambda *_a, **_kw: profile.Resolution(selected, "release rule matched"))
+    monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
+                        lambda *_a, **_kw: (False, "replacement required"))
+    monkeypatch.setattr("daecore.daemon.profile_setup.change_device", change)
 
 
 def test_setup_refuses_a_linked_retained_memory_marker(apply_install_plan, tmp_path):
@@ -193,13 +226,9 @@ def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_c
     monkeypatch,
     fault,
 ):
-    """A GPU step that does not finish leaves a verified CPU installation, which must start again later.
+    """A GPU step that does not finish leaves a verified CPU installation, which must be able to start again.
 
-    The block that a keep-memory uninstall leaves stops every later start, so keeping it after a reinstall
-    whose service, MCP and Doctor checks passed leaves an installation that cannot start after a reboot.
-    A failed service or Doctor check still keeps it, and so does an execution-profile record that could
-    not be saved, even beside one an earlier setup left: that is required state, not optional acceleration.
-    """
+    A failed service or Doctor check keeps the block, and so does a profile record that could not be saved."""
     from daecore.daemon.uninstall_transaction import (
         commit_uninstall_transaction,
         complete_uninstall_transaction,
@@ -244,7 +273,7 @@ def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_c
             raise OSError("disk full")
 
         monkeypatch.setattr("daecore.inference.profile.write_activation", unwritable)
-    _, result = apply_install_plan()
+    plan, result = apply_install_plan()
     assert result.exit_code == {"none": 4, "health": 1, "doctor": 1, "record": 4, "earlier-record": 4}[fault], (
         result.readiness)
     remaining = read_uninstall_transaction()
@@ -253,9 +282,31 @@ def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_c
         assert remaining is None
     else:
         assert remaining.transaction_id == record.transaction_id
-    # Set up in part with the block kept, setup says Daecore stays off after a restart.
-    assert ("keeps Daecore from starting after a restart" in result.readiness.detail) is (
-        fault in {"record", "earlier-record"})
+    assert (STILL_BLOCKED in setup_ending(plan, result)) is (fault != "none")
+
+
+@pytest.mark.parametrize("uninstalled", [False, True])
+@pytest.mark.parametrize("fault, alone, behind_the_block", [
+    ("doctor", "daecore doctor", "clear the problems above, then run daecore setup --host codex --yes"),
+    ("gpu", "daecore setup --accelerator auto", "daecore setup --host codex --yes"),
+])
+def test_behind_an_uninstalls_block_setup_ends_with_the_one_command_that_lifts_it(
+    apply_install_plan, install_commands, monkeypatch, fault, alone, behind_the_block, uninstalled,
+):
+    """Doctor can pass once the problem is gone and still leave Daecore unable to start, and a device change is refused."""
+    if uninstalled:
+        finished_uninstall()
+        monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
+        monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
+        monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", lambda *_a, **_kw: True)
+    if fault == "doctor":
+        install_commands["doctor"] = 1
+    else:
+        gpu_that_cannot_register(monkeypatch)
+
+    ending = setup_ending(*apply_install_plan())
+    assert ending.endswith(f"fix: {behind_the_block if uninstalled else alone}")
+    assert (STILL_BLOCKED in ending) is uninstalled
 
 
 def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_install(

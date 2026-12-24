@@ -608,11 +608,11 @@ safely admit it.
 
 After an uninstall that keeps your memory, Daecore does not start again until
 `daecore setup` finishes rebuilding it. `daecore status` then shows
-`startup blocked by an uninstall`, and `daecore setup --check` says so too. Run
-`daecore setup`: the block lifts once the service, its agent connection and
-Doctor's checks pass, even if GPU acceleration did not finish. An update that
-installs the version while startup is blocked reports that setup is required and
-exits with code 4.
+`startup blocked by an uninstall`. `daecore setup --check` says so too, and so
+does a setup that stops before it finishes. Run `daecore setup`: the block lifts
+once the service, its agent connection and Doctor's checks pass, even if GPU
+acceleration did not finish. An update that installs the version while startup is
+blocked reports that setup is required and exits with code 4.
 
 Use the same data folder where uninstall kept your memory. If setup cannot
 read `orphaned.json`, restore access to the original file before trying again.

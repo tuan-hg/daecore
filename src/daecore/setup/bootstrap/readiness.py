@@ -71,12 +71,8 @@ def _release_uninstall_tombstone_after_readiness(
 
 
 def _ensure_install_daemon(install_transaction_id: str | None = None) -> tuple[str | None, str | None]:
-    """Return a trusted daemon MCP URL, or why there is none, spawning through daemon process control.
-
-    Process control owns daemon identity checks, spawn-budget handling, and
-    the external uninstall-maintenance exclusion. Reusing that owner keeps
-    install from growing a second, less-safe daemon bootstrap implementation.
-    """
+    """Return a trusted daemon MCP URL, or why there is none. Daemon process control starts it, so that setup has no
+    second, less safe way to start one."""
     daemon_mode = str(envconf.get('DAECORE_DAEMON_MODE') or 'auto').strip().lower()
     if daemon_mode == 'off':
         return (
@@ -161,9 +157,8 @@ def _with_health(tools: McpReadinessProbe, result) -> McpReadinessProbe:
     if not isinstance(result, types.CallToolResult):
         return replace(tools, error='health returned no completed tool result')
     errors = list(filter(None, (tools.error, 'health tool returned an error' if result.is_error else None)))
-    # Readiness comes from the typed block this same call returned, never from the wording beside it. A missing,
-    # unknown-version or internally inconsistent block is a failure: install has already replaced a stale daemon by
-    # this point, so there is nothing older to stay compatible with.
+    # Readiness comes from the typed block, never from the wording beside it. Setup has already replaced an older
+    # daemon, so a missing, unknown or inconsistent block is a failure.
     readiness = None
     try:
         readiness = parse_health_readiness((result.meta or {}).get(HEALTH_READINESS_META_KEY))
@@ -175,11 +170,8 @@ def _with_health(tools: McpReadinessProbe, result) -> McpReadinessProbe:
 
 
 def keep_daemon_running():
-    """Hold the daemon readiness proved while Doctor checks it.
-
-    The MCP probe is its last client, so on a slow device it would stop itself
-    during the check. That changes its record twice, and each change voids a scan.
-    """
+    """Keep the daemon running while Doctor checks it. The MCP probe was its last client, and a daemon that stops itself
+    changes its record twice, which voids a scan each time."""
     from daecore.daemon.retrieval_client import hold_running_daemon
 
     return hold_running_daemon()
@@ -228,14 +220,14 @@ def _verify_install_readiness(
         proven = _proven(health, corpus_applicable)
     except _NotReady as problem:
         return InstallReadiness('failed', False, exit_codes.FAILED, str(problem), _install_retry_command(opts))
-    # Unfinished acceleration downgrades the FINAL verdict but never skips
-    # the live proof above: a dead daemon must surface as the failure it is,
-    # not hide behind a repair command that cannot fix it. Automation must
-    # tell this from a fully ready accelerated installation, so the exit is
-    # PARTIAL even though the evidence is complete.
+    # Unfinished acceleration lowers the verdict only after the live proof above, so a dead daemon still shows as the
+    # failure it is. The exit code lets automation tell this ending from a fully ready one.
     if any(result.status == 'unfinished' for result in results):
-        return InstallReadiness('partial', True, exit_codes.PARTIAL, WORKS_IN_PART, repair,
-                                core_proven=_profile_recorded(started_at))
+        core_proven = _profile_recorded(started_at)
+        if install_transaction_id is not None and not core_proven:
+            # The uninstall's block stays and refuses a change of device alone; full setup lifts it.
+            repair = _install_retry_command(opts)
+        return InstallReadiness('partial', True, exit_codes.PARTIAL, WORKS_IN_PART, repair, core_proven=core_proven)
     return proven
 
 
@@ -347,12 +339,7 @@ def _unfinished_acceleration_repair() -> str:
 def _check_install_convergence(config) -> tuple[bool, str]:
     """One read-only fingerprint check before claiming install readiness.
 
-    The install process never runs reconciliation here, and nothing runs it
-    unattended: every registered rule is an operator-owned rebuild, so a
-    pending plan fails readiness immediately with the exact owning
-    commands instead of turning install readiness into an implicit rebuild
-    approval.
-    """
+    A pending rebuild is the operator's to approve, so it fails readiness with its commands and never runs here."""
 
     from daecore.reconcile import plan_current
 

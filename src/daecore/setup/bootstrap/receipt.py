@@ -8,6 +8,7 @@ from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, BLOCKED_BY_RE
 from daecore.setup.bootstrap.words import finished, step_name
 
 UNFINISHED = 'Setup did not finish'
+STARTUP_BLOCKED = 'The earlier uninstall keeps Daecore from starting again until setup finishes.'
 # A step a person skipped, or one held back, did not run: neither is a fault.
 _MARKS = {'failed': 'fail', 'blocked': 'skip', 'skipped': 'skip'}
 
@@ -67,16 +68,16 @@ def completion_verdict(result) -> tuple[str, str, str | None]:
     (a requested skip or unfinished acceleration), or not finished."""
     readiness = result.readiness
     status = readiness.status if readiness is not None and result.exit_code == readiness.exit_code else 'failed'
-    if not _ready(result):
-        detail = readiness.detail if readiness else 'readiness was not established'
-        if status == 'partial':
-            return status, 'Set up in part', detail
-        if names_its_cause(result):
-            # The failed row already says why; the verdict says what happens to the rest.
-            detail = 'Finished steps are kept, and the next setup continues from them.'
-        return status, UNFINISHED, detail
-    # The rows above already say what searches use, and what the final check found.
-    return status, 'Ready on this device', None
+    if _ready(result):
+        # The rows above already say what searches use, and what the final check found.
+        return status, 'Ready on this device', None
+    detail = readiness.detail if readiness else 'readiness was not established'
+    if status != 'partial' and names_its_cause(result):
+        # The failed row already says why; the verdict says what happens to the rest.
+        detail = 'Finished steps are kept, and the next setup continues from them.'
+    if readiness is not None and readiness.startup_blocked:
+        detail = f'{detail.rstrip(".")}. {STARTUP_BLOCKED}'
+    return status, 'Set up in part' if status == 'partial' else UNFINISHED, detail
 
 
 def close_flow(result, flow, *, stream=None) -> None:

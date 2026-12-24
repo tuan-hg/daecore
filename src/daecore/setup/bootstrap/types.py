@@ -38,11 +38,7 @@ class InstallBack(Exception):
 
 @dataclass(frozen=True)
 class InstallCommands:
-    """The operator commands install runs as steps, supplied by the command layer.
-
-    Install prepares models, runs the first refresh and renders Doctor exactly
-    as those commands do; the command layer owns them and hands them in.
-    """
+    """The operator commands that install runs as steps, handed in by the command layer that owns them."""
 
     prepare_models: Callable[..., Any]
     refresh: Callable[..., Any]
@@ -122,13 +118,9 @@ class McpReadinessProbe:
 
 @dataclass(frozen=True)
 class InstallReadiness:
-    """Honest completion state for the one-shot install workflow.
+    """How setup ended. ``core_proven`` says that the service, MCP and stored fingerprints passed their live checks.
 
-    ``core_proven`` says the service, MCP and stored fingerprints passed their live checks, so the
-    installation may start again later. Only readiness sets it, and only on a verified result that
-    nothing but optional acceleration kept from finishing; every later failure builds a new state
-    without it.
-    """
+    Only readiness sets it, so the installation may start again later; every later failure builds a state without it."""
 
     status: str
     verified: bool
@@ -136,6 +128,8 @@ class InstallReadiness:
     detail: str
     retry_command: str | None = None
     core_proven: bool = False
+    # An earlier uninstall still keeps Daecore from starting, which only a finished setup lifts.
+    startup_blocked: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,26 +202,10 @@ class FsInstallPlan:
 
 @dataclass(frozen=True)
 class AcceleratorInstallPlan:
-    """The execution profile this installation will establish.
+    """The execution profile this installation will establish. A failed acceleration keeps the safe active profile.
 
-    New installations default to automatic acceleration, headless included:
-    resolution picks the supported release profile for this machine and the
-    models step prepares directly in the selected runtime when no workspace
-    repair or selected import needs inference first. Otherwise the current
-    profile supports that approved work before runtime replacement. The
-    runtime change itself still runs through the one update-owned transition
-    (candidate staged, provider-verified, models prepared, then activated),
-    so a failed accelerated setup keeps the safe active profile and
-    reports acceleration as UNFINISHED with one exact repair command instead
-    of failing — or silently succeeding.
-
-    ``action``: ``'activate'`` (an accelerated runtime must be built),
-    ``'record'`` (the CPU floor, an explicit cpu choice, or a profile the
-    current runtime already realizes — only the profile record is written),
-    ``'unfinished'`` (automatic resolution could not be completed; the CPU
-    floor is recorded with a repair), ``'refused'`` (an explicit
-    override this machine cannot serve; install refuses at plan time).
-    """
+    ``action``: ``'activate'`` builds an accelerated runtime, ``'record'`` only writes the profile record,
+    ``'unfinished'`` records the CPU floor with a repair, and ``'refused'`` is an override this machine cannot serve."""
 
     action: str
     requested_mode: str = 'auto'
@@ -272,12 +250,9 @@ class RefreshInstallPlan:
 
 @dataclass(frozen=True)
 class InstallPlan:
-    """Approved intent DAG for one install invocation.
+    """What the person approved for one setup: their choices, the hosts, sources, skips and required outcomes.
 
-    Concrete actions that depend on predecessor output may resolve later, but
-    operator choices, host/scope ceilings, source selection, skip set, and
-    required postconditions are frozen here.
-    """
+    These are frozen. Only an action that depends on an earlier step's output is settled later."""
 
     options: InstallOptions
     fs: FsInstallPlan

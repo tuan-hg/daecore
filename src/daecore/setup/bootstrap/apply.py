@@ -88,7 +88,7 @@ class _InstallApplication:
         self._mark_readiness_prerequisites(tombstone_error)
         readiness = self._verify_service(transaction_id, tombstone_error)
         if 'doctor' not in self.opts.skip:
-            readiness = self._verify_doctor(readiness)
+            readiness = self._verify_doctor(readiness, transaction_id)
         readiness = self._finalize(readiness, transaction_id)
         return self._finish(readiness)
 
@@ -209,10 +209,8 @@ class _InstallApplication:
         return StepResult(name, 'failed', outcome.rc, outcome.failures[0].detail)
 
     def _run_models(self, outcome: _StepOutcome):
-        # An empty first install needs no inference in this interpreter.
-        # The transaction proves models in the runtime that will serve
-        # agents. Source work and selected imports still need the seed's
-        # models: activation cannot replace this running Python process.
+        # With no source work or import, the runtime that will serve agents proves the models itself. Otherwise this
+        # process needs them first, because activation cannot replace a running interpreter.
         if self.prepare_in_candidate:
             self._activate_before_models()
         if self._proven_by_the_new_runtime():
@@ -236,12 +234,9 @@ class _InstallApplication:
             self.device_note is None or acceleration.plan_settled(self.plan.accelerator))
 
     def _memory_wait(self):
-        """How long a model check refused for memory may wait. On a first
-        setup a person at the terminal sees the wait and can stop it, so it
-        has no limit. An unattended run keeps the bounded default and ends by
-        itself, and so does a setup of an installation whose models already
-        passed: its running service can hold the memory the check needs, and
-        that never frees by waiting."""
+        """Only a first setup with a person at the terminal, who can stop it, waits for memory without a limit.
+
+        Once the models have passed, the running service can hold that memory, which waiting never frees."""
         from daecore.inference.model_preparation import MemoryWait
 
         attended_first_setup = not self.opts.yes and sys.stdin.isatty() and not self.plan.models_proven
@@ -256,9 +251,8 @@ class _InstallApplication:
         stale = self._stale_agent_files()
         if stale:
             raise ValueError(f'Agent files changed after the review: {stale}')
-        # The runtime transaction seals a recovery checkpoint before
-        # the daemon starts. Establish durable key custody first;
-        # later daemon bootstrap must resolve that same key.
+        # The runtime transaction seals a recovery checkpoint, and the daemon must resolve the same key later, so the
+        # key comes first.
         from daecore.security.key_material import bootstrap_master
         bootstrap_master(config=self.plan.runtime_config.config)
         self.activated_during_models = True
@@ -368,14 +362,19 @@ class _InstallApplication:
     def _not_ready(self, detail: str, *, verified: bool = False) -> InstallReadiness:
         return InstallReadiness('failed', verified, 1, detail, readiness_steps._install_retry_command(self.opts))
 
-    def _verify_doctor(self, readiness: InstallReadiness) -> InstallReadiness:
+    def _verify_doctor(self, readiness: InstallReadiness, install_transaction_id) -> InstallReadiness:
         blocked = self._blockers('doctor') if readiness.verified else f'{BLOCKED_BY_READINESS}: {readiness.status}'
         result = self._execute_step('doctor')[0] if blocked is None else StepResult('doctor', 'blocked', 1, blocked)
         # Doctor's own rows tell its problems.
         self._record(result, told=True)
         if result.status != 'failed':
             return readiness
-        return InstallReadiness('failed', False, 1, f'doctor exited {result.rc}; readiness not established', 'daecore doctor')
+        detail = f'doctor exited {result.rc}; readiness not established'
+        if install_transaction_id is None:
+            return InstallReadiness('failed', False, 1, detail, 'daecore doctor')
+        # Behind an uninstall's block, Doctor can pass once the problems are gone, and Daecore still cannot start again.
+        again = self._not_ready(detail)
+        return replace(again, retry_command=f'clear the problems above, then run {again.retry_command}')
 
     def _finalize(self, readiness, install_transaction_id):
         finalization = native_memory._finalize_orphaned_bundle(self.plan.orphan_manifest, readiness)
@@ -387,13 +386,11 @@ class _InstallApplication:
         # may start again; the block stays after any failed proof or skipped step.
         if readiness.core_proven:
             tombstone_error = readiness_steps._release_uninstall_tombstone_after_readiness(install_transaction_id)
-            return (readiness if tombstone_error is None
-                    else self._not_ready(tombstone_error, verified=readiness.verified))
-        if readiness.status == 'partial':
-            # Set up in part, the block stays: a restart would find Daecore off with nothing having said so.
-            return replace(readiness, detail=f'{readiness.detail} The earlier uninstall keeps Daecore '
-                                             'from starting after a restart until setup finishes.')
-        return readiness
+            if tombstone_error is None:
+                return readiness
+            readiness = self._not_ready(tombstone_error, verified=readiness.verified)
+        # The block stays: once the service stops by itself, Daecore is off, so the verdict says so.
+        return replace(readiness, startup_blocked=True)
 
     def _finish(self, readiness):
         host_activations = build_receipts(self.plan.setup, self.results)
@@ -435,13 +432,7 @@ def _unmet_agent_files(setup_plan) -> StepResult | None:
 
 def _service_result(readiness: InstallReadiness) -> StepResult:
     if readiness.verified and readiness.status != 'failed':
-        # An unfinished-acceleration partial still carries a COMPLETE
-        # daemon + MCP proof (readiness only downgrades the verdict), so
-        # the node records the truth: the daemon verified.
+        # Unfinished acceleration only lowers the verdict: the service itself passed its live checks.
         return StepResult('daemon+mcp', 'ok', note=readiness.detail)
-    # Live readiness was withheld, not disproven (a requested skip),
-    # so the node records the withheld state and the install exits
-    # PARTIAL — a 'failed' record here would collapse the
-    # automation-visible distinction between partial and a
-    # required-stage failure.
+    # A requested skip withheld the live checks, which did not fail, and automation must be able to tell the two apart.
     return StepResult('daemon+mcp', 'blocked' if readiness.status == 'partial' else 'failed', 1, readiness.detail)
