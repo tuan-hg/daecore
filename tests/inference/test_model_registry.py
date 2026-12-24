@@ -422,7 +422,7 @@ class StagingProgressTests:
 
         monkeypatch.delenv("HF_HUB_DISABLE_PROGRESS_BARS", raising=False)
         # Staging reaches the renderer only through the hook it registers on load.
-        monkeypatch.setattr(importlib.import_module("daecore.term.lifecycle"), "suspend_live_output", suspend)
+        monkeypatch.setattr(importlib.import_module("daecore.term.live_region"), "suspend_live_output", suspend)
         monkeypatch.setattr(sys, "stderr", _FakeTTY())
         monkeypatch.setattr("huggingface_hub.hf_hub_download", observed_download)
         if suppressed:

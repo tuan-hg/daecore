@@ -12,6 +12,8 @@ and hook stdout free of the import tax (pinned by test).
 """
 from __future__ import annotations
 
+import threading
+
 from .capabilities import LiveDimensions, term_width, use_color, use_unicode
 
 
@@ -36,61 +38,48 @@ def console_for(stream, *, width: int | None = None, height: int | None = None, 
     )
 
 
-def progress_for(stream, *columns, **options):
-    """Resize live rows to the live-row width, with at most four width probes
-    per second. Capability detection stays here; static and piped rendering
-    are unchanged.
+def live_row(stream, drawn, signature):
+    """A Rich region that redraws ``drawn(width)`` in place, twenty times a second, at the terminal's width now.
+
+    A row taller than the terminal cannot be erased, because its top has scrolled away. Its text is then
+    written once for each ``signature()``, above an empty region, until it fits again.
     """
     from rich.live import Live
-    from rich.progress import Progress
+    from rich.text import Text
 
     viewport = LiveDimensions(stream)
     # Rich probes the OS if either dimension is absent, even for .width reads.
     console = console_for(stream, width=viewport.read(), height=viewport.height)
 
-    class ResponsiveProgress(Progress):
-        def get_renderable(self):
-            console.width = viewport.read()
-            console.height = viewport.height
-            return super().get_renderable()
-
-    class ResponsiveLive(Live):
-        _last_snapshot = None
+    class Row(Live):
+        _written = None
 
         def refresh(self):
+            try:
+                self._redraw()
+            except Exception:
+                if threading.current_thread() is not self._refresh_thread:
+                    raise
+                # Nobody waits for this thread. The work's next change meets the same fault and handles it.
+                self._refresh_thread.stop()
+
+        def _redraw(self):
             with self._lock:
-                frame = progress.get_renderable()
-                if len(console.render_lines(frame, pad=False)) >= console.height:
-                    # A terminal cannot erase scrollback. Retain the complete
-                    # frame once per real change, with an empty owned region
-                    # beneath it, until the next state fits the viewport.
-                    # Bars count in 10% steps, as plain terminals do.
-                    key = (console.width, tuple(
-                        (task.description, int(task.percentage) // 10 if task.total else task.completed,
-                         task.total, task.fields.get('detail'), task.fields.get('note'))
-                        for task in progress.tasks
-                    ))
-                    self.update('', refresh=False)
+                console.width, console.height = viewport.read(), viewport.height
+                frame = Text.from_ansi(drawn(console.width), no_wrap=True)
+                if len(console.render_lines(frame, pad=False)) < console.height:
+                    self._written = None
+                    self.update(frame, refresh=False)
                     super().refresh()
-                    if key != self._last_snapshot:
-                        console.print(frame)
-                        self._last_snapshot = key
                     return
-                self._last_snapshot = None
-                self.update(frame, refresh=False)
+                self.update('', refresh=False)
                 super().refresh()
+                if (key := (console.width, signature())) != self._written:
+                    self._written = key
+                    console.print(frame)
 
-    progress = ResponsiveProgress(
-        *columns, console=console, transient=True,
-        redirect_stdout=False, redirect_stderr=False, **options,
-    )
-    progress.live = ResponsiveLive(
-        console=console, auto_refresh=options.get('auto_refresh', True),
-        refresh_per_second=options.get('refresh_per_second', 10),
-        transient=True, redirect_stdout=False, redirect_stderr=False,
-        vertical_overflow='visible',
-    )
-    return progress
+    return Row(console=console, refresh_per_second=20, transient=True, redirect_stdout=False, redirect_stderr=False,
+               vertical_overflow='visible')
 
 
-__all__ = ['console_for', 'progress_for']
+__all__ = ['console_for', 'live_row']

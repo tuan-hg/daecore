@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from daecore import term
 from daecore.setup.bootstrap.transcript import Transcript, reported_problems
 from daecore.setup.bootstrap.types import InstallBack
-from daecore.term.lifecycle import LifecycleFlow
 
 STEPS = ('Device', 'Agents', 'Memory', 'Review')
 
@@ -42,26 +41,12 @@ def available(opts) -> bool:
             and term.use_color(sys.stdout) and os.environ.get('TERM', '').lower() != 'dumb')
 
 
-class WizardFlow(LifecycleFlow):
-    def __init__(self, stream):
-        super().__init__('Daecore installation', stream=stream)
-        self.measured = None
-
-    def _set_live_state(self, *, reset_clock=False):
-        if reset_clock:
-            self.measured = None
-
-    def _update_progress(self, event):
-        self.measured = event
-        return True
-
-
 class InstallWizard:
     def __init__(self, *, stream=None, input=None, output=None):
         self.stream = stream or sys.stdout
         self.input, self.output = input, output
         self.transcript = Transcript()
-        self.flow = WizardFlow(self.transcript)
+        self.flow = term.lifecycle('Daecore installation', stream=self.transcript)
         self.live = None
         self.resume = 0
         self.choices = {}
@@ -92,8 +77,7 @@ class InstallWizard:
             self.live.console.width = max(1, term_width(self.stream) - 1)
         now = time.monotonic()
         total = len(self.plan.nodes) if self.plan is not None and getattr(self.plan, 'nodes', None) else None
-        return progress_frame(title=self.current, elapsed=now - self.started,
-                              measured_work=self.flow.measured, activity=self.flow._display_state(),
+        return progress_frame(title=self.current, elapsed=now - self.started, running=self.flow.working,
                               completed=self.completed, height=self.live.console.height if self.live else 24,
                               stream=self.transcript, total_elapsed=now - self.began,
                               steps=(min(len(self.completed) + 1, total), total) if total else None)
@@ -101,7 +85,6 @@ class InstallWizard:
     def step(self, label, result=None):
         if result is None:
             self.current, self.started = label, time.monotonic()
-            self.flow.measured = None
         else:
             self.completed.append((label, result, time.monotonic() - self.started))
             self.started = time.monotonic()

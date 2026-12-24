@@ -133,7 +133,6 @@ def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
     from daecore.daemon.update.progress import progress_stage
     from tests.term.streams import ColorTTY
 
-    lifecycle_module = sys.modules['daecore.term.lifecycle']
     output = ColorTTY()
     monkeypatch.setattr(sys, 'stdout', output)
     monkeypatch.setenv('NO_COLOR', '')
@@ -141,7 +140,7 @@ def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError('terminal animation unavailable')
 
-    monkeypatch.setattr(lifecycle_module, '_start_state_line', broken)
+    monkeypatch.setattr('rich.live.Live.start', broken)
     with term.ChildFlow(stream=output):
         progress_stage('Preparing acceleration support')
         assert 'Preparing acceleration support' in output.getvalue()

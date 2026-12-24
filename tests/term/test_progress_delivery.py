@@ -7,28 +7,25 @@ from io import StringIO
 import pytest
 
 from daecore import term
-from daecore.setup.bootstrap.wizard import Transcript, WizardFlow
+from daecore.setup.bootstrap.transcript import Transcript
 
 
 @pytest.mark.parametrize('total, tally', [(10, None), (None, 'found')])
 def test_note_changes_reach_the_wizard_without_a_count_update(total, tally):
     stream = Transcript()
     seen = []
-    with WizardFlow(stream) as flow, term.observe_progress(seen.append):
+    with term.lifecycle('Setup', stream=stream) as flow, term.observe_progress(seen.append):
         with term.Progress('Reading', total, tally=tally, stream=stream) as bar:
             bar.update(2)
             bar.set_place('notes')
             bar.set_note('paused')
-            assert flow.measured == seen[-1]
-            assert (flow.measured.done, flow.measured.place, flow.measured.note) == (
-                2,
-                'notes',
-                'paused',
-            )
+            shown = flow.working.event
+            assert shown == seen[-1]
+            assert (shown.done, shown.place, shown.note) == (2, 'notes', 'paused')
             bar.set_note('paused')
             bar.set_note('')
-            assert flow.measured == seen[-1]
-            assert flow.measured.note == ''
+            assert flow.working.event == seen[-1]
+            assert flow.working.event.note == ''
     assert [event.note for event in seen] == ['', '', 'paused', '']
 
 

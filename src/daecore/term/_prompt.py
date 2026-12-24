@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 
 from .capabilities import glyph, style
-from .lifecycle import suspend_live_output
+from .live_region import suspend_live_output
 from .safety import safe_text
 
 

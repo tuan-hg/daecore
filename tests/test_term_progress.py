@@ -4,7 +4,6 @@ from __future__ import annotations
 import io
 import logging
 import os
-import time
 import unittest
 from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ from unittest import mock
 
 from daecore import term
 from daecore.term import ANSI_RE, Progress, bar_cells, fmt_eta_coarse, live_region
+from tests.term.shape import redrawn, terminal_screen
 
 
 class _Stream(io.StringIO):
@@ -30,21 +30,6 @@ class _Utf8Tty(_Stream):
 
     def __init__(self) -> None:
         super().__init__(tty=True)
-
-
-def _render_live_row(rp) -> str:
-    """Render a live region's current row on a STANDALONE console.
-
-    Printing through the region's own console entangles with its refresh
-    loop (the capture picks up a stale cached frame alongside the print);
-    a fresh console of the same width renders the row deterministically.
-    """
-    from rich.console import Console
-    c = Console(file=io.StringIO(), force_terminal=True, width=rp.console.width,
-                highlight=False, markup=False, emoji=False, _environ={})
-    with c.capture() as cap:
-        c.print(rp.get_renderable())
-    return cap.get()
 
 
 class NonTtyTests(unittest.TestCase):
@@ -74,7 +59,7 @@ class TtyTests(unittest.TestCase):
         out = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             with self.assertRaises(ValueError):
-                with Progress('embedding', 4, stream=out, min_interval=0.0) as p:
+                with Progress('embedding', 4, stream=out) as p:
                     p.update(2)
                     raise ValueError('boom')
         text = out.getvalue()
@@ -88,7 +73,7 @@ class TtyTests(unittest.TestCase):
         out = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
                 mock.patch('daecore.term.progress.time.monotonic', return_value=100.0):
-            with Progress('embedding', 4, stream=out, min_interval=0.0) as p:
+            with Progress('embedding', 4, stream=out) as p:
                 for i in range(1, 5):
                     p.update(i)
         self.assertEqual(out.getvalue().splitlines(), [
@@ -103,7 +88,7 @@ class TtyTests(unittest.TestCase):
         out = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
                 mock.patch('daecore.term.progress.time.monotonic', return_value=100.0):
-            p = Progress('x', 3, stream=out, min_interval=0.0)
+            p = Progress('x', 3, stream=out)
             p.update(99)
             p.close()
         self.assertEqual(out.getvalue().splitlines(), [
@@ -113,7 +98,7 @@ class TtyTests(unittest.TestCase):
 
     def test_update_after_close_is_ignored(self):
         out = _Stream(tty=True)
-        p = Progress('x', 3, stream=out, min_interval=0.0)
+        p = Progress('x', 3, stream=out)
         p.close()
         before = out.getvalue()
         p.update(2)
@@ -122,7 +107,7 @@ class TtyTests(unittest.TestCase):
     def test_duplicate_visible_frames_are_not_rewritten(self):
         out = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
-            p = Progress('embedding', 100, stream=out, min_interval=0.0)
+            p = Progress('embedding', 100, stream=out)
             for _ in range(10):
                 p.update(1)
         self.assertEqual(out.getvalue().count('1/100'), 1)
@@ -131,7 +116,7 @@ class TtyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
-            p = Progress('embedding', 4, stream=out, min_interval=0.0)
+            p = Progress('embedding', 4, stream=out)
             p.update(1)
             p.close()
         text = out.getvalue()
@@ -142,7 +127,7 @@ class TtyTests(unittest.TestCase):
 
         plain = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
-            p = Progress('embedding', 4, stream=plain, min_interval=0.0)
+            p = Progress('embedding', 4, stream=plain)
             p.update(1)
             p.close()
         plain_text = plain.getvalue()
@@ -153,7 +138,7 @@ class TtyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
-            p = Progress('  embedding', 4, stream=out, min_interval=0.0)
+            p = Progress('  embedding', 4, stream=out)
             p.update(2)
             p.close()
         text = out.getvalue()
@@ -166,29 +151,11 @@ class TtyTests(unittest.TestCase):
         self.assertNotIn('✓ embedding', clean)  # quiet success, no ok-glyph
         self.assertTrue(text.endswith('\n'))
 
-    def test_determinate_bar_does_not_repaint_a_spinner_while_progress_is_static(self):
-        # A determinate surface moves only when durable work advances. Spinner
-        # repaint belongs to indeterminate tasks and caused visible flicker on
-        # long GPU batches.
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
-            os.environ.pop('NO_COLOR', None)
-            out = _Utf8Tty()
-            p = Progress('embedding', 1000, stream=out, min_interval=0.0)
-            p.update(620)
-            before = out.getvalue()
-            time.sleep(0.35)
-            during = out.getvalue()
-            p.close()
-        self.assertEqual(during, before)
-        self.assertFalse({g for g in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if g in during})
-        # The live region must be fully released after close().
-        self.assertIsNone(p._rich)
-
     def test_keyboard_interrupt_settles_as_cancelled_not_failed(self):
         out = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             with self.assertRaises(KeyboardInterrupt):
-                with Progress('embedding', 4, stream=out, min_interval=0.0) as p:
+                with Progress('embedding', 4, stream=out) as p:
                     p.update(2)
                     raise KeyboardInterrupt
         text = out.getvalue().lower()
@@ -197,17 +164,14 @@ class TtyTests(unittest.TestCase):
 
     def test_live_row_shape_spin_label_bar_pct(self):
         # The animated row carries label, measured count and percent — never a
-        # rate. Rendered deterministically from the live region's renderable
-        # on a standalone console (no refresh-tick race), shape-asserted
-        # rather than byte-pinned.
+        # rate. The screen is read after one redraw, and only its shape is checked.
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
-            p = Progress('  embedding', 100, stream=out, min_interval=0.0)
+            p = Progress('  embedding', 100, stream=out)
             try:
                 p.update(62)
-                self.assertIsNotNone(p._rich)
-                clean = ANSI_RE.sub('', _render_live_row(p._rich[0]))
+                clean = '\n'.join(redrawn(out))
             finally:
                 p.close()
         self.assertIn('embedding', clean)
@@ -306,15 +270,12 @@ class LiveLogBridgeTests(unittest.TestCase):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
             with mock.patch('sys.stderr', out):
-                p = Progress('embedding', 100, stream=out, min_interval=0.0)
+                p = Progress('embedding', 100, stream=out)
                 try:
                     p.update(20)
-                    self.assertIsNotNone(p._rich)
-                    # The mechanism guarantee: the registered console IS the
-                    # one hosting the live bar, so Rich scrolls the message
-                    # above the row instead of a raw write landing on it.
-                    self.assertIs(
-                        live_region._LIVE_RENDERERS.get(id(out)), p._rich[0])
+                    # The registered console hosts the live bar, so Rich scrolls the
+                    # message above the row instead of a raw write landing on it.
+                    self.assertIn(id(out), live_region._LIVE_RENDERERS)
                     logging.getLogger('daecore.retrieval').warning(
                         'shape-detection ABSTAIN for r.md')
                 finally:
@@ -329,7 +290,7 @@ class LiveLogBridgeTests(unittest.TestCase):
             with mock.patch('sys.stderr', out), term.ChildFlow(stream=out):
                 with Progress('Preparing source files', 10, stream=out) as progress:
                     progress.update(1)
-                    self.assertIsNotNone(progress._rich)
+                    self.assertIn(id(out), live_region._LIVE_RENDERERS)
                     for _ in range(3):
                         self._tagged()
                     progress.update(2)
@@ -399,8 +360,6 @@ class LiveLogBridgeTests(unittest.TestCase):
                                  ['subprocess diagnostic'])
 
     def test_nested_output_pause_and_confirmation_keep_the_bar_clear(self):
-        from tests.term.shape import terminal_screen
-
         out = _Utf8Tty()
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), mock.patch('sys.stderr', out):
             with Progress('outer work', 10, stream=out) as progress:
@@ -408,7 +367,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                 with term.suspend_live_output(stream=out):
                     with term.suspend_live_output(stream=out):
                         out.write('first child\n')
-                    self.assertFalse(progress._rich[0].live.is_started)
+                    self.assertNotIn(id(out), live_region._LIVE_RENDERERS)
                     out.write('second child\n')
 
                 def answer():
@@ -427,7 +386,7 @@ class LiveLogBridgeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), mock.patch('sys.stderr', out):
             with Progress('outer work', 10, stream=out) as progress:
                 progress.update(1)
-                with mock.patch.object(progress._rich[0], 'start', side_effect=RuntimeError('repaint failed')):
+                with mock.patch('rich.live.Live.start', side_effect=RuntimeError('repaint failed')):
                     with self.assertRaisesRegex(ValueError, 'child failed'):
                         with term.suspend_live_output(stream=out):
                             raise ValueError('child failed')
@@ -555,7 +514,7 @@ class EtaCoarseTests(unittest.TestCase):
                 mock.patch('daecore.term.progress.time.monotonic',
                            side_effect=lambda: now[0]):
             p = Progress(
-                'embedding', 1000, stream=out, min_interval=0.0,
+                'embedding', 1000, stream=out,
                 eta_min_elapsed=5.0, eta_min_updates=2,
             )
             now[0] = 1.0
@@ -582,7 +541,7 @@ class EtaCoarseTests(unittest.TestCase):
                 mock.patch('daecore.term.progress.time.monotonic',
                            side_effect=lambda: now[0]):
             p = Progress(
-                'embedding', 1000, stream=out, min_interval=0.0,
+                'embedding', 1000, stream=out,
                 eta_min_elapsed=1.0, eta_min_updates=2,
             )
             for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
@@ -610,7 +569,7 @@ class EtaCoarseTests(unittest.TestCase):
                 mock.patch('daecore.term.progress.time.monotonic',
                            side_effect=lambda: now[0]):
             p = Progress(
-                'embedding', 1000, stream=out, min_interval=0.0,
+                'embedding', 1000, stream=out,
                 eta_min_elapsed=1.0, eta_min_updates=2,
             )
             # Slow, consistent start locks a distant finish (~50s total).
@@ -639,7 +598,7 @@ class EtaCoarseTests(unittest.TestCase):
                 mock.patch('daecore.term.progress.time.monotonic',
                            side_effect=lambda: now[0]):
             p = Progress(
-                'embedding', 1000, stream=out, min_interval=0.0,
+                'embedding', 1000, stream=out,
                 eta_min_elapsed=1.0, eta_min_updates=2,
             )
             for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
@@ -671,7 +630,7 @@ class EtaCoarseTests(unittest.TestCase):
                 mock.patch('daecore.term.progress.time.monotonic',
                            side_effect=lambda: now[0]):
             p = Progress(
-                'embedding', 1000, stream=out, min_interval=0.0,
+                'embedding', 1000, stream=out,
                 eta_min_elapsed=20.0, eta_min_updates=1,
             )
             for elapsed, done in ((20.0, 100), (40.0, 200)):
@@ -702,7 +661,7 @@ class EtaCoarseTests(unittest.TestCase):
                 mock.patch('daecore.term.progress.time.monotonic',
                            side_effect=lambda: now[0]):
             p = Progress(
-                'preparing source files', 100, stream=out, min_interval=0.0,
+                'preparing source files', 100, stream=out,
                 eta_min_elapsed=0.0, eta_min_updates=1, show_eta=False,
             )
             for elapsed, done in ((10.0, 10), (20.0, 20), (30.0, 30)):
@@ -733,20 +692,17 @@ class UnicodeBarTests(unittest.TestCase):
 
     def test_full_render_on_utf8_has_bar_and_color(self):
         # The color-TTY tier's composed row: a UTF-8 color stream yields a
-        # drawn bar + color, and a full bar reads 100%. Rendered from the live
-        # region's renderable on a standalone console so the assertion is
-        # deterministic.
+        # drawn bar + color, and a full bar reads 100%.
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)  # NO_COLOR short-circuits use_color first
             out = _Utf8Tty()
-            p = Progress('embedding', 4, stream=out, min_interval=0.0)
+            p = Progress('embedding', 4, stream=out)
             try:
                 p.update(4)
-                frame = _render_live_row(p._rich[0])
+                self.assertIn('100%', '\n'.join(redrawn(out)))
             finally:
                 p.close()
-        self.assertIn('\x1b[', frame)      # color applied on a capable stream
-        self.assertIn('100%', ANSI_RE.sub('', frame))
+        self.assertIn(term.style('▮' * 24, 'bold', stream=out), out.getvalue())
 
 
 if __name__ == '__main__':

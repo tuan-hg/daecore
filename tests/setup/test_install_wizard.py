@@ -13,7 +13,7 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 from daecore import term
 from daecore.setup.bootstrap.transcript import Transcript
 from daecore.setup.bootstrap.types import InstallBack, StepResult
-from daecore.setup.bootstrap.wizard import InstallWizard, WizardFlow
+from daecore.setup.bootstrap.wizard import InstallWizard
 
 
 class TerminalBuffer(io.StringIO):
@@ -128,15 +128,14 @@ def test_consent_choice_covers_every_route_without_selecting_another_source():
 
 def test_measured_progress_uses_one_owner_and_clears_at_next_activity():
     output = Transcript()
-    with WizardFlow(output) as flow:
+    with term.lifecycle('Setup', stream=output) as flow:
         with term.Progress('Real work', 20, stream=output) as progress:
             progress.update(7)
-            assert (flow.measured.label, flow.measured.done, flow.measured.total) == ('Real work', 7, 20)
-            assert progress._rich is None
-        assert flow.measured is None
+            work = flow.working.event
+            assert (work.label, work.done, work.total) == ('Real work', 7, 20)
+        assert flow.working is None
         with term.task('Unknown duration', stream=output):
-            assert flow.measured is None
-            assert flow._display_state()[0] == 'Unknown duration'
+            assert flow.working.words == ('Unknown duration', '')
 
 
 def test_progress_screen_keeps_footer_at_small_height():

@@ -151,3 +151,13 @@ def terminal_screen(text: str, *, blank_rows: bool = False) -> list[str]:
         index += 1
 
     return [''.join(line).rstrip() for line in rows if blank_rows or ''.join(line).strip()]
+
+
+def redrawn(stream) -> list[str]:
+    """The screen once the live row has redrawn, which it does twenty times a second."""
+    from daecore.term import live_region
+
+    renderer = live_region._LIVE_RENDERERS.get(id(stream))
+    if renderer is not None:
+        renderer.refresh()
+    return terminal_screen(stream.getvalue())

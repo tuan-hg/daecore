@@ -15,8 +15,9 @@ if str(SRC) not in sys.path:
 from rich.cells import cell_len  # noqa: E402
 
 from daecore import term  # noqa: E402
+from daecore.term import live_region  # noqa: E402
 
-from .shape import strip_ansi, terminal_screen  # noqa: E402
+from .shape import redrawn, strip_ansi, terminal_screen  # noqa: E402
 from .streams import ColorTTY  # noqa: E402
 
 # The real pair that broke: a long version string plus a long detail.
@@ -26,44 +27,16 @@ DETAIL = 'side-by-side install + atomic current-pointer flip'
 
 class LiveRowWidthTests(unittest.TestCase):
 
-    def test_child_without_animation_uses_the_live_safe_output_boundary(self):
-        stream = ColorTTY()
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
-            with term.Progress('Outer work', 10, stream=stream) as bar:
-                bar.update(1)
-                with mock.patch.dict(os.environ, {'NO_COLOR': '1'}):
-                    with term.ChildFlow(stream=stream) as flow:
-                        flow.stage('apply', 'Preparing models')
-                bar.update(2)
-                visible = terminal_screen(stream.getvalue())
-                self.assertEqual([line for line in visible if 'Preparing models' in line],
-                                 ['    Preparing models...'])
-
     def test_wrapped_labels_and_detail_keep_every_word(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
-             mock.patch.dict(os.environ, {'COLUMNS': '45'}):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': '', 'COLUMNS': '45'}):
             stream = ColorTTY()
             with term.ChildFlow(stream=stream) as flow:
                 flow.stage('apply', LABEL, detail=DETAIL)
-                progress, task_id = flow._rich
-                rendered = progress.columns[0].render(progress.tasks[task_id]).plain
+                rendered = '\n'.join(redrawn(stream))
                 compact = ''.join(rendered.split())
                 self.assertIn(''.join(LABEL.split()), compact)
                 self.assertIn(''.join(DETAIL.split()), compact)
                 self.assertNotIn('…', rendered)
-
-    def test_spinner_frames_do_not_repeat_terminal_size_probes(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
-             mock.patch('daecore.term.capabilities.term_width', return_value=60) as width:
-            with term.task(LABEL, stream=ColorTTY()) as task:
-                progress, task_id = task._rich
-                column = progress.columns[0]
-                column.render(progress.tasks[task_id])
-                before = width.call_count
-                self.assertGreater(before, 0)
-                for _ in range(50):
-                    column.render(progress.tasks[task_id])
-                self.assertEqual(width.call_count, before)
 
     def test_elapsed_time_follows_the_in_progress_label(self):
         label = 'Backing up memories and settings'
@@ -75,11 +48,9 @@ class LiveRowWidthTests(unittest.TestCase):
                     with context as active:
                         if kind == 'child':
                             active.stage('apply', label)
-                        active._rich[0].refresh()
-                        self.assertRegex(strip_ansi(stream.getvalue()),
-                                         r'Backing up memories and settings\.\.\. · \d')
+                        self.assertRegex('\n'.join(redrawn(stream)), r'Backing up memories and settings\.\.\. · \d')
 
-    def test_child_flow_reserves_chrome_and_returns_the_row_after_a_bar(self):
+    def test_child_flow_keeps_one_row_through_a_bar_at_every_width(self):
         for width in (24, 60, 91):
             with self.subTest(width=width):
                 stream = ColorTTY()
@@ -90,10 +61,11 @@ class LiveRowWidthTests(unittest.TestCase):
                         flow.stage('apply', LABEL, detail=DETAIL)
                         with term.Progress('Embedding', 100, stream=stream) as bar:
                             bar.update(40)
-                            self.assertIsNotNone(bar._rich)
-                            self.assertIsNone(flow._rich)
+                            rows = ' '.join(redrawn(stream))
+                            self.assertIn('40%', rows)
+                            self.assertNotIn('Installing', rows)
                         flow.stage('verify', 'Checking stored data')
-                        self.assertIsNotNone(flow._rich)
+                        self.assertIn('Checking', ' '.join(redrawn(stream)))
                 self.assertNotIn('Complete', strip_ansi(stream.getvalue()))
 
     def _render(self, width: int) -> list[str]:
@@ -101,7 +73,7 @@ class LiveRowWidthTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': '', 'COLUMNS': str(width)}):
             with term.lifecycle('update', stream=s) as flow:
                 flow.stage('apply', LABEL, detail=DETAIL)
-                self.assertIsNotNone(flow._rich, 'the live row must actually render')
+                self.assertIn(id(s), live_region._LIVE_RENDERERS, 'the live row must actually render')
         return terminal_screen(s.getvalue())
 
     def _live_frame(self, width: int) -> tuple[str, str]:

@@ -26,6 +26,7 @@ import pytest  # noqa: E402
 
 from daecore import term  # noqa: E402
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream  # noqa: E402
+from tests.term.shape import redrawn  # noqa: E402
 
 
 @BROKEN_STREAM_ERRORS
@@ -94,7 +95,7 @@ def test_rich_live_renderers_never_replace_process_stdio(monkeypatch, kind):
             flow = stack.enter_context(term.lifecycle('Operation', stream=err) if kind == 'lifecycle'
                                        else term.child_flow(stream=err))
             flow.stage('apply', 'Working')
-        assert live_region._LIVE_RENDERERS[id(err)].live.is_started
+        assert live_region._LIVE_RENDERERS[id(err)].is_started
         assert sys.stdout is out
         assert sys.stderr is err
     assert sys.stdout is out
@@ -256,29 +257,6 @@ def test_wrapped_diagnostic_fields_preserve_embedded_line_breaks(monkeypatch, su
     assert output.count('x') == len(suffix)
 
 
-class ProgressWidthTests(unittest.TestCase):
-    def test_bar_width_fits_narrow_terminal(self):
-        with mock.patch.dict(os.environ, {'COLUMNS': '40'}, clear=False):
-            p = term.Progress('ingesting', 100, stream=_Plain())
-        self.assertLessEqual(p.width, 24)
-        self.assertGreaterEqual(p.width, 6)
-
-
-def _render_live_row(rp) -> str:
-    """Render a live region's current row on a STANDALONE console.
-
-    Printing through the region's own console entangles with its refresh
-    loop (the capture picks up a stale cached frame alongside the print);
-    a fresh console of the same width renders the row deterministically.
-    """
-    from rich.console import Console
-    c = Console(file=io.StringIO(), force_terminal=True, width=rp.console.width,
-                highlight=False, markup=False, emoji=False, _environ={})
-    with c.capture() as cap:
-        c.print(rp.get_renderable())
-    return cap.get()
-
-
 class LifecycleRowWidthTests(unittest.TestCase):
     def test_long_update_stage_wraps_with_right_edge_slack(self):
         label = 'Installing runtime daecore-0.1.0+srcf65cf46f'
@@ -293,13 +271,10 @@ class LifecycleRowWidthTests(unittest.TestCase):
                 stream = _ColorTTY()
                 with term.lifecycle('daecore update', stream=stream) as flow:
                     flow.stage('apply', label, detail=detail)
-                    self.assertIsNotNone(flow._rich)
-                    rich_progress, _ = flow._rich
-                    rendered = term.ANSI_RE.sub('', _render_live_row(rich_progress))
-                    rows = rendered.splitlines()
+                    rows = redrawn(stream)
 
                     self.assertTrue(all(len(row) <= width - 2 for row in rows))
-                    compact = ''.join(rendered.split())
+                    compact = ''.join(''.join(rows).split())
                     self.assertIn(''.join(label.split()), compact)
                     self.assertIn(''.join(detail.split()), compact)
                     flow.finish('complete')
@@ -310,13 +285,12 @@ class ProgressNoteTests(unittest.TestCase):
 
     def test_note_is_complete_in_the_owned_region(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            p = term.Progress('ingesting', 100, stream=_ColorTTY())
+            stream = _ColorTTY()
+            p = term.Progress('ingesting', 100, stream=stream)
             try:
                 p.update(20)  # starts the live region
                 p.set_note('throttling · RAM 81% · batch 32')
-                self.assertIsNotNone(p._rich)
-                rp, _ = p._rich
-                row = _render_live_row(rp)
+                row = '\n'.join(redrawn(stream))
             finally:
                 p.close()
         self.assertIn('throttling', row)
@@ -324,11 +298,13 @@ class ProgressNoteTests(unittest.TestCase):
         self.assertIn('batch 32', row)
 
     def test_clearing_note_drops_it_from_the_line(self):
-        p = term.Progress('ingesting', 100, stream=_Plain())
-        p.set_note('busy')
-        self.assertIn('busy', p._render_line(''))
-        p.set_note('')
-        self.assertNotIn('busy', p._render_line(''))
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            stream = _ColorTTY()
+            with term.Progress('ingesting', 100, stream=stream) as p:
+                p.set_note('busy')
+                self.assertIn('busy', '\n'.join(redrawn(stream)))
+                p.set_note('')
+                self.assertNotIn('busy', '\n'.join(redrawn(stream)))
 
     def test_captured_notes_never_print(self):
         # Notes are transient: a log receives only the settled row.
@@ -342,13 +318,13 @@ class ProgressNoteTests(unittest.TestCase):
         self.assertEqual(len(s.getvalue().splitlines()), 1)
 
     def test_note_wraps_to_terminal_width_without_loss(self):
-        with mock.patch.dict(os.environ, {'COLUMNS': '40', 'NO_COLOR': '1'}, clear=False):
-            p = term.Progress('ingesting', 100, stream=_Plain())
-            p._done = 20
-            p.set_note('x' * 200)
-            line = p._render_line('~5 min')
-        self.assertTrue(all(len(row) <= 38 for row in line.splitlines()))
-        self.assertEqual(line.count('x'), 200)
+        with mock.patch.dict(os.environ, {'COLUMNS': '40', 'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            stream = _ColorTTY()
+            with term.Progress('ingesting', 100, stream=stream) as p:
+                p.set_note('x' * 200)
+                rows = redrawn(stream)
+        self.assertTrue(all(len(row) <= 38 for row in rows))
+        self.assertEqual(''.join(rows).count('x'), 200)
 
 
 def test_a_compact_moment_takes_its_time_and_the_year_from_the_machine_calendar(monkeypatch):

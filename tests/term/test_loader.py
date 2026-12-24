@@ -4,13 +4,12 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import nullcontext
-from types import SimpleNamespace
 
 import pytest
 
 from daecore import term
-from daecore.term import loader, progress
-from tests.term.shape import strip_ansi, terminal_screen
+from daecore.term import live_region, loader
+from tests.term.shape import redrawn, strip_ansi, terminal_screen
 from tests.term.streams import ColorTTY, Plain, PlainTTY
 
 
@@ -35,21 +34,21 @@ def clock(monkeypatch):
 
 def test_a_wait_shows_nothing_for_its_first_second_then_the_loader(clock):
     stream = ColorTTY()
-    with term.task('Checking sources', stream=stream) as active:
+    with term.task('Checking sources', stream=stream):
         clock[0] += 0.9
-        active._rich[0].refresh()
+        redrawn(stream)
         assert 'Checking sources' not in strip_ansi(stream.getvalue())
         clock[0] += 0.1
-        active._rich[0].refresh()
+        redrawn(stream)
         row = terminal_screen(stream.getvalue())[-1]
     assert row == f' {loader.frame(0.0, stream)} Checking sources... · 1.0s'
 
 
 def test_work_that_ends_within_a_second_shows_only_its_result(clock):
     stream = ColorTTY()
-    with term.task('Checking sources', stream=stream) as active:
+    with term.task('Checking sources', stream=stream):
         clock[0] += 0.4
-        active._rich[0].refresh()
+        redrawn(stream)
     assert 'Checking sources...' not in strip_ansi(stream.getvalue())
     assert terminal_screen(stream.getvalue()) == ['  Checking sources · 0.4s']
 
@@ -59,10 +58,10 @@ def test_a_bar_draws_after_a_second_without_waiting_for_its_next_update(clock):
     with term.Progress('Embedding texts', 10, stream=stream) as bar:
         bar.update(3)
         clock[0] += 0.9
-        bar._rich[0].refresh()
+        redrawn(stream)
         assert 'Embedding' not in strip_ansi(stream.getvalue())
         clock[0] += 0.1  # a slow batch: no update arrives, yet the bar appears
-        bar._rich[0].refresh()
+        redrawn(stream)
         row = terminal_screen(stream.getvalue())[-1]
     # Its time counts from the start of the work, not from when it appeared.
     assert row.startswith('    Embedding texts... · 1.0s  ')
@@ -80,21 +79,6 @@ def test_a_slow_first_batch_shows_its_bar_once_the_hold_ends(monkeypatch):
         deadline = time.monotonic() + 5
         while 'Embedding' not in strip_ansi(stream.getvalue()) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert terminal_screen(stream.getvalue())[-1].startswith('    Embedding texts... · ')
-
-
-def test_a_slow_first_batch_shows_its_bar_when_the_reveal_timer_wakes_early(monkeypatch):
-    # A timer can wake before the monotonic clock reaches its target; here it wakes 0.1 s early.
-    real_timer = threading.Timer
-    monkeypatch.setattr(progress, 'threading', SimpleNamespace(
-        Timer=lambda delay, function: real_timer(max(0.0, delay - 0.1), function)))
-    monkeypatch.setattr(loader, 'DELAY', 0.2)
-    monkeypatch.setenv('FORCE_COLOR', '1')
-    monkeypatch.delenv('NO_COLOR', raising=False)
-    stream = ColorTTY()
-    with term.Progress('Embedding texts', 10, stream=stream) as bar:
-        bar.update(3)
-        _wait_for(lambda: 'Embedding' in strip_ansi(stream.getvalue()))
         assert terminal_screen(stream.getvalue())[-1].startswith('    Embedding texts... · ')
 
 
@@ -126,11 +110,11 @@ def test_after_a_flows_first_second_each_new_stage_shows_at_once(clock):
     stream = ColorTTY()
     with term.lifecycle('Refreshing the index', stream=stream) as flow:
         flow.stage('apply', 'Building the index')
-        flow._rich[0].refresh()
+        redrawn(stream)
         assert 'Building' not in strip_ansi(stream.getvalue())
         clock[0] += 1.5
         flow.stage('verify', 'Verifying the index')
-        flow._rich[0].refresh()
+        redrawn(stream)
         assert terminal_screen(stream.getvalue())[-1].endswith('Verifying the index... · 0.0s')
         flow.finish('complete')
 
@@ -148,7 +132,7 @@ def test_without_animation_quick_work_shows_only_its_result(monkeypatch):
             row.stage('apply', 'Reading status')
         assert stream.getvalue() == ''
     stream = PlainTTY()
-    with term.Progress('Embedding texts', 4, stream=stream, min_interval=0) as bar:
+    with term.Progress('Embedding texts', 4, stream=stream) as bar:
         for done in range(1, 5):
             bar.update(done)
     assert 'Embedding texts...' not in stream.getvalue()
@@ -219,16 +203,17 @@ def test_without_animation_a_titled_flow_gives_each_slow_step_one_line(monkeypat
 
 
 def test_a_colour_terminal_whose_screen_is_taken_prints_no_step_lines(monkeypatch):
-    """A titled flow under another live region, as inside setup's page, keeps quiet."""
+    """Work under a view that owns the whole screen keeps quiet."""
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
     stream = ColorTTY()
-    with term.Progress('Outer work', 10, stream=stream) as bar:
-        bar.update(1)
-        with term.lifecycle('Inner flow', stream=stream) as flow:
+    with term.screen(stream) as redraw:
+        redraw('The view')
+        with term.lifecycle(None, stream=stream) as flow, term.task('Inner task', stream=stream):
             flow.stage('apply', 'Inner step')
-            flow.finish('complete')
+            time.sleep(0.1)
     assert 'Inner step' not in strip_ansi(stream.getvalue())
+    assert 'Inner task...' not in strip_ansi(stream.getvalue())
 
 
 @pytest.mark.parametrize('owner', ['flow', 'wait'])
@@ -268,7 +253,7 @@ def test_a_finished_flow_never_shows_its_steps_again(monkeypatch, stream_type):
         time.sleep(4 * _SOON)
     time.sleep(4 * _SOON)
     assert strip_ansi(stream.getvalue()).split('RESULT\n')[-1] == ''
-    assert child._rich is None and not child._owns_live
+    assert live_region.row_of(stream) is None
 
 
 def test_without_animation_a_held_line_shows_its_steps_newest_detail(monkeypatch):
@@ -282,16 +267,16 @@ def test_without_animation_a_held_line_shows_its_steps_newest_detail(monkeypatch
     assert stream.getvalue() == '    Downloading... -- the embedding model\n'
 
 
-def test_a_wait_inside_a_flow_is_one_of_its_steps_and_ends_with_the_wait(clock):
+def test_a_wait_inside_a_flow_is_one_of_its_steps_and_leaves_the_flows_clock_alone(clock):
     stream = ColorTTY()
     with term.lifecycle('Updating Daecore', stream=stream) as flow:
         flow.stage('apply', 'Parent work')
         clock[0] += 1.5
         with term.waiting('Reading status', stream=stream):
-            flow._rich[0].refresh()
+            redrawn(stream)
             assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 0.0s')
-        flow._rich[0].refresh()
-        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 0.0s')
+        redrawn(stream)
+        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 1.5s')
         flow.finish('complete')
 
 
@@ -302,7 +287,7 @@ def test_a_child_repeating_its_step_keeps_the_parents_time(clock):
         child.stage('apply', 'Searching')
         clock[0] += 1.5
         child.stage('apply', 'Searching')
-        flow._rich[0].refresh()
+        redrawn(stream)
         assert terminal_screen(stream.getvalue())[-1].endswith('Searching... · 1.5s')
         child.finish('complete')
         flow.finish('complete')
@@ -338,7 +323,7 @@ def test_without_animation_a_bar_holds_its_early_frames_then_shows_the_latest(mo
     # The real second, so nothing can show before the first check.
     monkeypatch.setattr(loader, 'DELAY', 1.0)
     stream = PlainTTY()
-    with term.Progress('Embedding texts', 10, stream=stream, min_interval=0) as bar:
+    with term.Progress('Embedding texts', 10, stream=stream) as bar:
         bar.update(3)
         bar.update(4)
         assert stream.getvalue() == ''
@@ -351,9 +336,9 @@ def test_without_animation_a_bar_holds_its_early_frames_then_shows_the_latest(mo
 def test_a_report_wait_leaves_no_row_whatever_ends_it(clock, ending):
     stream = ColorTTY()
     with pytest.raises(ending) if ending else nullcontext():
-        with term.waiting('Reading status', stream=stream) as wait:
+        with term.waiting('Reading status', stream=stream):
             clock[0] += 1.5
-            wait._flow._rich[0].refresh()
+            redrawn(stream)
             assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1.5s')
             if ending:
                 raise ending

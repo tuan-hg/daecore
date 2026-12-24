@@ -22,9 +22,16 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import term  # noqa: E402
-from daecore.term import progress as term_progress  # noqa: E402
+from daecore.term import live_region, loader  # noqa: E402
 
-from .shape import assert_clean, closing_verdicts, shape, strip_ansi, terminal_screen  # noqa: E402
+from .shape import (  # noqa: E402
+    assert_clean,
+    closing_verdicts,
+    redrawn,
+    shape,
+    strip_ansi,
+    terminal_screen,
+)
 from .streams import ColorTTY, Plain, PlainTTY  # noqa: E402
 
 
@@ -322,29 +329,20 @@ class StepShapeTests(unittest.TestCase):
 
 
 class LiveRegionGuardTests(unittest.TestCase):
-    """One live region per stream — a second downgrades, never raises."""
+    """One live row per stream: work nested in other work borrows it and gives it back."""
 
-    def test_second_region_on_same_stream_downgrades(self):
+    def test_nested_work_borrows_the_one_row_and_gives_it_back(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
-            outer = term.Progress('outer', 10, stream=s)
-            try:
+            with term.Progress('outer', 10, stream=s) as outer:
                 outer.update(1)
-                self.assertIsNotNone(outer._rich)
-                with term.task('inner', stream=s) as inner:
-                    self.assertIsNone(inner._rich)  # downgraded to announce
-                inner_p = term.Progress('inner-bar', 10, stream=s)
-                inner_p.update(1)
-                self.assertIsNone(inner_p._rich)    # downgraded to static tier
-                inner_p.close()
-            finally:
-                outer.close()
-        # After release, a new region may animate again.
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            p2 = term.Progress('again', 10, stream=s)
-            p2.update(1)
-            self.assertIsNotNone(p2._rich)
-            p2.close()
+                for inner in (term.task('inner', stream=s), term.Progress('inner', 10, stream=s)):
+                    with inner:
+                        shown = [line for line in redrawn(s) if '...' in line]
+                        self.assertEqual([line.split('...')[0].strip(' ⠐⠔⠅⠑⠀⠕') for line in shown], ['inner'])
+                    shown = [line for line in redrawn(s) if '...' in line]
+                    self.assertEqual([line.split('...')[0].strip() for line in shown], ['outer'])
+            self.assertNotIn(id(s), live_region._LIVE_STREAMS)
 
 
 class LifecycleSingleRegionTests(unittest.TestCase):
@@ -408,11 +406,10 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                 flow.stage('apply', 'Preparing models')
                 with term.task('Preparing reranker', stream=s) as task:
                     task.measure(380 << 20, 500 << 20, unit='bytes')
-                    measuring = '\n'.join(terminal_screen(s.getvalue()))
+                    measuring = '\n'.join(redrawn(s))
                     task.measure(500 << 20, 500 << 20, unit='bytes')
                     task.set_note('Checking files and running a model test')
-                    flow._rich[0].refresh()
-                    checking = '\n'.join(terminal_screen(s.getvalue()))
+                    checking = '\n'.join(redrawn(s))
                 flow.finish('complete')
         self.assertIn('Preparing reranker... · ', measuring)
         self.assertIn('380/500 MiB · 76%', measuring)
@@ -430,8 +427,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                                    settle=False, stream=s) as bar:
                     bar.update(184)
                     bar.set_place('docs/cli/')
-                    bar._rich[0].refresh()
-                    live = '\n'.join(terminal_screen(s.getvalue()))
+                    live = '\n'.join(redrawn(s))
                 flow.finish('complete')
             finished = '\n'.join(terminal_screen(s.getvalue()))
         heading = next((line for line in live.splitlines() if 'Handbook' in line), '')
@@ -441,20 +437,8 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertNotIn('Finding files', finished)
 
     def test_a_file_that_starts_right_after_another_is_named_while_it_runs(self):
-        # A repaint that just ran must not swallow the next file's name: a slow file would otherwise
-        # stay unnamed until it finished.
-        class Immediate:
-            def __init__(self, _wait, function):
-                self.function = function
-                self.daemon = False
-
-            def start(self):
-                self.function()
-
-            def cancel(self):
-                pass
-
-        with self._color_env(), mock.patch.object(term_progress.threading, 'Timer', Immediate):
+        # A slow file must not stay unnamed until it finished.
+        with self._color_env():
             s = ColorTTY()
             with term.lifecycle('Refreshing every workspace', stream=s) as flow:
                 flow.stage('apply', 'Updating the index')
@@ -462,16 +446,15 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                     bar.update(1)
                     bar.set_place('docs/fast.md')
                     bar.set_place('docs/slow.pdf')
-                    screen = '\n'.join(terminal_screen(s.getvalue()))
+                    screen = '\n'.join(redrawn(s))
                 flow.finish('complete')
         self.assertIn('docs/slow.pdf', screen)
 
     def test_a_bar_names_its_place_without_a_plain_snapshot_per_file(self):
         # A plain terminal keeps sparse snapshots: a new file name alone never prints one.
         s = PlainTTY()
-        with mock.patch.object(term_progress, 'appear_at', lambda started: started):
-            with term.Progress('Indexing files', 100, heading=('Handbook', 'workspace 1 of 2'), stream=s,
-                               min_interval=0.0) as bar:
+        with mock.patch.object(loader, 'DELAY', 0.0):
+            with term.Progress('Indexing files', 100, heading=('Handbook', 'workspace 1 of 2'), stream=s) as bar:
                 bar.update(50)
                 for index in range(20):
                     bar.set_place(f'docs/{index}.md')
@@ -497,7 +480,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             s = ColorTTY()
             with term.task('Copying', stream=s) as task:
                 task.measure(3 << 30, 6 << 30, unit='bytes')
-                screen = '\n'.join(terminal_screen(s.getvalue()))
+                screen = '\n'.join(redrawn(s))
         self.assertIn('Copying... · ', screen)
         self.assertIn('3.0/6.0 GiB', screen)
 
@@ -651,7 +634,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                 flow.stage('apply', 'Build index')
                 with term.Progress('Embedding files', 10, stream=s) as progress:
                     progress.update(5)
-                    active = '\n'.join(terminal_screen(s.getvalue()))
+                    active = '\n'.join(redrawn(s))
                     self.assertIn('Embedding files', active)
                     self.assertIn('50%', active)
                 flow.finish('complete')

@@ -1,0 +1,286 @@
+"""The one row a stream shows while work runs, and how each kind of output shows it.
+
+Work that starts goes on top of what already runs and comes off when it ends, so nested work borrows the
+row and gives it back. A colour UTF-8 terminal redraws the row in place. An interactive terminal that cannot
+gets one line for each step that passes its first second, and one for each further tenth of measured work.
+Captured output gets nothing here: it receives only settled rows.
+"""
+from __future__ import annotations
+
+import time
+from contextlib import suppress
+
+from daecore.term.capabilities import LiveDimensions, style, use_color, use_unicode
+from daecore.term.events import ProgressEvent
+from daecore.term.live_region import (
+    _ROWS,
+    _acquire_live,
+    _release_live,
+    _start_renderer,
+    _stop_renderer,
+    row_of,
+)
+from daecore.term.loader import Hold, appear_at, frame, plain_line
+from daecore.term.output import is_terminal
+from daecore.term.running import Running
+from daecore.term.safety import safe_text
+
+
+class Silent:
+    """Captured output, and a terminal whose screen another view owns."""
+
+    def show(self, running: Running | None) -> None:
+        """Nothing is drawn; the work's settled rows tell its result."""
+
+    def changed(self) -> None:
+        """Nothing is drawn."""
+
+    def close(self) -> None:
+        """Nothing is held."""
+
+
+class _Lines:
+    """An interactive terminal that cannot animate: every line written stays."""
+
+    def __init__(self, stream) -> None:
+        self._s = stream
+        self._width = LiveDimensions(stream)
+        self._running: Running | None = None
+        self._hold: Hold | None = None
+        self._last: str | None = None  # the last step that got its line
+
+    def show(self, running: Running | None) -> None:
+        if running is self._running or (running is not None and running.passing):
+            return  # A line for a routine event would read as work still running.
+        self._leave()
+        self._running = running
+        if running is not None and not running.is_measured and running.event.label != self._last:
+            # Returning to a step after other work or output gives it a fresh second.
+            self._tell_at(time.monotonic())
+
+    def changed(self) -> None:
+        """A bar gets a line for each tenth of its work, and a running count gets one."""
+        running = self._running
+        if running is None or not running.is_measured:
+            return
+        if running.told is None:
+            if self._hold is None or self._hold.written:
+                self._tell_at(running.began)
+        elif running.event.total and (running.event.done == running.event.total or self._frame(running) != running.told):
+            self._s.write(self._line())
+            self._s.flush()
+
+    def _frame(self, running: Running) -> tuple:
+        event = running.event
+        return event.done * 100 // event.total // 10 if event.total else 0, event.note, self._width.read()
+
+    def _tell_at(self, since: float) -> None:
+        self._hold = Hold(self._s, self._line, at=appear_at(since))
+        self._hold.start()
+
+    def _line(self) -> str:
+        running = self._running
+        if not running.is_measured:
+            return plain_line(*running.words, self._s)
+        running.told = self._frame(running)
+        return running.rows(width=self._width.read(), stream=self._s) + '\n'
+
+    def _leave(self) -> None:
+        hold, self._hold = self._hold, None
+        if hold is not None and hold.cancel():
+            self._last = self._running.event.label
+
+    def close(self) -> None:
+        self._leave()
+        self._running = None
+
+
+class _Animated:
+    """A colour UTF-8 terminal: one row, redrawn in place from ``since`` on."""
+
+    def __init__(self, stream, since: float) -> None:
+        self._s, self._since = stream, since
+        self._running: Running | None = None
+        self.live = None
+
+    def show(self, running: Running | None) -> None:
+        self._running = running
+        if running is None:
+            self._clear()
+        elif self.live is None:
+            from daecore.term._console import live_row
+
+            self.live = _start_renderer(self._s, live_row(self._s, self._drawn, self._signature))
+        else:
+            self.live.refresh()
+
+    def changed(self) -> None:
+        """The row redraws many times a second, so a new count needs no redraw of its own."""
+
+    def _drawn(self, width: int) -> str:
+        now, running = time.monotonic(), self._running
+        if running is None or now < self._since:
+            return ''
+        mark = style(frame(now - self._since, self._s), 'bold', stream=self._s)
+        return running.rows(width=width, stream=self._s, mark=mark)
+
+    def _signature(self) -> tuple:
+        """What a row taller than the terminal is written again for: another step, or a tenth of its work."""
+        running = self._running
+        if running is None:
+            return ()
+        event = running.event
+        return event.label, event.note, event.done * 100 // event.total // 10 if event.total else event.done
+
+    def _clear(self) -> None:
+        live, self.live = self.live, None
+        if live is not None:
+            _stop_renderer(self._s, live)
+
+    def close(self) -> None:
+        self._running = None
+        try:
+            self._clear()
+        finally:
+            _release_live(self._s)
+
+
+def _display_for(stream, since: float):
+    if not is_terminal(stream):
+        return Silent()
+    if not (use_color(stream) and use_unicode(stream)):
+        return _Lines(stream)
+    return _Animated(stream, since) if _acquire_live(stream) else Silent()
+
+
+class LiveRow:
+    """The work in progress on one stream, newest on top, and the display that shows it."""
+
+    def __init__(self, stream, *, began: float | None = None, display=None) -> None:
+        self.stream = stream
+        self._work: tuple[Running, ...] = ()
+        self._pauses = 0
+        since = appear_at(time.monotonic() if began is None else began)
+        self._display = _display_for(stream, since) if display is None else display
+        _ROWS[id(stream)] = self
+
+    @property
+    def top(self) -> Running | None:
+        """The work the row shows."""
+        work = self._work
+        return work[-1] if work else None
+
+    def add(self, running: Running) -> None:
+        """Show ``running`` above the work already in progress, until :meth:`remove`."""
+        try:
+            self._change([*self._settled(), running])
+        except BaseException:
+            # An interrupted start never reaches its owner's end, so it leaves nothing behind.
+            with suppress(BaseException):
+                self.remove(running)
+            raise
+
+    def remove(self, running: Running) -> None:
+        self._change([item for item in self._settled() if item is not running])
+
+    def swap(self, old: Running | None, new: Running) -> None:
+        """Move one piece of work on to its next step, in place, or start with it."""
+        if old is None:
+            self.add(new)
+        else:
+            self._change([new if item is old else item for item in self._settled()])
+
+    def mention(self, event: Running, *, above: Running | None) -> None:
+        """Show a routine event just above its flow's own work and beneath anything nested in that."""
+        work = self._settled()
+        at = work.index(above) + 1 if above in work else 0
+        self._change([*work[:at], event, *work[at:]])
+
+    def _settled(self) -> list[Running]:
+        """The work in progress. A routine event is over as soon as anything else changes."""
+        return [running for running in self._work if not running.passing]
+
+    def _change(self, work: list[Running]) -> None:
+        self._work = tuple(work)
+        self._draw()
+
+    def update(self, running: Running, event: ProgressEvent) -> None:
+        """Take a new count, note or place for ``running``."""
+        running.update(event)
+        if running is self.top and not self._pauses:
+            self._display.changed()
+
+    def _draw(self) -> None:
+        shown = None if self._pauses else self.top
+        try:
+            self._display.show(shown)
+        except Exception:  # noqa: BLE001 - a broken display never stops the work it shows
+            with suppress(Exception):
+                self._display.close()
+            self._display = _Lines(self.stream)
+            self._display.show(shown)
+
+    def pause(self) -> None:
+        """Leave the terminal to other output until :meth:`resume`."""
+        self._pauses += 1
+        try:
+            self._draw()
+        except BaseException:
+            self.resume()
+            raise
+
+    def resume(self) -> None:
+        self._pauses -= 1
+        self._draw()
+
+    def close(self) -> None:
+        """End the row. Work that still runs above it shows nothing from now on."""
+        if _ROWS.get(id(self.stream)) is self:
+            del _ROWS[id(self.stream)]
+        display, self._display = self._display, Silent()
+        self._work = ()
+        display.close()
+
+
+class RowUse:
+    """A stream's row for as long as one command or step uses it: the row already open there, or a new
+    one that closes with it."""
+
+    def __init__(self, stream, *, began: float | None = None) -> None:
+        row = row_of(stream)
+        self._own = row is None
+        self.row: LiveRow = LiveRow(stream, began=began) if row is None else row
+
+    def close(self) -> None:
+        if self._own:
+            self.row.close()
+
+
+class Shown:
+    """One piece of work on a row, from its start to its end."""
+
+    def __init__(self, row: LiveRow, running: Running) -> None:
+        self._row = row
+        self.running = running
+
+    def __enter__(self) -> Shown:
+        self._row.add(self.running)
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self._row.remove(self.running)
+
+    def become(self, label: str, detail: str | None = None) -> None:
+        """Move on to the next step in the same row. The same step again changes nothing, so its time keeps running."""
+        following = unmeasured(label, detail)
+        if following.words != self.running.words:
+            before, self.running = self.running, following
+            self._row.swap(before, following)
+
+    def update(self, event: ProgressEvent) -> None:
+        self._row.update(self.running, event)
+
+
+def unmeasured(label: str, detail: str | None = None, **options) -> Running:
+    """Work that is not measured, as the row shows it."""
+    return Running(ProgressEvent(safe_text(label), note=safe_text(detail or '')), **options)

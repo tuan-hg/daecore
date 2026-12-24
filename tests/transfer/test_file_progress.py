@@ -9,7 +9,7 @@ from daecore.config import load_config
 from daecore.term import loader
 from daecore.transfer.export import export_memories
 from daecore.transfer.export_file import KdfCost
-from tests.term.shape import strip_ansi, terminal_screen
+from tests.term.shape import redrawn, strip_ansi, terminal_screen
 from tests.term.streams import ColorTTY, PlainTTY, Utf8Pipe
 from tests.transfer._harness import cli_operation
 
@@ -29,7 +29,7 @@ def test_file_commands_render_each_wait_and_its_measured_work(homes, monkeypatch
         events.append((label, counts))
         screen.progress(label, counts)
         if stream.isatty():
-            rows = terminal_screen(stream.getvalue())
+            rows = redrawn(stream)
             working = [row for row in rows if '...' in row]
             assert len(working) == 1 and label + '...' in working[0], rows
             if counts:

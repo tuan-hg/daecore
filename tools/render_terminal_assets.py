@@ -12,6 +12,7 @@ import json
 import os
 import re
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,13 +22,11 @@ from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 
 from daecore import term
-from daecore.term.loader import FRAME_SECONDS, LABEL_COLUMN
+from daecore.term.events import ProgressEvent
+from daecore.term.live_row import LiveRow, Silent
+from daecore.term.loader import FRAME_SECONDS
 from daecore.term.loader import frame as loader_frame
-from daecore.term.loader import lead as loader_lead
-from daecore.term.loader import working as loader_working
-from daecore.term.progress import _bar_row, _count_row
-from daecore.term.styled_text import with_reason
-from daecore.term.wrapping import wrap_row
+from daecore.term.running import Running
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'assets' / 'terminal'
@@ -47,177 +46,221 @@ class Terminal(io.StringIO):
         return True
 
 
+class Recording:
+    """The frames of one illustrated command: its typing, then its screen as it changes."""
+
+    def __init__(self, command: str, columns: int) -> None:
+        self.stream, self.columns = Terminal(), columns
+        sign = term.style('$ ', 'dim', stream=self.stream)
+        self.prompt = sign + command + '\n\n'
+        self.frames = [(sign + command[:index] + '▍', 60 if index else 500) for index in range(len(command) + 1)]
+
+    def screen(self) -> str:
+        return self.prompt + self.stream.getvalue()
+
+    def add(self, frame: str, milliseconds: int) -> None:
+        self.frames.append((frame, milliseconds))
+
+    def run(self, events, milliseconds: int) -> None:
+        """The live row, one event a frame, beneath what the command has printed so far."""
+        above = self.screen()
+        for index, event in enumerate(events):
+            mark = term.style(loader_frame(index * FRAME_SECONDS, self.stream), 'bold', stream=self.stream)
+            row = Running(event).rows(width=self.columns - 2, stream=self.stream, mark=mark)
+            self.add(above + row, milliseconds)
+
+    def answer(self) -> str:
+        """Hold on the question, then answer it."""
+        asked = self.screen()
+        self.add(asked + '▍', 1100)
+        self.add(asked + 'y', 400)
+        self.stream.write('y\n')
+        return 'y'
+
+
+FOLDERS = ('docs/', 'docs/decisions/', 'docs/runbooks/', 'guides/', 'notes/')
+PLACES = ('docs/overview.md', 'docs/previews.md', 'docs/architecture.md', 'docs/deploy.md', 'docs/runbooks/restore.md',
+          'docs/guide.pdf', 'docs/decisions/0002-storage.md')
+HEADING = ('cedar', None)
+
+
+def found(files: int, steps: int):
+    return (ProgressEvent('Finding files', round(files * (index + 1) / steps), tally='found',
+                          place=FOLDERS[index % len(FOLDERS)], heading=HEADING) for index in range(steps))
+
+
+def measured(label: str, files: int, steps: int):
+    return (ProgressEvent(label, round(files * index / (steps - 1)), files, place=PLACES[index % len(PLACES)],
+                          heading=HEADING) for index in range(steps))
+
+
+def record_ingestion(sample: dict, columns: int) -> list[tuple[str, int]]:
+    """A condensed first ``add``. Its flow, review, question and verdict are the add command's own screen; only the
+    plan is typed here, with the recorded counts."""
+    from types import SimpleNamespace
+
+    from daecore.cli.commands import add as command
+
+    recording = Recording('daecore add "C:/projects/cedar"', columns)
+    stream, files, passages = recording.stream, sample['files'], sample['passages']
+    root = r'C:\projects\cedar'
+    plan = SimpleNamespace(entry=SimpleNamespace(display_name='cedar', workspace_id='ws-cedar', git_remote=None),
+                           registry=SimpleNamespace(workspaces=()), is_update=False, document_count=files)
+    report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
+    # The recording draws the live row itself, so the flow keeps only its rows, its receipts and their wrapping.
+    row = LiveRow(stream, display=Silent())
+    # A historical rebuild is not a first-add benchmark. Keep timing
+    # out of this illustration rather than inventing a faster result.
+    with (patch('daecore.term.lifecycle.fmt_secs', return_value=''), patch('daecore.term.running.fmt_secs', return_value=''),
+          command._flow(SimpleNamespace(), root, False, stream) as flow):
+        for kind, label in (('preflight', 'Reading the folder'), ('resolved', 'Checking its files')):
+            flow.stage(kind, label, detail=root)
+            recording.run([ProgressEvent(label, note=root)] * 4, 180)
+        command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, stream, report)
+        command._ask(plan, report, flow, stream, assume_yes=False, input_fn=recording.answer)
+        flow.stage('apply', 'Adding the workspace', detail='cedar', settled='Workspace added')
+        flow.stage('verify', 'Indexing its files', detail='cedar')
+        recording.run(found(files, 6), 160)
+        recording.run(measured('Looking for changes', files, 7), 150)
+        recording.run(measured('Indexing files', files, 13), 150)
+        term.step('ok', 'cedar', detail=f"{term.count(files, 'file')} indexed", persistent=True, stream=stream)
+        flow.finish('ready', detail=f"{term.count(passages, 'passage')} in workspace 'cedar'")
+    row.close()
+    recording.add(recording.screen().rstrip(), 3500)
+    return recording.frames
+
+
+def record_status(panels: list[dict], columns: int) -> list[tuple[str, int]]:
+    recording = Recording('daecore status', columns)
+    recording.add(recording.prompt.rstrip(), 180)
+    for block in panels:
+        term.panel(block['title'], block['rows'], stream=recording.stream)
+        recording.add(recording.prompt + recording.stream.getvalue().lstrip('\n').rstrip(), 450)
+    recording.frames[-1] = (recording.frames[-1][0], 4500)
+    return recording.frames
+
+
 def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]]:
     """Illustrate a condensed command flow with recorded counts, omitting timing."""
-    stream = Terminal()
-    command = 'daecore add "C:/projects/cedar"' if name == 'ingestion' else 'daecore status'
-    frames = [(term.style('$ ', 'dim', stream=stream) + command[:index] + '▍',
-               500 if index == 0 else 60) for index in range(len(command) + 1)]
-    prompt = term.style('$ ', 'dim', stream=stream) + command + '\n\n'
     with patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}):
         if name == 'ingestion':
-            from types import SimpleNamespace
-
-            from daecore.cli.commands import add as command
-
-            row = sample['ingestion']
-            files = row['files']
-            passages = row['passages']
-            root = r'C:\projects\cedar'
-            # The add command's own screen: its flow, review, question and verdict. Only the plan is typed here,
-            # with the recorded counts, and the moving rows are drawn by the same renderers its progress uses.
-            plan = SimpleNamespace(entry=SimpleNamespace(display_name='cedar', workspace_id='ws-cedar', git_remote=None),
-                                   registry=SimpleNamespace(workspaces=()), is_update=False, document_count=files)
-            report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
-            # A historical rebuild is not a first-add benchmark. Keep timing
-            # out of this illustration rather than inventing a faster result.
-            with patch('daecore.term.lifecycle.fmt_secs', return_value=''):
-                flow = command._flow(SimpleNamespace(), root, False, stream)
-                # Freeze animation only; the actual flow owns receipts and wrapping.
-                flow._live = False
-                with flow:
-                    for label in ('Reading the folder', 'Checking its files'):
-                        flow.stage('preflight' if label.startswith('Reading') else 'resolved', label, detail=root)
-                        prefix = prompt + stream.getvalue()
-                        margin = ' ' * LABEL_COLUMN
-                        body = with_reason(loader_working(label), root, stream)
-                        for index in range(4):
-                            mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
-                            loading = wrap_row(body, columns - 2, prefix=loader_lead(stream) + mark + ' ', hang=margin)
-                            frames.append((prefix + loading, 180))
-                    command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, stream, report)
-
-                    def answer():
-                        asked = prompt + stream.getvalue()
-                        frames.append((asked + '▍', 1100))
-                        frames.append((asked + 'y', 400))
-                        stream.write('y\n')
-                        return 'y'
-
-                    command._ask(plan, report, flow, stream, assume_yes=False, input_fn=answer)
-                    flow.stage('apply', 'Adding the workspace', detail='cedar', settled='Workspace added')
-                    flow.stage('verify', 'Indexing its files', detail='cedar')
-                    prefix = prompt + stream.getvalue()
-                    sample_folders = ('docs/', 'docs/decisions/', 'docs/runbooks/', 'guides/', 'notes/')
-                    for index in range(6):
-                        ratio = (index + 1) / 6
-                        mark = term.style(loader_frame(index * FRAME_SECONDS, stream), 'bold', stream=stream)
-                        frame = _count_row(
-                            'Finding files', round(files * ratio), 'found',
-                            width=columns - 2, mark=mark,
-                            place=sample_folders[index % len(sample_folders)],
-                            heading=('cedar', None), stream=stream,
-                        )
-                        frames.append((prefix + frame, 160))
-                    sample_places = (
-                        'docs/overview.md', 'docs/previews.md', 'docs/architecture.md',
-                        'docs/deploy.md', 'docs/runbooks/restore.md', 'docs/guide.pdf',
-                        'docs/decisions/0002-storage.md',
-                    )
-                    for label, steps in (
-                        ('Looking for changes', 7),
-                        ('Indexing files', 13),
-                    ):
-                        for index in range(steps):
-                            ratio = index / (steps - 1)
-                            place = sample_places[index % len(sample_places)]
-                            frame = _bar_row(label, round(files * ratio), files,
-                                             width=columns - 2, cells=24,
-                                             place=place, heading=('cedar', None),
-                                             stream=stream)
-                            frames.append((prefix + frame, 150))
-                    term.step('ok', 'cedar', detail=f"{term.count(files, 'file')} indexed", persistent=True,
-                              stream=stream)
-                    flow.finish('ready', detail=f"{term.count(passages, 'passage')} in workspace 'cedar'")
-            frames.append((prompt + stream.getvalue().rstrip(), 3500))
-        else:
-            frames.append((prompt.rstrip(), 180))
-            for block in sample['status_panels']:
-                term.panel(block['title'], block['rows'], stream=stream)
-                frames.append((prompt + stream.getvalue().lstrip('\n').rstrip(), 450))
-            frames[-1] = (frames[-1][0], 4500)
-    return frames
+            return record_ingestion(sample['ingestion'], columns)
+        return record_status(sample['status_panels'], columns)
 
 
-def export_frame(frame: str, columns: int, rows: int, theme, title: str, *, dim_color: str | None) -> str:
+@dataclass(frozen=True)
+class Look:
+    """One appearance of the pictures. ``dim`` replaces the terminal's own dim on a light ground."""
+
+    name: str
+    background: tuple[int, int, int]
+    foreground: tuple[int, int, int]
+    cyan: tuple[int, int, int]
+    green: tuple[int, int, int]
+    border: str
+    dim: str | None = None
+
+    @property
+    def theme(self) -> TerminalTheme:
+        palette = [self.foreground] * 8
+        palette[2], palette[6] = self.green, self.cyan
+        return TerminalTheme(self.background, self.foreground, palette, palette)
+
+
+LOOKS = (
+    Look('dark', (16, 23, 20), (238, 234, 226), (112, 207, 207), (75, 151, 108), '#2a3b33'),
+    Look('light', (245, 243, 237), (22, 40, 31), (0, 101, 107), (40, 117, 69), '#d5d0c3', dim='#59685e'),
+)
+
+
+def export_frame(frame: str, columns: int, rows: int, look: Look, title: str) -> str:
     console = Console(file=io.StringIO(), record=True, width=columns, height=1000,
                       force_terminal=True, color_system='truecolor', legacy_windows=False, _environ={})
     text = Text.from_ansi(frame)
-    if dim_color:
-        for span in list(text.spans):
-            if console.get_style(span.style).dim:
-                text.stylize(f'not dim {dim_color}', span.start, span.end)
+    dimmed = [span for span in text.spans if console.get_style(span.style).dim] if look.dim else []
+    for span in dimmed:
+        text.stylize(f'not dim {look.dim}', span.start, span.end)
     rendered_rows = len(console.render_lines(text, pad=False))
     console.print(text)
     console.print('\n' * max(0, rows - rendered_rows), end='')
-    svg = console.export_svg(title=title, theme=theme, clear=False, font_aspect_ratio=0.55)
+    svg = console.export_svg(title=title, theme=look.theme, clear=False, font_aspect_ratio=0.55)
     svg = re.sub(r'@font-face\s*\{.*?\}', '', svg, flags=re.S)
     svg = svg.replace('Fira Code, monospace', 'Consolas, "Liberation Mono", monospace')
     return re.sub(r'<circle[^>]*/>', '', svg)
 
 
+SVG = 'http://www.w3.org/2000/svg'
+CELL = 11
+
+
+class Glyphs:
+    """The text of one picture on fixed terminal cells: a growing text run is never stretched."""
+
+    def __init__(self, css: str) -> None:
+        self._rules = {name: {key: value.strip() for key, value in re.findall(r'([\w-]+)\s*:\s*([^;]+)', body)}
+                       for name, body in re.findall(r'\.([\w-]+)\s*\{([^}]*)\}', css)}
+
+    def place(self, group, element) -> None:
+        text, x = element.text or '', float(element.attrib['x'])
+        cells = []
+        for char in text:
+            cells.append((char, x))
+            x += CELL * cell_len(char)
+        element.attrib.pop('textLength')
+        if text and all(char in '▮▯▍' for char in text):
+            self._draw_bar(group, element, cells)
+            group.remove(element)
+            return
+        self._draw_boxes(group, element, [cell for cell in cells if cell[0] in BOX_ARMS])
+        letters = [cell for cell in cells if cell[0] not in BOX_ARMS]
+        if letters:
+            element.text = ''.join(char for char, _x in letters)
+            element.set('x', ' '.join(str(x) for _char, x in letters))
+        else:
+            group.remove(element)
+
+    def _draw_bar(self, group, element, cells) -> None:
+        color, y = self._rules[element.attrib['class']]['fill'], float(element.attrib['y'])
+        for char, x in cells:
+            ET.SubElement(group, f'{{{SVG}}}rect', {
+                'x': str(x + 2), 'y': str(y - 15),
+                'width': '3' if char == '▍' else '6', 'height': '16',
+                'fill': color if char != '▯' else 'none',
+                'stroke': color if char == '▯' else 'none', 'stroke-width': '1',
+            })
+
+    def _draw_boxes(self, group, element, cells) -> None:
+        """Box glyphs reach their cell edges, so rows join as in a terminal."""
+        if not cells:
+            return
+        y, lines = float(element.attrib['y']), []
+        for char, left in cells:
+            centre = f'M{left + 5.5} {y - 6.3}'
+            ends = (f'V{y - 18.5}', f'H{left + CELL}', f'V{y + 5.9}', f'H{left}')
+            lines += [centre + end for arm, end in zip(BOX_ARMS[char], ends, strict=True) if arm]
+        rule = self._rules[element.attrib['class']]
+        ET.SubElement(group, f'{{{SVG}}}path', {
+            'd': ''.join(lines), 'fill': 'none', 'stroke': rule['fill'], 'stroke-width': '1.4',
+            'stroke-linecap': 'square', **({'opacity': rule['opacity']} if 'opacity' in rule else {}),
+        })
+
+
 def fixed_cells(svg: str, height: float, *, border_color: str) -> str:
-    """Keep glyphs on fixed terminal cells; never stretch a growing text run."""
-    namespace = 'http://www.w3.org/2000/svg'
-    ET.register_namespace('', namespace)
+    """Give a picture its height and border, and put its glyphs on fixed cells."""
+    ET.register_namespace('', SVG)
     root = ET.fromstring(svg)
     width = root.attrib['viewBox'].split()[2]
     root.set('viewBox', f'0 0 {width} {height}')
     root.set('width', width)
     root.set('height', str(height))
-    for rect in root.findall(f'{{{namespace}}}rect'):
+    for rect in root.findall(f'{{{SVG}}}rect'):
         rect.set('height', str(height - 2))
         rect.set('stroke', border_color)
         rect.set('stroke-width', '1')
-    css = root.find(f'{{{namespace}}}style').text
-    rules = {name: {key: value.strip() for key, value in re.findall(r'([\w-]+)\s*:\s*([^;]+)', body)}
-             for name, body in re.findall(r'\.([\w-]+)\s*\{([^}]*)\}', css)}
-    colors = {name: rule['fill'] for name, rule in rules.items() if 'fill' in rule}
-    for group in root.iter(f'{{{namespace}}}g'):
-        for element in list(group):
-            if element.tag != f'{{{namespace}}}text' or 'textLength' not in element.attrib:
-                continue
-            text = element.text or ''
-            x, y = float(element.attrib['x']), float(element.attrib['y'])
-            positions = []
-            for char in text:
-                positions.append(str(x))
-                x += 11 * cell_len(char)
-            element.attrib.pop('textLength')
-            if text and all(char in '▮▯▍' for char in text):
-                color = colors[element.attrib['class']]
-                for position, char in zip(positions, text, strict=True):
-                    ET.SubElement(group, f'{{{namespace}}}rect', {
-                        'x': str(float(position) + 2), 'y': str(y - 15),
-                        'width': '3' if char == '▍' else '6', 'height': '16',
-                        'fill': color if char != '▯' else 'none',
-                        'stroke': color if char == '▯' else 'none', 'stroke-width': '1',
-                    })
-                group.remove(element)
-                continue
-            kept, places, lines = [], [], []
-            for char, position in zip(text, positions, strict=True):
-                arms = BOX_ARMS.get(char)
-                if arms is None:
-                    kept.append(char)
-                    places.append(position)
-                    continue
-                # Box glyphs reach their cell edges, so rows join as in a terminal.
-                left = float(position)
-                cx, cy = left + 5.5, y - 6.3
-                ends = (f'V{y - 18.5}', f'H{left + 11}', f'V{y + 5.9}', f'H{left}')
-                lines += [f'M{cx} {cy}{end}' for arm, end in zip(arms, ends, strict=True) if arm]
-            if lines:
-                rule = rules[element.attrib['class']]
-                ET.SubElement(group, f'{{{namespace}}}path', {
-                    'd': ''.join(lines), 'fill': 'none', 'stroke': rule['fill'], 'stroke-width': '1.4',
-                    'stroke-linecap': 'square', **({'opacity': rule['opacity']} if 'opacity' in rule else {}),
-                })
-            if kept:
-                element.text = ''.join(kept)
-                element.set('x', ' '.join(places))
-            else:
-                group.remove(element)
+    glyphs = Glyphs(root.find(f'{{{SVG}}}style').text)
+    for group in root.iter(f'{{{SVG}}}g'):
+        for element in [child for child in group if child.tag == f'{{{SVG}}}text' and 'textLength' in child.attrib]:
+            glyphs.place(group, element)
     return ET.tostring(root, encoding='unicode')
 
 
@@ -244,6 +287,41 @@ def assemble_gifs() -> None:
         print(f'{manifest.parent.name}: {len(frames)} frames')
 
 
+def player(artwork: list[str], durations: list[int], look: Look, width: str, height: str) -> str:
+    """A page that shows the frames, for the capture script and a preview."""
+    return ('<!doctype html><meta charset="utf-8"><style>'
+            f'html,body{{margin:0;background:rgb{look.background}}}svg{{display:block}}'
+            f'</style><div id="terminal" style="width:{width}px;height:{height}px"></div>'
+            '<script>const frames=' + json.dumps(artwork) + ';'
+            'const durations=' + json.dumps(durations) + ';'
+            'window.frameCount=frames.length;'
+            'window.showFrame=i=>document.getElementById("terminal").innerHTML=frames[i];'
+            'window.showFrame(frames.length-1);'
+            'window.play=()=>{let i=0;function next(){window.showFrame(i);'
+            'let delay=durations[i];i=(i+1)%frames.length;setTimeout(next,delay)}next()};'
+            'if(location.search.includes("play"))window.play();</script>')
+
+
+TITLES = {'ingestion': 'Add documents', 'status': 'Selected status output'}
+
+
+def draw(sample: dict, name: str, columns: int, look: Look, stem: str) -> None:
+    """Write one picture: its last frame as SVG, and every frame for the animation."""
+    frames = render_frames(sample, name, columns)
+    measurement = Console(width=columns, height=1000, _environ={})
+    rows = max(len(measurement.render_lines(Text.from_ansi(frame), pad=False)) for frame, _ in frames)
+    artwork = [export_frame(frame, columns, rows, look, TITLES[name]) for frame, _ in frames]
+    tallest = max(float(re.search(r'viewBox="0 0 [\d.]+ ([\d.]+)"', svg)[1]) for svg in artwork)
+    artwork = [fixed_cells(svg, tallest, border_color=look.border) for svg in artwork]
+    (OUTPUT / f'{stem}.svg').write_text(artwork[-1], encoding='utf-8')
+    width, height = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', artwork[-1]).groups()
+    durations = [duration for _, duration in frames]
+    (FRAMES / stem).mkdir(parents=True, exist_ok=True)
+    (FRAMES / stem / 'frames.json').write_text(json.dumps({'durations': durations}), encoding='utf-8')
+    (OUTPUT / f'{stem}.html').write_text(player(artwork, durations, look, width, height), encoding='utf-8')
+    print(f'{stem}: {width} x {height}')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assemble-gifs', action='store_true')
@@ -251,51 +329,10 @@ def main() -> None:
         assemble_gifs()
         return
     sample = json.loads((OUTPUT / 'example.json').read_text(encoding='utf-8'))
-    for appearance, background, foreground, cyan in (
-        ('dark', (16, 23, 20), (238, 234, 226), (112, 207, 207)),
-        ('light', (245, 243, 237), (22, 40, 31), (0, 101, 107)),
-    ):
-        palette = [foreground] * 8
-        palette[2] = (40, 117, 69) if appearance == 'light' else (75, 151, 108)
-        palette[6] = cyan
-        theme = TerminalTheme(background, foreground, palette, palette)
+    for look in LOOKS:
         for suffix, columns in (('', 76), ('-mobile', 40)):
-            for name in ('ingestion', 'status'):
-                with patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
-                    frames = render_frames(sample, name, columns)
-                title = {'ingestion': 'Add documents', 'status': 'Selected status output'}[name]
-                measurement = Console(width=columns, height=1000, _environ={})
-                rows = max(len(measurement.render_lines(Text.from_ansi(frame), pad=False))
-                           for frame, _ in frames)
-                artwork = [export_frame(frame, columns, rows, theme, title,
-                                        dim_color='#59685e' if appearance == 'light' else None)
-                           for frame, _ in frames]
-                height = max(float(re.search(r'viewBox="0 0 [\d.]+ ([\d.]+)"', svg)[1]) for svg in artwork)
-                border = '#2a3b33' if appearance == 'dark' else '#d5d0c3'
-                artwork = [fixed_cells(svg, height, border_color=border) for svg in artwork]
-                svg = artwork[-1]
-                stem = f'{name}{suffix}-{appearance}'
-                (OUTPUT / f'{stem}.svg').write_text(svg, encoding='utf-8')
-                size = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
-                width, height = size.groups()
-                durations = [duration for _, duration in frames]
-                if len(frames) > 1:
-                    frame_dir = FRAMES / stem
-                    frame_dir.mkdir(parents=True, exist_ok=True)
-                    (frame_dir / 'frames.json').write_text(json.dumps({'durations': durations}), encoding='utf-8')
-                html = ('<!doctype html><meta charset="utf-8"><style>'
-                        f'html,body{{margin:0;background:rgb{background}}}svg{{display:block}}'
-                        f'</style><div id="terminal" style="width:{width}px;height:{height}px"></div>'
-                        '<script>const frames=' + json.dumps(artwork) + ';'
-                        'const durations=' + json.dumps(durations) + ';'
-                        'window.frameCount=frames.length;'
-                        'window.showFrame=i=>document.getElementById("terminal").innerHTML=frames[i];'
-                        'window.showFrame(frames.length-1);'
-                        'window.play=()=>{let i=0;function next(){window.showFrame(i);'
-                        'let delay=durations[i];i=(i+1)%frames.length;setTimeout(next,delay)}next()};'
-                        'if(location.search.includes("play"))window.play();</script>')
-                (OUTPUT / f'{stem}.html').write_text(html, encoding='utf-8')
-                print(f'{stem}: {width} x {height}')
+            for name in TITLES:
+                draw(sample, name, columns, look, f'{name}{suffix}-{look.name}')
 
 
 if __name__ == '__main__':

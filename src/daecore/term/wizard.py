@@ -62,7 +62,7 @@ def progress_screen(stream, render):
                 screen=True, refresh_per_second=20, redirect_stdout=False, redirect_stderr=False)
 
 
-def progress_frame(*, title, elapsed, measured_work, activity, completed, height, stream, steps=None, total_elapsed=None):
+def progress_frame(*, title, elapsed, running, completed, height, stream, steps=None, total_elapsed=None):
     """Setup's full-screen progress, drawn with the shared rows: finished
     steps with their time, then the loader or the bar row for the step that
     is running. ``steps`` is ``(current, total)`` once the plan is approved,
@@ -89,10 +89,9 @@ def progress_frame(*, title, elapsed, measured_work, activity, completed, height
         rows.append(Text.assemble('   ', (glyph(mark, stream), color), f' {label}', took))
         if result.note:
             rows.append(Text(f'       {result.note}', style='dim'))
-    running = Text.assemble('  ', (frame(elapsed, stream), 'bold'), f' {working(title)}  ', (fmt_secs(elapsed), 'dim'))
-    rows.append(running)
-    if measured_work is not None:
-        work = measured_work
+    rows.append(Text.assemble('  ', (frame(elapsed, stream), 'bold'), f' {working(title)}  ', (fmt_secs(elapsed), 'dim')))
+    if running is not None and running.is_measured:
+        work = running.event
         if work.heading is not None:
             heading, detail = work.heading
             rows.append(Text.assemble('     ', (heading, 'bold'), (f' {dot} {detail}' if detail else '', 'dim')))
@@ -107,8 +106,8 @@ def progress_frame(*, title, elapsed, measured_work, activity, completed, height
             if trail:
                 row.append(f'  {trail}', style='dim')
         rows.append(row)
-    elif activity:
-        rows.append(Text('     ' + f' {dot} '.join(str(item) for item in activity if item), style='dim'))
+    elif running is not None:
+        rows.append(Text('     ' + f' {dot} '.join(item for item in running.words if item), style='dim'))
     layout = Layout()
     layout.split_column(Layout(Group(*rows)), Layout(
         Text.assemble('  ', ('ctrl-c', 'bold'), (' stops setup; finished steps are kept', 'dim')), size=3))

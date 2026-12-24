@@ -1,13 +1,14 @@
 """Failed entry must release its own display and leave the next operation usable."""
 import logging
+import threading
 from contextlib import ExitStack, contextmanager
 
 import pytest
-from rich.progress import Progress as RichProgress
+from rich.live import Live
 
 from daecore import term
 from daecore.term import live_region
-from tests.term.shape import terminal_screen
+from tests.term.shape import redrawn, terminal_screen
 from tests.term.streams import ColorTTY
 
 
@@ -18,11 +19,11 @@ def terminal(monkeypatch):
     monkeypatch.setenv('COLUMNS', '80')
     stream = ColorTTY()
     yield stream
-    # Isolate a failing regression; assertions below run before this cleanup.
+    # Isolate a failing regression; assertions run before this cleanup.
     for renderer in list(live_region._LIVE_RENDERERS.values()):
         renderer.stop()
-    live_region._LIVE_RENDERERS.clear()
-    live_region._ACTIVE_LIFECYCLE_FLOWS.clear()
+    for registry in (live_region._LIVE_RENDERERS, live_region._ACTIVE_LIFECYCLE_FLOWS, live_region._ROWS):
+        registry.clear()
     live_region._LIVE_STREAMS.clear()
     live_region._detach_log_bridge()
 
@@ -36,54 +37,61 @@ def indicator(kind, stream):
             bar = stack.enter_context(term.Progress('Working', 10, stream=stream))
             bar.update(1)
         else:
-            flow = stack.enter_context(
-                term.lifecycle('Operation', stream=stream) if kind == 'lifecycle'
-                else term.child_flow(stream=stream)
-            )
+            flow = stack.enter_context(owner(kind, stream))
             flow.stage('apply', 'Working')
         yield
 
 
+def owner(kind, stream):
+    return term.lifecycle('Operation', stream=stream) if kind == 'lifecycle' else term.child_flow(stream=stream)
+
+
+def nested(kind, stream):
+    return term.task('Nested work', stream=stream) if kind == 'task' else term.Progress('Nested work', 10, stream=stream)
+
+
+def assert_released():
+    assert not live_region._LIVE_STREAMS
+    assert not live_region._LIVE_RENDERERS
+    assert not live_region._ACTIVE_LIFECYCLE_FLOWS
+    assert not live_region._ROWS
+    assert not logging.getLogger().handlers
+
+
+def shown(stream) -> str:
+    return '\n'.join(redrawn(stream))
+
+
 @pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
 @pytest.mark.parametrize('failure', [RuntimeError, KeyboardInterrupt, SystemExit])
-@pytest.mark.parametrize('seam', ['before_start', 'start', 'add_task'])
-def test_partial_renderer_start_cleans_up_and_allows_reuse(terminal, monkeypatch, kind, failure, seam):
+@pytest.mark.parametrize('partial', [False, True])
+def test_a_display_that_cannot_start_cleans_up_and_allows_reuse(terminal, monkeypatch, kind, failure, partial):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
-    method = 'start' if seam == 'before_start' else seam
-    original = getattr(RichProgress, method)
+    original = Live.start
     renderers = []
 
-    def fail_after_start(renderer, *args, **kwargs):
-        if not renderers and seam == 'before_start':
-            renderers.append(renderer)
-            raise failure('renderer startup')
-        result = original(renderer, *args, **kwargs)
-        if not renderers:
-            renderers.append(renderer)
-            raise failure('renderer startup')
-        return result
+    def fail_once(renderer, *args, **kwargs):
+        if renderers:
+            return original(renderer, *args, **kwargs)
+        renderers.append(renderer)
+        if partial:
+            original(renderer, *args, **kwargs)
+        raise failure('renderer startup')
 
     with monkeypatch.context() as fault:
-        fault.setattr(RichProgress, method, fail_after_start)
+        fault.setattr(Live, 'start', fail_once)
         if failure is RuntimeError:
             with indicator(kind, terminal):
                 pass  # ordinary display failure preserves the work
         else:
             with pytest.raises(failure, match='renderer startup'), indicator(kind, terminal):
                 pytest.fail('interrupted startup must not run the body')
-    try:
-        assert not renderers[0].live.is_started
-        assert renderers[0].live._refresh_thread is None
-        assert not live_region._LIVE_STREAMS
-        assert not live_region._LIVE_RENDERERS
-        assert not live_region._ACTIVE_LIFECYCLE_FLOWS
-        assert not logging.getLogger().handlers
-        with term.task('Next operation', stream=terminal) as task:
-            assert task._rich[0].live.is_started
-        assert 'Next operation' in '\n'.join(terminal_screen(terminal.getvalue()))
-    finally:
-        # Partial startup is not yet in the registry on the broken baseline.
-        renderers[0].stop()
+    assert not renderers[0].is_started
+    assert renderers[0]._refresh_thread is None
+    assert_released()
+    with term.task('Next operation', stream=terminal):
+        assert live_region._LIVE_RENDERERS[id(terminal)].is_started
+        assert 'Next operation' in shown(terminal)
 
 
 @pytest.mark.parametrize('seam', ['write', 'flush'])
@@ -101,86 +109,78 @@ def test_flow_output_failure_releases_ownership(terminal, monkeypatch, seam, whe
                 flow.__enter__()
             else:
                 flow.finish('complete')
-    assert not live_region._LIVE_STREAMS
-    assert not live_region._LIVE_RENDERERS
-    assert not live_region._ACTIVE_LIFECYCLE_FLOWS
-    assert not logging.getLogger().handlers
+    assert_released()
     with term.lifecycle('Next operation', stream=terminal) as next_flow:
         next_flow.stage('apply', 'Working')
         next_flow.finish('complete')
     assert 'Complete' in '\n'.join(terminal_screen(terminal.getvalue()))
 
 
-@pytest.mark.parametrize('owner', ['lifecycle', 'child'])
-@pytest.mark.parametrize('nested', ['task', 'bar'])
-@pytest.mark.parametrize('after_update', [False, True])
-def test_failed_nested_entry_restores_parent_activity(terminal, monkeypatch, owner, nested, after_update):
-    monkeypatch.setattr(logging.getLogger(), 'handlers', [])
-    flow = term.lifecycle('Operation', stream=terminal) if owner == 'lifecycle' else term.child_flow(stream=terminal)
-    with flow:
+@pytest.mark.parametrize('kind', ['lifecycle', 'child'])
+@pytest.mark.parametrize('work', ['task', 'bar'])
+@pytest.mark.parametrize('drawn', [False, True])
+def test_interrupted_nested_work_gives_the_row_back(terminal, monkeypatch, kind, work, drawn):
+    """Ctrl-C can arrive while the row draws the nested work's first or last change."""
+    original = Live.refresh
+
+    def interrupt(renderer):
+        if drawn or threading.current_thread() is not threading.main_thread():
+            original(renderer)
+        if threading.current_thread() is threading.main_thread():
+            raise KeyboardInterrupt('drawing')
+
+    with owner(kind, terminal) as flow:
         flow.stage('apply', 'Parent work')
-        original = RichProgress.update
-
-        def interrupt_update(renderer, *args, **kwargs):
-            if kwargs.get('description') == 'Nested work':
-                if after_update:
-                    original(renderer, *args, **kwargs)
-                    renderer.refresh()
-                raise KeyboardInterrupt('nested entry')
-            return original(renderer, *args, **kwargs)
-
         with monkeypatch.context() as fault:
-            fault.setattr(RichProgress, 'update', interrupt_update)
-            context = term.task('Nested work', stream=terminal) if nested == 'task' else term.Progress('Nested work', 10, stream=terminal)
-            with pytest.raises(KeyboardInterrupt, match='nested entry'), context:
+            fault.setattr(Live, 'refresh', interrupt)
+            with pytest.raises(KeyboardInterrupt, match='drawing'), nested(work, terminal):
                 pytest.fail('interrupted entry must not run')
-        visible = '\n'.join(terminal_screen(terminal.getvalue()))
-        assert 'Parent work' in visible
-        assert 'Nested work' not in visible
-        assert live_region._ACTIVE_LIFECYCLE_FLOWS[id(terminal)] is flow
-        assert id(terminal) in live_region._LIVE_STREAMS
-        with term.task('Following work', stream=terminal):
-            pass
-        assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
+        assert 'Nested work' not in shown(terminal) and 'Parent work' in shown(terminal)
 
-
-@pytest.mark.parametrize('owner', ['lifecycle', 'child'])
-def test_interrupted_borrowed_bar_restores_parent(terminal, monkeypatch, owner):
-    monkeypatch.setattr(logging.getLogger(), 'handlers', [])
-    flow = term.lifecycle('Operation', stream=terminal) if owner == 'lifecycle' else term.child_flow(stream=terminal)
-    with flow:
-        flow.stage('apply', 'Parent work')
-        original = RichProgress.add_task
-
-        def interrupt_bar(renderer, description, *args, **kwargs):
-            if description == 'Nested work':
-                raise KeyboardInterrupt('bar entry')
-            return original(renderer, description, *args, **kwargs)
-
+        active = nested(work, terminal).__enter__()
         with monkeypatch.context() as fault:
-            fault.setattr(RichProgress, 'add_task', interrupt_bar)
-            with pytest.raises(KeyboardInterrupt, match='bar entry'):
-                with term.Progress('Nested work', 10, stream=terminal) as bar:
-                    bar.update(1)
-        assert id(terminal) in live_region._LIVE_STREAMS
-        assert flow._rich[0].live.is_started
-        assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
+            fault.setattr(Live, 'refresh', interrupt)
+            with pytest.raises(KeyboardInterrupt, match='drawing'):
+                active.close() if work == 'bar' else active.stop()
+        assert 'Nested work' not in shown(terminal) and 'Parent work' in shown(terminal)
+        assert live_region._ACTIVE_LIFECYCLE_FLOWS[id(terminal)] is flow
+        with term.task('Following work', stream=terminal):
+            assert 'Following work' in shown(terminal)
+        assert 'Parent work' in shown(terminal)
 
 
 @pytest.mark.parametrize('kind', ['lifecycle', 'child'])
 def test_a_flow_clears_its_live_row_once_its_last_activity_ends(terminal, kind):
-    with term.lifecycle('Operation', stream=terminal) if kind == 'lifecycle' else term.child_flow(stream=terminal) as flow:
+    with owner(kind, terminal) as flow:
         with term.task('Checking stores', stream=terminal):
             pass
         # Nothing is running, so no finished activity keeps spinning on screen.
-        assert not any('Checking stores' in row for row in terminal_screen(terminal.getvalue()))
+        assert 'Checking stores' not in shown(terminal)
         flow.finish('complete')
+
+
+def test_a_flow_that_opened_inside_another_gives_the_screen_back(terminal, monkeypatch):
+    """A command that composes another keeps its row, its flow and its later steps."""
+    monkeypatch.setattr(logging.getLogger(), 'handlers', [])
+    with term.lifecycle('Outer command', stream=terminal) as outer:
+        outer.stage('apply', 'Outer work')
+        with term.lifecycle('Inner command', stream=terminal) as inner:
+            inner.stage('apply', 'Inner work')
+            assert 'Inner work' in shown(terminal)
+            inner.finish('complete')
+        assert 'Outer work' in shown(terminal)
+        assert live_region._ACTIVE_LIFECYCLE_FLOWS[id(terminal)] is outer
+        with term.Progress('Outer bar', 10, stream=terminal) as bar:
+            bar.update(3)
+            assert '3/10' in shown(terminal)
+        outer.finish('complete')
+    assert_released()
 
 
 def test_loading_shows_its_label_only_while_the_body_runs(terminal, capsys):
     with term.lifecycle('Operation', stream=terminal) as flow:
         with term.loading('Reading the store', flow=flow):
-            assert any('Reading the store' in row for row in terminal_screen(terminal.getvalue()))
+            assert 'Reading the store' in shown(terminal)
         with pytest.raises(ValueError), term.loading('Writing the store', flow=flow):
             raise ValueError('disk failed')
         flow.finish('failed', title='Nothing written')
@@ -193,8 +193,7 @@ def test_loading_shows_its_label_only_while_the_body_runs(terminal, capsys):
     assert capsys.readouterr() == ('', '')
 
 
-def test_task_cancellation_is_distinct_from_failure(terminal, monkeypatch):
-    monkeypatch.setattr(logging.getLogger(), 'handlers', [])
+def test_task_cancellation_is_distinct_from_failure(terminal):
     with pytest.raises(KeyboardInterrupt), term.task('Cancelled work', stream=terminal):
         raise KeyboardInterrupt
     text = '\n'.join(terminal_screen(terminal.getvalue()))
@@ -209,84 +208,51 @@ def test_task_cancellation_is_distinct_from_failure(terminal, monkeypatch):
     assert 'ValueError' not in text
 
 
-@pytest.mark.parametrize('owner', ['standalone', 'lifecycle', 'child'])
+@pytest.mark.parametrize('kind', ['standalone', 'lifecycle', 'child'])
 @pytest.mark.parametrize('seam', ['stop', 'start'])
-def test_interrupted_output_pause_restores_ownership(terminal, monkeypatch, owner, seam):
+def test_interrupted_output_pause_restores_ownership(terminal, monkeypatch, kind, seam):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
+    original = getattr(Live, seam)
+
+    def interrupt(renderer, *args, **kwargs):
+        original(renderer, *args, **kwargs)
+        raise KeyboardInterrupt('pause')
+
     with ExitStack() as stack:
-        flow = None
-        if owner != 'standalone':
-            flow = stack.enter_context(term.lifecycle('Operation', stream=terminal) if owner == 'lifecycle'
-                                       else term.child_flow(stream=terminal))
-            flow.stage('apply', 'Parent work')
+        if kind != 'standalone':
+            stack.enter_context(owner(kind, terminal)).stage('apply', 'Parent work')
         with term.Progress('Working', 10, stream=terminal) as bar:
             bar.update(1)
-            renderer = bar._rich[0]
-            original = getattr(renderer, seam)
-
-            def interrupt():
-                original()
-                raise KeyboardInterrupt('pause')
-
             with monkeypatch.context() as fault:
-                fault.setattr(renderer, seam, interrupt)
-                with pytest.raises(KeyboardInterrupt, match='pause'):
-                    with term.suspend_live_output(stream=terminal):
-                        pass
+                fault.setattr(Live, seam, interrupt)
+                with pytest.raises(KeyboardInterrupt, match='pause'), term.suspend_live_output(stream=terminal):
+                    pass
             assert id(terminal) in live_region._LIVE_STREAMS
-        if flow is not None:
-            assert flow._rich[0].live.is_started
-            assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
-    assert not live_region._LIVE_STREAMS
-    assert not live_region._LIVE_RENDERERS
-    assert not logging.getLogger().handlers
-
-
-@pytest.mark.parametrize('owner', ['lifecycle', 'child'])
-def test_interrupted_bar_close_returns_parent_row_immediately(terminal, monkeypatch, owner):
-    flow = term.lifecycle('Operation', stream=terminal) if owner == 'lifecycle' else term.child_flow(stream=terminal)
-    with flow:
-        flow.stage('apply', 'Parent work')
-        with term.Progress('Nested work', 10, stream=terminal) as bar:
-            bar.update(1)
-            renderer = bar._rich[0]
-            original = renderer.stop
-
-            def interrupt():
-                original()
-                raise KeyboardInterrupt('closing bar')
-
-            with monkeypatch.context() as fault:
-                fault.setattr(renderer, 'stop', interrupt)
-                with pytest.raises(KeyboardInterrupt, match='closing bar'):
-                    bar.close()
-            assert flow._rich[0].live.is_started
-            assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
+        if kind != 'standalone':
+            assert 'Parent work' in shown(terminal)
+    assert_released()
 
 
 def test_failed_independent_terminal_does_not_borrow_or_release_parent(terminal, monkeypatch):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
     other = ColorTTY()
+    original = Live.start
+
+    def interrupt(renderer, *args, **kwargs):
+        if renderer.console.file is other:
+            raise KeyboardInterrupt('other terminal')
+        return original(renderer, *args, **kwargs)
+
     with term.lifecycle('Parent', stream=terminal) as parent:
         parent.stage('apply', 'Parent work')
-        original = RichProgress.add_task
-
-        def interrupt(renderer, description, *args, **kwargs):
-            if renderer.console.file is other:
-                raise KeyboardInterrupt('other terminal')
-            return original(renderer, description, *args, **kwargs)
-
         with monkeypatch.context() as fault:
-            fault.setattr(RichProgress, 'add_task', interrupt)
+            fault.setattr(Live, 'start', interrupt)
             with pytest.raises(KeyboardInterrupt, match='other terminal'), term.task('Other work', stream=other):
                 pytest.fail('failed independent entry must not run')
-        assert id(terminal) in live_region._LIVE_STREAMS
-        assert id(other) not in live_region._LIVE_STREAMS
-        assert live_region._LIVE_RENDERERS[id(terminal)] is parent._rich[0]
-        assert parent._rich[0].live.is_started
+        assert live_region._LIVE_STREAMS == {id(terminal)} and set(live_region._ROWS) == {id(terminal)}
         assert logging.getLogger().handlers
-        assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
-    assert not logging.getLogger().handlers
+        assert 'Parent work' in shown(terminal)
+    assert_released()
 
 
 @pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
@@ -299,64 +265,47 @@ def test_failed_verdict_cannot_replace_work_failure(terminal, monkeypatch, kind)
 
             fault.setattr(terminal, 'write', fail_write)
             raise ValueError('work failed')
-    assert not live_region._LIVE_STREAMS
-    assert not live_region._LIVE_RENDERERS
-    assert not live_region._ACTIVE_LIFECYCLE_FLOWS
-    assert not logging.getLogger().handlers
-
-
-@pytest.mark.parametrize('owner', ['lifecycle', 'child'])
-@pytest.mark.parametrize('operation', ['pause', 'borrow'])
-def test_interrupted_spinner_pause_restores_parent_before_return(terminal, monkeypatch, owner, operation):
-    flow = term.lifecycle('Operation', stream=terminal) if owner == 'lifecycle' else term.child_flow(stream=terminal)
-    with flow:
-        flow.stage('apply', 'Parent work')
-        original = flow._rich[0].stop
-
-        def interrupt():
-            original()
-            raise KeyboardInterrupt('spinner pause')
-
-        with monkeypatch.context() as fault:
-            fault.setattr(flow._rich[0], 'stop', interrupt)
-            with pytest.raises(KeyboardInterrupt, match='spinner pause'):
-                if operation == 'pause':
-                    with term.suspend_live_output(stream=terminal):
-                        pytest.fail('failed pause must not run')
-                else:
-                    with term.Progress('Borrowed work', 10, stream=terminal) as bar:
-                        try:
-                            bar.update(1)
-                        except KeyboardInterrupt:
-                            assert flow._rich[0].live.is_started
-                            raise
-        assert flow._rich[0].live.is_started
-        assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
+    assert_released()
 
 
 @pytest.mark.parametrize('borrowed', [False, True])
-def test_next_update_recovers_failed_resume_but_respects_an_active_pause(terminal, monkeypatch, borrowed):
+def test_a_paused_row_stays_silent_and_a_broken_one_goes_on_as_lines(terminal, monkeypatch, borrowed):
+    monkeypatch.setattr(logging.getLogger(), 'handlers', [])
     with ExitStack() as stack:
         if borrowed:
-            flow = stack.enter_context(term.child_flow(stream=terminal))
-            flow.stage('apply', 'Parent work')
+            stack.enter_context(term.child_flow(stream=terminal)).stage('apply', 'Parent work')
         bar = stack.enter_context(term.Progress('Working', 10, stream=terminal))
         bar.update(1)
-        previous = bar._rich[0]
         with monkeypatch.context() as fault:
-            def fail_start():
+            def fail_start(_renderer, *_args, **_kwargs):
                 raise RuntimeError('repaint unavailable')
 
-            fault.setattr(previous, 'start', fail_start)
+            fault.setattr(Live, 'start', fail_start)
             with term.suspend_live_output(stream=terminal):
                 before = terminal.getvalue()
                 bar.update(2)
-                assert not previous.live.is_started
+                assert id(terminal) not in live_region._LIVE_RENDERERS
                 assert terminal.getvalue() == before
         bar.update(3)
-        assert bar._rich[0].live.is_started
-        assert live_region._LIVE_RENDERERS[id(terminal)] is bar._rich[0]
         assert '30%' in '\n'.join(terminal_screen(terminal.getvalue()))
+    assert_released()
+
+
+@pytest.mark.filterwarnings('error::pytest.PytestUnhandledThreadExceptionWarning')
+def test_a_terminal_that_vanishes_between_changes_ends_the_row_and_not_the_work(terminal, monkeypatch):
+    monkeypatch.setattr(logging.getLogger(), 'handlers', [])
+    before = set(threading.enumerate())
+    with monkeypatch.context() as fault, term.lifecycle('Operation', stream=terminal) as flow:
+        flow.stage('apply', 'Long work')
+        redrawing, = set(threading.enumerate()) - before
+        fault.setattr(terminal, 'write', lambda _text: (_ for _ in ()).throw(OSError('the console went away')))
+        redrawing.join(timeout=5)
+        assert not redrawing.is_alive()
+        flow.stage('apply', 'Later work')
+        fault.undo()
+        flow.finish('complete')
+    assert any(row.startswith('✓ Complete') for row in terminal_screen(terminal.getvalue()))
+    assert_released()
 
 
 @pytest.mark.parametrize('kind', ['task', 'bar', 'lifecycle', 'child'])
@@ -380,8 +329,6 @@ def test_partial_cursor_write_restores_cursor_and_allows_reuse(terminal, monkeyp
     text = terminal.getvalue()
     assert failed
     assert text.rfind('\x1b[?25h') > text.rfind('\x1b[?25l')
-    assert not live_region._LIVE_STREAMS
-    assert not live_region._LIVE_RENDERERS
-    assert not logging.getLogger().handlers
-    with term.task('Following work', stream=terminal) as following:
-        assert following._rich[0].live.is_started
+    assert_released()
+    with term.task('Following work', stream=terminal):
+        assert live_region._LIVE_RENDERERS[id(terminal)].is_started

@@ -11,6 +11,7 @@ import pytest
 from daecore import term
 from daecore.cli.commands.update import installed_runtime
 from daecore.cli.commands.update import receipt as update_receipt
+from tests.term.shape import redrawn
 
 
 class _InteractiveStream(io.StringIO):
@@ -138,12 +139,11 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     monkeypatch.setenv('NO_COLOR', '')
     with UpdateScreen() as screen:
         checking = _active_lifecycle_flow(output)
-        assert checking._rich is not None
-        assert 'Checking the installed version' in checking._display_state()[0]
+        assert any('Checking the installed version' in row for row in redrawn(output))
         flow = screen.begin('Updating from the published package')
-        assert checking._finished and checking._rich is None
+        assert checking.finished and not any('Checking the installed version' in row for row in redrawn(output))
         flow.stage('apply', 'Installing the updated runtime')
-        assert flow._rich is not None
+        assert any('Installing the updated runtime...' in row for row in redrawn(output))
         flow.finish('complete')
     assert _active_lifecycle_flow(output) is None
     assert not live_region._LIVE_STREAMS

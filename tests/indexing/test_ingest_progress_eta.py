@@ -1,9 +1,4 @@
-"""Time estimates account for text length; visible progress counts real texts."""
-
-import io
-
-import pytest
-
+"""Work estimates account for text length."""
 from daecore.retrieval.build import residency as build_residency
 
 
@@ -20,21 +15,3 @@ def test_long_first_embed_slice_advances_more_than_raw_item_fraction():
 
     assert raw_fraction == 0.04
     assert weighted_fraction > 0.12
-
-
-def test_weighted_eta_does_not_expose_compute_units(monkeypatch):
-    from daecore.term.progress import Progress
-
-    clock = [0.0]
-    monkeypatch.setattr('daecore.term.progress.time.monotonic', lambda: clock[0])
-    output = io.StringIO()
-    with Progress('Embedding texts', 10, work_total=1000, stream=output) as progress:
-        for elapsed, done, work in [(10, 2, 200), (20, 3, 400), (30, 4, 600), (40, 5, 800)]:
-            clock[0] = elapsed
-            progress.update(done, work_done=work)
-        assert progress._eta_seconds == pytest.approx(10)
-        row = progress._render_line('~10s')
-        assert '5/10' in row
-        assert '50%' in row
-        assert '800' not in row and '1,000' not in row
-    assert '5/10' in output.getvalue()

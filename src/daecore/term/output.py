@@ -4,9 +4,10 @@ from __future__ import annotations
 import errno
 import os
 import sys
+from contextlib import nullcontext
 
 from daecore.term.capabilities import _resolve
-from daecore.term.live_region import _resume_lifecycle_flow, _suspend_lifecycle_flow
+from daecore.term.live_region import _active_live_renderer, suspend_live_output
 from daecore.term.safety import safe_text
 
 
@@ -45,11 +46,8 @@ def emit_text(stream, text: str, *, pause_flow: bool = True) -> None:
     Stderr carries only diagnostics, so a closed, broken or full stderr loses
     the text rather than failing the work that reported it. Other streams carry
     results, and their errors propagate. ``pause_flow=False`` leaves the
-    stream's flow alone, for a timer's line: a flow without a live renderer
-    has no row to pause, and only the flow's own thread may change it.
+    stream's row alone, for a timer's line, which is that row's own output.
     """
-    from daecore.term.live_region import _active_live_renderer
-
     try:
         renderer = _active_live_renderer(stream)
         if renderer is not None:
@@ -57,12 +55,9 @@ def emit_text(stream, text: str, *, pause_flow: bool = True) -> None:
 
             renderer.console.print(Text.from_ansi(text), end='', soft_wrap=True)
             return
-        token = _suspend_lifecycle_flow(stream) if pause_flow else (None, False)
-        try:
+        with suspend_live_output(stream=stream) if pause_flow else nullcontext():
             stream.write(text)
             flush_terminal(stream)
-        finally:
-            _resume_lifecycle_flow(token)
     except (OSError, ValueError):
         if stream is not sys.stderr:
             raise
@@ -81,11 +76,8 @@ def emit_line(text: str, *, stream=None, required: bool = False) -> None:
     line = safe_text(text).rstrip('\n') + '\n'
     if required:
         # A one-time result must reach the terminal even if diagnostics use stderr.
-        token = _suspend_lifecycle_flow(out)
-        try:
+        with suspend_live_output(stream=out):
             out.write(line)
             out.flush()
-        finally:
-            _resume_lifecycle_flow(token)
     else:
         emit_text(out, line)

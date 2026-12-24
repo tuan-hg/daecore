@@ -19,9 +19,9 @@ def test_report_and_wrapped_progress_note_obey_stream_encoding(monkeypatch, enco
     output = io.BytesIO()
     with EncodedTTY(output, encoding=encoding, errors='strict', newline='\n', write_through=True) as stream:
         term.report([('warn', 'Long label ' * 8, 'Required action stays complete')], stream=stream)
-        with term.Progress('Copy', 10, stream=stream, width=6, min_interval=0) as progress:
-            progress.set_note('A long temporary progress note ' * 5)
+        with term.Progress('Copy', 10, stream=stream) as progress:
             progress.update(1)
+            progress.set_note('A long temporary progress note ' * 5)
         text = output.getvalue().decode(encoding)
         assert 'Required action stays complete' in text
         assert 'Long label' in text

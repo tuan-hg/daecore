@@ -5,10 +5,10 @@ import time
 
 import pytest
 from rich.cells import cell_len
-from rich.console import Console
 
 from daecore import term
-from tests.term.shape import strip_ansi, terminal_screen
+from daecore.term import live_region
+from tests.term.shape import redrawn, strip_ansi, terminal_screen
 from tests.term.streams import ColorTTY
 
 
@@ -21,7 +21,7 @@ def test_progress_keeps_label_counts_time_and_note(monkeypatch, width):
     label = 'Embedding source documents and saved memories'
     note = 'Waiting for memory to become available'
     stream = ColorTTY()
-    with term.Progress(label, 9876, stream=stream, min_interval=0) as progress:
+    with term.Progress(label, 9876, stream=stream) as progress:
         progress.set_note(note)
         for elapsed, done in [(14, 300), (29, 617), (42, 900), (58, 1234)]:
             clock[0] = elapsed
@@ -67,10 +67,7 @@ def test_live_details_wrap_and_disappear_after_stage_change(monkeypatch):
     with term.lifecycle('Update', stream=stream) as flow:
         flow.stage('verify', 'Verifying the new version, models and stored data',
                    detail='Checking the selected runtime and saved memories')
-        renderer = flow._rich[0]
-        captured = io.StringIO()
-        Console(file=captured, width=renderer.console.width).print(renderer.get_renderable())
-        plain = strip_ansi(captured.getvalue())
+        plain = '\n'.join(redrawn(stream))
         assert 'stored data' in plain
         assert 'saved memories' in plain
         assert re.search(r'· \d+\.\ds', plain), plain  # the timer stays beside the work
@@ -87,8 +84,9 @@ def test_wide_live_row_uses_available_width(monkeypatch):
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('COLUMNS', '140')
-    with term.task('Checking the selected runtime and saved memories', stream=ColorTTY()) as task:
-        assert task._rich[0].console.width == 138
+    task_stream = ColorTTY()
+    with term.task('Checking the selected runtime and saved memories', stream=task_stream):
+        assert live_region._LIVE_RENDERERS[id(task_stream)].console.width == 138
 
 
 def test_tall_live_details_remain_once_in_scrollback_then_resume(monkeypatch):
@@ -101,7 +99,7 @@ def test_tall_live_details_remain_once_in_scrollback_then_resume(monkeypatch):
     with term.lifecycle('Update', stream=stream) as flow:
         flow.stage('verify', 'Checking files', detail=detail)
         for _ in range(5):
-            flow._rich[0].refresh()
+            redrawn(stream)
         screen = '\n'.join(terminal_screen(stream.getvalue()))
         assert screen.count('file-00') == 1
         assert screen.count('file-39') == 1
@@ -118,10 +116,10 @@ def test_progress_taller_than_the_viewport_reaches_scrollback_in_coarse_steps(mo
     monkeypatch.setenv('COLUMNS', '40')
     monkeypatch.setenv('LINES', '2')
     stream = ColorTTY()
-    with term.Progress('Embedding source documents and saved memories', 1000, stream=stream,
-                       min_interval=0) as progress:
+    with term.Progress('Embedding source documents and saved memories', 1000, stream=stream) as progress:
         for done in range(1, 1001):
             progress.update(done)
+            redrawn(stream)
     frames = strip_ansi(stream.getvalue()).count('/1,000 ')
     assert 2 <= frames <= 11  # one per 10% step, never one per update
 
@@ -129,7 +127,7 @@ def test_progress_taller_than_the_viewport_reaches_scrollback_in_coarse_steps(mo
 def test_plain_terminal_progress_is_sparse_and_has_no_cursor_controls(monkeypatch):
     monkeypatch.setenv('NO_COLOR', '1')
     stream = ColorTTY()
-    with term.Progress('Embedding', 1000, stream=stream, min_interval=0) as progress:
+    with term.Progress('Embedding', 1000, stream=stream) as progress:
         for done in range(1, 1001):
             progress.update(done)
     assert '\x1b' not in stream.getvalue()

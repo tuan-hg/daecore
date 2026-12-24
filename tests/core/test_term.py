@@ -11,6 +11,7 @@ import pytest
 
 from daecore import term
 from daecore.storage.index.schema import SCHEMA_VERSION
+from daecore.term import live_region
 from tests.term.shape import terminal_screen
 
 
@@ -285,11 +286,12 @@ class TestLifecycleFlow:
     def test_terminal_verdict_reports_deterministic_elapsed_time(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
         monkeypatch.setenv("NO_COLOR", "1")
-        ticks = iter((100.0, 102.5))
-        monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+        clock = [100.0]
+        monkeypatch.setattr(time, "monotonic", lambda: clock[0])
         out = self._TTY()
 
         with term.lifecycle("install", stream=out) as flow:
+            clock[0] = 102.5
             flow.finish("ready")
 
         assert out.getvalue().splitlines()[-1] == "✓ Ready · 2.5s"
@@ -454,7 +456,7 @@ class TestLifecycleFlow:
             assert sys.stdout is stdout
             assert sys.stderr is stderr
             with term.Progress(
-                "  ingesting", 100, stream=sys.stderr, min_interval=0.0,
+                "  ingesting", 100, stream=sys.stderr,
             ) as progress:
                 for done in (0, 2, 5, 7, 8, 10, 11, 12):
                     progress.update(done)
@@ -530,8 +532,8 @@ class TestTask:
     def test_no_live_region_off_tty(self):
         # Off a TTY there must be no live region (no hang, no repaint spam).
         out = io.StringIO()
-        with term.task("x", stream=out) as t:
-            assert t._rich is None
+        with term.task("x", stream=out):
+            assert not live_region._LIVE_RENDERERS
         assert "\r" not in out.getvalue()
 
     def test_exception_renders_failure(self):

@@ -1,5 +1,4 @@
-"""Route progress observations and output within the current context."""
-
+"""What a piece of work reports about itself, and who hears it."""
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
@@ -11,7 +10,10 @@ _OBSERVER: ContextVar = ContextVar('daecore_progress_observer', default=None)
 
 @dataclass(frozen=True)
 class ProgressEvent:
-    """A loader has no counts. A running tally has only a completed count."""
+    """A loader has no counts. A running tally has only a completed count.
+
+    ``left`` is the seconds of work that remain, once an estimate is steady. ``counts`` is false for a
+    bar whose units mean nothing to a reader, which then shows only its percentage."""
 
     label: str
     done: int | None = None
@@ -21,6 +23,8 @@ class ProgressEvent:
     tally: str | None = None
     place: str = ''
     heading: tuple[str, str | None] | None = None
+    left: float | None = None
+    counts: bool = True
 
 
 _OUTPUT: ContextVar = ContextVar('daecore_progress_output', default=None)

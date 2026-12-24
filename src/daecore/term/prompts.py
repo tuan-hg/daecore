@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore.term.lifecycle import suspend_live_output
+from daecore.term.live_region import suspend_live_output
 from daecore.term.safety import safe_text
 
 

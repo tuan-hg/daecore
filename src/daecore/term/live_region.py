@@ -1,39 +1,35 @@
-"""Live-region ownership: one animated row per stream, plus the log bridge.
-
-This module owns the registries and log bridge. A renderer may borrow a
-flow's slot, but only the flow's final cleanup releases that ownership.
-"""
+"""Which row, flow and renderer each stream has, plus the log bridge and the watch screen."""
 from __future__ import annotations
 
 import logging
 import sys
 from contextlib import contextmanager, suppress
 
+from daecore import live_output
 from daecore.term.safety import safe_text
 
-# One live region (spinner, bar, phase row, or lifecycle flow) per stream.
-# Lifecycle flows also register here so ordinary term output can suspend and
-# redraw the active row instead of writing through it.
+# One live region per stream: a command's row, or a watch screen.
 _LIVE_STREAMS: set[int] = set()
+# The flow that routine output on a stream belongs to, and the row that shows the stream's work.
 _ACTIVE_LIFECYCLE_FLOWS: dict[int, object] = {}
+_ROWS: dict[int, object] = {}
 
 # The renderer hosting each stream's live region. Diagnostics use its console;
 # inherited output pauses the renderer itself. Both follow the same ownership.
 _LIVE_RENDERERS: dict[int, object] = {}
 
 
-def _start_renderer(stream, renderer, label: str, **fields):
+def _start_renderer(stream, renderer):
     """Publish only a fully started renderer; roll back even interrupted entry."""
     try:
-        renderer.start()
-        task_id = renderer.add_task(label, **fields)
+        renderer.start(refresh=True)
     except BaseException:
         # Preserve the startup exception even if clearing its partial row fails.
         with suppress(BaseException):
             _stop_renderer(stream, renderer)
         raise
     _LIVE_RENDERERS[id(stream)] = renderer
-    return renderer, task_id
+    return renderer
 
 
 def _stop_renderer(stream, renderer) -> None:
@@ -62,35 +58,39 @@ def _shared_terminal_stream(stream):
         return None
 
 
+def _on_terminal(registry: dict[int, object], stream):
+    """What ``registry`` holds for this stream, or for the other one of a shared terminal."""
+    return registry.get(id(stream)) or registry.get(id(_shared_terminal_stream(stream)))
+
+
 def _active_live_renderer(stream):
     """Find the renderer on this stream or the shared stdout/stderr terminal."""
-    return _LIVE_RENDERERS.get(id(stream)) or _LIVE_RENDERERS.get(id(_shared_terminal_stream(stream)))
+    return _on_terminal(_LIVE_RENDERERS, stream)
 
 
 def _active_lifecycle_flow(stream):
     """Independent streams never borrow a flow just because they are terminals."""
-    return (_ACTIVE_LIFECYCLE_FLOWS.get(id(stream))
-            or _ACTIVE_LIFECYCLE_FLOWS.get(id(_shared_terminal_stream(stream))))
+    return _on_terminal(_ACTIVE_LIFECYCLE_FLOWS, stream)
 
 
-def _suspend_lifecycle_flow(stream):
-    flow = _active_lifecycle_flow(stream)
-    was_suspended = bool(flow is not None and flow._suspended)
-    if flow is not None:
-        try:
-            flow._suspend_for_output()
-        except BaseException:
-            if not was_suspended:
-                with suppress(BaseException):
-                    flow._reclaim_live_region()
-            raise
-    return flow, bool(flow is not None and flow._suspended and not was_suspended)
+def row_of(stream):
+    """The row that shows this stream's work now, or ``None``."""
+    return _on_terminal(_ROWS, stream)
 
 
-def _resume_lifecycle_flow(token) -> None:
-    flow, suspended_here = token
-    if flow is not None and suspended_here:
-        flow._resume_after_output()
+@contextmanager
+def suspend_live_output(*, stream=None):
+    """Take the live row off the screen while something else writes to its terminal: a child process, a
+    library or a prompt. Daecore's own output already does."""
+    row = row_of(stream if stream is not None else sys.stdout)
+    if row is None:
+        yield
+        return
+    row.pause()
+    try:
+        yield
+    finally:
+        row.resume()
 
 
 class _LiveLogBridge(logging.Handler):
@@ -258,3 +258,8 @@ def screen(stream):
                 _stop_renderer(stream, renderer)
         finally:
             _release_live(stream)
+
+
+# A model download can write its own bar to stderr. It asks for this through the leaf, so model
+# loading code never imports the renderer.
+live_output.register(lambda: suspend_live_output(stream=sys.stderr))
