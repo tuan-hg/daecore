@@ -151,6 +151,28 @@ def word_file(body: str, *, styles: str = '', links=()) -> bytes:
     }, {'word/document.xml': 'wordprocessingml.document.main', 'word/styles.xml': 'wordprocessingml.styles'})
 
 
+def slides_file(*slides: str, notes: str = '', links=()) -> bytes:
+    """A PowerPoint file whose slides hold these shapes, each with the same links; ``notes`` are the shapes of the
+    first slide's notes page."""
+    parts = {'_rels/.rels': _links([('main', 'officeDocument', 'ppt/presentation.xml')])}
+    names = [f'slide{number}' for number in range(1, len(slides) + 1)]
+    parts['ppt/_rels/presentation.xml.rels'] = _links((name, 'slide', f'slides/{name}.xml') for name in names)
+    parts['ppt/presentation.xml'] = f'<p:presentation {_NAMESPACES}><p:sldIdLst>' + ''.join(
+        f'<p:sldId id="{number}" r:id="{name}"/>' for number, name in enumerate(names, 256)) + '</p:sldIdLst></p:presentation>'
+    types = {'ppt/presentation.xml': 'presentationml.presentation.main'}
+    for name, shapes in zip(names, slides, strict=True):
+        parts[f'ppt/slides/{name}.xml'] = (
+            f'<p:sld {_NAMESPACES}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>')
+        types[f'ppt/slides/{name}.xml'] = 'presentationml.slide'
+        noted = [('notes', 'notesSlide', '../notesSlides/notes.xml')] if notes and name == names[0] else []
+        parts[f'ppt/slides/_rels/{name}.xml.rels'] = _links([*links, *noted])
+    if notes:
+        parts['ppt/notesSlides/notes.xml'] = (
+            f'<p:notes {_NAMESPACES}><p:cSld><p:spTree>{notes}</p:spTree></p:cSld></p:notes>')
+        types['ppt/notesSlides/notes.xml'] = 'presentationml.notesSlide'
+    return _office_file(parts, types)
+
+
 def html(path: Path) -> Path:
     path.write_text(f'<!doctype html><html><head><title>Release policy</title></head><body>'
                     f'<h1>Release policy</h1><p>{TEXT}</p><ul><li>Keep the rollback package.</li></ul>'

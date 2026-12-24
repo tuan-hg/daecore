@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from daecore.document_extraction.readers.word_xml import W, final_children, positive
+from daecore.document_extraction.readers.office_xml import positive
+from daecore.document_extraction.readers.word_xml import W, final_children
 from daecore.documents.native.pieces import Cell, Piece, has_words
 
 

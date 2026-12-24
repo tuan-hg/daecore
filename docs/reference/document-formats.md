@@ -50,8 +50,9 @@ HTML reader reports markup errors it reads past. A file the decoder cannot
 finish is left out. In a PDF or a web page, a character that text cannot hold, such as a
 NUL or half of one that a damaged font map gives, becomes the replacement
 character (U+FFFD), and `daecore sources` counts it as a replaced character. In a
-Word file, common symbols of fonts such as Symbol and Wingdings become normal
-characters. Any other symbol of such a font is replaced and counted the same way.
+Word or PowerPoint file, common symbols of fonts such as Symbol and Wingdings
+become normal characters. Any other symbol of such a font is replaced and counted
+the same way.
 
 | Format | Outside the extraction boundary |
 |---|---|

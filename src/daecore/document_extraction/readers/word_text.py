@@ -4,18 +4,17 @@ from __future__ import annotations
 import re
 from functools import partial
 
+from daecore.document_extraction.readers.office_xml import EQUATIONS, R
 from daecore.document_extraction.readers.symbol_fonts import symbol, typed
 from daecore.document_extraction.readers.word_styles import Style, WordStyles
 from daecore.document_extraction.readers.word_xml import W, final_children
 from daecore.documents.native.builder import NativeBuilder
 from daecore.documents.native.pieces import Piece, has_words, linked
 
-_M = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
-_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 _CHARACTERS = {W + 'tab': '\t', W + 'ptab': '\t', W + 'br': '\n', W + 'cr': '\n', W + 'noBreakHyphen': '-'}
 # Content no unit holds, and the reason its omission is noted under.
 _OMITTED = {**dict.fromkeys((W + 'drawing', W + 'pict', W + 'object'), 'Word_drawings_textboxes_and_objects'),
-            **dict.fromkeys((_M + 'oMath', _M + 'oMathPara'), 'Word_equations')}
+            **dict.fromkeys(EQUATIONS, 'Word_equations')}
 # They hold no text, but a paragraph's tab stops look like tabs.
 _PROPERTIES = frozenset({W + 'pPr', W + 'rPr'})
 
@@ -93,7 +92,7 @@ class WordText:
         return linked(pieces, target) if target else pieces
 
     def _target(self, hyperlink) -> str | None:
-        relation = self._part.rels.get(hyperlink.get(_R + 'id'))
+        relation = self._part.rels.get(hyperlink.get(R + 'id'))
         anchor = hyperlink.get(W + 'anchor')
         base = relation.target_ref if relation is not None and relation.is_external else ''
         return f'{base}#{anchor}' if anchor else base

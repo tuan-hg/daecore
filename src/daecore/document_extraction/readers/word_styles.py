@@ -4,7 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from daecore.document_extraction.limits import NESTING
-from daecore.document_extraction.readers.word_xml import W, is_on
+from daecore.document_extraction.readers.office_xml import is_on
+from daecore.document_extraction.readers.word_xml import W
 
 _VANISH = f'{W}rPr/{W}vanish'
 
