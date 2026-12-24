@@ -305,18 +305,18 @@ def _proven(health: HealthReadiness, corpus_applicable: bool | None) -> InstallR
 
 
 def _profile_recorded(since: datetime | None) -> bool:
-    """Whether the execution-profile record this setup wrote, ``since`` it began, reads back. An unfinished
-    step is optional acceleration only when it did; a profile that could not be saved is required state that
-    failed, even beside a record an earlier setup left."""
+    """Whether the execution-profile record that this setup made, ``since`` it began, reads back. An unfinished step
+    is optional acceleration only when it does; a profile that could not be saved is required state that failed."""
     from daecore.inference import profile as execution_profile
 
-    try:
-        if execution_profile.active_profile().provenance != 'record':
-            return False
-        written = datetime.fromisoformat(execution_profile.load_state().record.acceleration_unfinished['recorded_at'])
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+    active = execution_profile.active_profile()
+    if since is None or active.provenance != 'record':
         return False
-    return since is not None and written >= since
+    try:
+        # Not its update time, which also moves when a failed change puts an earlier setup's record back.
+        return datetime.fromisoformat(active.record.verification['verified_at']) >= since
+    except (ValueError, TypeError):
+        return False
 
 
 def _unfinished_acceleration_repair() -> str:

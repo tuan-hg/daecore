@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -38,8 +40,8 @@ def staged_uninstall():
     )
 
 
-def finished_uninstall():
-    """A keep-memory uninstall that finished: Daecore may start again only from full setup."""
+def finished_uninstall() -> str:
+    """The id of a keep-memory uninstall that finished: Daecore may start again only from full setup."""
     from daecore.daemon.uninstall_transaction import (
         commit_uninstall_transaction,
         complete_uninstall_transaction,
@@ -48,6 +50,7 @@ def finished_uninstall():
     record = staged_uninstall()
     commit_uninstall_transaction(record)
     complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+    return record.transaction_id
 
 
 STILL_BLOCKED = "The earlier uninstall keeps Daecore from starting again until setup finishes."
@@ -63,23 +66,47 @@ def setup_ending(plan, result) -> str:
     return shown[shown.index(completion_verdict(result)[1]):]
 
 
-def gpu_that_cannot_register(monkeypatch):
-    """A device change that takes effect, but whose health registration fails."""
+def stopped_service(monkeypatch):
+    """A service that does not run, and that setup can start."""
+    monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
+    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
+    monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", lambda *_a, **_kw: True)
+
+
+def gpu_change_that_fails(monkeypatch, problem, *, saves=None):
+    """A planned change to the GPU that fails with ``problem``, after it saved the record that ``saves`` returns."""
     from daecore.inference import profile
 
-    selected = profile.get_profile("vulkan.r1")
-
-    def change(mode, _flow, *, requested_source, **_kwargs):
-        profile.write_activation(
-            requested_mode=mode, requested_source=requested_source, profile=selected, runtime_target=None,
-            onnx_runtime_version="test-runtime", selection_reason="test", verification_detail="test")
-        raise RuntimeError("the health registration failed")
+    def change(*_args, **_kwargs):
+        if saves is not None:
+            profile.restore_record(saves())
+        raise RuntimeError(problem)
 
     monkeypatch.setattr("daecore.inference.profile.resolve_requested",
-                        lambda *_a, **_kw: profile.Resolution(selected, "release rule matched"))
+                        lambda *_a, **_kw: profile.Resolution(profile.get_profile("vulkan.r1"), "release rule matched"))
     monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
-                        lambda *_a, **_kw: (False, "replacement required"))
+                        lambda *_a, **_kw: (False, "missing provider"))
     monkeypatch.setattr("daecore.daemon.profile_setup.change_device", change)
+
+
+def device_record(profile_id="vulkan.r1", *, checked_at=None, unfinished=None):
+    """A profile record as a device change makes it, now or at ``checked_at``."""
+    from daecore.inference import profile
+
+    record = profile.build_activation_record(
+        requested_mode="auto", requested_source="auto", profile=profile.get_profile(profile_id), runtime_target=None,
+        onnx_runtime_version="test-runtime", selection_reason="test", verification_detail="test",
+        acceleration_unfinished=unfinished)
+    if checked_at is None:
+        return record
+    return replace(record, verification={**record.verification, "verified_at": checked_at})
+
+
+def unwritable_record(monkeypatch):
+    def unwritable(**_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("daecore.inference.profile.write_activation", unwritable)
 
 
 def test_setup_refuses_a_linked_retained_memory_marker(apply_install_plan, tmp_path):
@@ -219,76 +246,68 @@ def test_reinstall_passes_only_the_completed_transaction_to_spawn_and_clears_it_
         assert remaining.transaction_id == record.transaction_id
 
 
-@pytest.mark.parametrize("fault", ["none", "health", "doctor", "record", "earlier-record"])
-def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_core_is_proven(
-    apply_install_plan,
-    install_commands,
-    monkeypatch,
-    fault,
-):
-    """A GPU step that does not finish leaves a verified CPU installation, which must be able to start again.
+EARLIER = "2026-01-01T00:00:00+00:00"
 
-    A failed service or Doctor check keeps the block, and so does a profile record that could not be saved."""
-    from daecore.daemon.uninstall_transaction import (
-        commit_uninstall_transaction,
-        complete_uninstall_transaction,
-        read_uninstall_transaction,
-    )
+
+@pytest.mark.parametrize("fault, lifted", [
+    ("none", True), ("late", True), ("health", False), ("doctor", False), ("undone", False),
+    ("record", False), ("earlier-record", False), ("restored-record", False),
+])
+def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_core_is_proven(
+    apply_install_plan, install_commands, monkeypatch, fault, lifted,
+):
+    """An unfinished GPU step leaves a verified installation, which must be able to start again, also when the step
+    failed late, after the device changed.
+
+    A failed service or Doctor check keeps the block, and so does a profile record that this setup did not make."""
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
     from daecore.inference import profile
 
-    selected = profile.get_profile("vulkan.r1")
-    monkeypatch.setattr(
-        "daecore.inference.profile.resolve_requested",
-        lambda *_a, **_kw: profile.Resolution(selected, "release rule matched"),
-    )
-    monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
-                        lambda *_a, **_kw: (False, "missing provider"))
-    def refuse_change(*_args, **_kwargs):
-        raise RuntimeError("the driver is too old")
-
-    monkeypatch.setattr("daecore.daemon.profile_setup.change_device", refuse_change)
-    record = staged_uninstall()
-    commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
-    monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
-    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
-    monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", lambda *_a, **_kw: True)
-    if fault == "health":
+    uninstall = finished_uninstall()
+    stopped_service(monkeypatch)
+    problem, saves = "the driver is too old", None
+    if fault == "late":
+        problem, saves = "the health registration failed", device_record
+    elif fault == "health":
         install_commands["health"] = OSError("health did not finish")
     elif fault == "doctor":
         install_commands["doctor"] = 1
-    elif fault in {"record", "earlier-record"}:
-        if fault == "earlier-record":
-            profile.write_activation(
-                requested_mode="auto", requested_source="auto", profile=profile.FLOOR_PROFILE, runtime_target=None,
-                onnx_runtime_version="earlier", selection_reason="an earlier setup",
-                verification_detail="accelerated setup did not complete; safe profile retained",
-                acceleration_unfinished={"profile": "vulkan.r1", "reason": "an earlier setup",
-                                         "repair": "daecore setup --accelerator vulkan",
-                                         "recorded_at": "2026-01-01T00:00:00+00:00"},
-            )
-            assert profile.active_profile().provenance == "record"
+    elif fault == "undone":
+        # A change that stopped part-way has saved its record too. The service undoes it before it serves.
+        def start(*_args, **_kwargs):
+            profile.remove_state()
+            return True
 
-        def unwritable(**_kwargs):
-            raise OSError("disk full")
+        saves = device_record
+        monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", start)
+    elif fault == "earlier-record":
+        profile.restore_record(device_record(profile.FLOOR_PROFILE.profile_id, checked_at=EARLIER, unfinished={
+            "profile": "vulkan.r1", "reason": "an earlier setup", "repair": "daecore setup --accelerator vulkan",
+            "recorded_at": EARLIER}))
+    elif fault == "restored-record":
+        saves = partial(device_record, checked_at=EARLIER)
+        profile.restore_record(saves())
+    if fault in {"record", "earlier-record"}:
+        unwritable_record(monkeypatch)
+    gpu_change_that_fails(monkeypatch, problem, saves=saves)
 
-        monkeypatch.setattr("daecore.inference.profile.write_activation", unwritable)
     plan, result = apply_install_plan()
-    assert result.exit_code == {"none": 4, "health": 1, "doctor": 1, "record": 4, "earlier-record": 4}[fault], (
-        result.readiness)
+    assert result.exit_code == (1 if fault in {"health", "doctor"} else 4), result.readiness
     remaining = read_uninstall_transaction()
-    if fault == "none":
+    assert (remaining and remaining.transaction_id) == (None if lifted else uninstall)
+    # Where a record exists, it reads back, so only its age or a failed check can keep the block.
+    assert (profile.active_profile().provenance == "record") is (fault not in {"record", "undone"})
+    ending = setup_ending(plan, result)
+    assert (STILL_BLOCKED in ending) is not lifted
+    if lifted:
         assert result.readiness.status == "partial"
-        assert remaining is None
-    else:
-        assert remaining.transaction_id == record.transaction_id
-    assert (STILL_BLOCKED in setup_ending(plan, result)) is (fault != "none")
+        assert ending.endswith("fix: daecore setup --accelerator auto")
 
 
 @pytest.mark.parametrize("uninstalled", [False, True])
 @pytest.mark.parametrize("fault, alone, behind_the_block", [
     ("doctor", "daecore doctor", "clear the problems above, then run daecore setup --host codex --yes"),
-    ("gpu", "daecore setup --accelerator auto", "daecore setup --host codex --yes"),
+    ("record", "daecore setup --accelerator <auto|cpu|cuda|vulkan|metal>", "daecore setup --host codex --yes"),
 ])
 def test_behind_an_uninstalls_block_setup_ends_with_the_one_command_that_lifts_it(
     apply_install_plan, install_commands, monkeypatch, fault, alone, behind_the_block, uninstalled,
@@ -296,13 +315,12 @@ def test_behind_an_uninstalls_block_setup_ends_with_the_one_command_that_lifts_i
     """Doctor can pass once the problem is gone and still leave Daecore unable to start, and a device change is refused."""
     if uninstalled:
         finished_uninstall()
-        monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
-        monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
-        monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", lambda *_a, **_kw: True)
+        stopped_service(monkeypatch)
     if fault == "doctor":
         install_commands["doctor"] = 1
     else:
-        gpu_that_cannot_register(monkeypatch)
+        gpu_change_that_fails(monkeypatch, "the driver is too old")
+        unwritable_record(monkeypatch)
 
     ending = setup_ending(*apply_install_plan())
     assert ending.endswith(f"fix: {behind_the_block if uninstalled else alone}")
