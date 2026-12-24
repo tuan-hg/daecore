@@ -45,6 +45,15 @@ explains which counts the destination keeps.
 4. Daecore writes `daecore-memories-YYYY-MM-DD.daecore` and shows a six-word code once. Write the code down and
    keep it apart from the file.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/memory-export-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/memory-export-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/memory-export-dark.svg">
+  <img src="../assets/terminal/memory-export-light.svg" alt="daecore memory export counts 1,248 memories and asks before it saves them. Then it names the encrypted file on drive E and shows a six-word code, which it shows only once." width="640">
+</picture>
+
+*Example data. Every export gets a new code.*
+
 Some drives cannot save the file in a way that protects existing files from
 being overwritten. If Daecore reports this, export to a local folder first.
 Then copy the encrypted file to the drive under an unused name.

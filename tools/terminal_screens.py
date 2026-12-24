@@ -10,7 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -249,6 +249,24 @@ def _sources() -> None:
                         memory('claude', 'Claude Code', None, consent='unconsented')]})
 
 
+def _memory_export() -> None:
+    from daecore.cli.commands.memory.transfer import FileScreen
+    from daecore.transfer.contracts import ExportOutcome
+    from daecore.transfer.export import ExportPreview
+    from daecore.transfer.export_file import parse_code
+    from tools.cli_gallery_memory import _answer_yes
+
+    folder = PureWindowsPath('E:/')
+    manifest = SimpleNamespace(counts={'records': 1248, 'preserved_records': 982, 'converted_native_records': 266,
+                                       'combined_native_duplicates': 0})
+    outcome = ExportOutcome(True, 'Export file saved', path=folder / f'daecore-memories-{NOW:%Y-%m-%d}.daecore',
+                            total_bytes=3700 << 10)
+    with FileScreen(stream=sys.stdout) as screen:
+        screen.approve_export(ExportPreview(folder, manifest, 0, ('claude-code', 'codex')), input_fn=_answer_yes)
+        screen.saved(parse_code('amber lantern copper museum velvet pebble'), outcome)
+        screen.finish(outcome)
+
+
 @dataclass(frozen=True)
 class Still:
     """One picture. ``command`` is what a person typed, or ``None`` for a page that takes the whole screen. ``blocks``
@@ -322,4 +340,7 @@ STILLS = (
     Still('update', 'docs/usage.md', 'daecore update',
           'daecore update has finished. Its rows run from Installed to Daecore restarted. Then come the logo with the '
           'change from v0.3.13 to v0.3.14, Updated, and a link to the release notes.', _update),
+    Still('memory-export', 'docs/moving.md', 'daecore memory export E:/',
+          'daecore memory export counts 1,248 memories and asks before it saves them. Then it names the encrypted file on '
+          'drive E and shows a six-word code, which it shows only once.', _memory_export),
 )
