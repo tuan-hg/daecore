@@ -106,7 +106,7 @@ def test_a_quick_read_judges_every_change_as_a_complete_read_does(store, ledger,
     assert accepted == SAME_FACTS
 
 
-def test_a_rewritten_history_gives_its_own_head(store, ledger):
+def test_a_rewritten_history_gives_its_own_head_and_nothing_to_sign(store, ledger):
     before = ledger.reverify_integrity()
     connection = store._connection()
     connection.execute(f'''UPDATE assurance_ledger SET payload='{{"decision_kind":"x","outcome":"y"}}' WHERE sequence={PROVED}''')
@@ -116,6 +116,8 @@ def test_a_rewritten_history_gives_its_own_head(store, ledger):
 
     assert after == store.assurance_ledger().verify_integrity()
     assert (after.sequence, after.event_hash != before.event_hash) == (before.sequence, True)
+    with pytest.raises(LedgerIntegrityError, match='rewritten'):
+        ledger.verified_event_hashes()
 
 
 def test_added_events_that_do_not_follow_the_proved_ones_are_refused(store, ledger):

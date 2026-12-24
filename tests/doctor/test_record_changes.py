@@ -153,6 +153,7 @@ def _unsealed(why, *, signed, breach):
     ('after the second look', 'damage', _voided('subject_identity_unverified')),
     ('after the second look', 'rewrite', _voided('subject_identity_changed', 'assurance_record')),
     ('before the signature', 'damage', _unsealed('proof_checkpoint_failed', signed=False, breach=False)),
+    ('before the signature', 'rewrite', _unsealed('proof_checkpoint_failed', signed=False, breach=False)),
     ('after the signature', 'damage', _unsealed('assurance_integrity_failed', signed=True, breach=True)),
     ('after the signature', 'rewrite', _unsealed('checkpoint_root_invalid', signed=True, breach=True)),
 ])

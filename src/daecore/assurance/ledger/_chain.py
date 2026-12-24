@@ -161,6 +161,14 @@ class ProvedRows:
     head: LedgerHead
     digest: str
 
+    def lead(self, event_hashes: list[str]) -> bool:
+        """Whether a verified chain still passes through the last of them.
+
+        An event's hash covers every earlier event, so no rewritten history can.
+        """
+        last = self.head.sequence
+        return last == 0 or event_hashes[last - 1 : last] == [self.head.event_hash]
+
 
 def _rows(conn) -> list[Any]:
     return conn.execute("SELECT * FROM assurance_ledger ORDER BY sequence").fetchall()

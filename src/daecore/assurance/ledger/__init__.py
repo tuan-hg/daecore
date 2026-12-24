@@ -142,8 +142,12 @@ class AssuranceLedger:
         return self._reverify()[0]
 
     def verified_event_hashes(self) -> list[str]:
-        """Every event hash, in order, from the one snapshot that :meth:`reverify_integrity` verifies."""
-        return self._reverify()[1]
+        """Every event hash to sign, in order, refused if the proved history was rewritten."""
+        with self._lock:
+            _head, event_hashes = self._reverify()
+            if self._proved is not None and not self._proved.lead(event_hashes):
+                raise LedgerIntegrityError("assurance ledger history was rewritten after its proof")
+        return event_hashes
 
     def _reverify(self) -> tuple[LedgerHead, list[str]]:
         with self._lock, read_snapshot(self._connection()) as conn:
