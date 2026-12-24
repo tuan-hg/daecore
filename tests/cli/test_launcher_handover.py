@@ -41,12 +41,21 @@ def test_first_run_setup_stages_the_launchers_own_version(monkeypatch):
     )
 
 
-@pytest.mark.parametrize('spelling', [['update', '--source', 'tree'], ['update', '--source=tree']])
-def test_a_local_tree_is_handed_over_as_an_absolute_path(tmp_path, monkeypatch, spelling):
+@pytest.mark.parametrize(('spelling', 'folder'), [
+    (['update', '--source', 'tree'], 'tree'),
+    (['update', '--source=tree'], 'tree'),
+    (['update', '--source'], '.'),
+    (['update', '--source', '--handover', 'plan.json'], '.'),
+])
+def test_a_local_tree_is_handed_over_as_an_absolute_path(tmp_path, monkeypatch, spelling, folder):
+    from daecore.cli.parser.builder import build_parser
+
     monkeypatch.chdir(tmp_path)
     assert entry.handover_route('daecore', spelling, RUNNING) == (
-        'update', {'kind': 'source', 'tree': str((tmp_path / 'tree').resolve())},
+        'update', {'kind': 'source', 'tree': str((tmp_path / folder).resolve())},
     )
+    # The release that this tree installs reads the same words again, after the build.
+    assert Path(build_parser().parse_args(spelling).source) == Path(folder)
 
 
 def test_the_mcp_command_never_stages():

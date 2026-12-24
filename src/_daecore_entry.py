@@ -1732,10 +1732,12 @@ def _names_option(args: list[str], names: frozenset[str]) -> bool:
 
 
 def _source_tree(args: list[str]) -> str | None:
+    """The folder ``--source`` names: the current one without a value, and ``None`` without the option."""
     for index, arg in enumerate(args):
         name, separator, value = arg.partition('=')
         if name == '--source':
-            return value if separator else next(iter(args[index + 1:]), '')
+            following = args[index + 1] if index + 1 < len(args) else '-'
+            return value if separator else '' if following.startswith('-') else following
     return None
 
 

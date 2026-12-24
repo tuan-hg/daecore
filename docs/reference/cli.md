@@ -239,7 +239,7 @@ Installs the newest stable release, or a local source tree with --source, beside
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--source PATH` | Install from a local source tree instead of the published package |
+| `--source PATH` | Install from a local source tree instead of the published package; without PATH, from the current folder |
 | `--models` | Only repair the installed version's models: download missing or damaged files and test each model. With GPU acceleration a running Daecore stops for the repair and then starts again. Not allowed with --source |
 
 ```bash
