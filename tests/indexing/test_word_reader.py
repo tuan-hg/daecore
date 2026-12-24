@@ -32,7 +32,7 @@ def test_the_work_of_a_long_document_does_not_grow_with_its_style_list():
     """Looking a paragraph's style up in the whole list took 95% of a long document's time, up to the time limit."""
     documents = [_document(400, styles) for styles in (10, 400)]
     few, many = (python_steps(partial(word.read, document), name='word-styles') for document in documents)
-    # 390 more styles are read once: 1.05 times the steps here, against 3.3 times with a search per paragraph.
+    # 390 more styles are listed but not read: 1.05 times the steps here, against 3.3 times with a search per paragraph.
     assert many / few < 1.5
 
 
@@ -183,6 +183,39 @@ def test_text_that_names_no_style_the_document_has_takes_the_last_default_style(
                    styles=styles)
     assert [(section.title, section.level) for section in result.outline] == [('Costs', 2)]
     assert _counted(result, 'Word_hidden_text') == len('HIDDEN')
+
+
+def _style(name: str, based: str = '', level: str = '') -> str:
+    outline = f'<w:pPr><w:outlineLvl w:val="{level}"/></w:pPr>' if level else ''
+    return (f'<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{name}"/><w:basedOn w:val="{based}"/>'
+            f'{outline}</w:style>')
+
+
+@pytest.mark.parametrize(('styles', 'own', 'level'), [
+    ([_style('Section', level='1')], '', 2),
+    ([_style('Section', 'heading 3'), _style('heading 3', level='2')], '', 3),
+    # Google Docs writes its heading styles without an outline level, and Word its title style.
+    ([_style('Section', 'heading 3'), _style('heading 3')], '', 3), ([_style('Section', 'Title'), _style('Title')], '', 1),
+    # Word's own "TOC Heading" is based on a heading and is none. The nearest style that says a level counts.
+    ([_style('Section', 'heading 1', '9'), _style('heading 1', level='0')], '', None),
+    ([_style('Section', 'Middle'), _style('Middle', 'heading 1', '4'), _style('heading 1', level='0')], '', 5),
+    # A paragraph's own level counts before its style's.
+    ([_style('Section')], '0', 1), ([_style('Section', level='1')], '9', None), ([_style('Section', level='1')], '3', 4),
+    ([_style('Section')], '', None), ([_style('Section', 'Section')], '', None), ([_style('Section', level='-1')], '', None),
+])
+def test_a_paragraph_is_a_heading_when_word_gives_it_an_outline_level(styles, own, level):
+    outline = f'<w:outlineLvl w:val="{own}"/>' if own else ''
+    result = _read(f'<w:p><w:pPr><w:pStyle w:val="Section"/>{outline}</w:pPr>{_run(_text("Costs"))}</w:p>',
+                   styles=''.join(styles))
+    assert result.document.text == 'Costs'
+    assert [(section.title, section.level) for section in result.outline] == ([] if level is None else [('Costs', level)])
+
+
+@pytest.mark.parametrize(('name', 'level'), [('heading 2', 2), ('Title', 1)])
+def test_a_paragraph_cannot_change_the_level_of_a_style_word_names_as_a_heading(name, level):
+    result = _read(f'<w:p><w:pPr><w:pStyle w:val="{name}"/><w:outlineLvl w:val="9"/></w:pPr>{_run(_text("Costs"))}</w:p>',
+                   styles=_style(name, level='9'))
+    assert [section.level for section in result.outline] == [level]
 
 
 _SHOWN = ('<w:ins>{}</w:ins>', '<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>', _forms('', '{}'))

@@ -1,6 +1,6 @@
 """A Word file's current text as native units.
 
-Headings come from their paragraph styles, and a header or footer reads after the body under a generated heading.
+Headings come from Word's outline levels, and a header or footer reads after the body under a generated heading.
 Table cells keep their spans; text hidden by Word's own setting is left out with a note.
 """
 from __future__ import annotations
@@ -93,18 +93,10 @@ class _PartReader:
         pieces = self._text.pieces(block)
         self._show_label(has_words(pieces))
         location = self._text.location
-        name = self._styles.of_paragraph(block).name
-        level = _heading_level(name)
-        if level is not None and self._builder.heading(pieces, level, location):
+        level = self._styles.heading_level(block)
+        if level and self._builder.heading(pieces, level, location):
             return
-        if block.find(f'{W}pPr/{W}numPr') is None and not name.startswith('List'):
+        if block.find(f'{W}pPr/{W}numPr') is None and not self._styles.of_paragraph(block).name.startswith('List'):
             self._builder.block('paragraph', pieces, location)
         elif self._builder.block('list item', pieces, location):
             self._builder.omit('Word_automatic_list_numbering', measure='elements')
-
-
-def _heading_level(style: str) -> int | None:
-    heading = re.fullmatch(r'Heading ([1-9])', style, re.I)
-    if heading:
-        return int(heading[1])
-    return 1 if style == 'Title' else None

@@ -64,6 +64,10 @@ same way.
 | Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Automatic list numbering is not reconstructed; list text remains. |
 | PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
 
+A Word paragraph is a heading when it has an outline level, the setting behind
+Word's own table of contents. The level can come from the paragraph, its style or
+a style that one is based on. Word's `Title` style counts as level 1.
+
 Word extraction includes inserted text and excludes tracked deletions, including
 deleted table rows and cells. It does not accept changes or modify the file.
 Word and HTML locations describe source blocks; page numbers are not invented
