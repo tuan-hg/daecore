@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 26 513 756.0" width="513" height="756.0">
+    
+    <style>
+
+    
+    
+
+    .terminal-3708915420-matrix {
+        font-family: Consolas, "Liberation Mono", monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-3708915420-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .terminal-3708915420-r1 { fill: #eeeae2;font-weight: bold }
+.terminal-3708915420-r2 { fill: #eeeae2 }
+.terminal-3708915420-r3 { fill: #95958f }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-3708915420-clip-terminal">
+      <rect x="0" y="0" width="494.0" height="731.0" />
+    </clipPath>
+    <clipPath id="terminal-3708915420-line-0">
+    <rect x="0" y="1.5" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-1">
+    <rect x="0" y="25.9" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-2">
+    <rect x="0" y="50.3" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-3">
+    <rect x="0" y="74.7" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-4">
+    <rect x="0" y="99.1" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-5">
+    <rect x="0" y="123.5" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-6">
+    <rect x="0" y="147.9" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-7">
+    <rect x="0" y="172.3" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-8">
+    <rect x="0" y="196.7" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-9">
+    <rect x="0" y="221.1" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-10">
+    <rect x="0" y="245.5" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-11">
+    <rect x="0" y="269.9" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-12">
+    <rect x="0" y="294.3" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-13">
+    <rect x="0" y="318.7" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-14">
+    <rect x="0" y="343.1" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-15">
+    <rect x="0" y="367.5" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-16">
+    <rect x="0" y="391.9" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-17">
+    <rect x="0" y="416.3" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-18">
+    <rect x="0" y="440.7" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-19">
+    <rect x="0" y="465.1" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-20">
+    <rect x="0" y="489.5" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-21">
+    <rect x="0" y="513.9" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-22">
+    <rect x="0" y="538.3" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-23">
+    <rect x="0" y="562.7" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-24">
+    <rect x="0" y="587.1" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-25">
+    <rect x="0" y="611.5" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-26">
+    <rect x="0" y="635.9" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-27">
+    <rect x="0" y="660.3" width="495" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-3708915420-line-28">
+    <rect x="0" y="684.7" width="495" height="24.65" />
+            </clipPath>
+    </defs>
+
+    <rect fill="#101714" stroke="#2a3b33" stroke-width="1" x="1" y="27" width="511" height="754.0" rx="8" />
+            <g transform="translate(26,22)">
+            
+            
+            
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#terminal-3708915420-clip-terminal)">
+    
+    <g class="terminal-3708915420-matrix">
+    <text class="terminal-3708915420-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="20" clip-path="url(#terminal-3708915420-line-0)">  Daecore setup</text><text class="terminal-3708915420-r2" x="495.0" y="20" clip-path="url(#terminal-3708915420-line-0)">
+</text><text class="terminal-3708915420-r1" x="22.0 33.0 44.0 55.0 66.0 77.0" y="44.4" clip-path="url(#terminal-3708915420-line-1)">Device</text><text class="terminal-3708915420-r3" x="88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0" y="44.4" clip-path="url(#terminal-3708915420-line-1)"> · Agents · Memory · Review</text><text class="terminal-3708915420-r2" x="495.0" y="44.4" clip-path="url(#terminal-3708915420-line-1)">
+</text><text class="terminal-3708915420-r2" x="495.0" y="68.8" clip-path="url(#terminal-3708915420-line-2)">
+</text><text class="terminal-3708915420-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0" y="93.2" clip-path="url(#terminal-3708915420-line-3)">This device</text><text class="terminal-3708915420-r2" x="495.0" y="93.2" clip-path="url(#terminal-3708915420-line-3)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0" y="117.6" clip-path="url(#terminal-3708915420-line-4)">Daecore will run here, for your user</text><text class="terminal-3708915420-r2" x="495.0" y="117.6" clip-path="url(#terminal-3708915420-line-4)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0" y="142" clip-path="url(#terminal-3708915420-line-5)">account only. You add your folders</text><text class="terminal-3708915420-r2" x="495.0" y="142" clip-path="url(#terminal-3708915420-line-5)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0" y="166.4" clip-path="url(#terminal-3708915420-line-6)">later.</text><text class="terminal-3708915420-r2" x="495.0" y="166.4" clip-path="url(#terminal-3708915420-line-6)">
+</text><text class="terminal-3708915420-r2" x="495.0" y="190.8" clip-path="url(#terminal-3708915420-line-7)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="215.2" clip-path="url(#terminal-3708915420-line-8)">  System      </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0" y="215.2" clip-path="url(#terminal-3708915420-line-8)">Windows · x64</text><text class="terminal-3708915420-r2" x="495.0" y="215.2" clip-path="url(#terminal-3708915420-line-8)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="239.6" clip-path="url(#terminal-3708915420-line-9)">  Processor   </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0" y="239.6" clip-path="url(#terminal-3708915420-line-9)">Intel Core i7-12700F · 12</text><text class="terminal-3708915420-r2" x="495.0" y="239.6" clip-path="url(#terminal-3708915420-line-9)">
+</text><text class="terminal-3708915420-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0" y="264" clip-path="url(#terminal-3708915420-line-10)">                cores</text><text class="terminal-3708915420-r2" x="495.0" y="264" clip-path="url(#terminal-3708915420-line-10)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="288.4" clip-path="url(#terminal-3708915420-line-11)">  Memory      </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0" y="288.4" clip-path="url(#terminal-3708915420-line-11)">15.8 GiB · 6.2 GiB free</text><text class="terminal-3708915420-r2" x="495.0" y="288.4" clip-path="url(#terminal-3708915420-line-11)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="312.8" clip-path="url(#terminal-3708915420-line-12)">  GPU         </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0" y="312.8" clip-path="url(#terminal-3708915420-line-12)">NVIDIA GeForce RTX 3060 Ti</text><text class="terminal-3708915420-r2" x="495.0" y="312.8" clip-path="url(#terminal-3708915420-line-12)">
+</text><text class="terminal-3708915420-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="337.2" clip-path="url(#terminal-3708915420-line-13)">                · 8 GiB</text><text class="terminal-3708915420-r2" x="495.0" y="337.2" clip-path="url(#terminal-3708915420-line-13)">
+</text><text class="terminal-3708915420-r2" x="495.0" y="361.6" clip-path="url(#terminal-3708915420-line-14)">
+</text><text class="terminal-3708915420-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0" y="386" clip-path="url(#terminal-3708915420-line-15)">How Daecore will run</text><text class="terminal-3708915420-r2" x="495.0" y="386" clip-path="url(#terminal-3708915420-line-15)">
+</text><text class="terminal-3708915420-r2" x="495.0" y="410.4" clip-path="url(#terminal-3708915420-line-16)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="434.8" clip-path="url(#terminal-3708915420-line-17)">  Search      </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0" y="434.8" clip-path="url(#terminal-3708915420-line-17)">NVIDIA GPU or CPU,</text><text class="terminal-3708915420-r2" x="495.0" y="434.8" clip-path="url(#terminal-3708915420-line-17)">
+</text><text class="terminal-3708915420-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="459.2" clip-path="url(#terminal-3708915420-line-18)">                whichever proves faster </text><text class="terminal-3708915420-r3" x="440.0" y="459.2" clip-path="url(#terminal-3708915420-line-18)">·</text><text class="terminal-3708915420-r2" x="495.0" y="459.2" clip-path="url(#terminal-3708915420-line-18)">
+</text><text class="terminal-3708915420-r3" x="176.0 187.0 198.0 209.0" y="483.6" clip-path="url(#terminal-3708915420-line-19)">CUDA</text><text class="terminal-3708915420-r2" x="495.0" y="483.6" clip-path="url(#terminal-3708915420-line-19)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="508" clip-path="url(#terminal-3708915420-line-20)">  Folder      </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="508" clip-path="url(#terminal-3708915420-line-20)">C:\Users\person\.daecore</text><text class="terminal-3708915420-r2" x="495.0" y="508" clip-path="url(#terminal-3708915420-line-20)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="532.4" clip-path="url(#terminal-3708915420-line-21)">  Download    </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0" y="532.4" clip-path="url(#terminal-3708915420-line-21)">About 1.6 GiB </text><text class="terminal-3708915420-r3" x="330.0" y="532.4" clip-path="url(#terminal-3708915420-line-21)">·</text><text class="terminal-3708915420-r3" x="352.0 363.0 374.0" y="532.4" clip-path="url(#terminal-3708915420-line-21)">the</text><text class="terminal-3708915420-r3" x="396.0 407.0 418.0 429.0 440.0 451.0 462.0" y="532.4" clip-path="url(#terminal-3708915420-line-21)">models,</text><text class="terminal-3708915420-r2" x="495.0" y="532.4" clip-path="url(#terminal-3708915420-line-21)">
+</text><text class="terminal-3708915420-r3" x="176.0 187.0 198.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">and</text><text class="terminal-3708915420-r3" x="220.0 231.0 242.0 253.0 264.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">files</text><text class="terminal-3708915420-r3" x="286.0 297.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">to</text><text class="terminal-3708915420-r3" x="319.0 330.0 341.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">try</text><text class="terminal-3708915420-r3" x="363.0 374.0 385.0 396.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">your</text><text class="terminal-3708915420-r3" x="418.0 429.0 440.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">GPU</text><text class="terminal-3708915420-r2" x="495.0" y="556.8" clip-path="url(#terminal-3708915420-line-22)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="581.2" clip-path="url(#terminal-3708915420-line-23)">  Language    </text><text class="terminal-3708915420-r2" x="176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0" y="581.2" clip-path="url(#terminal-3708915420-line-23)">English-focused search</text><text class="terminal-3708915420-r2" x="495.0" y="581.2" clip-path="url(#terminal-3708915420-line-23)">
+</text><text class="terminal-3708915420-r2" x="495.0" y="605.6" clip-path="url(#terminal-3708915420-line-24)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="630" clip-path="url(#terminal-3708915420-line-25)">No saved memories found. New ones will</text><text class="terminal-3708915420-r2" x="495.0" y="630" clip-path="url(#terminal-3708915420-line-25)">
+</text><text class="terminal-3708915420-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0" y="654.4" clip-path="url(#terminal-3708915420-line-26)">be stored encrypted on this device.</text><text class="terminal-3708915420-r2" x="495.0" y="654.4" clip-path="url(#terminal-3708915420-line-26)">
+</text><text class="terminal-3708915420-r2" x="495.0" y="678.8" clip-path="url(#terminal-3708915420-line-27)">
+</text><text class="terminal-3708915420-r1" x="22.0 33.0 44.0 55.0 66.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)">enter</text><text class="terminal-3708915420-r3" x="77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)"> continue · </text><text class="terminal-3708915420-r1" x="209.0 220.0 231.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)">esc</text><text class="terminal-3708915420-r3" x="242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)"> back · </text><text class="terminal-3708915420-r1" x="330.0 341.0 352.0 363.0 374.0 385.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)">ctrl-c</text><text class="terminal-3708915420-r3" x="396.0 407.0 418.0 429.0 440.0 451.0 462.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)"> cancel</text><text class="terminal-3708915420-r2" x="495.0" y="703.2" clip-path="url(#terminal-3708915420-line-28)">
+</text>
+    </g>
+    </g>
+</svg>

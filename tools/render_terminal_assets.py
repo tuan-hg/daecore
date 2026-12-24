@@ -42,6 +42,9 @@ BOX_ARMS = {
     '└': (1, 1, 0, 0), '┘': (1, 0, 0, 1), '├': (1, 1, 1, 0), '┤': (1, 0, 1, 1),
     '┬': (0, 1, 1, 1), '┴': (1, 1, 0, 1),
 }
+# The bits of a Braille glyph, whose first is U+2800: its rows from the top, each with the left dot and the right one.
+BRAILLE = range(0x2800, 0x2900)
+BRAILLE_DOTS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))
 
 
 class Terminal(io.StringIO):
@@ -207,7 +210,8 @@ class Glyphs:
             group.remove(element)
             return
         self._draw_boxes(group, element, [cell for cell in cells if cell[0] in BOX_ARMS])
-        letters = [cell for cell in cells if cell[0] not in BOX_ARMS]
+        self._draw_braille(group, element, [cell for cell in cells if ord(cell[0]) in BRAILLE])
+        letters = [cell for cell in cells if cell[0] not in BOX_ARMS and ord(cell[0]) not in BRAILLE]
         if letters:
             element.text = ''.join(char for char, _x in letters)
             element.set('x', ' '.join(str(x) for _char, x in letters))
@@ -238,6 +242,18 @@ class Glyphs:
             'd': ''.join(lines), 'fill': 'none', 'stroke': rule['fill'], 'stroke-width': '1.4',
             'stroke-linecap': 'square', **({'opacity': rule['opacity']} if 'opacity' in rule else {}),
         })
+
+    def _draw_braille(self, group, element, cells) -> None:
+        """The logo's dots, which not every reader's fonts have. The gap between two rows of text stays open, as in a
+        terminal."""
+        y = float(element.attrib['y'])
+        dots = [(x + 2.75 + 5.5 * side, y - 14 + 5.4 * row) for char, x in cells
+                for row, bits in enumerate(BRAILLE_DOTS) for side, bit in enumerate(bits) if ord(char) & bit]
+        if dots:
+            ET.SubElement(group, f'{{{SVG}}}path', {
+                'd': ''.join(f'M{x:g} {y:g}h0' for x, y in dots), 'fill': 'none',
+                'stroke': self._rules[element.attrib['class']]['fill'], 'stroke-width': '4.6', 'stroke-linecap': 'round',
+            })
 
 
 def fixed_cells(svg: str, height: float, *, border_color: str) -> str:

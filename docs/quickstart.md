@@ -112,7 +112,19 @@ command, and `--fetch-python=missing` for pipx. If local policy blocks Python
 downloads, install Python 3.12 or newer first and pass its path with `--python`.
 
 Setup prepares a managed runtime, downloads and verifies the models, and checks
-that the service is ready. On the way it asks two separate questions:
+that the service is ready. Its first page shows what it found on this device,
+how Daecore will run there and what is still to download:
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/setup-device-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/setup-device-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/setup-device-dark.svg">
+  <img src="../assets/terminal/setup-device-light.svg" alt="The first page of setup lists the system, processor, memory and GPU that it found. Beneath, it says how Daecore will run: searches on the NVIDIA GPU or the CPU, whichever proves faster, its folder, and a download of about 1.6 GiB." width="640">
+</picture>
+
+*Example device. Without an NVIDIA GPU, the download is smaller.*
+
+The next pages ask two separate questions:
 
 - **Which agents can use Daecore.** Setup connects each one you select.
 - **Which agent memory to sync.** Claude Code and Codex memory it finds is
@@ -123,10 +135,20 @@ The first run includes the downloads and model checks; later starts reuse the
 prepared files.
 
 **You should see** **Ready on this device**. A row above it names what search
-uses, such as `Search uses the NVIDIA GPU`. If it says **Set up in part** or
-**Setup did not finish**, follow the step it names, usually on a line that
-starts with `fix:`. Finished steps are kept, and the next setup continues from
-them; cancelling keeps them too.
+uses, such as `Search uses the NVIDIA GPU`:
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/setup-ready-mobile-dark.svg">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/setup-ready-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/setup-ready-dark.svg">
+  <img src="../assets/terminal/setup-ready-light.svg" alt="daecore setup has finished. Its rows say that the models are ready, the agents are connected, search uses the NVIDIA GPU and everything is checked. Then come the logo with the version, Ready on this device, and two next steps: open a new agent session and add a first workspace." width="640">
+</picture>
+
+*Example of a first setup. Times are left out.*
+
+If it says **Set up in part** or **Setup did not finish**, follow the step it
+names, usually on a line that starts with `fix:`. Finished steps are kept, and
+the next setup continues from them; cancelling keeps them too.
 
 | Setup changes | Scope |
 |---|---|

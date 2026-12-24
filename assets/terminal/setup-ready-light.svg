@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="rich-terminal" viewBox="0 26 865 609.5999999999999" width="865" height="609.5999999999999">
+    
+    <style>
+
+    
+    
+
+    .terminal-2837945338-matrix {
+        font-family: Consolas, "Liberation Mono", monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-2837945338-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .terminal-2837945338-r1 { fill: #59685e }
+.terminal-2837945338-r2 { fill: #16281f }
+.terminal-2837945338-r3 { fill: #16281f;font-weight: bold }
+.terminal-2837945338-r4 { fill: #287545 }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-2837945338-clip-terminal">
+      <rect x="0" y="0" width="846.0" height="584.5999999999999" />
+    </clipPath>
+    <clipPath id="terminal-2837945338-line-0">
+    <rect x="0" y="1.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-1">
+    <rect x="0" y="25.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-2">
+    <rect x="0" y="50.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-3">
+    <rect x="0" y="74.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-4">
+    <rect x="0" y="99.1" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-5">
+    <rect x="0" y="123.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-6">
+    <rect x="0" y="147.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-7">
+    <rect x="0" y="172.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-8">
+    <rect x="0" y="196.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-9">
+    <rect x="0" y="221.1" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-10">
+    <rect x="0" y="245.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-11">
+    <rect x="0" y="269.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-12">
+    <rect x="0" y="294.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-13">
+    <rect x="0" y="318.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-14">
+    <rect x="0" y="343.1" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-15">
+    <rect x="0" y="367.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-16">
+    <rect x="0" y="391.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-17">
+    <rect x="0" y="416.3" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-18">
+    <rect x="0" y="440.7" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-19">
+    <rect x="0" y="465.1" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-20">
+    <rect x="0" y="489.5" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-21">
+    <rect x="0" y="513.9" width="847" height="24.65" />
+            </clipPath>
+<clipPath id="terminal-2837945338-line-22">
+    <rect x="0" y="538.3" width="847" height="24.65" />
+            </clipPath>
+    </defs>
+
+    <rect fill="#f5f3ed" stroke="#d5d0c3" stroke-width="1" x="1" y="27" width="863" height="607.5999999999999" rx="8" />
+            <g transform="translate(26,22)">
+            
+            
+            
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#terminal-2837945338-clip-terminal)">
+    
+    <g class="terminal-2837945338-matrix">
+    <text class="terminal-2837945338-r1" x="0.0 11.0" y="20" clip-path="url(#terminal-2837945338-line-0)">$ </text><text class="terminal-2837945338-r2" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="20" clip-path="url(#terminal-2837945338-line-0)">daecore setup</text><text class="terminal-2837945338-r2" x="847.0" y="20" clip-path="url(#terminal-2837945338-line-0)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="44.4" clip-path="url(#terminal-2837945338-line-1)">
+</text><text class="terminal-2837945338-r3" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0" y="68.8" clip-path="url(#terminal-2837945338-line-2)">Setting up C:\Users\person\.daecore</text><text class="terminal-2837945338-r2" x="847.0" y="68.8" clip-path="url(#terminal-2837945338-line-2)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0" y="93.2" clip-path="url(#terminal-2837945338-line-3)">    Runtime installed</text><text class="terminal-2837945338-r2" x="847.0" y="93.2" clip-path="url(#terminal-2837945338-line-3)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0" y="117.6" clip-path="url(#terminal-2837945338-line-4)">    Storage ready</text><text class="terminal-2837945338-r2" x="847.0" y="117.6" clip-path="url(#terminal-2837945338-line-4)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0" y="142" clip-path="url(#terminal-2837945338-line-5)">    Models ready</text><text class="terminal-2837945338-r2" x="847.0" y="142" clip-path="url(#terminal-2837945338-line-5)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0" y="166.4" clip-path="url(#terminal-2837945338-line-6)">    Agents connected</text><text class="terminal-2837945338-r2" x="847.0" y="166.4" clip-path="url(#terminal-2837945338-line-6)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="190.8" clip-path="url(#terminal-2837945338-line-7)">    Agent memory copied</text><text class="terminal-2837945338-r2" x="847.0" y="190.8" clip-path="url(#terminal-2837945338-line-7)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0" y="215.2" clip-path="url(#terminal-2837945338-line-8)">    Search uses the NVIDIA GPU</text><text class="terminal-2837945338-r2" x="847.0" y="215.2" clip-path="url(#terminal-2837945338-line-8)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0" y="239.6" clip-path="url(#terminal-2837945338-line-9)">    Daecore running</text><text class="terminal-2837945338-r2" x="847.0" y="239.6" clip-path="url(#terminal-2837945338-line-9)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0" y="264" clip-path="url(#terminal-2837945338-line-10)">    Everything checked</text><text class="terminal-2837945338-r2" x="847.0" y="264" clip-path="url(#terminal-2837945338-line-10)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="288.4" clip-path="url(#terminal-2837945338-line-11)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="312.8" clip-path="url(#terminal-2837945338-line-12)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="337.2" clip-path="url(#terminal-2837945338-line-13)">
+</text><text class="terminal-2837945338-r3" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0" y="361.6" clip-path="url(#terminal-2837945338-line-14)">Daecore</text><text class="terminal-2837945338-r1" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0" y="361.6" clip-path="url(#terminal-2837945338-line-14)">v0.3.14</text><text class="terminal-2837945338-r2" x="847.0" y="361.6" clip-path="url(#terminal-2837945338-line-14)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="386" clip-path="url(#terminal-2837945338-line-15)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="410.4" clip-path="url(#terminal-2837945338-line-16)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="434.8" clip-path="url(#terminal-2837945338-line-17)">
+</text><text class="terminal-2837945338-r4" x="0.0" y="459.2" clip-path="url(#terminal-2837945338-line-18)">✓</text><text class="terminal-2837945338-r4" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0" y="459.2" clip-path="url(#terminal-2837945338-line-18)">Ready on this device</text><text class="terminal-2837945338-r2" x="847.0" y="459.2" clip-path="url(#terminal-2837945338-line-18)">
+</text><text class="terminal-2837945338-r2" x="847.0" y="483.6" clip-path="url(#terminal-2837945338-line-19)">
+</text><text class="terminal-2837945338-r3" x="22.0 33.0 44.0 55.0" y="508" clip-path="url(#terminal-2837945338-line-20)">Next</text><text class="terminal-2837945338-r2" x="847.0" y="508" clip-path="url(#terminal-2837945338-line-20)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0" y="532.4" clip-path="url(#terminal-2837945338-line-21)">    Open a new session in your configured AI agent</text><text class="terminal-2837945338-r2" x="847.0" y="532.4" clip-path="url(#terminal-2837945338-line-21)">
+</text><text class="terminal-2837945338-r2" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0" y="556.8" clip-path="url(#terminal-2837945338-line-22)">    Add your first workspace: </text><text class="terminal-2837945338-r3" x="330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0" y="556.8" clip-path="url(#terminal-2837945338-line-22)">daecore add &lt;path&gt;</text><text class="terminal-2837945338-r2" x="847.0" y="556.8" clip-path="url(#terminal-2837945338-line-22)">
+</text>
+    <path d="M63.25 309.6h0M57.75 315h0M63.25 315h0M74.25 298.8h0M68.75 304.2h0M74.25 304.2h0M68.75 309.6h0M74.25 309.6h0M68.75 315h0M74.25 315h0M79.75 298.8h0M79.75 304.2h0M85.25 304.2h0M79.75 309.6h0M85.25 309.6h0M79.75 315h0M85.25 315h0M90.75 309.6h0M90.75 315h0M96.25 315h0" fill="none" stroke="#16281f" stroke-width="4.6" stroke-linecap="round" /><path d="M41.25 334h0M52.25 323.2h0M46.75 328.6h0M52.25 328.6h0M46.75 334h0M52.25 334h0M57.75 323.2h0M63.25 323.2h0M57.75 328.6h0M63.25 328.6h0M57.75 334h0M63.25 334h0M68.75 323.2h0M74.25 323.2h0M68.75 328.6h0M79.75 323.2h0M85.25 323.2h0M85.25 328.6h0M90.75 323.2h0M96.25 323.2h0M90.75 328.6h0M96.25 328.6h0M90.75 334h0M96.25 334h0M96.25 339.4h0M101.75 323.2h0M101.75 328.6h0M107.25 328.6h0M101.75 334h0M107.25 334h0M101.75 339.4h0M107.25 339.4h0M112.75 334h0M112.75 339.4h0M118.25 339.4h0" fill="none" stroke="#16281f" stroke-width="4.6" stroke-linecap="round" /><path d="M24.75 353h0M30.25 353h0M24.75 358.4h0M30.25 358.4h0M30.25 363.8h0M35.75 353h0M41.25 353h0M35.75 358.4h0M41.25 358.4h0M35.75 363.8h0M41.25 363.8h0M46.75 353h0M46.75 358.4h0M46.75 363.8h0M52.25 363.8h0M74.25 347.6h0M68.75 353h0M74.25 353h0M68.75 358.4h0M74.25 358.4h0M74.25 363.8h0M79.75 347.6h0M79.75 353h0M85.25 353h0M79.75 358.4h0M85.25 358.4h0M79.75 363.8h0M101.75 347.6h0M107.25 347.6h0M107.25 353h0M107.25 358.4h0M112.75 347.6h0M118.25 347.6h0M112.75 353h0M118.25 353h0M112.75 358.4h0M118.25 358.4h0M123.75 347.6h0M123.75 353h0M129.25 353h0M123.75 358.4h0M129.25 358.4h0" fill="none" stroke="#16281f" stroke-width="4.6" stroke-linecap="round" /><path d="M35.75 372h0M41.25 372h0M41.25 377.4h0M46.75 372h0M52.25 372h0M46.75 377.4h0M52.25 377.4h0M46.75 382.8h0M52.25 382.8h0M52.25 388.2h0M57.75 372h0M57.75 377.4h0M63.25 377.4h0M57.75 382.8h0M63.25 382.8h0M57.75 388.2h0M63.25 388.2h0M68.75 382.8h0M68.75 388.2h0M74.25 388.2h0M85.25 382.8h0M79.75 388.2h0M85.25 388.2h0M90.75 377.4h0M96.25 377.4h0M90.75 382.8h0M96.25 382.8h0M90.75 388.2h0M96.25 388.2h0M101.75 377.4h0M107.25 377.4h0M101.75 382.8h0M107.25 382.8h0M101.75 388.2h0M112.75 377.4h0" fill="none" stroke="#16281f" stroke-width="4.6" stroke-linecap="round" /><path d="M57.75 396.4h0M63.25 396.4h0M63.25 401.8h0M68.75 396.4h0M74.25 396.4h0M68.75 401.8h0M74.25 401.8h0M68.75 407.2h0M74.25 407.2h0M74.25 412.6h0M79.75 396.4h0M85.25 396.4h0M79.75 401.8h0M85.25 401.8h0M79.75 407.2h0M85.25 407.2h0M79.75 412.6h0M90.75 396.4h0M96.25 396.4h0M90.75 401.8h0" fill="none" stroke="#16281f" stroke-width="4.6" stroke-linecap="round" /></g>
+    </g>
+</svg>

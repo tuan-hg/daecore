@@ -1,6 +1,7 @@
 """The still terminal pictures: example data for an invented installation, drawn by each command's own screen code."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import sys
@@ -8,6 +9,7 @@ from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,8 +22,12 @@ from tests.term.shape import strip_ansi  # noqa: E402
 
 # One moment and one time zone for every screen, so that "12 min ago" and a date stay as drawn on every computer.
 NOW = datetime(2026, 10, 24, 14, tzinfo=UTC)
+# One version too, so that a release leaves the pictures as they are.
+VERSION = '0.3.14'
 MIB = 1 << 20
-_ELAPSED = re.compile('\x1b\\[2m · [0-9.]+s\x1b\\[[0-9;]*m')
+_ELAPSED = re.compile('\x1b\\[2m ·\\s+(?:[0-9]+m )?[0-9.]+s\x1b\\[[0-9;]*m')
+# Anything but a colour or weight: a loader redrew its row, or a page took the whole screen.
+_REDRAWN = re.compile('\r|\x1b\\[[0-9;?]*[^0-9;?m]')
 
 
 def _status() -> None:
@@ -133,13 +139,85 @@ def _doctor() -> None:
         render_human(doctor_result(checks=checks), flow=flow, stream=sys.stdout, times=DoctorTimes(), verbose=False)
 
 
+def _painted(app, size) -> str:
+    """What a full-screen program has drawn, in the terminal's own bold and dim."""
+    from daecore import term
+
+    cells, style = app.renderer.last_rendered_screen.data_buffer, app.renderer.style
+
+    def weight(cell) -> tuple[str, ...]:
+        attributes = style.get_attrs_for_style_str(cell.style)
+        return tuple(name for name in ('bold', 'dim') if getattr(attributes, name))
+
+    lines = []
+    for row in range(size.rows):
+        runs = groupby((cells[row][column] for column in range(size.columns)), key=weight)
+        lines.append(''.join(term.style(''.join(cell.char for cell in run), *names, stream=sys.stdout)
+                             for names, run in runs).rstrip())
+    return '\n'.join(lines)
+
+
+def _setup_page(show: Callable) -> None:
+    """A page of setup's full-screen wizard, without the empty rows that a tall terminal leaves above its keys."""
+    from prompt_toolkit import application
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input.defaults import create_pipe_input
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    from daecore.setup.bootstrap.wizard import InstallWizard
+
+    size, drawn, real = Size(rows=60, columns=int(os.environ['COLUMNS'])), [], application.Application
+
+    def keep(app) -> None:
+        if not drawn:  # a page that closes is drawn again, empty
+            drawn.append(_painted(app, size))
+
+    def watched(**options):
+        app = real(**options)
+        app.after_render += keep
+        return app
+
+    with create_pipe_input() as keys, patch.object(application, 'Application', watched):
+        keys.send_text('\r')
+        show(InstallWizard(stream=sys.stdout, input=keys, output=Vt100_Output(io.StringIO(), lambda: size)))
+    print(re.sub('\n{3,}', '\n\n', drawn[0]))
+
+
+def _setup_device() -> None:
+    from daecore import paths
+    from daecore.inference import profile, system
+    from daecore.setup.bootstrap import native_memory
+    from daecore.setup.bootstrap.types import AcceleratorInstallPlan
+    from daecore.setup.bootstrap.words import Downloads
+
+    card = profile.HardwareSnapshot('win32', 'AMD64', True, 'NVIDIA GeForce RTX 3060 Ti', 'nvidia', None)
+    cuda = AcceleratorInstallPlan('activate', profile_id=profile.profile_for_mode('cuda').profile_id, mode='cuda',
+                                  label='CUDA', hardware=card, alternate_profile_id='cpu.r4')
+    facts = ('System: Windows · x64', 'Processor: Intel Core i7-12700F · 12 cores', 'Memory: 15.8 GiB · 6.2 GiB free',
+             'GPU: NVIDIA GeForce RTX 3060 Ti · 8 GiB')
+    with (patch.object(system, 'system_details', lambda _hardware: facts),
+          patch.object(paths, 'home', lambda: r'C:\Users\person\.daecore'),
+          patch.object(paths, 'store_presence', lambda: ('absent', None))):
+        notice = native_memory._detect_and_report_memory_store(quiet=True)
+        _setup_page(lambda wizard: wizard.system(
+            cuda, notice, downloads=Downloads(models=726 * MIB, gpu=872 * MIB, trial=True)))
+
+
+def _setup_ready() -> None:
+    from tools.cli_gallery_installation import first_run
+
+    with patch('daecore.__version__', VERSION):
+        first_run()
+
+
 @dataclass(frozen=True)
 class Still:
-    """One picture. ``blocks`` names the titled parts of the screen it shows; without them it shows all of it."""
+    """One picture. ``command`` is what a person typed, or ``None`` for a page that takes the whole screen. ``blocks``
+    names the titled parts of the screen it shows; without them it shows all of it."""
 
     key: str
     page: str
-    command: str
+    command: str | None
     alt: str
     show: Callable[[], None]
     blocks: tuple[str, ...] = ()
@@ -148,22 +226,41 @@ class Still:
         """The command and its screen as a terminal ``columns`` wide shows them, without elapsed times."""
         from daecore import resources, time_utils
         from daecore.resources import artifacts
+        from daecore.term.live_row import LiveRow, Silent
+        from daecore.term.wrapping import wrap_row
 
+        quiet = LiveRow(stream, display=Silent())  # no loader, however long a slow computer takes
         with (patch.dict(os.environ, {'COLUMNS': str(columns), 'FORCE_COLOR': '1', 'NO_COLOR': ''}),
               patch.object(time_utils, '_machine_calendar', time_utils.UTC_CALENDAR),
               patch.object(time_utils, 'utc_now', lambda: NOW), patch.object(resources, 'utc_now', lambda: NOW),
               patch.object(artifacts, 'utc_now', lambda: NOW), redirect_stdout(stream), redirect_stderr(stream)):
             self.show()
-        parts = _ELAPSED.sub('', stream.getvalue()).strip('\n').split('\n\n')
+        quiet.close()
+        screen = _ELAPSED.sub('', stream.getvalue()).strip('\n')
+        if _REDRAWN.search(screen):
+            raise ValueError(f'{self.key}: the screen has more than its settled rows')
+        # A command leaves some long rows to the terminal, which would continue an indented one at its left edge.
+        rows = (wrap_row(row, columns, hang=re.match(' *', row)[0] + '  ') if row.startswith(' ') else row
+                for row in screen.split('\n'))
+        parts = '\n'.join(rows).split('\n\n')
         if self.blocks:
             shown = [part for part in parts if strip_ansi(part).split('\n')[0].split(' · ')[0] in self.blocks]
             if len(shown) != len(self.blocks):
                 raise LookupError(f'{self.key}: the screen has {len(shown)} of the blocks {self.blocks}')
             parts = shown
-        return f'\x1b[2m$ \x1b[0m{self.command}\n\n' + '\n\n'.join(parts)
+        prompt = [f'\x1b[2m$ \x1b[0m{self.command}'] if self.command else []
+        return '\n\n'.join([*prompt, *parts])
 
 
 STILLS = (
+    Still('setup-device', 'docs/quickstart.md', None,
+          'The first page of setup lists the system, processor, memory and GPU that it found. Beneath, it says how Daecore '
+          'will run: searches on the NVIDIA GPU or the CPU, whichever proves faster, its folder, and a download of about '
+          '1.6 GiB.', _setup_device),
+    Still('setup-ready', 'docs/quickstart.md', 'daecore setup',
+          'daecore setup has finished. Its rows say that the models are ready, the agents are connected, search uses the '
+          'NVIDIA GPU and everything is checked. Then come the logo with the version, Ready on this device, and two next '
+          'steps: open a new agent session and add a first workspace.', _setup_ready),
     Still('search', 'docs/usage.md', 'daecore search "Why do Cedar previews use a temporary directory?"',
           'daecore search answers with two results. The saved memory comes first, then a passage from docs/previews.md. '
           'Each shows its text, a short ID, its estimated usefulness and its date.', _search),
