@@ -342,6 +342,27 @@ def test_a_gpu_runtime_already_installed_is_timed_where_it_runs(gpu_laptop, outc
     assert gpu_laptop.record().kept == outcome
 
 
+@pytest.mark.parametrize(('outcome', 'installed', 'given_up'), [
+    ('cpu', False, ['vulkan']), ('cpu', True, ['vulkan']), ('gpu', False, []), ('unstable', False, []),
+    ('refused', False, []),
+])
+def test_only_a_gpu_that_lost_gives_up_its_downloaded_packages(gpu_laptop, monkeypatch, outcome, installed, given_up):
+    """After a noisy timing or a refusal by the driver, Daecore advises to try again, so the download is kept."""
+    from daecore import package_install
+
+    discarded = []
+    monkeypatch.setattr(package_install, 'discard_overlay', lambda runtime, mode: discarded.append((runtime, mode)))
+    gpu_laptop.gpu_current = installed
+    if outcome == 'refused':
+        gpu_laptop.refused = 'No supported adapters'
+    else:
+        gpu_laptop.outcome = outcome
+    assert change('auto') == 0
+    assert [mode for _runtime, mode in discarded] == given_up
+    timed = gpu_laptop.timed or gpu_laptop.installed
+    assert all(runtime == Path(timed[0]).parent.parent for runtime, _mode in discarded)
+
+
 @pytest.mark.parametrize('serving, installed', [('vulkan.r1', False), (None, True)],
                          ids=['gpu-record-whose-runtime-check-failed', 'gpu-runtime-under-no-gpu-record'])
 def test_timings_too_noisy_to_compare_keep_the_route_the_record_says_serves(gpu_laptop, monkeypatch, serving,

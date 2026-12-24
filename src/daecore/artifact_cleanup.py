@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,7 +106,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.daemon.update.artifacts import collect_update_artifacts
     from daecore.inference.model.cache import collect_model_artifacts
     from daecore.package_build import collect_core_wheels
-    from daecore.package_install import PACKAGE_CACHE_NAME, collect_package_cache
+    from daecore.package_install import PACKAGE_CACHE_NAME
     from daecore.paths import models_home
     from daecore.storage.index.generations import collect_generation_artifacts
     from daecore.subprocesses import collect_failure_logs
@@ -117,9 +118,24 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'update-errors', lambda: collect_failure_logs(home)),
         (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
         (home / 'core-wheels', lambda: collect_core_wheels(home)),
-        (home / 'runtime' / PACKAGE_CACHE_NAME, lambda: collect_package_cache(home)),
+        (home / 'runtime' / PACKAGE_CACHE_NAME, lambda: _collect_package_cache(home)),
         (models_home(), lambda: collect_model_artifacts(runtime_targets=lease_runtime_targets)),
     )
+
+
+def _collect_package_cache(home: Path):
+    """Clean the package cache, of a GPU's packages too when the CPU beat that GPU here. A device change that runs now can
+    be installing them, so then they wait."""
+    from daecore.daemon.update.ownership import update_lock_path
+    from daecore.held_lock import acquire_held_lock
+    from daecore.inference.profile import cpu_timed_faster, load_speed_check, load_state
+    from daecore.package_install import collect_package_cache
+
+    check = load_speed_check(home)
+    if check is None or check.stale or not cpu_timed_faster(load_state(home).record, check):
+        return collect_package_cache(home)
+    with acquire_held_lock(update_lock_path(home), purpose='package-cache-cleanup') or nullcontext() as alone:
+        return collect_package_cache(home, lost_mode=check.mode if alone else None)
 
 
 def reclaim_space(home: Path, *, index_path: Path | None = None) -> dict:

@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -43,7 +44,9 @@ _CACHED_LEFT_OUT = 'daecore-left-out.json'
 # Files Daecore fetched from inside packages itself, in the same cache, so that its cleanup covers them.
 _FETCHED_FILES = 'daecore-files'
 _RESTORE_SECONDS = 900
-_OWN_BUILD = re.compile(r'daecore(_core)?-[^-]+\.dist-info')
+_INSTALL_RECORD = re.compile(r'([^-]+)-[^-]+\.dist-info')
+# Daecore's own builds, which are never installed twice.
+_OWN_PACKAGES = frozenset({'daecore', 'daecore-core'})
 
 
 class PackageDownloadError(RuntimeError):
@@ -395,33 +398,34 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
             raise _install_error(result.returncode, transcript)
 
 
-def _cached_files(cache: Path) -> Iterator[tuple[bool, os.stat_result]]:
-    """Every readable file in the cache, and whether it is part of one of Daecore's own unpacked builds."""
-    builds: list[str] = []
+def _package(name: str) -> str:
+    """The package that an install record or a wheel is named after, spelled as the lists spell it."""
+    return name.split('-')[0].replace('_', '-')
+
+
+def _cached_files(cache: Path) -> Iterator[tuple[str | None, os.stat_result]]:
+    """Every readable file in the cache, with the package it was unpacked from, if any."""
+    unpacked, package = None, None
     for folder, children, files in file_probe.path_walk(cache):
-        mine = any(folder.startswith(build) for build in builds)
-        if not mine and any(_OWN_BUILD.fullmatch(name) for name in children):
-            builds.append(folder + os.sep)
-            mine = True
+        if unpacked is None or not folder.startswith(unpacked):
+            record = next((name for name in children if _INSTALL_RECORD.fullmatch(name)), None)
+            unpacked, package = (folder + os.sep, _package(record)) if record else (None, None)
         for name in files:
-            try:
-                info = os.lstat(os.path.join(folder, name))
-            except OSError:
-                continue
-            yield mine, info
+            with suppress(OSError):
+                yield package, os.lstat(os.path.join(folder, name))
 
 
-def _unused_cache_bytes(cache: Path) -> tuple[int, int]:
-    """Bytes only the cache names: in Daecore's own unpacked builds, then in every other package.
+def _unused_cache_bytes(cache: Path) -> Counter[str | None]:
+    """Bytes only the cache names, by the package they belong to.
 
     uv links a cached file into each runtime that installs it, so a file with a single
     name is held for nothing but a later install. An unreadable entry counts as used.
     """
-    unused = {True: 0, False: 0}
-    for mine, info in _cached_files(cache):
+    unused: Counter[str | None] = Counter()
+    for package, info in _cached_files(cache):
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-            unused[mine] += info.st_size
-    return unused[True], unused[False]
+            unused[package] += info.st_size
+    return unused
 
 
 def _clean_cache(cache: Path, *packages: str, uv: str | None = None) -> None:
@@ -470,11 +474,43 @@ def _fetch_whole_again(runtime: Path, packages=(), *, uv: str | None = None) -> 
     if not (short := _lacking(record, packages)):
         return
     _clean_cache(cache, *short, uv=uv)
-    # Read again under the lock, since cleanup may have added to it. Busy or not, a record that
-    # still names a package only fetches it once more.
+    _forget_left_out(cache, short)
+
+
+def _forget_left_out(cache: Path, packages) -> None:
+    """Drop ``packages`` from the record of trimmed copies, read again under the lock since cleanup may have added to it.
+    Busy or not, a record that still names a package only fetches it once more."""
     with suppress(OSError, LockHeldError), _cache_held(cache):
         record = _cached_left_out(cache) or {}
-        _record_left_out(cache, {package: names for package, names in record.items() if package not in short})
+        if not record.keys().isdisjoint(packages):
+            _record_left_out(cache, {package: names for package, names in record.items() if package not in packages})
+
+
+def _discard(cache: Path, packages) -> None:
+    """Drop ``packages`` from this cache: uv's copies, and the files Daecore fetched from inside them itself. A runtime
+    keeps the files it uses under its own names."""
+    _clean_cache(cache, *sorted(packages))
+    _forget_left_out(cache, packages)
+    for fetched in (cache / _FETCHED_FILES).glob('*'):
+        if _package(fetched.name) in packages:
+            remove_control_tree(fetched)
+
+
+def _only_for(mode: str) -> set[str]:
+    """The packages that accelerator ``mode`` adds to those every runtime has."""
+    everywhere, with_mode = (
+        set(re.findall(r'^([^\s=#]+)==', (RELEASE_LISTS / name).read_text(encoding='utf-8'), re.MULTILINE))
+        for name in ('runtime.lock', f'overlay-{mode}.lock'))
+    return with_mode - everywhere
+
+
+def discard_overlay(runtime: Path, mode: str) -> None:
+    """Take the packages only accelerator ``mode`` needs out of the cache of ``runtime``, because this device will not use
+    them. A cache that is busy or cannot be cleaned keeps them for the daily cleanup."""
+    cache = package_cache(runtime)
+    if cache is not None:
+        with suppress(OSError, RuntimeError, subprocess.SubprocessError):
+            _discard(cache, _only_for(mode))
 
 
 def _lacking(record: dict[str, list[str]], packages) -> list[str]:
@@ -530,7 +566,7 @@ def _is_own_folder(path: Path) -> bool:
     return file_probe.path_is_dir(path)
 
 
-def collect_package_cache(home: Path):
+def collect_package_cache(home: Path, *, lost_mode: str | None = None):
     """Bound the managed runtimes' package cache for the artifact janitor.
 
     The files this release leaves out of its runtimes leave the cached packages too, once no
@@ -542,6 +578,9 @@ def collect_package_cache(home: Path):
     downloads what it needs again. Files a runtime uses keep their space either way,
     under the runtime's own names for them. Nothing is judged while an update is
     pending, because its new runtime may not have linked its files yet.
+
+    ``lost_mode`` is the accelerator mode that was slower than the CPU on this device. The next
+    update will not link its packages, so they go without waiting for the budget.
     """
     from daecore.operation_files import WorkResult
 
@@ -553,17 +592,22 @@ def collect_package_cache(home: Path):
         if trimmed := _trim_cached_packages(cache):
             results.append(WorkResult(cache, 'changed', 'package files Daecore does not load left the package cache',
                                       bytes_removed=trimmed))
-        own, other = _unused_cache_bytes(cache)
+        unused = _unused_cache_bytes(cache)
     except (OSError, LockHeldError) as exc:  # uv may be changing the cache; a later pass reads it whole
         return (*results, WorkResult(cache, 'deferred', f'package cache could not be read: {exc}'))
-    for size, packages, reason in (
-        (own, ('daecore', 'daecore-core'), 'Daecore builds left the package cache; a runtime keeps the files it uses'),
-        (other if other > _UNUSED_CACHE_BUDGET else 0, (), 'cached packages no runtime uses passed their budget'),
+    lost = _only_for(lost_mode) if lost_mode else set()
+    for packages, budget, clean, reason in (
+        (_OWN_PACKAGES, 0, lambda: _clean_cache(cache, *sorted(_OWN_PACKAGES)),
+         'Daecore builds left the package cache; a runtime keeps the files it uses'),
+        (lost, 0, lambda: _discard(cache, lost), 'GPU packages left the package cache; the CPU is faster here'),
+        (unused.keys() - _OWN_PACKAGES - lost, _UNUSED_CACHE_BUDGET, lambda: _clean_cache(cache),
+         'cached packages no runtime uses passed their budget'),
     ):
-        if not size:
+        size = sum(unused[name] for name in packages)
+        if size <= budget:
             continue
         try:
-            _clean_cache(cache, *packages)
+            clean()
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             results.append(WorkResult(cache, 'failed', f'package cache cleanup: {exc}'))
             break

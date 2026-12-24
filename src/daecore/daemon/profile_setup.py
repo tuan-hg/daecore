@@ -300,7 +300,7 @@ class GpuTiming:
         from httpx import TransportError
 
         from daecore._exclusive_lock import lock_fault
-        from daecore.package_install import PackageDownloadError
+        from daecore.package_install import PackageDownloadError, discard_overlay
 
         # A transport interruption can leave a verified route serving. Rejected
         # packages or models must fail before we can cache a timing decision.
@@ -310,7 +310,11 @@ class GpuTiming:
             if not self.optional or lock_fault(exc) is not None:
                 raise
             return self.unavailable(term.reason(exc))
-        return self._settle(check)
+        result = self._settle(check)
+        if result.outcome == 'cpu':
+            # Only a clear loss: after a noisy timing or a refusal by the driver, Daecore advises to try again.
+            discard_overlay(Path(python).parent.parent, self.gpu.mode)
+        return result
 
     @property
     def unstable_keeps(self):

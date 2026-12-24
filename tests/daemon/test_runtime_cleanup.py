@@ -11,6 +11,7 @@ import pytest
 from daecore.daemon import runtime_retirement
 from daecore.daemon.runtime import restore_current_target
 from daecore.daemon.runtime_retirement import collect_runtime_artifacts, gc_runtimes
+from daecore.daemon.update import ownership as update_ownership
 from daecore.operation_files import WorkArea
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
@@ -475,6 +476,39 @@ def test_quick_maintenance_pass_retires_the_runtime_an_update_left_busy(tmp_path
     assert not report['errors']
     assert not predecessor.exists()
     assert (current / 'package.bin').read_bytes() == b'2.0'
+
+
+@pytest.mark.parametrize(('requested', 'serving', 'outcome', 'stale', 'lost'), [
+    ('auto', 'cpu.r4', 'cpu', False, 'vulkan'),
+    ('auto', 'cpu.r4', 'cpu', True, None),  # a repeated test did not finish, and its download may be here
+    ('auto', 'cpu.r4', 'unstable', False, None),
+    ('auto', 'cpu.r4', 'refused', False, None),
+    ('auto', 'vulkan.r1', 'cpu', False, None),
+    ('cpu', 'cpu.r4', 'cpu', False, None),  # a device chosen by name can be a short experiment
+])
+def test_the_daily_cleanup_gives_up_packages_only_of_a_gpu_that_lost(tmp_path, monkeypatch, requested, serving, outcome,
+                                                                     stale, lost):
+    from daecore import package_install
+    from daecore.artifact_cleanup import artifact_cleanup_owners
+    from daecore.held_lock import acquire_held_lock
+    from daecore.inference import profile
+    from tests._helpers.gpu_timing import gpu_timing
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    profile.write_activation(
+        requested_mode=requested, requested_source='auto' if requested == 'auto' else 'explicit',
+        profile=profile.get_profile(serving), runtime_target=None, onnx_runtime_version='1.24.4',
+        selection_reason='test', verification_detail='test', home=tmp_path)
+    profile.write_speed_check(gpu_timing(outcome, 'cpu', stale=stale), tmp_path)
+    asked = []
+    monkeypatch.setattr(package_install, 'collect_package_cache',
+                        lambda home, *, lost_mode=None: asked.append(lost_mode) or ())
+    collect = dict(artifact_cleanup_owners(tmp_path))[tmp_path / 'runtime' / package_install.PACKAGE_CACHE_NAME]
+    collect()
+    # Another device change may be installing the same packages now.
+    with acquire_held_lock(update_ownership.update_lock_path(tmp_path), purpose='test'):
+        collect()
+    assert asked == [lost, None]
 
 
 def test_runtime_collection_preserves_legacy_residue_without_process_ownership(tmp_path):

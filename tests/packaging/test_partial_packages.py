@@ -30,7 +30,7 @@ LITTLE = 60_000
 
 @pytest.fixture
 def release(tmp_path, monkeypatch):
-    """A release that uses one package in part and one whole, and the index that has both."""
+    """A release whose GPU list has a package used in part, a whole one and one that every runtime needs, and their index."""
     from daecore.daemon.runtime import enroll_runtime
 
     if package_install.uv_executable(sys.executable) is None:
@@ -38,11 +38,15 @@ def release(tmp_path, monkeypatch):
     wheels, lists, home = tmp_path / 'wheels', tmp_path / 'lists', tmp_path / 'home'
     lists.mkdir()
     large = minimal_wheel(wheels, 'large', '1.0', files={**KEPT, **LEFT_OUT}, compression=zipfile.ZIP_DEFLATED)
-    built = [large, minimal_wheel(wheels, 'whole', '2.0')]
-    (lists / 'overlay-cuda.lock').write_text(''.join(
-        f'{name}=={version} \\\n    --hash=sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}\n'
-        for wheel in built for name, version in [wheel.name.split('-')[:2]]), encoding='utf-8')
-    (lists / 'runtime.lock').write_text('', encoding='utf-8')
+    shared = minimal_wheel(wheels, 'shared', '3.0')
+
+    def lock(name, *built):
+        (lists / name).write_text(''.join(
+            f'{package}=={version} \\\n    --hash=sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}\n'
+            for wheel in built for package, version in [wheel.name.split('-')[:2]]), encoding='utf-8')
+
+    lock('overlay-cuda.lock', large, minimal_wheel(wheels, 'whole', '2.0'), shared)
+    lock('runtime.lock', shared)
     with zipfile.ZipFile(large) as archive:
         record = hashlib.sha256(archive.read('large-1.0.dist-info/RECORD')).hexdigest()
     pins = lists / 'overlay-cuda.records'
@@ -192,6 +196,43 @@ def test_a_device_that_needs_the_other_files_still_gets_them(release):
 def test_an_environment_someone_else_made_gets_whole_packages(release, tmp_path, monkeypatch):
     monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'operator-cache'))
     assert _files(release.install('own', environment=tmp_path / 'elsewhere/environment')) == {**KEPT, **LEFT_OUT}
+
+
+def _cached(release):
+    """The packages the cache holds unpacked."""
+    return {record.name.split('-')[0] for record in release.cache.rglob('*.dist-info')}
+
+
+def test_the_packages_of_a_gpu_that_lost_leave_the_cache_at_once(release):
+    trial = release.install('trial')
+    assert _cached(release) == {'large', 'whole', 'shared'}
+    package_install.discard_overlay(trial.runtime, 'cuda')
+    assert _cached(release) == {'shared'}, 'what every runtime needs stays'
+    assert _files(trial) == KEPT, 'a runtime keeps its files under its own names'
+    release.index.sent.clear()
+    assert _files(release.install('tested-again')) == KEPT and release.index.sent[release.large.name]
+
+
+def test_the_daily_cleanup_removes_what_a_lost_gpu_left(release):
+    shutil.rmtree(release.install('trial').runtime)
+    package_install.collect_package_cache(release.home)
+    assert _cached(release) == {'large', 'whole', 'shared'}, 'nothing says that they have no use'
+    [result] = package_install.collect_package_cache(release.home, lost_mode='cuda')
+    assert result.status == 'changed' and result.reason.startswith('GPU packages') and result.bytes_removed > 70_000
+    assert _cached(release) == {'shared'}
+    assert package_install.collect_package_cache(release.home, lost_mode='cuda') == ()
+
+
+def test_a_cache_that_cannot_be_cleaned_never_stops_the_work(release, monkeypatch):
+    trial = release.install('trial')
+
+    def busy(*_args, **_options):
+        raise subprocess.TimeoutExpired('uv', 300)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(package_install.subprocess, 'run', busy)
+        package_install.discard_overlay(trial.runtime, 'cuda')
+    assert _cached(release) == {'large', 'whole', 'shared'}, 'the daily cleanup takes them later'
 
 
 def test_cleanup_removes_the_files_once_no_runtime_uses_them(release, monkeypatch):
