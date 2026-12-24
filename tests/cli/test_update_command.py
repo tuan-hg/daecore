@@ -627,7 +627,7 @@ class CmdUpdateFlowTests:
             rc = up.cmd_update(self._args(source=gone))
         assert rc == exit_codes.FAILED
         transition.assert_not_called()
-        assert f'{gone} is no longer a source tree' in capsys.readouterr().err
+        assert f"{gone} no longer holds Daecore's source" in capsys.readouterr().err
 
     # --- Rendering one typed outcome per status. ---
 

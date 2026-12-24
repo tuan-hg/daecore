@@ -26,7 +26,7 @@ def settle_timing(needs: UpdateNeeds, update_lock, flow) -> int | None:
     try:
         execution.timing.measure(str(runtime_executable(installed.runtime, 'python')), flow)
     except (OSError, ValueError, RuntimeError) as exc:
-        stop('GPU timing', term.reason(exc))
+        stop('The GPU could not be timed', term.reason(exc))
     return None
 
 

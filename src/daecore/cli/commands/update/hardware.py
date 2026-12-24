@@ -82,10 +82,10 @@ def _recorded_choice(record, python: str):
     try:
         target, requested_mode, requested_source, _reason = profile.select_update_target(None, record, python)
     except profile.ProfileNotSupported as exc:
-        refuse('Accelerator override is not supported on this machine', f'{exc}; the active runtime is unchanged',
+        refuse('This computer does not support the chosen device', f'{exc}; nothing changed',
                hint=f"daecore setup --accelerator <{'|'.join(exc.supported_modes)}>")
     except RuntimeError as exc:
-        stop('Current accelerator could not be verified', f'{exc}; the active runtime is unchanged',
+        stop('The current device could not be checked', f'{exc}; nothing changed',
              fix='daecore setup --accelerator <auto|cpu>')
     return target, requested_mode, requested_source
 
@@ -132,13 +132,8 @@ def _served_embedding():
     try:
         return embedding_transition.index_embedding_identity()
     except embedding_transition.ConfigUnavailableError as exc:
-        stop(
-            'Configuration could not be loaded',
-            f'{exc}; the update cannot prove embedding compatibility for '
-            'the served index. Candidate convergence needs the same '
-            'configuration. Fix the configuration '
-            '(`daecore doctor`), then re-run `daecore update`',
-        )
+        stop('The settings could not be loaded', f'{exc}; without them the update cannot tell whether the search index fits',
+             fix='correct the settings (`daecore doctor` names the problem), then run `daecore update`')
 
 
 __all__ = ['ExecutionUpdate', 'inspect_execution']

@@ -228,7 +228,7 @@ def _cmd_uninstall(args, *, flow, home_pin):
     if recovery.fault is not None:
         raise recovery.fault  # Retrying cannot cure it; the command boundary names the operator's repair.
     if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-        flow.stage('preflight', 'Checking prior uninstall recovery', detail='refused')
+        flow.stage('preflight', 'Checking for an earlier uninstall', detail='refused')
         with term.suspend_live_output(stream=sys.stderr):
             data.emit(json.dumps(recovery.as_dict(), sort_keys=True), stream=sys.stderr)
         flow.finish(
@@ -242,12 +242,12 @@ def _cmd_uninstall(args, *, flow, home_pin):
     ):
         flow.stage(
             'preflight',
-            'Checking prior uninstall recovery',
+            'Checking for an earlier uninstall',
             detail=recovery.reason,
         )
         term.step(
             'ok',
-            'Prior uninstall recovery applied',
+            'Undid an earlier uninstall that did not finish',
             detail=recovery.reason,
             persistent=True,
             stream=sys.stdout,

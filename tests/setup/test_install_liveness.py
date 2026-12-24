@@ -277,7 +277,7 @@ def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_ins
         )
     )
     assert rc == 0
-    assert "Prior uninstall recovery applied" in capsys.readouterr().out
+    assert "Undid an earlier uninstall that did not finish" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("fault", ["none", "skip", "sharing", "changed"])

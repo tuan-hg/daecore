@@ -85,7 +85,7 @@ class LocalTree:
         self._core = _compiled_core(plan)
         self._hash = package_build.source_tree_hash(self.path)
         if self._hash is None:
-            stop('Update source could not be resolved', f'{self.path} is no longer a source tree')
+            stop('The source folder cannot be used', f"{self.path} no longer holds Daecore's source")
 
     def installed_in(self, runtime: Path | None) -> bool:
         """Whether the install record names exactly these bytes and binds them to ``runtime``.
@@ -125,7 +125,7 @@ class LocalTree:
         except (OSError, RuntimeError) as exc:
             stop('Could not build the source tree', str(exc))
         if package_build.source_tree_hash(self.path) != self._hash:
-            stop('Source files changed during the build', 'retry from a stable checkout')
+            stop('Source files changed during the build', 'run it again when nothing changes them')
         for event in built.events:
             emit_maintenance_event(**event)
         self.wheels, self._core = built.wheels, _compiled_core(built)

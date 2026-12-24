@@ -263,7 +263,7 @@ def test_an_unresolved_recovery_refuses_every_update(machine, capsys):
 def test_a_plan_that_cannot_be_read_is_refused_with_the_way_to_start(machine, capsys):
     assert command.cmd_update(Namespace(handover=str(machine.tmp_path / 'gone.json'))) == exit_codes.USAGE
     said = capsys.readouterr().err
-    assert 'Update source could not be resolved' in said and 'the update plan could not be read' in said
+    assert 'The update could not start' in said and 'the update plan could not be read' in said
     assert 'daecore update --help' in said and 'Update request refused' in said
 
 
@@ -406,9 +406,9 @@ def test_a_tree_edited_during_its_build_installs_nothing(machine, capsys):
 
 @pytest.mark.parametrize(('failure', 'code', 'said'), [
     (profile.ProfileNotSupported('cuda', 'this machine has no NVIDIA GPU', ('auto', 'cpu')), exit_codes.USAGE,
-     ('Accelerator override is not supported on this machine', 'daecore setup --accelerator <auto|cpu>')),
+     ('This computer does not support the chosen device', 'daecore setup --accelerator <auto|cpu>')),
     (RuntimeError('the provider cannot be loaded'), exit_codes.FAILED,
-     ('Current accelerator could not be verified', 'the active runtime is unchanged')),
+     ('The current device could not be checked', 'nothing changed')),
 ], ids=['unsupported', 'unverified'])
 def test_a_recorded_device_that_cannot_be_used_installs_nothing(machine, capsys, failure, code, said):
     def select(*_args):

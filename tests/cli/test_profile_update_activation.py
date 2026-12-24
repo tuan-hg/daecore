@@ -121,13 +121,14 @@ class RenderedTransitionOutcomeTests:
         result = self._render(
             runtime_switch.ActivationOutcome(status='committed', detail='unused'),
             config_error=embedding_transition.ConfigUnavailableError(
-                'AuthorityMissingError: daecore.toml is missing',
+                'daecore.toml is missing',
             ),
         )
 
         assert result.rc == exit_codes.FAILED
-        assert 'Configuration could not be loaded' in result.stderr
-        assert 'daecore.toml is missing' in result.stderr
+        rendered = ' '.join(result.stderr.split())
+        assert 'The settings could not be loaded -- daecore.toml is missing; without them' in rendered
+        assert 'fix: correct the settings (`daecore doctor` names the problem), then run `daecore update`' in rendered
         result.transition.assert_not_called()
         result.receipt.assert_not_called()
 

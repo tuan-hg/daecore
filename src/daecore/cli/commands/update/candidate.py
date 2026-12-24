@@ -44,7 +44,7 @@ def _same_packages(needs: UpdateNeeds, flow, resources: ExitStack, *, restart: b
             before_journal=execution.timing.candidate_check(flow) if execution.timing else None,
         ))
     except (OSError, ValueError, RuntimeError) as exc:
-        stop('Verifying the installed package', term.reason(exc))
+        stop('Could not prepare the installation', term.reason(exc))
 
 
 def _planned_packages(needs: UpdateNeeds, flow, _resources: ExitStack, *, restart: bool) -> UpdateActivationRequest:

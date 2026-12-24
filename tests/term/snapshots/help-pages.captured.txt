@@ -15,7 +15,7 @@ Options
   --auto      Catch up every source, then enable automatic synchronization
   --off       Turn off automatic source synchronization; Daecore keeps running
   --dry-run   Preview the connect or disconnect plan without making changes
-  --yes       Approve the resolved changes without prompting
+  --yes       Go ahead without asking
   --json      Emit a JSON result
 
 Examples
@@ -68,7 +68,7 @@ Arguments
 Options
   -h, --help  Show help
   --dry-run   Preview registration and file decisions without making changes
-  --yes       Approve the resolved changes without prompting
+  --yes       Go ahead without asking
   --json      Emit a JSON result; applying changes requires --yes
 
 Notes
@@ -94,13 +94,13 @@ Usage
   daecore remove WORKSPACE [options]
 
 Arguments
-  WORKSPACE  Exact workspace name
+  WORKSPACE  Workspace name or NAME@SUFFIX
 
 Options
   -h, --help  Show help
   --cancel    Cancel a pending removal before it commits
   --dry-run   Preview indexed file removal without making changes
-  --yes       Approve the resolved changes without prompting
+  --yes       Go ahead without asking
   --json      Emit a JSON result
 
 Notes
@@ -143,8 +143,8 @@ Options
   --confirm-purge PURGE  Typed purge intent for unattended use; valid only with
                          --yes and the exact value PURGE
   --dry-run              Preview what would be removed without making changes
-  --yes                  Approve the resolved changes without prompting; purge
-                         also needs --confirm-purge PURGE
+  --yes                  Go ahead without asking; purge also needs
+                         --confirm-purge PURGE
 
 Examples
   daecore uninstall --dry-run
@@ -168,7 +168,7 @@ Options
   -h, --help  Show help
   --to PATH   The same folder, as an option
   --dry-run   Preview the move without making changes
-  --yes       Approve the resolved changes without prompting
+  --yes       Go ahead without asking
   --json      Emit a JSON result; moving also requires --yes
 
 Notes
@@ -456,8 +456,8 @@ Options
                              {"created_by":{"client":"cursor"}}; current
                              versions only unless the filter sets "state"
   --dry-run                  Preview the exact impact without scheduling erasure
-  --yes                      Approve the resolved changes without prompting; the
-                             24-hour wait still applies
+  --yes                      Go ahead without asking; the 24-hour wait still
+                             applies
   --json                     Emit a JSON result; scheduling also requires --yes
 
 Notes
@@ -568,7 +568,7 @@ Arguments
 Options
   -h, --help  Show help
   --dry-run   Verify the backup and preview replacement without restoring
-  --yes       Approve the resolved changes without prompting
+  --yes       Go ahead without asking
   --json      Emit a JSON result; restoring also requires --yes
 
 Notes
@@ -680,7 +680,7 @@ Options
   --retire         Retire the memory from recall without a replacement
   --merge TEXT     Merge the memories into one memory with this text
   --reason REASON  Why, in at most 256 characters
-  --yes            Apply the correction without prompting
+  --yes            Go ahead without asking
   --json           Emit a JSON result; requires --yes
 
 Notes

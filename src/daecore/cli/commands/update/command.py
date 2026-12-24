@@ -88,7 +88,7 @@ def _handover_plan(args) -> plan.UpdatePlan:
     try:
         planned = plan.build_plan(args)
     except ValueError as exc:
-        refuse('Update source could not be resolved', str(exc), hint='daecore update --help')
+        refuse('The update could not start', str(exc), hint='daecore update --help')
     for event in planned.events:
         emit_maintenance_event(**event)
     return planned

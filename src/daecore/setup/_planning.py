@@ -36,9 +36,18 @@ def resolve_setup_plan(
     the only object accepted by the approval and apply phases. Every caller
     shows its own review of the plan, so planning prints only a refusal.
     """
-    return _PlanResolution(
-        opts, flow=flow, connected=connected, select_hosts=select_hosts,
-    ).resolve(setup_config)
+    try:
+        return _PlanResolution(opts, flow=flow, connected=connected, select_hosts=select_hosts).resolve(setup_config)
+    except _Stopped as stopped:
+        return stopped.code
+
+
+class _Stopped(Exception):
+    """Planning ended without a plan, and the screen says why."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class _PlanResolution:
@@ -50,164 +59,94 @@ class _PlanResolution:
         self.connected = connected
         self.select_hosts = select_hosts
 
-    def resolve(self, setup_config):
+    def resolve(self, setup_config) -> ResolvedSetupPlan:
         if setup_config is None:
             setup_config = load_setup_config('exact')
         from daecore.config import setup_identity
 
         setup_hash = setup_identity(setup_config)
-        # Host detection is a handful of user-home probes — instant, no spinner.
-        if self.flow is not None:
-            self.flow.stage(
-                'resolved',
-                'Detecting agent hosts',
-                detail='user-scoped host integrations',
-            )
-        signals = detection.detect_all()
-        selection = self._select_hosts(signals)
-        if isinstance(selection, int):
-            return selection
-        enabled, ownership_derived = selection
-        from daecore import __version__
-
-        try:
-            render_params = render.build_render_params(
-                daecore_version=__version__,
-                daemon_port=setup_config.daemon_port,
-                codex_approval_mode=setup_config.codex_approval_mode,
-            )
-        except (OSError, ValueError, RuntimeError) as exc:
-            term.step('fail', 'Host launcher is unavailable', detail=str(exc), stream=sys.stderr)
-            return 1
-        plans = self._render(enabled, render_params)
-        if ownership_derived:
-            enabled = _owned_selection(plans)
-        preflight = self._preflight_hosts(enabled, plans)
-        if preflight is not None:
-            return preflight
+        enabled, owned_only = self._select_hosts(detection.detect_all())
+        parameters = _render_parameters(setup_config)
+        # Rendering every agent's files and comparing them with the disk takes a while.
+        with term.task('Preparing agent connections', stream=sys.stdout):
+            plans = build_plan(enabled_hosts=enabled, render_params=parameters)
+        self._check(_owned_selection(plans) if owned_only else enabled, plans)
         advisory = _cursor_node_advisory(plans)
-        advisories = (advisory,) if advisory else ()
-
-        requires_relay = _needs_connection(plans)
-        if requires_relay and render_params.native_selection is None:
-            term.step('fail', 'Local MCP connection',
-                      detail='No verified connection program. Run daecore update and retry.', stream=sys.stderr)
-            return 1
-        if self.flow is not None and not self.opts.check:
-            changes = sum(item.merge_plan.is_writable for host in plans if host.enabled for item in host.items)
-            self.flow.stage('resolved', 'Changes planned', detail=term.count(changes, 'file') + ' to change')
-        # A run that only keeps a hand-edited file changes nothing, so there is nothing to approve.
-        has_actions = not self.opts.check and has_writes(plans, replaces_edits=self.opts.refresh_templates)
         return ResolvedSetupPlan(
             options=self.opts,
             host_plans=tuple(plans),
-            relay=render_params.native_selection if requires_relay else None,
-            has_actions=has_actions,
+            relay=_relay(plans, parameters),
+            # A run that only keeps a hand-edited file changes nothing, so there is nothing to approve.
+            has_actions=not self.opts.check and has_writes(plans, replaces_edits=self.opts.refresh_templates),
             setup_hash=setup_hash,
-            advisories=advisories,
+            advisories=(advisory,) if advisory else (),
         )
 
-    def _select_hosts(self, signals):
-        ownership_derived = False
+    def _select_hosts(self, signals) -> tuple[dict[str, bool], bool]:
+        """The agents to plan for, and whether the files that Daecore owns narrow them down afterwards."""
         if self.opts.plan_file is not None:
-            parsed = load_plan_file(self.opts.plan_file)
-            enabled = dict(parsed.enabled_hosts)
-        elif self.opts.hosts:
-            enabled = _enabled_from_flags(self.opts.hosts, signals)
-        elif self.opts.owned_only or self.opts.refresh_templates or self.opts.check:
-            # Managed refresh/check resolves ownership from frozen merge actions
-            # below. Start with every adapter solely so the read-only planner can
-            # inspect its targets; mere positive detection never becomes selection.
-            enabled = dict.fromkeys(HOST_KEYS, True)
-            ownership_derived = True
-        elif self.opts.interactive:
-            try:
-                if self.flow is not None:
-                    detected = sum(1 for signal in signals.values() if signal.detected)
-                    self.flow.stage(
-                        'resolved',
-                        'Selecting agent hosts',
-                        detail=f'{detected} detected · space toggles selection',
-                    )
-                enabled = (self.select_hosts(signals) if self.select_hosts is not None else
-                           pick_hosts(signals, connected=self.connected or self.flow is not None))
-            except KeyboardInterrupt:
-                if self.select_hosts is not None:
-                    # A page of setup's wizard: Ctrl-C there ends setup as it does on every other page.
-                    raise
-                # The flow's owner closes it with the one verdict; full setup passes no flow and closes its own.
-                if self.flow is not None:
-                    self.flow.finish('interrupted', detail='nothing changed')
-                return 130
-        else:
-            term.step(
-                'fail',
-                'Setup selection required',
-                detail=(
-                    'non-interactive runs must pass --host, --plan, --check, '
-                    'or --refresh-templates'
-                ),
-                stream=sys.stderr,
-            )
-            term.fix_hint(HOST_SELECTION_HINT, stream=sys.stderr)
-            return 2
-        return enabled, ownership_derived
+            return dict(load_plan_file(self.opts.plan_file).enabled_hosts), False
+        if self.opts.hosts:
+            return _enabled_from_flags(self.opts.hosts, signals), False
+        if any((self.opts.owned_only, self.opts.refresh_templates, self.opts.check)):
+            # Every agent is planned for only so that its files are read: finding one never selects it.
+            return dict.fromkeys(HOST_KEYS, True), True
+        if self.opts.interactive:
+            return self._asked(signals), False
+        term.step('fail', 'Setup needs to know which agents to connect',
+                  detail='without a terminal to ask on, pass --host, --plan, --check or --refresh-templates',
+                  fix=HOST_SELECTION_HINT, stream=sys.stderr)
+        raise _Stopped(2)
 
-    def _render(self, enabled, render_params):
-        # Template render: per enabled host this renders the asset, normalises +
-        # hashes the content, and diffs it against the on-disk target through the
-        # merge engine. Perceptible across several hosts; pure computation with no
-        # prompt, so the spinner body is hang-safe.
+    def _asked(self, signals) -> dict[str, bool]:
+        if self.select_hosts is not None:
+            # A page of setup's wizard: Ctrl-C there ends setup as it does on every other page.
+            return self.select_hosts(signals)
         if self.flow is not None:
-            self.flow.stage(
-                'preflight',
-                'Resolving host templates',
-                detail=f'{sum(1 for active in enabled.values() if active)} selected',
-            )
-            plans = build_plan(
-                enabled_hosts=enabled,
-                render_params=render_params,
-            )
-        else:
-            with term.task('Rendering host templates', stream=sys.stdout) as _t:
-                plans = build_plan(
-                    enabled_hosts=enabled,
-                    render_params=render_params,
-                )
-                _t.stop(detail='configuration plan prepared')
-        return plans
+            self.flow.stage('resolved', 'Waiting for your choice')
+        try:
+            return pick_hosts(signals, connected=self.connected or self.flow is not None)
+        except KeyboardInterrupt:
+            # The flow's owner closes it with the one verdict; full setup passes no flow and closes its own.
+            if self.flow is not None:
+                self.flow.finish('interrupted', detail='nothing changed')
+            raise _Stopped(130) from None
 
-    def _preflight_hosts(self, enabled, plans):
-        # `--check` never writes host config, so the accidental-wiring refusal has
-        # nothing to protect there — a read-only drift check from a source
-        # checkout must report drift, not refuse. Every writing path below still
-        # passes through the guard.
+    def _check(self, enabled, plans) -> None:
+        # `--check` writes nothing, so from a source folder it reports what differs instead of refusing.
         if not self.opts.check:
             _validate_runtime_isolation(enabled)
+        refused = [plan for plan in plans if plan.planning_error]
+        for plan in refused:
+            term.step('fail', f'{plan.host} cannot be connected', detail=plan.planning_error, stream=sys.stderr)
+        if not refused:
+            return
+        # Full setup, which passes no flow, closes with its own verdict.
         if self.flow is not None:
-            self.flow.stage(
-                'preflight',
-                'Validating host and runtime',
-                detail=term.count(sum(1 for active in enabled.values() if active), 'host'),
-            )
+            self.flow.finish('failed', detail='nothing changed')
+        raise _Stopped(1)
 
-        planning_errors = [plan for plan in plans if plan.planning_error]
-        if planning_errors:
-            for host_plan in planning_errors:
-                term.step(
-                    'fail',
-                    f'{host_plan.host} planning failed',
-                    detail=host_plan.planning_error,
-                    stream=sys.stderr,
-                )
-            # Full setup, which passes no flow, closes with its own verdict.
-            if self.flow is not None:
-                self.flow.finish(
-                    'failed',
-                    detail='selected host plans are not safe to apply; nothing changed',
-                )
-            return 1
+
+def _render_parameters(setup_config):
+    from daecore import __version__
+
+    try:
+        return render.build_render_params(
+            daecore_version=__version__, daemon_port=setup_config.daemon_port,
+            codex_approval_mode=setup_config.codex_approval_mode)
+    except (OSError, ValueError, RuntimeError) as exc:
+        term.step('fail', 'The program that connects agents is not ready', detail=str(exc), stream=sys.stderr)
+        raise _Stopped(1) from exc
+
+
+def _relay(plans, parameters):
+    """The program that connects agents, when a file to write names it."""
+    if not _needs_connection(plans):
         return None
+    if parameters.native_selection is None:
+        term.step('fail', 'The program that connects agents is missing', fix='daecore update', stream=sys.stderr)
+        raise _Stopped(1)
+    return parameters.native_selection
 
 
 def _needs_connection(plans) -> bool:
@@ -218,30 +157,26 @@ def _needs_connection(plans) -> bool:
 
 
 def _owned_selection(plans):
+    """The agents whose files Daecore already owns: a file that it could write proves no ownership."""
     from .assurance_provider import owned_hosts as managed_hosts
 
-    # CREATE/MERGE actions prove only that an adapter *could* be installed
-    # into an absent or user-owned surface; managed refresh and update
-    # reach only hosts whose current artifacts Daecore already owns. A
-    # host that is not managed still sheds what an earlier version left.
-    owned_hosts = managed_hosts(plans)
-    enabled = {host: host in owned_hosts for host in HOST_KEYS}
+    owned = managed_hosts(plans)
     for host_plan in plans:
-        if host_plan.host == 'shared' or host_plan.host in owned_hosts:
-            continue
-        if host_plan.evaluated:
-            # A parsed, unowned host is outside managed refresh/check.
-            # Unreadable targets still retain their planning failure.
-            host_plan.planning_error = None
-        retiring = [item for item in host_plan.items if item.retires is not None]
-        if retiring:
-            host_plan.items = retiring
-            host_plan.enabled = True
-            host_plan.skip_reason = None
-        else:
-            host_plan.enabled = False
-            host_plan.skip_reason = 'no Daecore-owned host artifact found'
-    return enabled
+        if host_plan.host != 'shared' and host_plan.host not in owned:
+            _leave_out(host_plan)
+    return {host: host in owned for host in HOST_KEYS}
+
+
+def _leave_out(host_plan) -> None:
+    """Keep only what an earlier version left in an agent that Daecore does not manage."""
+    if host_plan.evaluated:
+        # A target that could not be read keeps its error.
+        host_plan.planning_error = None
+    retiring = [item for item in host_plan.items if item.retires is not None]
+    host_plan.enabled = bool(retiring)
+    host_plan.skip_reason = None if retiring else 'Daecore owns none of its files'
+    if retiring:
+        host_plan.items = retiring
 
 
 def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
@@ -273,42 +208,23 @@ def _validate_runtime_isolation(enabled: dict[str, bool]) -> None:
     if source_backed is None:
         return
     raise ValueError(
-        'refusing to write MCP host config from an editable/source Daecore runtime. '
-        f'This interpreter imports live source from {source_backed}; wiring an '
-        'agent host to it means normal tool calls change when this '
-        'source checkout is edited. Run setup through the installed `daecore` '
-        'command instead.'
+        f'this Daecore runs from the source folder {source_backed}, so every edit there would change your '
+        "agents' tools; run setup with the installed `daecore` command"
     )
-
 
 
 def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool]:
     """Translate `--host` flags into the enabled-hosts mapping."""
     unknown = sorted(set(hosts) - {*HOST_KEYS, 'detected'})
     if unknown:
-        raise ValueError(
-            f'unknown host selector(s): {", ".join(unknown)}; use an exact host '
-            'name or the explicit `detected` strategy'
-        )
-    enabled = {host: False for host in HOST_KEYS}
-    if 'detected' in hosts:
-        for host in HOST_KEYS:
-            enabled[host] = bool(signals[host].detected)
-    for host in hosts:
-        if host != 'detected':
-            enabled[host] = True
-    return enabled
-
+        raise ValueError(f'--host does not know {", ".join(unknown)}; use {", ".join(HOST_KEYS)} or detected')
+    return {host: host in hosts or ('detected' in hosts and bool(signals[host].detected)) for host in HOST_KEYS}
 
 
 def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
-    """One-line warning when Grok Build is selected but `node` is not on PATH.
+    """Say when Grok Build is selected but `node` is not on PATH: its hook would be in place and never run.
 
-    The Grok Build continuity hook is the only host surface that needs a runtime
-    interpreter at session start; without one the written file is current
-    while delivery is dead, so the gap has to be said out loud rather than
-    read back as a green check. PATH here is a heuristic for the PATH Grok Build
-    spawns hooks under, so this warns and never blocks.
+    Grok Build may start hooks with another PATH, so this warns and never blocks.
     """
     from daecore.relay_support.spawn_broker import find_executable
 

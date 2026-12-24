@@ -26,7 +26,7 @@ Catch up sources or control automatic syncing
 | `--auto` | Catch up every source, then enable automatic synchronization |
 | `--off` | Turn off automatic source synchronization; Daecore keeps running |
 | `--dry-run` | Preview the connect or disconnect plan without making changes |
-| `--yes` | Approve the resolved changes without prompting |
+| `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result |
 
 ```bash
@@ -78,7 +78,7 @@ When a removed project or a project from another device matches this folder, you
 | `-h, --help` | Show help |
 | `PATH` | Workspace root to register (default: the current directory) |
 | `--dry-run` | Preview registration and file decisions without making changes |
-| `--yes` | Approve the resolved changes without prompting |
+| `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result; applying changes requires --yes |
 
 ```bash
@@ -104,10 +104,10 @@ Removes the workspace's indexed files from Daecore and stops syncing it. Saved m
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `WORKSPACE` | Exact workspace name |
+| `WORKSPACE` | Workspace name or NAME@SUFFIX |
 | `--cancel` | Cancel a pending removal before it commits |
 | `--dry-run` | Preview indexed file removal without making changes |
-| `--yes` | Approve the resolved changes without prompting |
+| `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result |
 
 ```bash
@@ -142,7 +142,7 @@ Use --guide to connect any other app that supports MCP.
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
 | `--refresh-templates` | Update Daecore's instructions and settings in your agent apps where they are out of date |
 | `--check` | Check whether Daecore's instructions and settings in your agent apps are current: exit 0 if they are, 1 if not or if an uninstall keeps Daecore from starting |
-| `--yes` | Approve the resolved changes without prompting; does not select hosts |
+| `--yes` | Go ahead without asking; this does not choose agents |
 
 ```bash
 daecore setup
@@ -168,7 +168,7 @@ Remove this Daecore installation while preserving memory
 | `--purge` | Remove everything, memory included: the store, index, configuration, the rest of Daecore's folder and the Daecore files left in folders it moved from. Interactive use asks you to type PURGE; unattended use needs --yes --confirm-purge PURGE |
 | `--confirm-purge PURGE` | Typed purge intent for unattended use; valid only with --yes and the exact value PURGE |
 | `--dry-run` | Preview what would be removed without making changes |
-| `--yes` | Approve the resolved changes without prompting; purge also needs --confirm-purge PURGE |
+| `--yes` | Go ahead without asking; purge also needs --confirm-purge PURGE |
 
 ```bash
 daecore uninstall --dry-run
@@ -196,7 +196,7 @@ Daecore copies its folder once, checks the copy and records the new place; every
 | `PATH` | Folder to move Daecore to, on a fixed local drive; required unless --to gives it |
 | `--to PATH` | The same folder, as an option |
 | `--dry-run` | Preview the move without making changes |
-| `--yes` | Approve the resolved changes without prompting |
+| `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result; moving also requires --yes |
 
 ```bash
@@ -439,7 +439,7 @@ Agent memories and workspace files belong to their sources and cannot be erased 
 | `--all` | Erase all memory Daecore owns |
 | `--filter JSON\|@FILE` | Select memories with a JSON filter, such as {"created_by":{"client":"cursor"}}; current versions only unless the filter sets "state" |
 | `--dry-run` | Preview the exact impact without scheduling erasure |
-| `--yes` | Approve the resolved changes without prompting; the 24-hour wait still applies |
+| `--yes` | Go ahead without asking; the 24-hour wait still applies |
 | `--json` | Emit a JSON result; scheduling also requires --yes |
 
 ```bash
@@ -513,7 +513,7 @@ For recovery from damage, such as a failed integrity check. It verifies the back
 | `-h, --help` | Show help |
 | `PATH` | Backup folder, or the name of a checkpoint Daecore keeps; omit to choose one |
 | `--dry-run` | Verify the backup and preview replacement without restoring |
-| `--yes` | Approve the resolved changes without prompting |
+| `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result; restoring also requires --yes |
 
 ```bash
@@ -601,7 +601,7 @@ It shows the current text first and asks before applying. The earlier memories s
 | `--retire` | Retire the memory from recall without a replacement |
 | `--merge TEXT` | Merge the memories into one memory with this text |
 | `--reason REASON` | Why, in at most 256 characters |
-| `--yes` | Apply the correction without prompting |
+| `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result; requires --yes |
 
 ```bash

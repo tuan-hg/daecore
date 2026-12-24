@@ -75,9 +75,9 @@ def test_file_commands_render_each_wait_and_its_measured_work(homes, monkeypatch
     assert [label for label, _ in groupby(labels)] == [
         'Opening the export file', 'Checking the export file', 'Reading and checking memories',
         'Checking free space', 'Reading and checking memories', 'Checking memory history', 'Comparing with this device’s memories',
-        'Pausing Daecore', 'Rechecking this device’s memories', 'Saving a recovery copy',
-        'Adding saved memories', 'Updating search', 'Embedding texts', 'Updating search',
-        'Verifying saved memories', 'Resuming Daecore', 'Saving the import result', 'Finishing the import',
+        'Pausing Daecore', 'Checking this device’s memories again', 'Saving a recovery copy',
+        'Adding saved memories', 'Updating search', 'Indexing passages', 'Updating search',
+        'Checking the saved memories', 'Resuming Daecore', 'Saving the import result', 'Finishing the import',
         'Checking the file before deletion',
     ]
     staged = [count for label, count in events if label == 'Reading and checking memories']
@@ -91,7 +91,7 @@ def test_file_commands_render_each_wait_and_its_measured_work(homes, monkeypatch
         total = counts[0][1]
         assert total > 0 and counts[0] == (0, total) and counts[-1] == (total, total)
         assert counts == sorted(counts)
-    assert dict(groups)['Embedding texts'] == [(0, 2), (1, 2), (2, 2)]
+    assert dict(groups)['Indexing passages'] == [(0, 2), (1, 2), (2, 2)]
     indexed = [counts for label, counts in events if label == 'Updating search' and counts is not None]
     assert list(dict.fromkeys(indexed)) == [(0, 2), (2, 2)]
     deletion = dict(groups)['Checking the file before deletion']

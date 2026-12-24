@@ -45,7 +45,7 @@ def apply_setup_plan(
             'fail',
             UNFINISHED_UNINSTALL,
             detail=(
-                'run `daecore setup` to rebuild the uninstalled system'
+                'run `daecore setup` to install Daecore again'
                 if recovery.status is RecoveryStatus.UNINSTALLED
                 else recovery.reason
             ),
@@ -89,11 +89,7 @@ class _SetupApplication:
             return 1
         # Approval and the durable target record precede every host-side write.
         if self.flow is not None:
-            self.flow.stage(
-                'apply',
-                'Applying setup plan',
-                detail='writing host configuration',
-            )
+            self.flow.stage('apply', 'Connecting your agents')
         report = self._write_hosts()
         show_failed_writes(report)
         rc = 0 if report.all_ok else 1
@@ -197,8 +193,9 @@ class _SetupApplication:
             ):
                 term.step(
                     'warn',
-                    'Setup application receipt was not saved',
-                    detail='host changes succeeded; rerun setup after restoring ~/.daecore writes',
+                    'The record of this setup was not saved',
+                    detail='your agents are connected; run daecore setup again when Daecore can write to its home '
+                           'folder',
                     stream=sys.stderr,
                 )
         return 0

@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         '--yes',
         action='store_true',
-        help='Approve the resolved changes without prompting; does not select hosts',
+        help='Go ahead without asking; this does not choose agents',
     )
     return p
 
@@ -147,19 +147,18 @@ def run(args) -> int:
         prompt_on_tty=prompt_on_tty,
     )
 
-    with term.lifecycle(_focused_setup_title(options), stream=sys.stdout) as flow:
+    with term.lifecycle(_focused_setup_title(options), stream=sys.stdout,
+                        verdicts={'complete': 'Setup finished', 'failed': 'Setup did not finish'}) as flow:
         try:
             rc = _run(options, flow=flow)
         except ValueError as exc:
             # The refusal and its fix are told once, on their own rows; the verdict only closes the run.
-            term.step('fail', 'Setup refused', detail=str(exc), stream=sys.stderr)
-            term.fix_hint('daecore setup --help', stream=sys.stderr)
-            flow.finish('failed', title='Setup did not finish')
+            term.step('fail', 'Setup refused', detail=str(exc), fix='daecore setup --help', stream=sys.stderr)
+            flow.finish('failed')
             return 2
         if not flow.finished:
             # Only a refusal before any write leaves the flow open.
-            flow.finish('complete' if rc == 0 else 'failed', title=None if rc == 0 else 'Setup did not finish',
-                        detail=None if rc == 0 else 'nothing changed')
+            flow.finish('complete' if rc == 0 else 'failed', detail=None if rc == 0 else 'nothing changed')
         return rc
 
 
@@ -189,30 +188,18 @@ def _uninstall_state(*, check: bool, flow=None) -> bool | None:
         RecoveryStatus.PENDING,
         RecoveryStatus.UNINSTALLED,
     }:
-        term.step(
-            'fail',
-            'Setup cannot supersede uninstall state',
-            detail=(
-                'run `daecore setup` to rebuild the uninstalled system'
-                if recovery.status is RecoveryStatus.UNINSTALLED
-                else recovery.reason
-            ),
-            stream=sys.stderr,
-        )
+        gone = recovery.status is RecoveryStatus.UNINSTALLED
+        term.step('fail', 'Daecore was uninstalled' if gone else 'An earlier uninstall is not finished',
+                  detail=None if gone else recovery.reason, fix='daecore setup' if gone else None, stream=sys.stderr)
         if flow is not None:
-            flow.finish('failed', detail='uninstall state still requires recovery')
+            flow.finish('failed', detail='nothing changed')
         return None
     if (
         recovery.applied
         and recovery.status is RecoveryStatus.ROLLED_BACK
     ):
-        term.step(
-            'ok',
-            'Prior uninstall recovery applied',
-            detail=recovery.reason,
-            persistent=True,
-            stream=sys.stdout,
-        )
+        term.step('ok', 'Undid an earlier uninstall that did not finish', detail=recovery.reason, persistent=True,
+                  stream=sys.stdout)
     return blocked
 
 

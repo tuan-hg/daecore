@@ -436,7 +436,7 @@ def _connect_result(args, flow=None) -> SyncResult:
         )
     if plan.already_current:
         try:
-            with term.loading('Mirroring the source', flow=flow):
+            with term.loading('Connecting the source', flow=flow):
                 outcome = apply_connect(plan)
         except SourceConsentError as exc:
             return SyncResult(
@@ -459,7 +459,7 @@ def _connect_result(args, flow=None) -> SyncResult:
     if not decision.approved:
         return _not_approved('connect', plan, decision, args, unchanged='Nothing was connected')
     try:
-        with term.loading('Mirroring the source', flow=flow):
+        with term.loading('Connecting the source', flow=flow):
             outcome = apply_connect(plan)
     except SourceConsentError as exc:
         return SyncResult(
@@ -470,10 +470,10 @@ def _connect_result(args, flow=None) -> SyncResult:
             error=str(exc),
             repair=_source_command('connect', source_ref),
             title='Connect did not finish',
-            problem='The source could not be mirrored',
+            problem='The source could not be connected',
         )
     if outcome.reconciled:
-        mirrored = term.count(plan.file_count, 'file') + ' mirrored' if plan.file_count is not None else 'Mirrored'
+        imported = term.count(plan.file_count, 'file') + ' imported' if plan.file_count is not None else 'Imported'
         return SyncResult(
             mode='connect',
             ok=True,
@@ -482,7 +482,7 @@ def _connect_result(args, flow=None) -> SyncResult:
             sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
             title=f'{name} connected',
             # A skipped file is named after the count, as the outcome names it.
-            note=mirrored + outcome.detail.removeprefix('consented and mirrored'),
+            note=imported + outcome.detail.removeprefix('consented and mirrored'),
         )
     return SyncResult(
         mode='connect',
@@ -494,7 +494,7 @@ def _connect_result(args, flow=None) -> SyncResult:
         # An error only the user can clear names its own fix; connecting again would meet it again.
         repair=_source_command('connect', outcome.plan.source_ref) if outcome.retry_helps else None,
         title=f'{name} connected in part',
-        problem='Its files were not mirrored',
+        problem='Its files were not imported',
     )
 
 
@@ -504,7 +504,7 @@ def _disconnect_result(args, flow=None) -> SyncResult:
 
     source_ref = str(args.source_ref or '')
     try:
-        with term.loading('Reading the mirror', flow=flow):
+        with term.loading('Checking what is connected', flow=flow):
             plan = plan_disconnect(source_ref)
     except SourceConsentError as exc:
         return SyncResult(
@@ -532,7 +532,7 @@ def _disconnect_result(args, flow=None) -> SyncResult:
         )
     if plan.already_disconnected:
         try:
-            with term.loading('Removing the mirror', flow=flow):
+            with term.loading('Disconnecting the source', flow=flow):
                 outcome = apply_disconnect(plan)
         except SourceConsentError as exc:
             return SyncResult(
@@ -555,7 +555,7 @@ def _disconnect_result(args, flow=None) -> SyncResult:
     if not decision.approved:
         return _not_approved('disconnect', plan, decision, args, unchanged='Nothing was disconnected')
     try:
-        with term.loading('Removing the mirror', flow=flow):
+        with term.loading('Disconnecting the source', flow=flow):
             outcome = apply_disconnect(plan)
     except SourceConsentError as exc:
         return SyncResult(
@@ -566,7 +566,7 @@ def _disconnect_result(args, flow=None) -> SyncResult:
             error=str(exc),
             repair=_source_command('disconnect', source_ref),
             title='Disconnect did not finish',
-            problem='The mirror could not be removed',
+            problem='The source could not be disconnected',
         )
     if outcome.reconciled:
         return SyncResult(
@@ -587,7 +587,7 @@ def _disconnect_result(args, flow=None) -> SyncResult:
         sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
         repair=_source_command('disconnect', outcome.plan.source_ref),
         title=f'{name} disconnected in part',
-        problem='Its mirror was not fully removed',
+        problem='Its imported memories were not fully removed',
     )
 
 

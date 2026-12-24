@@ -176,7 +176,7 @@ def test_non_interactive_run_without_a_selector_refuses(wired, monkeypatch, caps
     rc = run_host_setup([])
 
     assert rc == 2
-    assert 'non-interactive runs must pass' in capsys.readouterr().err
+    assert 'without a terminal to ask on, pass --host' in capsys.readouterr().err
     assert not wired.claude_mcp.exists()
 
 
@@ -279,7 +279,7 @@ def test_accelerator_cannot_bypass_completed_uninstall(wired, capsys, monkeypatc
     monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
                         lambda *_: pytest.fail('accelerator change reached behind uninstall'))
     assert cli.run(cli.parse_args(['--accelerator', 'cpu'])) == 1
-    assert 'run `daecore setup`' in capsys.readouterr().err
+    assert 'Daecore was uninstalled\n    fix: daecore setup\n' in capsys.readouterr().err
 
 
 def test_check_behind_an_uninstall_names_the_block_and_full_setup_as_the_fix(wired, capsys):
@@ -368,7 +368,7 @@ def test_every_host_refuses_an_editable_runtime_without_opt_in(
     rc = cli.run(cli.parse_args(['--host', host, '--yes']))
 
     assert rc == 2
-    assert 'editable/source Daecore runtime' in capsys.readouterr().err
+    assert 'this Daecore runs from the source folder' in ' '.join(capsys.readouterr().err.split())
 
 
 def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(
@@ -751,7 +751,7 @@ def test_invalid_utf8_in_a_selected_host_is_a_failed_preflight(wired, capsys):
     rc = run_host_setup(['--host', 'codex', '--yes'])
 
     assert rc == 1
-    assert 'codex planning failed' in capsys.readouterr().err
+    assert 'codex cannot be connected' in capsys.readouterr().err
     assert not wired.codex_config.exists()
 
 
@@ -1003,7 +1003,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
 
     rendered = capsys.readouterr().out
     assert rc == 0
-    assert 'Prior uninstall recovery applied' in rendered
+    assert 'Undid an earlier uninstall that did not finish' in rendered
     assert 'staged host changes were restored before setup' in rendered
     assert sum(v.startswith('Ready —') for v in closing_verdicts(rendered)) == 1
 
@@ -1079,7 +1079,7 @@ def test_retired_editable_runtime_environment_cannot_authorize_host_writes(wired
     monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raw)
     monkeypatch.setattr('daecore.setup.render.runtime_project_location', lambda: ROOT)
     assert cli.run(cli.parse_args(['--host', 'codex', '--yes'])) == 2
-    assert 'editable/source Daecore runtime' in capsys.readouterr().err
+    assert 'this Daecore runs from the source folder' in ' '.join(capsys.readouterr().err.split())
     assert not wired.codex_config.exists()
 
 

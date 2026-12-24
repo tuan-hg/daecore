@@ -515,7 +515,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
 
     with term.lifecycle(f'Restoring from {checkpoint}', stream=sys.stdout,
                         verdicts={'failed': _UNFINISHED}) as flow:
-        flow.stage('resolved', 'Reading the checkpoint', detail=str(checkpoint))
+        flow.stage('resolved', 'Reading the backup', detail=str(checkpoint))
         try:
             engine, plan = _plan_restore(config, checkpoint)
             review = _restore_review(plan, config=config)

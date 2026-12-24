@@ -63,7 +63,7 @@ def _wire_workspace_verbs(sub):
     sync_p.add_argument(
         '--yes',
         action='store_true',
-        help='Approve the resolved changes without prompting',
+        help='Go ahead without asking',
     )
     sync_p.add_argument(
         '--json',
@@ -92,14 +92,14 @@ def _wire_workspace_verbs(sub):
     add_p.add_argument(
         '--yes',
         action='store_true',
-        help='Approve the resolved changes without prompting',
+        help='Go ahead without asking',
     )
     add_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP + '; applying changes requires --yes')
     remove_p = _command(sub, 'remove')
-    remove_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
+    remove_p.add_argument('workspace', metavar='WORKSPACE', help='Workspace name or NAME@SUFFIX')
     remove_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
     remove_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
-    remove_p.add_argument('--yes', action='store_true', help='Approve the resolved changes without prompting')
+    remove_p.add_argument('--yes', action='store_true', help='Go ahead without asking')
     remove_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
 
 
@@ -132,7 +132,7 @@ def _wire_lifecycle_verbs(sub):
         '--yes',
         action='store_true',
         help=(
-            'Approve the resolved changes without prompting; purge also '
+            'Go ahead without asking; purge also '
             'needs --confirm-purge PURGE'
         ),
     )
@@ -147,7 +147,7 @@ def _wire_lifecycle_verbs(sub):
     )
     relocate_p.add_argument(
         '--yes', action='store_true',
-        help='Approve the resolved changes without prompting',
+        help='Go ahead without asking',
     )
     relocate_p.add_argument(
         '--json', action='store_true',
@@ -369,7 +369,7 @@ def _wire_memory_root_verbs(sub):
         '--yes',
         action='store_true',
         help=(
-            'Approve the resolved changes without prompting; '
+            'Go ahead without asking; '
             'the 24-hour wait still applies'
         ),
     )

@@ -190,7 +190,7 @@ def _publish_fenced(
         with (exclusive_publication(), store_access(home, operation='memory import'),
               journal.ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work, ExitStack() as resources):
             crashpoint('transfer-before-snapshot')
-            report('Rechecking this device’s memories', None)
+            report('Checking this device’s memories again', None)
             plan = plan_publication(config, home=home, state=state, master_key=master_key, at=utc_now(),
                                     selected_scopes=tuple(source for source, _ in pairs))
             if plan.approval_digest(pairs) != approved_digest:

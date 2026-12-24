@@ -209,7 +209,7 @@ def cmd_remember(args) -> int:
         nullcontext() if json_mode else term.lifecycle('Saving a memory', stream=sys.stdout)
     ) as flow:
         try:
-            with term.loading('Writing to the encrypted store', flow=flow):
+            with term.loading('Saving the memory', flow=flow):
                 result = _write()
             if not isinstance(result, RememberWriteResult):
                 raise RuntimeError("the memory writer did not return a typed result")

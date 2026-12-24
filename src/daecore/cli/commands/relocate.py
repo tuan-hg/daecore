@@ -188,7 +188,7 @@ def _after_refusal(result: RelocateResult, rename_refused: str | None) -> Reloca
 
 def _move_with_progress(plan: RelocatePlan) -> RelocateResult:
     """Run the move beneath one line that shows the bytes copied, and tell a failure once, on that line."""
-    with term.task("Moving Daecore's home", stream=sys.stdout) as task:
+    with term.task("Moving Daecore's folder", stream=sys.stdout) as task:
 
         def copied(done: int, total: int) -> None:
             if done < total:

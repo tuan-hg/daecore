@@ -127,7 +127,7 @@ def memory_import(*, mixed=False, finish='kept', enough_space=True):
         for offer in offers:
             screen.approve_link(offer, input_fn=_answer_yes)
         screen.progress('Updating search', None)
-        screen.progress('Verifying saved memories', None)
+        screen.progress('Checking the saved memories', None)
         outcome = ImportOutcome(True, 'Saved memories added', exporting_device=manifest.device_label,
                                 counts={'records': added}, verified=True)
         def answer_delete():

@@ -45,7 +45,7 @@ def try_gpu(needs: UpdateNeeds, update_lock, flow) -> int | None:
         try:
             needs.execution.timing.unavailable(attempt.outcome.detail)
         except (OSError, ValueError, RuntimeError) as exc:
-            stop('GPU timing', term.reason(exc))
+            stop('The GPU could not be timed', term.reason(exc))
         return None
     return _finished(needs, attempt, flow)
 

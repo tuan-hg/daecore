@@ -584,7 +584,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
 
     rendered = capsys.readouterr().out
     assert rc == 1
-    assert 'Prior uninstall recovery applied' in rendered
+    assert 'Undid an earlier uninstall that did not finish' in rendered
     assert 'interrupted uninstall staging was rolled back' in rendered
     assert sum(v.startswith('Uninstall did not finish —') for v in closing_verdicts(rendered)) == 1
 

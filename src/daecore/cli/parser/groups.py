@@ -43,7 +43,7 @@ def _wire_memory(memory_sub):
     restore_p.add_argument('--dry-run', action='store_true', help='Verify the backup and preview replacement without restoring')
     restore_p.add_argument(
         '--yes', action='store_true',
-        help='Approve the resolved changes without prompting',
+        help='Go ahead without asking',
     )
     restore_p.add_argument(
         '--json', action='store_true',
@@ -85,7 +85,7 @@ def _wire_memory(memory_sub):
     memory_correct_p.add_argument('--reason', required=True, help='Why, in at most 256 characters')
     memory_correct_p.add_argument(
         '--yes', action='store_true',
-        help='Apply the correction without prompting',
+        help='Go ahead without asking',
     )
     memory_correct_p.add_argument(
         '--json', action='store_true',

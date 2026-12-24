@@ -484,7 +484,7 @@ def complete_publication(
                     report('Updating search', None)
 
         def embedded(done, total):
-            report('Embedding texts', (done, total))
+            report('Indexing passages', (done, total))
             if done == total:
                 updated(projected)
 
@@ -496,7 +496,7 @@ def complete_publication(
         database.acknowledge_import_projection(obligations)
         crashpoint('import-projection-acknowledged')
     index_chunk_count = len(published.current_ids)
-    report('Verifying saved memories', None)
+    report('Checking the saved memories', None)
     crashpoint('transfer-indexed-pre-verify')
 
     record_payloads, event_payloads, correction_payloads = published.payload_digests()

@@ -300,7 +300,7 @@ def _schedule(args, show) -> int:
                 close_unapproved(flow, decision, title=unfinished, unchanged='nothing was scheduled')
                 return exit_codes.FAILED
         try:
-            with term.loading('Recording the forget request', flow=flow):
+            with term.loading('Saving the forget request', flow=flow):
                 request = schedule_forget(config, plan)
         except (ForgetError, OSError) as exc:
             return _render_failure(

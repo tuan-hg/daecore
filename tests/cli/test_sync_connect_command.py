@@ -356,7 +356,7 @@ def test_connect_shows_its_plan_as_review_rows_then_one_verdict(tmp_path, monkey
     if how == '--yes':
         assert '· Approve — approved by --yes' in rows
         assert marked == [next(row for row in marked if row.startswith('✓ Codex connected'))], rows
-        assert '3 files mirrored' in rows and rc == exit_codes.OK
+        assert '3 files imported' in rows and rc == exit_codes.OK
     elif how == 'no terminal':
         # The reason is told once, on the approval's own row.
         assert marked[0].startswith('✗ Not approved — ') and marked[1].startswith('✗ Connect did not finish')

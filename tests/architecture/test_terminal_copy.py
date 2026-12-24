@@ -24,6 +24,19 @@ _FLOW_LABEL_CALLS = {'stage': 1}
 # Keyword arguments that carry copy a person reads beside the label.
 _COPY_KEYWORDS = {'detail', 'title', 'settled', 'fix'}
 
+# What a running row says Daecore is doing. One act has one word, so a check is never Verifying or Resolving.
+_WORKING_WORDS = {
+    'Adding', 'Applying', 'Catching', 'Checking', 'Choosing', 'Comparing', 'Connecting', 'Copying', 'Disconnecting',
+    'Downloading', 'Finding', 'Finishing', 'Indexing', 'Linking', 'Looking', 'Moving', 'Opening', 'Pausing', 'Planning',
+    'Preparing', 'Reading', 'Removing', 'Replacing', 'Restarting', 'Restoring', 'Resuming', 'Running', 'Saving',
+    'Starting', 'Stopping', 'Testing', 'Timing', 'Turning', 'Undoing', 'Updating', 'Waiting', 'Writing',
+}
+# Calls that name a running row, with the place of its label.
+_WORKING_CALLS = {'stage': 1, '_stage': 1, 'task': 0, 'waiting': 0, 'loading': 0, 'Progress': 0, 'showing': 0, 'work': 0,
+                  'ProgressEvent': 0, '_checking': 0, '_show': 0}
+# A step's words, before and after it ran, in setup and in an update.
+_STEP_WORDS = {'setup/bootstrap/words.py': 1, 'daemon/update/progress.py': 0}
+
 # Standard-stream writers outside the facade, each a data or protocol channel.
 _RAW_OUTPUT_OWNERS = {
     '_handover.py': 'runs on the launcher\'s Python, which cannot import the package terminal renderer',
@@ -150,6 +163,34 @@ def test_terminal_labels_are_sentence_case_without_a_trailing_period():
             if stripped.endswith('.') and not stripped.endswith('...') and '. ' not in stripped.rstrip('.'):
                 offenders.append(f'{rel}:{line} trailing period: {stripped!r}')
     assert offenders == [], '\n'.join(offenders)
+
+
+def _label_place(rel, name):
+    """Which argument of a call to ``name`` a running row shows, if any."""
+    if name == 'Step':
+        return _STEP_WORDS.get(rel)
+    if name in {'report', 'progress'}:
+        return 0 if rel.startswith('transfer/') else None
+    return _WORKING_CALLS.get(name)
+
+
+def _working_labels(rel, tree):
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', None)
+        index = _label_place(rel, name)
+        if index is None or len(node.args) <= index:
+            continue
+        # A step's own name, such as a mode, starts with a small letter.
+        yield from ((node.lineno, text) for text in _texts(node.args[index]) if text and text[0].isupper())
+
+
+def test_running_rows_share_one_vocabulary():
+    rows = [(rel, line, text) for rel, tree in _source_files() if not rel.startswith('term/')
+            for line, text in _working_labels(rel, tree)]
+    assert not [row for row in rows if row[2].split()[0] not in _WORKING_WORDS]
+    assert {text.split()[0] for _rel, _line, text in rows} == _WORKING_WORDS
 
 
 def _reasons(tree):

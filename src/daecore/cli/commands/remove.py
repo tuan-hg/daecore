@@ -79,7 +79,7 @@ def cmd_remove(args) -> int:
                 if leftover is not None:
                     plan, finish = leftover, partial(finish_leftover_removal, leftover)
                 else:
-                    with term.loading('Reading the workspace inventory', flow=flow):
+                    with term.loading('Reading what the index holds of it', flow=flow):
                         plan = plan_removal(entry)
                     finish = partial(finish_removal, entry, plan=plan)
                 if dry_run:

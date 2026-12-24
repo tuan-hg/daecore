@@ -234,7 +234,7 @@ class OrchestratorTests:
         out, err = capsys.readouterr()
         # Names the failing host's plan — a rejected host *selector* would
         # refuse with a ValueError before any host plan is resolved.
-        assert "codex planning failed" in err
+        assert "codex cannot be connected" in err
         # Planning said why, so setup adds no row of its own, and one verdict closes it.
         assert "preflight failed" not in out + err and "resolution exited" not in out + err
         assert "Setup did not finish" in out and "Nothing changed" in out

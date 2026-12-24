@@ -218,18 +218,13 @@ def _earlier_uninstall_settled(flow) -> bool:
         term.step('fail', UNFINISHED_UNINSTALL, detail=recovery.reason, stream=sys.stderr)
         return False
     if recovery.applied and recovery.status is RecoveryStatus.ROLLED_BACK:
-        term.step('ok', 'Prior uninstall recovery applied', detail=recovery.reason, persistent=True, stream=sys.stdout)
+        term.step('ok', 'Undid an earlier uninstall that did not finish', detail=recovery.reason, persistent=True,
+                  stream=sys.stdout)
     return True
 
 
 def _approve_and_apply(plan, *, flow, wizard):
     opts = plan.options
-    flow.stage(
-        'resolved',
-        'Installation plan prepared',
-        detail=f"{term.count(len(plan.setup_hosts), 'agent configuration')}; "
-               f"{term.count(len(plan.native_memory.selected), 'memory source')}",
-    )
     from daecore.approval import (
         APPROVED_BY_YES,
         ApprovalDecision,

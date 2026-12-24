@@ -25,7 +25,7 @@ def cmd_rebuild_word_index(args):
     title = 'Checking the word index' if check_only else 'Rebuilding the word index'
     with term.lifecycle(title, stream=sys.stdout) as flow:
         try:
-            with term.loading('Comparing the word index with the stored memories', flow=flow):
+            with term.loading('Checking the word index', flow=flow):
                 store = _memory_store()
                 found, _warning = complete_memory_write(
                     store, lambda: store.repair_word_index(rebuild=not check_only))
