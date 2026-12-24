@@ -1,1 +1,0 @@
-Changed which folders Daecore skips by default: it now reads folders named `build`, `dist`, `out`, `target` or `env` unless your `.gitignore` or `daecore.toml` excludes them. If your `daecore.toml` already lists these folders under `[ignore]`, delete those lines to get the change.

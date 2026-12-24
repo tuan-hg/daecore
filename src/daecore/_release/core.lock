@@ -1,1 +1,4 @@
-daecore-core==0.3.2
+daecore-core==0.3.2 \
+    --hash=sha256:1caa4df10987896bff8844f3f88e8cd64254f52a3f6cfdaf022fabdaa5323f16 \
+    --hash=sha256:0c31e67760c00115696575dfad6d90a8e919aa96aca246ef1fecc1f4bad0d1de \
+    --hash=sha256:62ba5dbe35019e14c960664b75b8a3b23d3c281a1b461be695975286ab791e24

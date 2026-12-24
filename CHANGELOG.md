@@ -6,6 +6,39 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.13 · December 23, 2026
+
+### Improved
+
+- Changed which folders Daecore skips by default: it now reads folders named `build`, `dist`, `out`, `target` or `env` unless your `.gitignore` or `daecore.toml` excludes them. If your `daecore.toml` already lists these folders under `[ignore]`, delete those lines to get the change.
+- Reduced what every setup downloads and stores by about 0.75 GiB: the search model takes a third of the space and finds about as many useful passages. Your index stays valid, and the old model is deleted a week after the update. On Apple silicon, indexing also takes about 0.55 GiB less memory.
+- Improved how fast the next search answers after a memory is saved or a file changes. Daecore now reloads the search data that the change made outdated in the background, so the search no longer waits for it.
+- Reduced the RAM of the Daecore service by about 95 MiB after a start, and by 150 MiB or more once it has indexed many files. Its first answer after a start comes sooner, it splits files into passages faster, and it no longer installs FastEmbed.
+- Reduced the GPU memory Daecore holds on NVIDIA cards by about 0.75 GiB, and by the same amount while it indexes on AMD and Intel GPUs. The search model now reads its largest table from disk, so Daecore also fits on a fuller card.
+- Reduced the RAM Daecore uses on Linux: by about 200 MiB for its service and about 60 MiB for its models on the CPU. It now gives back memory that it needed only while it loaded a model or answered a search.
+- Reduced the RAM Daecore holds on the CPU: its models give back the memory of each search when it ends, instead of keeping enough for the largest one so far.
+- Improved how fast Daecore indexes files on the CPU by reading one passage at a time. It used to pad up to four passages to the length of the longest one.
+- Reduced what a setup with CUDA downloads by about 0.9 GiB and stores by about 0.3 GiB: Daecore now fetches only the files it uses from NVIDIA's packages, and checks each one. An update that brings new CUDA packages downloads less too.
+- Reduced how much a full index build, such as `daecore refresh --all`, writes to disk. With 1,500 small files it writes over a third less, and the new index starts out less than half as large.
+- Reduced the disk space used by the encrypted query log, which keeps your searches until you delete it: new entries take about a quarter of the space.
+- Improved how fast updates and setup run on Windows: the safety checks for the reader of PDF, Word, PowerPoint and HTML files now run two at a time and take about half as long.
+- Improved the protection around the process that reads documents on Windows. It now also refuses extensions from other programs, fonts that are not installed, and libraries from another computer or an untrusted program.
+- Changed what an agent is told when it cites a file Daecore ignores: the refusal now names the pattern and the settings file it comes from.
+
+### Fixed
+
+- Fixed Daecore staying paused, and turning work away until you restarted it, when it was slow to answer just after an update, restore or similar command was interrupted.
+- Fixed `daecore refresh` failing when the search index itself is damaged and telling you to run the same command again. It now builds a new index from your files and saved memories.
+- Fixed `daecore doctor` passing its memory check after a damaged memory was first read. It now warns, gives the memory's ID and says how to remove it or get it back.
+- Fixed Daecore keeping about 0.9 GiB of RAM it no longer needed on Windows, when other programs filled the graphics card while it started. Its GPU process now gives unused RAM back every time it has loaded a model.
+- Fixed `daecore update` and other commands that pause Daecore giving up when it was only slow to answer. They now wait a few seconds longer, as `daecore restart` already does.
+- Fixed the advice `daecore update` gives when it cannot pause Daecore because the search index cannot be read or Daecore does not answer. It now names the step that lets the next update run. It used to say to run `daecore disable`, which helped in neither case.
+- Fixed `daecore doctor` saying only that it could not plan or finish its check when the search index cannot be read. It now says the index is damaged and names `daecore refresh --all`, or names the file to delete first.
+- Fixed `daecore status` sending you to `daecore doctor` for problems Doctor does not check. It now gives the fix itself for an unreadable sync or on/off setting, an unreadable index and a postponed index rebuild, and says that installing a newer version replaces an unreadable rollback record.
+- Fixed `health` sending agents to `daecore doctor` when the data that decides how many results to return is damaged, which Doctor does not check. It now says that installing a newer version replaces that data.
+- Fixed tools disagreeing on whether repeating a failed call can work (`retryable`). Every tool now says no for an out-of-date page `cursor`, and yes when data changed during a first page or another correction must finish first.
+- Fixed agents being told to retry when they quoted a project file while `daecore.toml` had a mistake. The refusal now names the setting you need to correct.
+
 ## 0.3.12 · December 22, 2026
 
 ### New

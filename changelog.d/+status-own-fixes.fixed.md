@@ -1,1 +1,0 @@
-Fixed `daecore status` sending you to `daecore doctor` for problems Doctor does not check. It now gives the fix itself for an unreadable sync or on/off setting, an unreadable index and a postponed index rebuild, and says that installing a newer version replaces an unreadable rollback record.

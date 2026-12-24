@@ -1,1 +1,0 @@
-Fixed Daecore keeping about 0.9 GiB of RAM it no longer needed on Windows, when other programs filled the graphics card while it started. Its GPU process now gives unused RAM back every time it has loaded a model.

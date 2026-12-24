@@ -1,1 +1,0 @@
-Reduced the GPU memory Daecore holds on NVIDIA cards by about 0.75 GiB, and by the same amount while it indexes on AMD and Intel GPUs. The search model now reads its largest table from disk, so Daecore also fits on a fuller card.
