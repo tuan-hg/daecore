@@ -45,15 +45,17 @@ still support extraction, links, refresh and removal.
 Useful text is retained when other content cannot be extracted. Source reports
 identify omissions, and inspected passages carry the original format, provider
 and source locations. A PDF without extractable text reports `no_text_layer`.
-PDFium reports recovery when it rebuilds a PDF's cross-reference table. The
-HTML reader reports markup errors it reads past. A file the decoder cannot
-finish is left out. In an Office file, only the parts that hold text have to be
-sound: a missing picture or a damaged theme does not matter. In a PDF or a web page, a character that text cannot hold, such as a
-NUL or half of one that a damaged font map gives, becomes the replacement
-character (U+FFFD), and `daecore sources` counts it as a replaced character. In a
-Word or PowerPoint file, common symbols of fonts such as Symbol and Wingdings
-become normal characters. Any other symbol of such a font is replaced and counted
-the same way.
+PDFium reports recovery when it rebuilds a PDF's cross-reference table. The HTML
+reader reports markup errors it reads past. A file the decoder cannot finish is
+left out. In an Office file, only the parts that hold text have to be sound: a
+missing picture or a damaged theme does not matter.
+
+In a PDF or a web page, a character that text cannot hold, such as a NUL or half
+of one that a damaged font map gives, becomes the replacement character
+(U+FFFD), and `daecore sources` counts it as a replaced character. In a Word or
+PowerPoint file, common symbols of fonts such as Symbol and Wingdings become
+normal characters. Any other symbol of such a font is replaced and counted the
+same way.
 
 | Format | Outside the extraction boundary |
 |---|---|

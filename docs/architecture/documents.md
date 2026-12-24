@@ -192,10 +192,12 @@ counts and sizes, before using any of it, and refuses a result outside it. The
 original bytes and their identity stay separate from the text made from them. No
 remote resource, macro or script is run.
 
-PDFium reads PDFs with its built-in substitute fonts. It keeps repeated page
-lines and removes soft hyphens and word-join markers from the extracted text.
-If PDFium rebuilds the cross-reference table to find the document's objects,
+PDFium reads PDFs with its built-in substitute fonts and keeps repeated page
+lines. If it rebuilds the cross-reference table to find the document's objects,
 the reader records a recovery note. HTML keeps its own parser's recovery notes.
+Daecore opens Word and PowerPoint files itself, and needs only the parts that
+hold their text. The text of every format loses its soft hyphens and word-join
+markers, so a search finds the whole word.
 
 ## Parsing has explicit resource limits
 
