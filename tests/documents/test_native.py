@@ -5,6 +5,8 @@ import copy
 import hashlib
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from daecore.documents.native import builder as native_builder
 from daecore.documents.native import form
@@ -210,6 +212,24 @@ def test_text_over_its_limit_is_refused_by_the_parent_and_stopped_in_the_decoder
         _read(wire)
     with pytest.raises(NativeLimit):
         NativeBuilder('pdf').block('paragraph', ['x' * len(wire['text'])], {'page': 1})
+
+
+_CELLS = st.builds(lambda text, rows, columns: Cell([text], rows, columns), st.sampled_from(['', ' ', 'a', 'b c']),
+                   st.integers(0, 4), st.integers(0, 3))
+
+
+@given(st.lists(st.lists(_CELLS, max_size=4), max_size=5))
+@example([[Cell([''], rows=2), Cell([''])], [Cell(['Words'])]])
+def test_every_table_the_decoder_builds_passes_the_parents_check(rows):
+    """A row with no text is left out, so a cell it starts is written first in a later row and copies nothing."""
+    builder = NativeBuilder('html')
+    built = builder.table(rows, {'block': 1})
+    result = _read(builder.finish(), format='html')
+    authored = [cell.pieces[0] for row in rows for cell in row if cell.pieces[0].strip()]
+    assert built == (result.disposition == 'parsed') == bool(authored)
+    text = result.document.text
+    written = [text[cell.span.start:cell.span.end] for unit in result.units for cell in unit.cells if not cell.inherited]
+    assert [words for words in written if words] == authored
 
 
 def _table_steps(count: int) -> int:

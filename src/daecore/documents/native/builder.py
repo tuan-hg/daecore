@@ -6,7 +6,7 @@ from typing import Any
 
 from daecore.documents.native import form
 from daecore.documents.native.pieces import Cell, Piece, PieceWriter, Written
-from daecore.documents.native.table_grid import TableGrid
+from daecore.documents.native.table_grid import PlacedCell, TableGrid
 
 # Notes kept back for those with no place, which hold what a full document adds: one per reason the decoders write.
 UNPLACED_NOTES = 64
@@ -61,11 +61,18 @@ class NativeBuilder:
         """A table from its authored cells, row by row; False when no cell holds text. A row with no text is left
         out."""
         lines = [row for row in TableGrid(rows, self._writer.write, self._admit_cells)
-                 if any(cell.written.text for cell, _inherited in row)]
+                 if any(cell.written.text for cell in row)]
         if not lines:
             return False
         start = self._open_unit()
-        cells = [cell for number, line in enumerate(lines) for cell in self._table_line(line, first=not number)]
+        cells: list[dict] = []
+        # A cell shown again copies an authored cell only once that is written, and a row left out writes none.
+        written: set[PlacedCell] = set()
+        for number, line in enumerate(lines):
+            for position, cell in enumerate(line):
+                self._write(' | ' if position else '\n' if number else '')
+                cells.append(self._table_cell(cell, copied=cell in written))
+                written.add(cell)
         self._units.append({'kind': 'table', 'start': start, 'end': self._length, 'location': dict(location),
                             'cells': cells})
         return True
@@ -75,16 +82,12 @@ class NativeBuilder:
         if self._cells > form.CELLS:
             raise NativeLimit(f'extracted document table cell limit exceeded ({form.CELLS:,} cells)')
 
-    def _table_line(self, line, *, first: bool) -> Iterable[dict]:
-        separator = '' if first else '\n'
-        for cell, inherited in line:
-            self._write(separator)
-            separator = ' | '
-            start = self._write(cell.written.text)
-            if not inherited:
-                self._place(start, cell.written)
-            yield {'start': start, 'end': self._length, 'row': cell.row, 'column': cell.column,
-                   'rows': cell.rows, 'columns': cell.columns, **({'inherited': True} if inherited else {})}
+    def _table_cell(self, cell: PlacedCell, *, copied: bool) -> dict:
+        start = self._write(cell.written.text)
+        if not copied:
+            self._place(start, cell.written)
+        return {'start': start, 'end': self._length, 'row': cell.row, 'column': cell.column, 'rows': cell.rows,
+                'columns': cell.columns, **({'inherited': True} if copied else {})}
 
     def anchor(self, name: str) -> None:
         """A named destination between units: it lands at the start of the next unit."""

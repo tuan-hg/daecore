@@ -19,8 +19,8 @@ class PlacedCell:
 
 
 class TableGrid:
-    """Each cell takes the first grid column no earlier cell covers. A cell that spans rows is shown again, as an
-    inherited copy, in each later row it covers."""
+    """Each cell takes the first grid column no earlier cell covers. A cell that spans rows is shown again in each
+    later row it covers."""
 
     def __init__(self, rows: Sequence[Sequence[Cell]], write: Callable[..., Written],
                  admit: Callable[[int], None]):
@@ -31,21 +31,21 @@ class TableGrid:
         # The cells an earlier row's spanning cell covers, by row and then column.
         self._covered: dict[int, dict[int, PlacedCell]] = {}
 
-    def __iter__(self) -> Iterator[list[tuple[PlacedCell, bool]]]:
-        """Each row's cells in column order, and whether the cell is an inherited copy."""
+    def __iter__(self) -> Iterator[list[PlacedCell]]:
+        """The cells each row shows, in column order."""
         for number, cells in enumerate(self._rows):
             yield list(self._row(number, deque(cells)))
 
-    def _row(self, number: int, waiting: deque[Cell]) -> Iterator[tuple[PlacedCell, bool]]:
+    def _row(self, number: int, waiting: deque[Cell]) -> Iterator[PlacedCell]:
         above = self._covered.pop(number, {})
         column = 0
         while True:
             if (covering := above.get(column)) is not None:
-                yield covering, True
+                yield covering
                 column += covering.columns
             elif waiting:
                 placed = self._place(waiting.popleft(), number, column)
-                yield placed, False
+                yield placed
                 column += placed.columns
             elif later := [covered for covered in above if covered > column]:
                 column = min(later)

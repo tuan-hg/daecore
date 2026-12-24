@@ -800,6 +800,36 @@ def test_merged_powerpoint_cells_keep_their_spans(tmp_path):
     ]
 
 
+def _table_opening_with_an_empty_row(path):
+    """Two rows and two columns: an empty first row, whose first cell also spans the second, and one filled cell."""
+    if path.suffix == '.html':
+        path.write_text('<table><tr><td rowspan="2"></td><td></td></tr><tr><td>Words</td></tr></table>', encoding='utf-8')
+        return path
+    if path.suffix == '.docx':
+        from docx import Document
+
+        document = Document()
+        table = document.add_table(rows=2, cols=2)
+    else:
+        from pptx import Presentation
+
+        document = Presentation()
+        slide = document.slides.add_slide(document.slide_layouts[6])
+        table = slide.shapes.add_table(2, 2, 0, 0, 1000, 1000).table
+    table.cell(0, 0).merge(table.cell(1, 0))
+    table.cell(1, 1).text = 'Words'
+    document.save(path)
+    return path
+
+
+@pytest.mark.parametrize('suffix', ['html', 'docx', 'pptx'])
+def test_a_table_opening_with_an_empty_row_and_an_empty_merged_cell_is_read(tmp_path, suffix):
+    outcome = decoded(_table_opening_with_an_empty_row(tmp_path / f'empty-corner.{suffix}'))
+    assert outcome.text.endswith(' | Words')
+    # The empty corner keeps its place in the first row, and nothing is copied from the row left out.
+    assert _cells(outcome) == [('', 0, 0, 2, 1, False), ('Words', 1, 1, 1, 1, False)]
+
+
 def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(tmp_path):
     path = tmp_path / 'literal.html'
     path.write_text('<html><body><h1>Cost *limit* &lt;value&gt; {#authored} ###</h1>'
