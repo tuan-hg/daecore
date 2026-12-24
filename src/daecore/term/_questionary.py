@@ -1,11 +1,5 @@
-"""Shared visual language for Questionary-backed interactive checklists.
-
-Selection and cursor position are communicated by durable symbols (``●`` and
-the pointer), not by painting an entire terminal row. Full-row backgrounds and
-reverse video are intentionally forbidden: terminal themes vary widely, and
-both can turn a legible foreground accent into the low-contrast slab seen on
-some Windows Terminal palettes.
-"""
+"""The look of interactive checklists. Marks show what is ticked and where the cursor stands: a painted row turns into a
+low-contrast slab in some Windows Terminal schemes."""
 from __future__ import annotations
 
 from prompt_toolkit.styles import Style
@@ -30,20 +24,11 @@ def checklist_style() -> Style:
     ])
 
 
-def checklist_title(
-    name: str,
-    meta: str,
-    detail: str,
-    *,
-    name_width: int,
-    meta_width: int,
-) -> list[tuple[str, str]]:
-    """Build a stable three-column title with role-specific hierarchy."""
-    return [
-        ('class:choice-name', f'{name:<{name_width}}  '),
-        ('class:choice-meta', f'{meta:<{meta_width}}  '),
-        ('class:choice-detail', detail),
-    ]
+def checklist_title(name: str, detail: str, *, name_width: int, note: str = '',
+                    note_width: int = 0) -> list[tuple[str, str]]:
+    """One choice in aligned columns: its name, a short note such as a count when the list has one, and its detail."""
+    between = [('class:choice-meta', f'{note:<{note_width}}  ')] if note_width else []
+    return [('class:choice-name', f'{name:<{name_width}}  '), *between, ('class:choice-detail', detail)]
 
 
 def checklist_separator(label: str, context: str) -> str:

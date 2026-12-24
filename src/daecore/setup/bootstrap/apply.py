@@ -422,13 +422,14 @@ def _unmet_agent_files(setup_plan) -> StepResult | None:
     for item in (item for host in setup_plan.host_plans if host.enabled for item in host.items):
         found.setdefault(item.merge_plan.action, []).append(str(item.target_path))
     if refused := found.get(MergeAction.ORPHAN_FILE_NO_MARKER):
-        return StepResult('setup', 'failed', 1, 'selected host targets were refused because ownership '
-                                                f'could not be proven: {", ".join(refused)}')
+        return StepResult('setup', 'failed', 1, f'Daecore cannot prove that it owns {", ".join(refused)}; move aside '
+                                                'what you wrote there yourself, then run `daecore setup` again')
     unmet = []
     if (kept := found.get(MergeAction.CUSTOMIZED)) and not setup_plan.options.refresh_templates:
-        unmet.append(f'approved preservation of customized host content: {", ".join(kept)}; rerun with --refresh-templates')
+        unmet.append(f'your own edits stay in {", ".join(kept)}; `daecore setup --refresh-templates` replaces them')
     if awaited := found.get(MergeAction.AWAITS_HOST_FILE):
-        unmet.append(f'the host has not created {", ".join(awaited)}; start the host once, then run daecore setup again')
+        unmet.append(f'the agent app has not created {", ".join(awaited)}; start the app once, then run `daecore setup` '
+                     'again')
     return StepResult('setup', 'skipped', 4, '. '.join(unmet)) if unmet else None
 
 

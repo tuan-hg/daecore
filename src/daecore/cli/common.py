@@ -82,7 +82,7 @@ def host_memory_floor_refusal(exc, *, subject: str):
     if shortfall:
         detail = f'{detail} About {term.format_bytes(int(shortfall * (1 << 20)))} more must be free.'
     return HostMemoryFloorRefusal(
-        title=f'{subject} cannot run on this host right now',
+        title=f'{subject} cannot run on this computer now',
         detail=detail,
-        fix='free host memory, then: daecore refresh',
+        fix='close other programs to free memory, then run `daecore refresh`',
     )

@@ -114,18 +114,18 @@ class TestRefusalRendering:
         )
         assert refusal is not None
         assert 'more must be free' in refusal.detail
-        assert refusal.fix.startswith('free host memory')
+        assert refusal.fix.startswith('close other programs')
 
     def test_the_floor_names_the_precondition_not_the_command(self):
         refusal = host_memory_floor_refusal(
             residency.ResidencyEscalationRequired(_floor_decision()),
             subject="refresh",
         )
-        assert refusal.title == "refresh cannot run on this host right now"
+        assert refusal.title == "refresh cannot run on this computer now"
         assert "296 MiB more must be free" in refusal.detail
         assert "maintenance" not in refusal.detail
         # Still names the command, but only behind the thing that has to change.
-        assert refusal.fix.startswith("free host memory")
+        assert refusal.fix.startswith("close other programs")
         assert refusal.fix != "daecore refresh"
 
     def test_a_host_at_the_reduced_batch_floor_is_admitted(self):
@@ -178,8 +178,8 @@ class TestRefreshSurfaces:
 
         err = capsys.readouterr().err
         assert rc == exit_codes.FAILED
-        assert 'refresh cannot run on this host right now' in err
-        assert 'fix: free host memory' in err
+        assert 'refresh cannot run on this computer now' in err
+        assert 'fix: close other programs to free memory' in err
         # Exactly one next action, and it is not the one that loops.
         assert err.count('fix: ') == 1
         assert 'Traceback' not in err

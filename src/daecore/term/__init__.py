@@ -81,7 +81,6 @@ from daecore.term.tables import (  # noqa: F401
     bar_cells,
     distribution,
     panel,
-    report,
     review,
 )
 from daecore.term.verdicts import (  # noqa: F401

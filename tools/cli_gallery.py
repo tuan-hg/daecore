@@ -314,9 +314,9 @@ def prompts():
     term.typed_confirm(r'Delete Daecore and all memory in C:\Users\person\.daecore? This cannot be undone.',
                        expected='PURGE', input_fn=lambda: 'cancel')
     term.block('cancel')
-    term.header('Host checklist (static preview)')
+    term.header('Agent checklist (static preview)')
     for selected, name, detail in [(True, 'Codex', 'Detected'), (False, 'Grok Build (Cursor)', 'Available')]:
-        title = checklist_title(name, 'user', detail, name_width=19, meta_width=5)
+        title = checklist_title(name, detail, name_width=19)
         mark = term.glyph('●' if selected else '○')
         term.paragraph(mark + ' ' + ''.join(text for _role, text in title), indent=2)
     term.block(help_text(CHECKLIST_INSTRUCTION, stream=sys.stdout, indent=2))

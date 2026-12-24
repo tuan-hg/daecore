@@ -321,25 +321,13 @@ def _ask_checklist(groups):
     )
 
     labels = [(provider_for_kind(group[0].kind).display_name, _file_count(group), group) for group in groups]
-    name_width = max(len(name) for name, _meta, _group in labels)
-    meta_width = max(len(meta) for _name, meta, _group in labels)
-    choices = [
-        questionary.Choice(
-            title=checklist_title(
-                name,
-                meta,
-                _folders(group),
-                name_width=name_width,
-                meta_width=meta_width,
-            ),
-            value=group,
-            checked=True,
-        )
-        for name, meta, group in labels
-    ]
+    widths = {'name_width': max(len(name) for name, _files, _group in labels),
+              'note_width': max(len(files) for _name, files, _group in labels)}
+    choices = [questionary.Choice(title=checklist_title(name, _folders(group), note=files, **widths), value=group,
+                                  checked=True) for name, files, group in labels]
     with term.suspend_live_output(stream=sys.stderr):
         return questionary.checkbox(
-            'Select agent memory sources to connect:',
+            'Which agent memory should Daecore read?',
             choices=choices,
             instruction=CHECKLIST_INSTRUCTION,
             style=checklist_style(),

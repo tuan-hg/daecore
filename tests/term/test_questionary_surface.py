@@ -30,24 +30,13 @@ def test_checklist_style_marks_focus_with_weight_never_colour() -> None:
 def test_checklist_title_uses_stable_visual_columns() -> None:
     from daecore.term._questionary import checklist_title
 
-    title = checklist_title(
-        'Codex CLI',
-        'user',
-        'MCP server in ~/.codex/config.toml',
-        name_width=11,
-        meta_width=9,
-    )
-
-    assert title == [
-        ('class:choice-name', 'Codex CLI    '),
-        ('class:choice-meta', 'user       '),
-        ('class:choice-detail', 'MCP server in ~/.codex/config.toml'),
-    ]
+    detail = ('class:choice-detail', 'MCP server in ~/.codex/config.toml')
+    assert checklist_title('Codex CLI', detail[1], name_width=11, note='3 files', note_width=9) == [
+        ('class:choice-name', 'Codex CLI    '), ('class:choice-meta', '3 files    '), detail]
+    assert checklist_title('Codex CLI', detail[1], name_width=11) == [('class:choice-name', 'Codex CLI    '), detail]
 
 
 def test_checklist_separator_is_compact_and_structural() -> None:
     from daecore.term._questionary import checklist_separator
 
-    assert checklist_separator('Agent integrations', 'user scope · every workspace') == (
-        '── Agent integrations · user scope · every workspace ──'
-    )
+    assert checklist_separator('Agents', 'connected for every workspace') == '── Agents · connected for every workspace ──'

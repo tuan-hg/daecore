@@ -257,7 +257,7 @@ def test_source_picker_freezes_only_the_selection_and_cancellation_stops_prepara
             finally:
                 plan.close()
     assert consent_state() == {}
-    assert captured["message"] == "Select agent memory sources to connect:"
+    assert captured["message"] == "Which agent memory should Daecore read?"
     assert captured["instruction"] == "↑↓ move  ·  space toggle  ·  enter confirm"
     assert [style for style, _text in captured["choices"][0].title] == [
         "class:choice-name",

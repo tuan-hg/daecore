@@ -923,13 +923,13 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False,
                         'opencode': False, 'antigravity': False, 'devin': False, 'hermes': False,
                         'shared': True}
-    assert captured['message'] == 'Select hosts to set up:'
+    assert captured['message'] == 'Which agents should use Daecore?'
     assert captured['instruction'] == '↑↓ move  ·  space toggle  ·  enter confirm'
     choices = captured['choices']
     assert [c.value for c in choices if isinstance(c, Choice)] == list(HOST_KEYS)
     assert all(isinstance(c.title, list) for c in choices if isinstance(c, Choice))
     assert [c.title for c in choices if isinstance(c, Separator)] == [
-        '── Agent hosts · user scope · every workspace ──',
+        '── Agents · connected for every workspace ──',
     ]
     rules = dict(captured['style'].style_rules)
     assert 'bg:' not in rules['selected']

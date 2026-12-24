@@ -470,55 +470,6 @@ class TestLifecycleFlow:
         assert visible[-1].startswith("✓ Ready")
 
 
-class TestReport:
-    def test_details_align_to_one_column_off_tty(self):
-        rows = [
-            ("ok", "python", "3.12.5"),
-            ("warn", "source-quality", "9 low-confidence shapes flagged"),
-            ("ok", "keychain-unreachable-at-startup", "reachable"),
-        ]
-        out = io.StringIO()
-        term.report(rows, stream=out)
-        text = out.getvalue()
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        assert len(lines) == 3  # off-tty: one un-wrapped line per row, no hanging indent
-        value_col = max(len(r[1]) for r in rows) + 6  # padded labels + two-space gutter
-        for ln, (_, _, val) in zip(lines, rows, strict=True):
-            assert ln[value_col:].startswith(val)  # detail sits at the fixed column
-        # Checklist shape: every row keeps its status glyph (state IS the data).
-        assert "+ python" in text and "! source-quality" in text
-        assert "·" not in text and ". " not in text  # dot leaders retired
-        assert "\x1b[" not in text  # no ANSI off a non-tty stream
-
-    def test_empty_detail_renders_bare_row(self):
-        out = io.StringIO()
-        term.report([("ok", "setup", "")], stream=out)
-        line = out.getvalue().strip()
-        assert line == "+ setup"  # bare mark + label, nothing else
-        assert "." not in line and "·" not in line
-
-    def test_wraps_with_hanging_indent_on_tty(self, monkeypatch):
-        monkeypatch.setenv("COLUMNS", "50")
-        monkeypatch.setenv("NO_COLOR", "1")  # plain text, but still unicode + wrapped
-
-        class _FakeTTY(io.StringIO):
-            encoding = "utf-8"
-
-            def isatty(self):
-                return True
-
-        out = _FakeTTY()
-        detail = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"
-        term.report([("ok", "lbl", detail)], stream=out)
-        lines = out.getvalue().splitlines()
-        assert len(lines) > 1  # the long value wrapped
-        assert lines[0].startswith("  ✓ lbl  alpha")  # label, gutter, first chunk
-        value_col = len("lbl") + 6
-        for cont in lines[1:]:
-            # Continuation aligns under the value column, never under the label.
-            assert cont.startswith(" " * value_col)
-            assert cont[value_col] != " "
-
 
 class TestTask:
     def test_captured_task_prints_only_its_settled_row(self):

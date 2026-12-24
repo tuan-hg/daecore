@@ -163,7 +163,7 @@ class RuntimeConfigurationProvider(Check):
         if level.unsupported:
             details.append("This system could not apply the document reader's sandbox.")
         if artifacts.unassessable:
-            details.append('The selected runtime also has unreadable host integration files.')
+            details.append('Some files that connect your agents could not be read either.')
         elif stale:
             details.append('Installed launch files also need updating.')
         return self._result(

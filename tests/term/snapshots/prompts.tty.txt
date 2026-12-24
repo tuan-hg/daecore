@@ -4,7 +4,7 @@ Delete Daecore and all memory in C:\Users\person\.daecore? This cannot be undone
   type 'PURGE' to proceed, anything else aborts
 > cancel
 
-Host checklist (static preview)
-  ● Codex                user   Detected
-  ○ Grok Build (Cursor)  user   Available
+Agent checklist (static preview)
+  ● Codex                Detected
+  ○ Grok Build (Cursor)  Available
   ↑↓ move  ·  space toggle  ·  enter confirm

@@ -1,8 +1,9 @@
-"""Setup host selection, approval prompts and human-readable results."""
+"""Focused setup's questions: which agents to connect, whether to change their files, and what a check found."""
 from __future__ import annotations
 
 import os
 import sys
+from itertools import dropwhile
 from pathlib import Path
 
 from daecore import term
@@ -27,9 +28,8 @@ _REFRESH = 'daecore setup --refresh-templates'
 # Set in a merge plan's metadata on a file the person chose to keep at the refresh prompt.
 KEPT = 'kept_by_choice'
 
-# Width of the fixed scope tag column, so the description column lines up.
-_SCOPE_TAG = 'user'
-
+# A file with one of these actions is not written, so there is nothing to ask about it.
+_UNWRITTEN = (MergeAction.NOOP, *UNPLACED_ACTIONS)
 
 
 def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
@@ -53,10 +53,10 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
         close_unapproved,
     )
 
+    per_file = opts.refresh_templates and opts.prompt_on_tty
+
     def decide():
-        # Refresh has a per-file selection flow. An interactive [a]ll and --yes
-        # both approve every displayed action; declines become NOOP before apply.
-        if opts.refresh_templates and opts.prompt_on_tty and has_writes(plans):
+        if per_file and has_writes(plans):
             approve_replacements(plans)
             if has_writes(plans):
                 return ApprovalDecision(ApprovalStatus.APPROVED, 'you chose each file')
@@ -88,101 +88,57 @@ def _question(plan: ResolvedSetupPlan) -> str:
 
 
 def approve_replacements(plans: list[HostPlan]) -> None:
-    """Per-file `[y/n/a/q]` prompt for `--refresh-templates`.
+    """Ask about each file that `--refresh-templates` would change.
 
-    `[a]ll` flips every remaining item's plan to action-effective
-    (leave action intact; the caller's `skip_customized=False` already
-    permits writes). `[q]uit` flags subsequent items as skipped by
-    forcing their action to NOOP. `[n]o` flags this item only.
+    A file the person keeps becomes a NOOP in the plan itself, so read the plan only after this returns."""
+    items = [item for host_plan in plans if host_plan.enabled for item in host_plan.items]
+    for item in [item for item in items if item.merge_plan.action not in _UNWRITTEN]:
+        answer = _ask_about(item)
+        if answer == 'all':
+            return
+        if answer == 'quit':
+            _keep_from(item, items)
+            return
+        if answer == 'no':
+            _keep(item, 'user declined refresh-templates for this file')
 
-    ``MergePlan`` is mutable-by-design here: each item's
-    ``merge_plan.action`` becomes ``MergeAction.NOOP`` when declined
-    (or stays as-is for `[y]es`) in place as the
-    operator answers. Callers downstream of this prompt should not
-    assume read-only semantics post-prompt; build the plan, run the
-    prompt, then inspect the (possibly-mutated) actions before
-    dispatch.
-    """
-    accept_all = False
-    for host_plan in plans:
-        if not host_plan.enabled:
-            continue
-        for item in host_plan.items:
-            # A refused target writes nothing, so there is nothing to approve.
-            if item.merge_plan.action in (MergeAction.NOOP, *UNPLACED_ACTIONS):
-                continue
-            if accept_all:
-                continue
-            term.step(
-                'info',
-                f'{action_words(item, refresh_templates=True)}: {_shorten_path(item.target_path)}',
-                stream=sys.stderr,
-            )
-            if item.merge_plan.diff_preview:
-                preview = '\n'.join(
-                    f'    {line}'
-                    for line in item.merge_plan.diff_preview.splitlines()[:30]
-                )
-                term.block('  diff (first 30 lines)\n' + preview, stream=sys.stderr)
-            try:
-                ans = term.choose(
-                    'Change this file?',
-                    [
-                        ('y', 'yes, change this file'),
-                        ('n', 'no, keep this file'),
-                        ('a', 'change this and every remaining file'),
-                        ('q', 'quit and keep every remaining file'),
-                    ],
-                    default='n',
-                    stream=sys.stderr,
-                )
-            except (EOFError, RuntimeError):
-                ans = 'n'
-            if ans.startswith('a'):
-                accept_all = True
-            elif ans.startswith('q'):
-                _keep(item, 'user quit refresh-templates loop')
-                # Mark the rest as NOOP too.
-                _flag_remaining_noop(plans, item)
-                return
-            elif not ans.startswith('y'):
-                _keep(item, 'user declined refresh-templates for this file')
+
+def _keep_from(first: PlanItem, items: list[PlanItem]) -> None:
+    """Leave ``first`` and every file after it as they are."""
+    for item in dropwhile(lambda item: item is not first, items):
+        _keep(item, 'user quit refresh-templates loop')
+
+
+def _ask_about(item: PlanItem) -> str:
+    """Show what one file would change and return the answer; without a terminal the file stays."""
+    term.step('info', f'{action_words(item, refresh_templates=True)}: {_shorten_path(item.target_path)}',
+              stream=sys.stderr)
+    if item.merge_plan.diff_preview:
+        lines = item.merge_plan.diff_preview.splitlines()[:30]
+        term.block('\n'.join(['  diff (first 30 lines)', *(f'    {line}' for line in lines)]), stream=sys.stderr)
+    answers = {'y': 'yes', 'n': 'no', 'a': 'all', 'q': 'quit'}
+    try:
+        return answers[term.choose('Change this file?', [
+            ('y', 'yes, change this file'),
+            ('n', 'no, keep this file'),
+            ('a', 'change this and every remaining file'),
+            ('q', 'quit and keep every remaining file'),
+        ], default='n', stream=sys.stderr)]
+    except (EOFError, RuntimeError):
+        return 'no'
 
 
 def _keep(item: PlanItem, rationale: str) -> None:
     """Leave a file as it is because the person chose to; a file with nothing to change stays unmarked."""
-    if item.merge_plan.action not in (MergeAction.NOOP, *UNPLACED_ACTIONS):
+    if item.merge_plan.action not in _UNWRITTEN:
         item.merge_plan.metadata[KEPT] = True
     item.merge_plan.action = MergeAction.NOOP
     item.merge_plan.rationale = rationale
 
 
-
-def _flag_remaining_noop(plans: list[HostPlan], current_item: PlanItem) -> None:
-    """Mark every plan item after `current_item` as NOOP — `quit` semantics."""
-    seen_current = False
-    for host_plan in plans:
-        if not host_plan.enabled:
-            continue
-        for item in host_plan.items:
-            if not seen_current:
-                if item is current_item:
-                    seen_current = True
-                continue
-            _keep(item, 'user quit refresh-templates loop')
-
-
-
-def pick_hosts(
-    signals: dict,
-    *,
-    connected: bool = False,
-) -> dict[str, bool]:
-    """Render the questionary checklist; return enabled-hosts mapping.
-
-    Falls back to a plain stdin loop when `questionary` isn't installed,
-    so the CLI still works in minimal environments.
-    """
+def pick_hosts(signals: dict, *, connected: bool = False) -> dict[str, bool]:
+    """Ask which agents to connect, with those found on this computer ticked. ``connected`` continues a screen that
+    already has its title."""
     try:
         import questionary
     except ImportError:
@@ -195,80 +151,62 @@ def pick_hosts(
         checklist_title,
     )
 
-    name_w = max(len(entry.title) for entry in HOST_INTEGRATIONS)
-    choices: list = [
-        questionary.Separator(
-            checklist_separator('Agent hosts', 'user scope · every workspace'),
-        ),
-    ]
-    for entry in HOST_INTEGRATIONS:
-        label = checklist_title(
-            entry.title,
-            _SCOPE_TAG,
-            entry.summary,
-            name_width=name_w,
-            meta_width=len(_SCOPE_TAG),
-        )
-        choices.append(questionary.Choice(
-            label, value=entry.key, checked=signals[entry.key].detected,
-        ))
-
+    names = max(len(entry.title) for entry in HOST_INTEGRATIONS)
+    choices: list = [questionary.Separator(checklist_separator('Agents', 'connected for every workspace'))]
+    choices.extend(
+        questionary.Choice(checklist_title(entry.title, entry.summary, name_width=names), value=entry.key,
+                           checked=signals[entry.key].detected)
+        for entry in HOST_INTEGRATIONS)
     if not connected:
-        term.header(
-            'Set up Daecore',
-            'choose agent hosts',
-            stream=sys.stderr,
-        )
+        term.header('Set up Daecore', 'choose agents', stream=sys.stderr)
     with term.suspend_live_output(stream=sys.stderr):
-        picked = questionary.checkbox(
-            'Select hosts to set up:',
-            choices=choices,
-            instruction=CHECKLIST_INSTRUCTION,
-            style=checklist_style(),
-        ).ask()
+        picked = questionary.checkbox('Which agents should use Daecore?', choices=choices,
+                                      instruction=CHECKLIST_INSTRUCTION, style=checklist_style()).ask()
     if picked is None:
         raise KeyboardInterrupt
-    return {h: (h in picked) for h in HOST_KEYS}
+    return {host: host in picked for host in HOST_KEYS}
 
 
-
-def _stdin_pick(
-    signals: dict,
-    *,
-    connected: bool = False,
-) -> dict[str, bool]:
-    """Plain y/n fallback for when questionary (the TTY UI) isn't available."""
+def _stdin_pick(signals: dict, *, connected: bool = False) -> dict[str, bool]:
+    """Ask about one agent after the other, where the checklist cannot be drawn."""
     if not connected:
-        term.header('Set up Daecore', 'pick hosts', stream=sys.stderr)
-    name_w = max(len(entry.title) for entry in HOST_INTEGRATIONS)
+        term.header('Set up Daecore', 'choose agents', stream=sys.stderr)
+    names = max(len(entry.title) for entry in HOST_INTEGRATIONS)
     enabled: dict[str, bool] = {}
     for entry in HOST_INTEGRATIONS:
-        default_on = signals[entry.key].detected
+        found = signals[entry.key].detected
         try:
-            enabled[entry.key] = term.confirm(
-                f'{entry.title:<{name_w}}  {_SCOPE_TAG}  {entry.summary}',
-                default=default_on,
-                stream=sys.stderr,
-            )
+            enabled[entry.key] = term.confirm(f'{entry.title:<{names}}  {entry.summary}', default=found,
+                                              stream=sys.stderr)
         except (EOFError, RuntimeError):
-            enabled[entry.key] = default_on
+            enabled[entry.key] = found
     return enabled
-
 
 
 def show_failed_writes(report) -> None:
     """One row for each file setup could not write, with the reason."""
-    from daecore import term
+    for outcome in report.outcomes if report.failed else ():
+        if outcome.status == 'failed':
+            term.step('fail', _shorten_path(outcome.item.target_path), detail=str(outcome.error), stream=sys.stdout)
 
-    if report.failed:
-        term.report(
-            [
-                ('fail', _shorten_path(o.item.target_path), str(o.error))
-                for o in report.outcomes if o.status == 'failed'
-            ],
-            stream=sys.stdout,
-        )
 
+def _outdated(plans: list[HostPlan]) -> list[tuple[str, str, str]]:
+    """Each agent file that is not current: its path, what is wrong and what makes it current."""
+    found = [(host_plan.host, item, item.merge_plan.action) for host_plan in plans if host_plan.enabled
+             for item in host_plan.items if item.merge_plan.action is not MergeAction.NOOP]
+    return [(_shorten_path(item.target_path), 'no longer used' if item.retires is not None else CHECK_STATES[action],
+             _check_fix(host, action)) for host, item, action in found]
+
+
+def _check_fix(host: str, action: MergeAction) -> str:
+    """A refresh cannot clear a file Daecore cannot prove it owns, or one the agent app has not made."""
+    from .review import start_once
+
+    if action is MergeAction.AWAITS_HOST_FILE:
+        return start_once(host)
+    if action is MergeAction.ORPHAN_FILE_NO_MARKER:
+        return f'move aside what Daecore cannot prove it owns, then run `{_REFRESH}`'
+    return _REFRESH
 
 
 def report_check(plans: list[HostPlan], *, flow, blocked: bool = False) -> int:
@@ -277,49 +215,23 @@ def report_check(plans: list[HostPlan], *, flow, blocked: bool = False) -> int:
 
     ``blocked`` says an uninstall keeps Daecore from starting, which the caller has named. Only full setup
     lifts it, and a refresh is refused until then, so full setup is the one fix and the check exits 1."""
-    from .review import start_once
-
-    rows, fixes = [], []
-    for host_plan in plans:
-        if not host_plan.enabled:
-            continue
-        for item in host_plan.items:
-            action = item.merge_plan.action
-            if action is MergeAction.NOOP:
-                continue
-            rows.append((_shorten_path(item.target_path),
-                         'no longer used' if item.retires is not None else CHECK_STATES[action]))
-            # A refresh cannot clear a file Daecore cannot prove it owns, or one the agent app has not made.
-            fix = (start_once(host_plan.host) if action is MergeAction.AWAITS_HOST_FILE
-                   else f'move aside what Daecore cannot prove it owns, then run `{_REFRESH}`'
-                   if action is MergeAction.ORPHAN_FILE_NO_MARKER else _REFRESH)
-            if fix not in fixes:
-                fixes.append(fix)
+    rows = _outdated(plans)
     if not rows and not blocked:
         flow.finish('complete', title='Agent connection files are current')
         return 0
-    for target, state in rows:
+    for target, state, _fix in rows:
         term.step('warn', target, detail=state, persistent=True, stream=sys.stdout)
-    if blocked:
-        flow.finish('failed', title='Daecore cannot start until setup finishes')
-        fixes = ['daecore setup']
-    else:
-        flow.finish('failed', title=f'{term.count(len(rows), "file")} {"needs" if len(rows) == 1 else "need"} updating')
-    for fix in fixes:
+    needs = 'needs' if len(rows) == 1 else 'need'
+    flow.finish('failed', title='Daecore cannot start until setup finishes' if blocked
+                else f'{term.count(len(rows), "file")} {needs} updating')
+    for fix in ['daecore setup'] if blocked else dict.fromkeys(fix for _target, _state, fix in rows):
         term.fix_hint(fix, stream=sys.stdout)
     return 1
 
 
-
-def _shorten_path(p: Path) -> str:
-    """Render `p` relative to CWD when possible, else absolute."""
-    try:
-        rel = p.relative_to(Path.cwd())
-        return str(rel).replace(os.sep, '/')
-    except ValueError:
-        # Outside CWD — use ~/ shorthand for home-relative paths.
-        try:
-            rel = p.relative_to(Path.home())
-            return ('~/' + str(rel).replace(os.sep, '/'))
-        except ValueError:
-            return str(p)
+def _shorten_path(path: Path) -> str:
+    """``path`` from the current folder or from the home folder when it is inside one, else whole."""
+    for base, prefix in ((Path.cwd(), ''), (Path.home(), '~/')):
+        if path.is_relative_to(base):
+            return prefix + str(path.relative_to(base)).replace(os.sep, '/')
+    return str(path)

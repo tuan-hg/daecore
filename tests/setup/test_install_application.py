@@ -1059,7 +1059,7 @@ def test_a_host_that_has_not_created_its_files_leaves_install_incomplete(corpus,
     _, result = apply(corpus, install_commands["commands"], host=("codex", "hermes"))
     setup = next(step for step in result.steps if step.name == "setup")
     assert (result.exit_code, setup.status) == (4, "skipped")
-    assert "SOUL.md" in setup.note and "start the host once" in setup.note
+    assert "SOUL.md" in setup.note and "start the app once" in setup.note
     assert not hermes.exists()
     waiting = next(receipt for receipt in result.host_activations if receipt.host == "hermes")
     assert waiting.evidence_class == "host_files_awaited"

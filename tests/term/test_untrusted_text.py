@@ -12,7 +12,7 @@ from daecore.term._prompt import choose, typed_confirm
 PAYLOAD = 'evidence\x1b[2J\x1b[8mhidden\x1b]52;c;YQ==\x07\rforged\u202e label'
 
 
-@pytest.mark.parametrize('surface', ['block', 'paragraph', 'header', 'section', 'step', 'report', 'panel', 'summary', 'emit', 'confirm', 'choice', 'typed'])
+@pytest.mark.parametrize('surface', ['block', 'paragraph', 'header', 'section', 'step', 'panel', 'summary', 'emit', 'confirm', 'choice', 'typed'])
 def test_terminal_controls_never_reach_the_human_stream(surface, monkeypatch):
     monkeypatch.setenv('NO_COLOR', '1')
     output = io.StringIO()
@@ -20,8 +20,6 @@ def test_terminal_controls_never_reach_the_human_stream(surface, monkeypatch):
         getattr(term, surface)(PAYLOAD, stream=output)
     elif surface == 'step':
         term.step('info', PAYLOAD, detail=PAYLOAD, stream=output)
-    elif surface == 'report':
-        term.report([('info', PAYLOAD, PAYLOAD)], stream=output)
     elif surface == 'panel':
         term.panel(PAYLOAD, [(PAYLOAD, PAYLOAD)], stream=output)
     elif surface == 'emit':

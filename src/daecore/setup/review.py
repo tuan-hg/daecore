@@ -18,7 +18,7 @@ _TITLES = {host.key: host.title for host in HOST_INTEGRATIONS}
 _ACTIONS = {MergeAction.CREATE: 'Create', MergeAction.MERGE_SECTION: 'Configure',
             MergeAction.MERGE_KEYS: 'Configure', MergeAction.STALE_REFRESH: 'Update',
             MergeAction.NOOP: 'Already current', MergeAction.ORPHAN_FILE_NO_MARKER: 'Refuse: ownership is unproven',
-            MergeAction.AWAITS_HOST_FILE: 'Wait: the host has not created this file'}
+            MergeAction.AWAITS_HOST_FILE: 'Wait: the agent app has not created this file'}
 # What a person would not expect from "connect my agents": these always show.
 _UNUSUAL = {MergeAction.CUSTOMIZED, MergeAction.ORPHAN_FILE_NO_MARKER, MergeAction.AWAITS_HOST_FILE}
 _GUIDANCE = 'Setup guidance for any agent'

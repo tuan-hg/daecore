@@ -1,10 +1,10 @@
-"""Blocks whose rows share one label column: panels, checklists, distributions and plans under review."""
+"""Blocks whose rows share one label column: panels, distributions and plans under review."""
 from __future__ import annotations
 
-from daecore.term.capabilities import _resolve, glyph, style, term_width, use_unicode
+from daecore.term.capabilities import _resolve, style, term_width, use_unicode
 from daecore.term.formatting import share
 from daecore.term.output import emit_line, emit_text, is_terminal
-from daecore.term.rendering import STATUS_MARKS, paragraph
+from daecore.term.rendering import paragraph
 from daecore.term.safety import safe_text
 from daecore.term.styled_text import marked
 from daecore.term.wrapping import visible_len, wrap_text
@@ -29,48 +29,6 @@ def _label_column(labels, *, titled: bool, width: int) -> int:
     if not titled or 0 < width < _SCREEN_LABELS + 4 + _MIN_VALUE_WIDTH:
         return widest
     return max(widest, _SCREEN_LABELS)
-
-
-def _checklist_rows(row, *, margin: str, label_w: int, width: int, stream) -> list[str]:
-    status, label, detail = row
-    mark_ch, codes = STATUS_MARKS.get(status, ('·', ()))
-    head = f'{margin}{style(glyph(mark_ch, stream), *codes, stream=stream)} '
-    # Geometry: margin + mark + ' ' + padded label + '  ' before the detail.
-    column = len(margin) + label_w + 4
-    if detail and not (width and width - column < _MIN_VALUE_WIDTH):
-        first, *rest = wrap_text(detail, width - column)
-        padding = ' ' * (label_w - visible_len(label))
-        return [f'{head}{label}{padding}  {marked(first, ("dim",), stream)}',
-                *(' ' * column + marked(chunk, ('dim',), stream) for chunk in rest)]
-    # Durable labels stay complete; only temporary live text may clip.
-    first, *rest = wrap_text(label, max(1, width - len(margin) - 2) if width else 0)
-    rows = [head + first, *(margin + '  ' + chunk for chunk in rest)]
-    if detail:
-        rows.extend(margin + '    ' + marked(chunk, ('dim',), stream)
-                    for chunk in wrap_text(detail, max(1, width - len(margin) - 4)))
-    return rows
-
-
-def report(rows, *, stream=None, indent: int = 2) -> None:
-    """A checklist: aligned ``(status, label, detail)`` rows, ``  ✓ label   detail``.
-
-    Every row keeps its mark, because in a checklist the state is what a reader looks for. A
-    detail wraps in its own column, or beneath its label on a narrow terminal; a pipe keeps
-    each row whole. Rows beneath a :func:`section` pass ``indent`` 4.
-    """
-    s = _resolve(stream)
-    norm = [
-        (st, safe_text(label), '' if detail is None else safe_text(detail))
-        for st, label, detail in rows
-    ]
-    if not norm:
-        return
-    label_w = max(visible_len(label) for _, label, _ in norm)
-    margin = ' ' * max(0, int(indent))
-    width = _wrap_width(s)
-    out = [line for row in norm
-           for line in _checklist_rows(row, margin=margin, label_w=label_w, width=width, stream=s)]
-    emit_text(s, '\n'.join(out) + '\n')
 
 
 def _panel_field(row) -> tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
