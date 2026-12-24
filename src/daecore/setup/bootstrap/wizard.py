@@ -5,21 +5,16 @@ calling thread, so Ctrl-C unwinds their existing ownership and recovery guards.
 """
 from __future__ import annotations
 
-import io
 import os
-import re
 import sys
-import textwrap
-import threading
 import time
-from collections import deque
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 
 from daecore import term
+from daecore.setup.bootstrap.transcript import Transcript, reported_problems
 from daecore.setup.bootstrap.types import InstallBack
 from daecore.term.lifecycle import LifecycleFlow
-from daecore.term.wizard import literal_transcript_line
 
 STEPS = ('Device', 'Agents', 'Memory', 'Review')
 
@@ -45,82 +40,6 @@ def available(opts) -> bool:
     """Pipes, unattended approvals, dumb terminals and NO_COLOR keep the text workflow."""
     return (not opts.yes and sys.stdin.isatty() and sys.stdout.isatty() and term.use_unicode(sys.stdout)
             and term.use_color(sys.stdout) and os.environ.get('TERM', '').lower() != 'dumb')
-
-
-class Transcript(io.TextIOBase):
-    """Bound Python and child output without lending either the terminal screen."""
-    encoding = 'utf-8'
-
-    def __init__(self):
-        self.lines = deque(maxlen=160)
-        self.pending = ''
-        self._lock = threading.Lock()
-        self._child_fd = None
-
-    def write(self, value):
-        with self._lock:
-            lines = re.split(r'\r\n|\r|\n', self.pending + value)
-            self.lines.extend(literal_transcript_line(line[-4096:]) for line in lines[:-1])
-            self.pending = lines[-1][-4096:]
-        return len(value)
-
-    def snapshot(self):
-        with self._lock:
-            return (*self.lines, *((literal_transcript_line(self.pending),) if self.pending else ()))
-
-    def fileno(self):
-        if self._child_fd is None:
-            raise io.UnsupportedOperation('child output is not open')
-        return self._child_fd
-
-    @contextmanager
-    def process_output(self):
-        """Drain inherited child pipes while keeping one bounded screen owner."""
-        import codecs
-
-        read_fd, self._child_fd = os.pipe()
-        stopped = threading.Event()
-
-        def pump():
-            decoder = io.IncrementalNewlineDecoder(
-                codecs.getincrementaldecoder('utf-8')(errors='replace'), translate=True,
-            )
-            try:
-                # Normal reads run until the owner closes. Shutdown drains at
-                # most 1 MiB, so a stray inherited writer cannot hold the UI open.
-                draining = 0
-                while draining < 16:
-                    closing = stopped.is_set()
-                    try:
-                        data = os.read(read_fd, 65536)
-                    except BlockingIOError:
-                        if closing:
-                            break
-                        stopped.wait(.025)
-                        continue
-                    if not data:
-                        break
-                    self.write(decoder.decode(data))
-                    draining += int(closing)
-                if draining == 16:
-                    self.write('\nChild output reached the shutdown capture limit.\n')
-                self.write(decoder.decode(b'', final=True))
-            finally:
-                os.close(read_fd)
-
-        reader = threading.Thread(target=pump, name='daecore-wizard-output', daemon=True)
-        try:
-            os.set_blocking(read_fd, False)
-            reader.start()
-            yield
-        finally:
-            os.close(self._child_fd)
-            self._child_fd = None
-            stopped.set()
-            if reader.ident is None:
-                os.close(read_fd)
-            else:
-                reader.join()
 
 
 class WizardFlow(LifecycleFlow):
@@ -195,235 +114,25 @@ class InstallWizard:
         if number < self.resume:
             return self.choices.get(number)
         self.visited = [page for page in self.visited if page < number] + [number]
-        from prompt_toolkit.application import Application
-        from prompt_toolkit.data_structures import Point
-        from prompt_toolkit.key_binding import KeyBindings
-        from prompt_toolkit.layout import HSplit, Layout, Window
-        from prompt_toolkit.layout.controls import FormattedTextControl
-        from prompt_toolkit.layout.margins import ScrollbarMargin
-        from prompt_toolkit.output.defaults import create_output
-        from prompt_toolkit.styles import Style
-        from prompt_toolkit.utils import get_cwidth
+        from daecore.setup.bootstrap.wizard_page import PageView
+        from daecore.term.wizard import step_line
 
-        from daecore.term.wizard import key_hints, step_line
-
-        page = content if isinstance(content, Page) else Page(paragraphs=tuple(content))
-        selected = set(self.choices.get(number, {choice[0] for choice in choices if choice[3]}))
-        cursor = 0
-        scroll = None
-        expanded = False
-        cursor_rows = []
-        gutter = 2
-
-        def body():
-            cursor_rows.clear()
-            result = []
-
-            def put(style, text):
-                result.append((style, text))
-
-            def prose(text, indent=''):
-                # Break sentences between words; a path or other long token
-                # has no space to break at and is left to the window.
-                room = max(20, columns() - gutter - 2 - len(indent))
-                return '\n'.join(indent + row for part in text.split('\n') for row in (textwrap.wrap(
-                    part, room, break_long_words=False, break_on_hyphens=False) or ['']))
-
-            put('class:title', title + '\n')
-            if page.lead:
-                put('class:dim', prose(page.lead) + '\n')
-            put('', '\n')
-            width = max((len(label) for _heading, rows in page.sections for label, _value, _aside in rows),
-                        default=0) + 3
-            for heading, rows in page.sections:
-                if heading:
-                    put('class:title', heading + '\n\n')
-                for label, value, aside in rows:
-                    put('class:dim', '  ' + label.ljust(width))
-                    put('', str(value))
-                    if aside:
-                        put('class:dim', f' · {aside}')
-                    put('', '\n')
-                put('', '\n')
-            for paragraph in page.paragraphs:
-                put('', paragraph + '\n\n')
-            if page.warning:
-                put('class:warn', '  ▲ ')
-                put('class:title', page.warning[0] + '\n')
-                for line in page.warning[1:]:
-                    put('', prose(line, '    ') + '\n')
-                put('', '\n')
-            line = ''.join(text for _style, text in result).count('\n')
-            label_width = max((len(choice[1]) for choice in choices), default=0) + 3
-            for index, choice in enumerate(choices):
-                key, label, note = choice[0], choice[1], choice[2]
-                extra = tuple(choice[4]) if len(choice) > 4 else ()
-                inline = note and '\n' not in note and len(note) <= 44
-                if note and not inline:
-                    extra = (*note.split('\n'), *extra)
-                cursor_rows.append(line)
-                focused = index == cursor
-                put('class:focus', '› ' if focused else '  ')
-                put('class:mark' if key in selected else 'class:dim', '● ' if key in selected else '○ ')
-                put('class:focus' if focused else '', label.ljust(label_width) if inline else label)
-                if inline:
-                    put('class:dim', note)
-                put('', '\n')
-                for row in extra:
-                    put('class:dim', '      ' + row + '\n')
-                line += 1 + len(extra)
-            if choices:
-                put('', '\n')
-            for note in page.notes:
-                put('class:dim', prose(note) + '\n')
-            if expanded:
-                if page.notes:
-                    put('', '\n')
-                for block in page.details:
-                    heading, _newline, rest = block.partition('\n')
-                    put('class:title', heading + '\n')
-                    put('', rest + '\n\n' if rest else '\n')
-            return result
-
-        # The cursor position only steers scrolling. The terminal's caret stays
-        # hidden: the `›` mark and bold label are the one sign of focus, and a
-        # caret would jump to the top whenever the page scrolls to reveal text.
-        control = FormattedTextControl(body, focusable=True, show_cursor=False,
-            get_cursor_position=lambda: scroll or Point(0, cursor_rows[cursor] if cursor_rows else 0))
-
-        def screen_rows():
-            """Where each row the window draws begins, wrapped rows included."""
-            # Use rendered cell widths, including long wrapped path lines.
-            # Moving only by choice or logical line can leave their middle
-            # unreachable when one entry is taller than the whole viewport.
-            width = max(1, app.output.get_size().columns - 1 - gutter)
-            positions = []
-            for row, line in enumerate(''.join(text for _, text in body()).split('\n')):
-                positions.append(Point(0, row))
-                cells = 0
-                for column, char in enumerate(line):
-                    size = get_cwidth(char)
-                    if cells + size > width:
-                        # PTK measures text *before* the cursor. Put it inside
-                        # the wrapped row so its first cell is not mistaken
-                        # for the end of the preceding row.
-                        positions.append(Point(column + 1, row))
-                        cells = 0
-                    cells += size
-            return positions
-
-        def scroll_rows(delta):
-            nonlocal cursor, scroll
-            positions = screen_rows()
-            current = scroll or Point(0, cursor_rows[cursor] if cursor_rows else 0)
-            index = max(i for i, point in enumerate(positions) if (point.y, point.x) <= (current.y, current.x))
-            next_index = min(max(0, index + delta), len(positions) - 1)
-            if positions[next_index].y != current.y:
-                same_line = [i for i, point in enumerate(positions) if point.y == current.y]
-                edge = same_line[-1] if delta > 0 else same_line[0]
-                if edge != index:
-                    next_index = edge  # expose the wrapped tail before leaving its logical line
-            scroll = positions[next_index]
-            if choices:
-                cursor = max((i for i, row in enumerate(cursor_rows) if row <= scroll.y), default=0)
-
-        keys = KeyBindings()
-        @keys.add('up')
-        @keys.add('down')
-        def move(event):
-            nonlocal cursor, scroll
-            delta = -1 if event.key_sequence[0].key == 'up' else 1
-            if choices:
-                cursor = min(max(0, cursor + delta), len(choices) - 1)
-                scroll = None
-            else:
-                scroll_rows(delta)
-        @keys.add(' ')
-        def toggle(event):
-            if choices:
-                key = choices[cursor][0]
-                selected.remove(key) if key in selected else selected.add(key)
-        @keys.add('pagedown')
-        @keys.add('pageup')
-        def page_scroll(event):
-            delta = -1 if event.key_sequence[0].key == 'pageup' else 1
-            height = view.render_info.window_height if view.render_info else 8
-            scroll_rows(delta * max(1, height - 1))
-        @keys.add('d')
-        def show_details(event):
-            nonlocal expanded
-            if page.details:
-                expanded = not expanded
-        @keys.add('r')
-        def measure_again(event):
-            nonlocal page
-            if remeasure is not None:
-                page = remeasure()
-        @keys.add('enter')
-        def accept(event):
-            self.choices[number] = selected
-            self.resume = number + 1
-            event.app.exit(result=selected)
-        @keys.add('escape')
-        def back(event):
-            self.choices[number] = selected
-            self.resume = self.visited[-2] if len(self.visited) > 1 else 0
-            event.app.exit(exception=InstallBack())
-        @keys.add('c-c')
-        def cancel(event):
-            event.app.exit(exception=KeyboardInterrupt())
-
-        def hints():
-            shown = [('↑↓', 'move'), ('space', 'select')] if choices else []
-            shown.append(('enter', 'set up' if install else 'continue'))
-            if remeasure is not None:
-                shown.append(('r', 'measure again'))
-            if page.details:
-                shown.append(('d', 'hide the files' if expanded else 'show every file'))
-            if taller():
-                shown.append(('pgup/pgdn', 'scroll'))
-            return [*shown, ('esc', 'back'), ('ctrl-c', 'cancel')]
-
-        def columns():
-            return max(1, app.output.get_size().columns - 1)
-
-        def taller():
-            """Whether the page holds more rows than the window shows, so it scrolls."""
-            info = view.render_info
-            return info is not None and len(screen_rows()) > info.window_height
-
-        def indent(_line, _wrap):
-            return [('', ' ' * gutter)]
-
-        class QuietScrollbar(ScrollbarMargin):
-            """The scrollbar keeps its column and is drawn only when the page
-            scrolls, so the text never moves when it appears."""
-
-            def create_margin(self, window_render_info, width, height):
-                return super().create_margin(window_render_info, width, height) if taller() else []
-
-        view = Window(control, wrap_lines=True, get_line_prefix=indent,
-                      right_margins=[QuietScrollbar(display_arrows=True)])
-        layout = HSplit([
-            Window(FormattedTextControl(lambda: step_line(STEPS, number, columns())), dont_extend_height=True),
-            view,
-            Window(FormattedTextControl(lambda: key_hints(hints(), columns() - gutter)),
-                   wrap_lines=True, dont_extend_height=True, get_line_prefix=indent),
-        ])
-        # Weight and dimming only, so the wizard follows the terminal's theme;
-        # colour stays on the caution mark.
-        styles = {'brand': 'bold', 'title': 'bold', 'focus': 'bold', 'key': 'bold', 'step': 'bold',
-                  'mark': 'bold', 'dim': 'dim', 'warn': 'ansiyellow'}
-        app = Application(layout=Layout(layout, control), key_bindings=keys, full_screen=True,
-                          style=Style.from_dict(styles if term.use_color(self.stream) else {}),
-                          input=self.input, output=self.output or create_output(stdout=self.stream))
+        view = PageView(title, content if isinstance(content, Page) else Page(paragraphs=tuple(content)), choices,
+                        selected=self.choices.get(number), install=install, remeasure=remeasure)
         if self.live is not None:
             self.live.stop()
         try:
-            return app.run()
+            view.run(lambda columns: step_line(STEPS, number, columns),
+                     stream=self.stream, input=self.input, output=self.output)
+            self.resume = number + 1
+        except InstallBack:
+            self.resume = self.visited[-2] if len(self.visited) > 1 else 0
+            raise
         finally:
+            self.choices[number] = view.selected
             if self.live is not None:
                 self.live.start()
+        return view.selected
 
     def system(self, acceleration, memory_notice, model_memory=None, remeasure=None):
         """The first page: what setup found on this device and how Daecore
@@ -441,16 +150,9 @@ class InstallWizard:
                (*LANGUAGE, None))
 
         def device(memory):
-            warning = None
-            if memory is not None and memory.low_now:
-                warning = ('Free memory is low for the model check',
-                           f'The models need about {term.format_bytes(memory.needed_bytes)}; '
-                           f'{term.format_bytes(memory.free_bytes)} is free now.',
-                           'Close other programs, then measure again. You can also continue:',
-                           'setup waits for memory at the check.')
             return Page(lead='Setup applies to your user account and adds no workspace.',
                         sections=((None, facts), ('How Daecore will run', run)),
-                        warning=warning, notes=(memory_notice,) if memory_notice else ())
+                        warning=_low_memory(memory), notes=(memory_notice,) if memory_notice else ())
 
         watched = remeasure is not None and model_memory is not None and model_memory.low_now
         self.page(0, 'This device', device(model_memory),
@@ -502,23 +204,21 @@ class InstallWizard:
         before the plan has no receipt, so these rows, with the flow's own
         flush-left verdict, are its only account. ``verdict=False`` leaves
         that verdict out, for a run whose receipt closes with it."""
-        blocks, block = [], None
-        for line in self.transcript.snapshot():
-            text = line.lstrip()
-            indent = len(line) - len(text)
-            if text.startswith(('✗ ', 'x ')):
-                block = [indent, [line]]
-                blocks.append(block)
-            elif block is not None and text and indent > block[0]:
-                block[1].append(line)
-            else:
-                block = None
-        shown = []
-        for indent, lines in blocks:
-            if (verdict or indent) and lines not in shown:
-                shown.append(lines)
-                self.stream.write('\n'.join(lines) + '\n')
+        shown = [lines for indent, lines in reported_problems(self.transcript.snapshot()) if verdict or indent]
+        for lines in shown:
+            self.stream.write('\n'.join(lines) + '\n')
         return bool(shown)
+
+
+def _low_memory(memory) -> tuple | None:
+    """The first page's warning when the models may not fit in memory now."""
+    if memory is None or not memory.low_now:
+        return None
+    return ('Free memory is low for the model check',
+            f'The models need about {term.format_bytes(memory.needed_bytes)}; '
+            f'{term.format_bytes(memory.free_bytes)} is free now.',
+            'Close other programs, then measure again. You can also continue:',
+            'setup waits for memory at the check.')
 
 
 __all__ = ['InstallWizard', 'available']

@@ -11,8 +11,9 @@ from prompt_toolkit.input.defaults import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from daecore import term
+from daecore.setup.bootstrap.transcript import Transcript
 from daecore.setup.bootstrap.types import InstallBack, StepResult
-from daecore.setup.bootstrap.wizard import InstallWizard, Transcript, WizardFlow
+from daecore.setup.bootstrap.wizard import InstallWizard, WizardFlow
 
 
 class TerminalBuffer(io.StringIO):
@@ -202,7 +203,7 @@ def test_shutdown_drains_child_output_written_after_an_empty_read(monkeypatch):
     import sys
     import threading
 
-    from daecore.setup.bootstrap import wizard as module
+    from daecore.setup.bootstrap import transcript as module
 
     # Pause the real reader after its empty syscall, then let a real child write
     # and exit before shutdown wakes it. No read result or output is simulated.
@@ -300,7 +301,7 @@ def test_child_output_startup_failure_releases_both_pipe_handles(monkeypatch, bo
 
     output = Transcript()
     pipe = os.pipe()
-    monkeypatch.setattr('daecore.setup.bootstrap.wizard.os.pipe', lambda: pipe)
+    monkeypatch.setattr('daecore.setup.bootstrap.transcript.os.pipe', lambda: pipe)
     def refuse(*_args, **_kwargs):
         raise OSError('output startup refused')
     if boundary == 'mode':
