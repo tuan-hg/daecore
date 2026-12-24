@@ -554,26 +554,6 @@ def lease_prepared_models(config) -> bool:
     return True
 
 
-def wait_until_models_run(config) -> None:
-    """Return once no model's test is refused for now, or when a :class:`MemoryWait` is over.
-
-    Any other fault ends the wait too, so that the caller's own check can name it."""
-    from daecore.assurance.providers import ObservationUnavailable
-    from daecore.inference.assurance_provider import inspect_model_execution
-
-    wait = MemoryWait()
-    refused_at = wait.clock()
-    while wait.clock() - refused_at < wait.seconds:
-        wait.sleep(wait.interval)
-        try:
-            inspect_model_execution(config)
-        except ObservationUnavailable:
-            continue
-        except Exception:  # noqa: BLE001 - the caller's own check names it
-            pass
-        return
-
-
 __all__ = [
     "PREPARE_DEGRADED",
     "PREPARE_FAILED",
@@ -591,5 +571,4 @@ __all__ = [
     "prepare_reranker",
     "processor_memory_need",
     "retry_with_every_file",
-    "wait_until_models_run",
 ]

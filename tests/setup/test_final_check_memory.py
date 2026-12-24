@@ -54,7 +54,7 @@ def setup(switched, monkeypatch):
     monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime',
                         lambda _: SimpleNamespace(require_target=lambda: None))
     monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **_: state.scans.pop(0))
-    monkeypatch.setattr('daecore.inference.model_preparation.wait_until_models_run', wait)
+    monkeypatch.setattr('daecore.assurance_runtime.model_wait.wait_until_models_run', wait)
     return state
 
 

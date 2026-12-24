@@ -539,36 +539,6 @@ def test_a_refusal_that_is_not_about_memory_never_waits_without_a_limit(model_ho
     assert sum(clock.slept) == MemoryWait().seconds
 
 
-@pytest.mark.parametrize('ends, waited', [
-    pytest.param([None], 5.0, id='the-models-run'),
-    pytest.param([_memory_refusal(), _memory_refusal(), None], 15.0, id='they-run-later'),
-    pytest.param([TimeoutError('model probe exceeded its execution deadline')], 5.0, id='another-fault'),
-    pytest.param([_memory_refusal()] * 100, MemoryWait().seconds, id='refused-to-the-end'),
-])
-def test_waiting_for_the_models_to_run_ends_with_the_refusals_or_with_the_wait(
-    tmp_path, config, monkeypatch, ends, waited,
-):
-    from daecore.inference import placement
-
-    graph, clock, ends = tmp_path / 'model.onnx', _Clock(), list(ends)
-    graph.touch()
-
-    def probe(path, _providers):
-        assert path == graph
-        if (end := ends.pop(0)) is not None:
-            raise end
-
-    monkeypatch.setattr(placement, 'placement_failure', probe)
-    monkeypatch.setattr('daecore.inference.model.registry.staged_embed_onnx_path', lambda _model: graph)
-    monkeypatch.setattr('daecore.inference.model_status.reranker_status', lambda _config: SimpleNamespace(location=None))
-    for route in ('embedder_providers', 'query_path_providers', 'rerank_providers'):
-        monkeypatch.setattr(f'daecore.inference.providers.{route}', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(prepare_mod, 'MemoryWait', lambda: clock.wait(MemoryWait().seconds))
-
-    prepare_mod.wait_until_models_run(config)
-    assert clock.now == waited
-
-
 def _reading(monkeypatch, *, installed, used):
     from daecore.inference.memory_budget import MEMORY_BUDGET, DeviceMemory
 

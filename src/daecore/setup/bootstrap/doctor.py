@@ -81,7 +81,7 @@ def _inspect(config, screen):
     That test loads each model beside the running service, so another program's short use of memory can refuse it."""
     step = _inspect_once(config, screen, may_wait=True)
     if step is None:
-        from daecore.inference.model_preparation import wait_until_models_run
+        from daecore.assurance_runtime.model_wait import wait_until_models_run
 
         label = 'Waiting to test the models again'
         term.step('info', label, detail='memory was short or the accelerator busy', persistent=True, stream=sys.stdout)
