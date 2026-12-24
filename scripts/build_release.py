@@ -135,8 +135,11 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/_release/core.lock',
     'daecore/_release/overlay-cuda.lock',
     'daecore/_release/overlay-cuda.records',
+    'daecore/_release/overlay-cuda.sizes',
     'daecore/_release/overlay-vulkan.lock',
+    'daecore/_release/overlay-vulkan.sizes',
     'daecore/_release/overlay-metal.lock',
+    'daecore/_release/overlay-metal.sizes',
 )
 REQUIRED_RUNTIME_PREFIXES = ('daecore/setup/templates/',)
 

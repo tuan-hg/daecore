@@ -183,6 +183,32 @@ def test_a_package_that_lists_no_digest_for_a_file_cannot_be_pinned(partly_used_
         records()
 
 
+def test_a_size_counts_the_files_an_install_takes(partly_used_package, monkeypatch) -> None:
+    wheel, index, records = partly_used_package
+    records()
+    overlay = wheel.parent.parent / 'overlay-cuda.lock'
+    with zipfile.ZipFile(wheel) as archive:
+        taken = sum(member.compress_size for member in archive.infolist() if not member.filename.startswith('large/'))
+    assert 0 < taken < wheel.stat().st_size / 10
+    assert lock_runtime.overlay_sizes(overlay, '3.14') == f'{taken}  win32\n{taken}  linux\n'
+    assert index.sent[wheel.name] < wheel.stat().st_size / 10
+
+    # A package at the version of the base list is there before the overlay, so it downloads nothing.
+    monkeypatch.setattr(lock_runtime, 'RUNTIME_LOCK', overlay)
+    assert lock_runtime.overlay_sizes(overlay, '3.14') == '0  win32\n0  linux\n'
+
+
+def test_every_overlay_says_what_it_downloads_on_each_of_its_platforms(monkeypatch) -> None:
+    from daecore.package_install import overlay_download_bytes
+
+    for platform, overlays in lock_runtime.OVERLAYS.items():
+        monkeypatch.setattr(sys, 'platform', lock_runtime._SYSTEMS[platform])
+        for overlay in overlays:
+            assert overlay_download_bytes(overlay.removeprefix('overlay-').removesuffix('.lock')) > 1 << 20
+        assert overlay_download_bytes('cpu') == 0
+    assert overlay_download_bytes('cuda') == 0, 'the last platform is a Mac, which has no NVIDIA packages'
+
+
 # --- Whether the tree's core is the released core the lock names ----------------
 
 def _git(repo: Path, *arguments: str) -> None:

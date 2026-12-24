@@ -93,6 +93,9 @@ fetches only those files from inside the packages. `unused_package_files` in
 own list of files, and the install checks every file against that list. If any
 part of this fails, the install downloads the whole packages.
 
+`overlay-<mode>.sizes` beside it says how much each accelerator's packages
+download, which setup shows before it starts.
+
 After a change to these versions or to the left-out files, write the locked
 lists again. This needs the package index:
 

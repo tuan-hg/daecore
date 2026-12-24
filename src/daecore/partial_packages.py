@@ -60,9 +60,9 @@ class Package:
             raise ValueError(f'the list of files in {self.wheel} is not the one this release pins')
         with listing.open(encoding='utf-8', newline='') as rows:
             return {name: _hexadecimal(digest) for name, digest, _size in csv.reader(rows)
-                    if digest and not self._leaves_out(name)}
+                    if digest and not self.leaves_out(name)}
 
-    def _leaves_out(self, name: str) -> bool:
+    def leaves_out(self, name: str) -> bool:
         return any(name.startswith(path) if path.endswith('/') else name == path for path in self.left_out)
 
     def is_in(self, store: Path) -> bool:

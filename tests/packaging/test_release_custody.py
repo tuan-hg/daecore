@@ -55,8 +55,11 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/_release/core.lock': b'daecore-core==1\n',
     'daecore/_release/overlay-cuda.lock': b'onnxruntime-gpu==1\n',
     'daecore/_release/overlay-cuda.records': b'0  nvidia-1-py3-none-any.whl\n',
+    'daecore/_release/overlay-cuda.sizes': b'1  win32\n',
     'daecore/_release/overlay-vulkan.lock': b'onnxruntime-ep-webgpu==1\n',
+    'daecore/_release/overlay-vulkan.sizes': b'1  win32\n',
     'daecore/_release/overlay-metal.lock': b'onnxruntime-ep-webgpu==1\n',
+    'daecore/_release/overlay-metal.sizes': b'1  darwin\n',
 }
 
 SDIST_METADATA: dict[str, bytes] = {

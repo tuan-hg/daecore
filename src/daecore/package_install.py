@@ -109,6 +109,15 @@ def install_runtime(python_executable: str, *, requirement: str | None = None, w
     _leave_out_unused_files(runtime)
 
 
+def overlay_download_bytes(mode: str) -> int:
+    """What one accelerator mode's packages download on this platform, beyond the base list. 0 when nothing says so."""
+    sizes = RELEASE_LISTS / f'overlay-{mode}.sizes'
+    if not file_probe.path_is_file(sizes):
+        return 0
+    rows = (line.split() for line in sizes.read_text(encoding='utf-8').splitlines())
+    return next((int(size) for size, system in rows if system == sys.platform), 0)
+
+
 def install_overlay(python_executable: str, mode: str, *, timeout: float | None = None) -> None:
     """Add one accelerator mode's locked packages to a runtime that holds the base list.
 

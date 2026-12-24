@@ -9,6 +9,8 @@ into hashed lists under ``src/daecore/_release``:
 - ``overlay-<mode>.lock``: what one accelerator mode adds, at the base list's versions.
 - ``overlay-cuda.records``: for each large NVIDIA package that a runtime uses only in part,
   the digest of the package's own list of files. An install can then fetch and check single files.
+- ``overlay-<mode>.sizes``: how much a mode's packages download on each platform, which setup
+  says before it starts.
 - ``tools.lock``: the uv that builds the runtime.
 - ``handover.lock``: what the rest of an install imports before a runtime exists. Its
   entries are copied from ``runtime.lock``, so the two can never name different files.
@@ -78,6 +80,7 @@ OVERLAYS = {
 }
 #: What Python calls each platform that installs the CUDA overlay.
 _PYTHON_NAMES = {'x86_64-pc-windows-msvc': 'win32', 'x86_64-unknown-linux-gnu': 'linux'}
+_SYSTEMS = {**_PYTHON_NAMES, 'aarch64-apple-darwin': 'darwin'}
 #: Every platform the release supports, each with its lists; a platform without lists is refused at import.
 PLATFORMS = {name: OVERLAYS[name] for name in _RELEASE.PLATFORMS}
 if set(OVERLAYS) != set(PLATFORMS):
@@ -243,7 +246,40 @@ def overlay_records(overlay: Path, python_version: str) -> str:
     return ''.join(lines)
 
 
+def overlay_sizes(overlay: Path, python_version: str) -> str:
+    """The bytes ``overlay`` downloads on each platform. Packages of the base list are there before it."""
+    base = locked_versions(RUNTIME_LOCK.read_text(encoding='utf-8'))
+    added = {name: version for name, version in locked_versions(overlay.read_text(encoding='utf-8')).items()
+             if base.get(name) != version}
+    lines = []
+    for platform in (name for name, overlays in OVERLAYS.items() if overlay.name in overlays):
+        in_part = partly_used(overlay, platform) if platform in _PYTHON_NAMES else {}
+        wheels = _wheels(overlay, added, platform, python_version)
+        if unsized := [name for name, wheel in wheels.items() if name not in in_part and 'size' not in wheel]:
+            raise LockError(f'the index gives no size for {unsized[0]}')
+        total = sum(_used_bytes(name, wheel['url'], platform) if name in in_part else wheel['size']
+                    for name, wheel in wheels.items())
+        lines.append(f'{total}  {_SYSTEMS[platform]}\n')
+    return ''.join(lines)
+
+
+def _used_bytes(name: str, address: str, platform: str) -> int:
+    """What an install fetches of a package it uses only in part: the files it keeps, as they are packed."""
+    from daecore.partial_packages import Package, open_archive
+    from daecore.runtime_contracts import unused_package_files
+
+    package = Package(address.rpartition('/')[2], '', unused_package_files(platform=_PYTHON_NAMES[platform])[name])
+    _remote, archive = open_archive(address)
+    with archive:
+        return sum(member.compress_size for member in archive.infolist() if not package.leaves_out(member.filename))
+
+
 def _addresses(overlay: Path, packages: dict[str, str], platform: str, python_version: str) -> dict[str, str]:
+    return {name: wheel['url'] for name, wheel in _wheels(overlay, packages, platform, python_version).items()}
+
+
+def _wheels(overlay: Path, packages: dict[str, str], platform: str, python_version: str) -> dict[str, dict]:
+    """The one wheel of each package that ``platform`` installs, as the index describes it."""
     with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
         wanted = Path(directory) / 'wanted.txt'
         wanted.write_text(locked_subset(overlay.read_text(encoding='utf-8'), tuple(packages), overlay.name),
@@ -251,10 +287,11 @@ def _addresses(overlay: Path, packages: dict[str, str], platform: str, python_ve
         done = subprocess.run(
             [sys.executable, '-m', 'uv', 'pip', 'compile', '--no-config', '--quiet', '--no-deps', '--no-header',
              '--format', 'pylock.toml', '--python-platform', platform, '--python-version', python_version, str(wanted)],
-            capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False)
+            capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False,
+            env={**os.environ, 'MACOSX_DEPLOYMENT_TARGET': MACOS_FLOOR})
     if done.returncode:
         raise LockError(f'uv could not find the packages of {overlay.name}: {done.stderr.strip()}')
-    return {package['name']: package['wheels'][0]['url'] for package in tomllib.loads(done.stdout)['packages']}
+    return {package['name']: package['wheels'][0] for package in tomllib.loads(done.stdout)['packages']}
 
 
 def _record_digest(name: str, address: str) -> str:
@@ -438,10 +475,16 @@ def _lock_problems(requirement: str) -> list[str]:
     return problems + record_problems(CUDA_LOCK)
 
 
+def _index_lists(python_version: str) -> dict[Path, str]:
+    """What the index says about the overlays, which the lists above it do not hold."""
+    overlays = sorted({RELEASE / name for overlays in OVERLAYS.values() for name in overlays})
+    return {CUDA_LOCK.with_suffix('.records'): overlay_records(CUDA_LOCK, python_version),
+            **{overlay.with_suffix('.sizes'): overlay_sizes(overlay, python_version) for overlay in overlays}}
+
+
 def _index_problems(python_version: str) -> list[str]:
-    records = CUDA_LOCK.with_suffix('.records')
-    served = overlay_records(CUDA_LOCK, python_version)
-    changed = [] if served == records.read_text(encoding='utf-8') else [f'the index serves other files than {records.name}']
+    changed = [f'the index serves other files than {path.name}'
+               for path, served in _index_lists(python_version).items() if served != path.read_text(encoding='utf-8')]
     return platform_problems(python_version) + changed
 
 
@@ -456,7 +499,8 @@ def _print_core_state() -> int:
 def _write_lists(python_version: str, requirement: str, *, upgrade: bool) -> int:
     for path, text in compiled_lists(python_version, upgrade=upgrade).items():
         _write(path, text)
-    _write(CUDA_LOCK.with_suffix('.records'), overlay_records(CUDA_LOCK, python_version))
+    for path, text in _index_lists(python_version).items():
+        _write(path, text)
     if not CORE_LOCK.exists():
         _write(CORE_LOCK, requirement + '\n')
     return 0
