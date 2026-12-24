@@ -8,8 +8,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import lzma
 import zipfile
 
+import build_release
 import pytest
 import release_run
 from installation_verifier import profiles
@@ -664,6 +666,132 @@ def test_the_core_tag_maps_to_its_wheel_version_as_the_core_checker_does():
     assert release_run.core_python_version('0.3.1') == '0.3.1'
 
 
+# --- releases to update from -----------------------------------------------
+
+def _releases(net, *tags, draft=(), prerelease=()):
+    net.json(f'{API}/repos/{REPO}/releases?per_page=100&page=1', [
+        {'tag_name': tag, 'id': number, 'draft': tag in draft, 'prerelease': tag in prerelease}
+        for number, tag in enumerate(tags, start=1)])
+
+
+@pytest.mark.parametrize(('version', 'expected'), [
+    ('0.4.7', []),
+    ('0.4.8', []),
+    ('0.4.9', ['0.4.8']),
+    ('0.4.10', ['0.4.8', '0.4.9']),
+    ('0.4.11', ['0.4.8', '0.4.10']),
+])
+def test_a_build_updates_from_the_floor_and_the_release_before_it_but_never_from_an_older_one(
+        net, monkeypatch, version, expected):
+    monkeypatch.setattr(release_run, 'UPDATE_FLOOR', '0.4.8')
+    _releases(net, 'v0.4.6', 'v0.4.7', 'v0.4.8', 'v0.4.9', 'v0.4.10')
+    assert release_run.update_baselines(REPO, version, None) == expected
+
+
+def test_only_a_final_daecore_release_is_a_start(net, monkeypatch):
+    monkeypatch.setattr(release_run, 'UPDATE_FLOOR', '0.4.5')
+    _releases(net, 'core-v0.4.8', 'v0.4.8rc1', 'v0.4.7', 'v0.4.6', 'v0.4.5', draft=['v0.4.7'], prerelease=['v0.4.6'])
+    assert release_run.update_baselines(REPO, '0.4.9', None) == ['0.4.5']
+    # A list without the floor cannot be complete, so nothing may be concluded from it.
+    _releases(net, 'v0.4.7', 'v0.4.6')
+    with pytest.raises(ReleaseRunError, match='does not list the release 0.4.5'):
+        release_run.update_baselines(REPO, '0.4.9', None)
+
+
+def _wheel_with_its_core_lock(tmp_path):
+    return _zip({'daecore/_release/core.lock': _lock(tmp_path).read_bytes()})
+
+
+def _floor(net, tmp_path, monkeypatch):
+    """Make 0.3.1 the floor: PyPI serves its files and the repository keeps their record."""
+    files = {name: data for name, data in _DISTRIBUTIONS.values()}
+    files[_DISTRIBUTIONS['linux'][0]] = _wheel_with_its_core_lock(tmp_path)
+    _index(net, files)
+    _pypi_core(net, {**CORE_WHEELS, **CORE_SDIST})
+    record = json.dumps({'artifacts': {name: {'filename': name, 'sha256': _sha(data)}
+                                       for name, data in files.items()}}).encode()
+    (tmp_path / 'record.json.xz').write_bytes(lzma.compress(record))
+    monkeypatch.setattr(release_run, 'UPDATE_FLOOR', '0.3.1')
+    monkeypatch.setattr(release_run, 'FLOOR_RECORD', tmp_path / 'record.json.xz')
+    return files, record
+
+
+def test_the_floor_needs_no_rehearsal_that_github_deletes(net, tmp_path, monkeypatch):
+    files, record = _floor(net, tmp_path, monkeypatch)
+    earlier = tmp_path / 'earlier'
+    release_run.fetch_baseline(REPO, '0.3.1', earlier, None)
+    assert {path.name: path.read_bytes() for path in (earlier / 'packages').iterdir()} == files
+    assert (earlier / 'release-custody.json').read_bytes() == record
+    assert sorted(path.name for path in (earlier / 'core').iterdir()) == sorted(CORE_WHEELS)
+    assert not [url for url in net.requests if url.startswith(API)]
+
+
+@pytest.mark.parametrize(('lost', 'problem'), [(False, 'different bytes'), (True, 'no longer serves')])
+def test_a_floor_file_that_pypi_changed_or_lost_is_refused(net, tmp_path, monkeypatch, lost, problem):
+    files, _ = _floor(net, tmp_path, monkeypatch)
+    name = _DISTRIBUTIONS['sdist'][0]
+    if lost:
+        _index(net, {kept: data for kept, data in files.items() if kept != name})
+    else:
+        net.routes[f'https://files.example/{name}'] = b'other bytes'
+    with pytest.raises(ReleaseRunError, match=f'{problem}.*{name}'):
+        release_run.fetch_baseline(REPO, '0.3.1', tmp_path / 'earlier', None)
+
+
+def test_any_other_start_is_the_build_its_rehearsal_proved(net, tmp_path, monkeypatch):
+    monkeypatch.setattr(release_run, 'UPDATE_FLOOR', '0.3.0')
+    monkeypatch.setitem(_DISTRIBUTIONS, 'linux', (_DISTRIBUTIONS['linux'][0], _wheel_with_its_core_lock(tmp_path)))
+    _pypi_core(net, {**CORE_WHEELS, **CORE_SDIST})
+    _rehearsed(net, tmp_path)
+    net.json(f'{API}/repos/{REPO}/releases/tags/{TAG}', {'id': RELEASE_ID})
+    net.json(f'{API}/repos/{REPO}/commits/{TAG}', {'sha': SHA})
+    earlier = tmp_path / 'earlier'
+    release_run.fetch_baseline(REPO, '0.3.1', earlier, None)
+    assert json.loads((earlier / 'release-custody.json').read_bytes()) == _manifest()
+    assert sorted(path.name for path in (earlier / 'core').iterdir()) == sorted(CORE_WHEELS)
+
+
+def test_an_expired_previous_release_leaves_the_floor_and_says_so(net, tmp_path, monkeypatch, capsys):
+    _floor(net, tmp_path, monkeypatch)
+    _releases(net, 'v0.3.2', 'v0.3.1')
+    # Only a build GitHub deleted may be left out: a release that cannot be read stops the run.
+    with pytest.raises(ReleaseRunError, match='not found'):
+        release_run.gather_baselines(REPO, '0.3.3', tmp_path / 'unread', None)
+    net.json(f'{API}/repos/{REPO}/releases/tags/v0.3.2', {'id': 2})
+    net.json(f'{API}/repos/{REPO}/commits/v0.3.2', {'sha': SHA})
+    net.json(_page(f'/repos/{REPO}/actions/workflows/publish.yml/runs?event=release&head_sha={SHA}'), {'workflow_runs': []})
+    assert release_run.gather_baselines(REPO, '0.3.3', tmp_path / 'earlier', None) == ['0.3.1']
+    assert '::warning title=No update from 0.3.2 is tested::no rehearsal of v0.3.2' in capsys.readouterr().out
+
+    def expired(*_args):
+        raise release_run.NoRehearsal('no rehearsal')
+
+    monkeypatch.setattr(release_run, 'core_wheels', expired)
+    with pytest.raises(release_run.NoRehearsal):
+        release_run.gather_baselines(REPO, '0.3.3', tmp_path / 'no-floor', None)
+
+
+def test_the_kept_record_is_the_floor_as_it_was_published():
+    record = json.loads(lzma.decompress(release_run.FLOOR_RECORD.read_bytes()))
+    assert record['package'] == {'name': 'daecore', 'version': release_run.UPDATE_FLOOR}
+    assert record['release'] == {'ineligible_reason': None, 'production_eligible': True,
+                                 'release_tag': f'v{release_run.UPDATE_FLOOR}'}
+    assert set(record['artifacts']) == {'sdist', 'linux', 'darwin', 'win32'}
+
+
+def test_the_update_command_reports_the_starts_for_this_checkouts_version(monkeypatch, tmp_path, capsys):
+    asked, found = [], ['0.4.8', '0.4.9']
+    monkeypatch.setattr(release_run, 'gather_baselines', lambda *args: asked.append(args) or found)
+    monkeypatch.setenv('GH_TOKEN', 'token')
+    assert release_run.main(['update-baselines', '--repo', REPO, '--dest', str(tmp_path)]) == 0
+    assert asked == [(REPO, build_release.package_version(), tmp_path, 'token')]
+    assert capsys.readouterr().out == 'versions=["0.4.8", "0.4.9"]\n'
+    found.clear()
+    assert release_run.main(['update-baselines', '--repo', REPO, '--dest', str(tmp_path)]) == 0
+    notice, versions = capsys.readouterr().out.splitlines()
+    assert notice.startswith('::notice title=No update is tested::') and versions == 'versions=[]'
+
+
 def test_the_receipt_is_deterministic_and_lists_only_distributions(tmp_path):
     dist = _dist(tmp_path, {**FILES, 'notes.txt': b'x', 'daecore-0.3.1.tar.gz.publish.attestation': b'{}'})
     first = release_run.write_receipt(tmp_path / 'a.json', package='daecore', tag=TAG, sha=SHA, release_id=1,
@@ -679,5 +807,5 @@ def test_the_commands_exist(capsys):
         release_run.main(['--help'])
     out = capsys.readouterr().out
     for command in ('gate', 'stable', 'receipt', 'fetch-rehearsal', 'readback', 'precheck', 'core-wheels',
-                    'core-ready'):
+                    'core-ready', 'update-baselines'):
         assert command in out

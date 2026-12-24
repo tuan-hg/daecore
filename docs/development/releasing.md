@@ -118,6 +118,16 @@ environment from [CONTRIBUTING.md](../../CONTRIBUTING.md) active.
    run that failed or says there is none yet. For Daecore, `--locked-core`
    requires the pinned wheels and all three installed verifier jobs to
    have passed on this commit. Only the Core release in step 2 omits it.
+7. For a Daecore release, run the [nightly checks](tests.md#continuous-integration)
+   on this commit and read their result:
+
+   ```text
+   gh workflow run nightly.yml --ref main
+   ```
+
+   Only a release commit can show the newest published release updating to the
+   next one, and users meet that update first. The gate in step 6 does not
+   include these checks.
 
 > [!CAUTION]
 > A tag can never be moved or deleted, so a tag the release refuses uses up that

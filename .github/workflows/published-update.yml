@@ -1,0 +1,138 @@
+name: published update
+
+# The update people run: an earlier release, installed with uv and set up, finds
+# the calling run's build with a plain `daecore update`. The build comes from an
+# index on disk, because PyPI does not have it yet.
+# scripts/release_run.py names the earlier releases: the oldest one that updates
+# start from, and the newest one before this build's version. A build that still
+# carries the oldest one's number has nothing to test, and the run says so.
+#
+# The calling run holds two artifacts this reads: `release-candidate` from
+# native-build.yml, and `locked-core-wheels`.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  earlier-releases:
+    name: earlier releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      versions: ${{ steps.fetch.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Fetch the releases this build must update from
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_run.py update-baselines --repo "$GITHUB_REPOSITORY" --dest earlier-releases
+      - name: Upload the earlier releases
+        if: steps.fetch.outputs.versions != '[]'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: earlier-releases
+          path: earlier-releases/
+          if-no-files-found: error
+          retention-days: 1
+
+  update:
+    name: update from ${{ matrix.from }} (${{ matrix.os }})
+    needs: earlier-releases
+    if: needs.earlier-releases.outputs.versions != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        from: ${{ fromJSON(needs.earlier-releases.outputs.versions) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep the antivirus scanner out of the test folders
+        if: runner.os == 'Windows'
+        # As the suite does: log whether real-time scanning is on, then exclude
+        # this run's checkout, temporary folders, interpreters and the
+        # verifier's install and tool folders.
+        shell: pwsh
+        run: |
+          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+          if ($null -eq $status) { 'Microsoft Defender status is unavailable'; exit 0 }
+          "Real-time protection enabled: $($status.RealTimeProtectionEnabled)"
+          try {
+            $verifier = "$env:SystemDrive\daecore-sandbox", "$env:LOCALAPPDATA\Daecore\installation-verifier"
+            Add-MpPreference -ExclusionPath (@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE) + $verifier)
+            'Excluded: ' + ((Get-MpPreference).ExclusionPath -join ', ')
+          } catch {
+            # Exclusion only speeds the run; a refusal must not stop it.
+            "Exclusion refused: $_"
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the untested bundle
+        # The verifier checks every file against the manifest before it installs one.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-candidate
+          path: dist
+      - name: Download the gathered core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
+      - name: Download the earlier releases
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: earlier-releases
+          path: earlier-releases
+      - name: Create the test environment
+        run: bash scripts/create_ci_venv.sh
+      - name: Install the released core and the test dependencies
+        run: python scripts/install_ci_tests.py --core locked
+      - name: Update the earlier release to this build
+        env:
+          FROM: earlier-releases/${{ matrix.from }}
+          PROFILE_RUNNER: ${{ matrix.os }}
+        # On a Mac, the updated program must still open the key that the earlier
+        # release put in the keychain.
+        run: |
+          core=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir locked-core)
+          earlier_core=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir "$FROM/core")
+          verify=(python scripts/verify_installation.py --profile published-update --installer uv)
+          if [[ "$RUNNER_OS" == macOS ]]; then verify+=(--macos-keychain); fi
+          "${verify[@]}" --baseline-manifest "$FROM/release-custody.json" --baseline-dependency-wheel "$earlier_core" \
+            --manifest dist/release-candidate.json --dependency-wheel "$core" \
+            --receipt "$RUNNER_TEMP/published-update/update-receipt.json"
+      - name: Keep the verifier's transcripts of what failed
+        # The receipt holds only a digest of each failed command's output; the
+        # text is in the transcripts, which the machine takes with it.
+        if: failure()
+        run: |
+          state="${XDG_STATE_HOME:-$HOME/.local/state}"
+          if [[ "$RUNNER_OS" == Windows ]]; then state="$LOCALAPPDATA"; fi
+          diagnostics="$state/Daecore/installation-verifier/tooling/diagnostics"
+          if [ -d "$diagnostics" ]; then
+            mkdir -p "$RUNNER_TEMP/published-update"
+            cp -r "$diagnostics" "$RUNNER_TEMP/published-update/diagnostics"
+          fi
+      - name: Upload the update's receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: published-update-${{ matrix.from }}-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published-update/
+          if-no-files-found: error
+          retention-days: 90

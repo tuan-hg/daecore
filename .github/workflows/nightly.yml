@@ -3,6 +3,9 @@ name: nightly
 # Installed checks that do not gate main. A new check starts here, where its
 # failure blocks no push and no release, and joins tests.yml after it has passed
 # on all three systems twice in a row.
+#
+# Also run it by hand on a release commit, before its tag. Only that commit can
+# show the newest release updating to the next one.
 
 on:
   schedule:
@@ -55,3 +58,11 @@ jobs:
     uses: ./.github/workflows/release-profile.yml
     with:
       installer: uv
+
+  published-update:
+    name: published update
+    needs: [native-build, locked-core]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/published-update.yml

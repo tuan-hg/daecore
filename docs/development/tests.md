@@ -341,7 +341,10 @@ before the Daecore version that requires it. [Releasing](releasing.md) has the s
 workflow builds the newest `main` and runs installed checks on all three systems:
 
 - the [release lifecycle](installed-verification.md#full-release-lifecycle) with
-  uv, which the one-line installers use. Every push runs it with pipx.
+  uv, which the one-line installers use. Every push runs it with pipx;
+- a [published update](installed-verification.md#published-update) to this build,
+  from the oldest release that updates start from and from the newest release
+  before its version.
 
 These checks do not count toward `ci-gate`. A new check starts here and moves to
 the `tests` workflow after it has passed on all three systems twice in a row.

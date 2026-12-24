@@ -46,7 +46,7 @@ scripts and the source package it runs from, as well as the build it tested.
 |---|---|---|
 | `quick` (default) | A fresh install works, then removes cleanly | The normal development gate |
 | `update` | An update from a given earlier build keeps saved state, rolls back safely and recovers from interruptions | Required when an update, setup, schema, storage, migration or activation change depends on earlier installed state |
-| `published-update` | The update a user runs, from an older release to a newer one found on a package index | The public update path |
+| `published-update` | The update a user runs, from an older release to a newer one found on a package index | CI runs it every night on Windows, macOS and Linux. Run it yourself after a change to the public update path. |
 | `release` | The full cold lifecycle, with measurements | CI runs it on `main` with the app's pinned Core on Windows, macOS and Linux. The tagged build must match all three receipts. |
 
 A `quick` receipt proves a fresh install only. It never authorizes promoting a
@@ -125,7 +125,17 @@ public commands, and lets a plain `daecore update` find the newer release on a
 package index on disk, reached through uv's own `UV_INDEX` setting.
 Give it the saved release bundles for two different stable versions,
 with the older version as the baseline. Each bundle includes its own
-`release-custody.json` and `packages/` folder. The verifier checks a
+`release-custody.json` and `packages/` folder. This command fetches the releases
+that the checkout's version must update from, each with its core wheels:
+
+```text
+GH_TOKEN=$(gh auth token) python scripts/release_run.py update-baselines --repo tuan-hg/daecore --dest <new-folder>
+```
+
+It fetches the oldest release that updates start from, which `UPDATE_FLOOR` in
+that script names, and the newest release with a lower version than the checkout.
+A checkout numbered as the oldest release has nothing to update from, so the
+command fetches nothing. The verifier checks a
 previous platform release against its own archived Rust sources, Core
 hashes and test list. For the candidate it also checks the current
 build inputs and required tests.

@@ -15,6 +15,7 @@ tests/fixtures/model_records/**/publication-*.json -text whitespace=blank-at-eol
 *.sqlite binary
 *.gz     binary
 *.zip    binary
+*.xz     binary
 *.png    binary
 *.jpg    binary
 *.jpeg   binary

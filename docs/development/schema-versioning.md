@@ -174,19 +174,12 @@ earlier schema, and anything that fails a check is computed again.
 
 ## Format changes across releases
 
-Before 0.3.11, one-time conversion tools and their data stay outside the tracked
-product. Preparation outside the product must:
-
-- bind the source and target formats;
-- hold the installation's maintenance lock;
-- test rollback or safe continuation;
-- validate the prepared data through normal reads and writes;
-- keep a runtime that can read it.
-
 > [!IMPORTANT]
-> From 0.3.11 on, a change to a stored file that cannot be rebuilt ships ordered,
-> forward-only steps inside the release, and `daecore update` runs whichever
-> steps an installation is missing, from any release back to 0.3.11.
+> A change to a stored file that cannot be rebuilt ships ordered, forward-only
+> steps inside the release, and `daecore update` runs whichever steps an
+> installation is missing. `UPDATE_FLOOR` in `scripts/release_run.py` names the
+> oldest release that updates start from. No release carries code for an earlier
+> one.
 
 A change that only adds record types needs no step when every older file is
 already valid under the new version. The owner reads both versions and raises
@@ -197,8 +190,7 @@ its version: the previous release has to read that copy.
 A step an installation may have run is never rewritten: a harmful one is
 replaced for installations that have not run it, and the others get a repair.
 Rebuildable data is rebuilt and throwaway data is discarded. The first release
-that changes such a format adds the step runner; 0.3.11 has no older format to
-convert.
+that changes such a format adds the step runner.
 
 The product owns current-format validation and the recurring checkpoint, index
 rebuild and update recovery operations.

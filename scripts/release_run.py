@@ -16,6 +16,7 @@ those files. The release workflows call this script between those events:
     precheck         files already on PyPI are these files, so a retry only adds
     core-wheels      the core wheels core.lock names, from PyPI or the core pre-release
     core-ready       PyPI already serves every core wheel core.lock names
+    update-baselines the earlier releases this build must update from, with their files
 
 Before tagging, run the gate locally against the commit you are about to tag,
 with --locked-core for a Daecore release:
@@ -33,6 +34,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -64,6 +66,9 @@ PROFILE_RUNNERS = {
 }
 STABLE_TAG = re.compile(r'(?:core-)?v(\d+\.\d+\.\d+)')
 CORE_HASH = re.compile(r'--hash=sha256:([0-9a-f]{64})')
+# The oldest release that a newer Daecore updates from. Nothing here serves an earlier one.
+UPDATE_FLOOR = '0.3.14'
+FLOOR_RECORD = ROOT / 'tests' / 'fixtures' / 'update_floor' / f'release-custody-{UPDATE_FLOOR}.json.xz'
 
 
 class ReleaseRunError(RuntimeError):
@@ -76,6 +81,10 @@ class Unavailable(ReleaseRunError):
 
 class NotFound(Unavailable):
     """The server answered 404, which an index also does while it catches up."""
+
+
+class NoRehearsal(ReleaseRunError):
+    """GitHub keeps no rehearsed build of a release: it never had one, or 90 days have passed."""
 
 
 def _fetch(url: str, token: str | None = None) -> bytes:
@@ -103,12 +112,13 @@ def _json(url: str, token: str | None = None):
     return json.loads(_fetch(url, token))
 
 
-def _pages(path: str, key: str, token: str | None):
-    """Every item of a paginated GitHub list."""
+def _pages(path: str, key: str | None, token: str | None):
+    """Every item of a paginated GitHub list, which some answers hold under ``key``."""
     page = 1
     while True:
         separator = '&' if '?' in path else '?'
-        items = _json(f'{API}{path}{separator}per_page=100&page={page}', token)[key]
+        answer = _json(f'{API}{path}{separator}per_page=100&page={page}', token)
+        items = answer if key is None else answer[key]
         yield from items
         if len(items) < 100:
             return
@@ -307,7 +317,7 @@ def find_rehearsal(repo: str, workflow: str, tag: str, sha: str, release_id: int
         if any(artifact['name'] == receipt_name for artifact in artifacts):
             found.append((run['id'], artifacts))
     if not found:
-        raise ReleaseRunError(
+        raise NoRehearsal(
             f'no rehearsal of {tag} left a receipt, or it expired after 90 days. Publish the '
             'release as a pre-release first, or rehearse a new version.')
     if len(found) > 1:
@@ -527,17 +537,82 @@ def core_wheels(repo: str, lock: Path, dest: Path, token: str | None) -> dict:
 
 
 def _core_release(repo: str, version: str, token: str | None) -> dict:
-    page = 1
-    while True:
-        releases = _json(f'{API}/repos/{repo}/releases?per_page=100&page={page}', token)
-        for release in releases:
-            tag = release['tag_name']
-            if tag.startswith('core-v') and core_python_version(tag[len('core-v'):]) == version:
-                return release
-        if len(releases) < 100:
-            raise ReleaseRunError(f'no core-v release builds daecore-core {version}; '
-                                  'publish the core pre-release first')
-        page += 1
+    for release in _pages(f'/repos/{repo}/releases', None, token):
+        tag = release['tag_name']
+        if tag.startswith('core-v') and core_python_version(tag[len('core-v'):]) == version:
+            return release
+    raise ReleaseRunError(f'no core-v release builds daecore-core {version}; publish the core pre-release first')
+
+
+# --- releases to update from -----------------------------------------------
+
+def _number(version: str) -> tuple[int, ...]:
+    return tuple(map(int, stable(f'v{version}').split('.')))
+
+
+def update_baselines(repo: str, version: str, token: str | None) -> list[str]:
+    """The releases a build numbered ``version`` must update from: the floor, and the newest one before it.
+
+    ``main`` keeps its last released number, so only the next release's own commit can update from
+    the newest release. A build that still carries the floor's number has nothing to update from.
+    """
+    if _number(version) <= _number(UPDATE_FLOOR):
+        return []
+    released = {release['tag_name'][1:] for release in _pages(f'/repos/{repo}/releases', None, token)
+                if release['tag_name'].startswith('v') and STABLE_TAG.fullmatch(release['tag_name'])
+                and not release['draft'] and not release['prerelease']}
+    if UPDATE_FLOOR not in released:
+        raise ReleaseRunError(f'GitHub does not list the release {UPDATE_FLOOR}')
+    newest = max((found for found in released if _number(found) < _number(version)), key=_number)
+    return sorted({UPDATE_FLOOR, newest}, key=_number)
+
+
+def _floor_packages(dest: Path) -> None:
+    """The floor must outlast GitHub's 90 days: the repository keeps its record and PyPI its files."""
+    record = lzma.decompress(FLOOR_RECORD.read_bytes())
+    served = _served('pypi', 'daecore', UPDATE_FLOOR) or {}
+    packages = dest / 'packages'
+    packages.mkdir(parents=True)
+    for entry in json.loads(record)['artifacts'].values():
+        name = entry['filename']
+        if name not in served:
+            raise ReleaseRunError(f'PyPI no longer serves {name}')
+        data = _fetch(served[name]['url'])
+        if _sha256(data) != entry['sha256']:
+            raise ReleaseRunError(f'PyPI serves different bytes for {name}')
+        (packages / name).write_bytes(data)
+    (dest / 'release-custody.json').write_bytes(record)
+
+
+def fetch_baseline(repo: str, version: str, dest: Path, token: str | None) -> None:
+    """Put one earlier release in ``dest``: its packages, their record and the core wheels it pins."""
+    if version == UPDATE_FLOOR:
+        _floor_packages(dest)
+    else:
+        tag = f'v{version}'
+        release = _json(f'{API}/repos/{repo}/releases/tags/{tag}', token)
+        sha = _json(f'{API}/repos/{repo}/commits/{tag}', token)['sha']
+        fetch_rehearsal(repo, 'publish.yml', package='daecore', tag=tag, sha=sha, release_id=release['id'],
+                        artifacts=['release-custody'], dest=dest, token=token)
+    with zipfile.ZipFile(app_wheel(dest / 'packages', 'ubuntu-latest')) as wheel:
+        (dest / 'core.lock').write_bytes(wheel.read('daecore/_release/core.lock'))
+    core_wheels(repo, dest / 'core.lock', dest / 'core', token)
+
+
+def gather_baselines(repo: str, version: str, dest: Path, token: str | None) -> list[str]:
+    """Fetch every release this build must update from; returns the versions fetched."""
+    gathered = []
+    for earlier in update_baselines(repo, version, token):
+        try:
+            fetch_baseline(repo, earlier, dest / earlier, token)
+        except NoRehearsal as exc:
+            # Only the floor is kept for good, so only another release may be left out.
+            if earlier == UPDATE_FLOOR:
+                raise
+            print(f'::warning title=No update from {earlier} is tested::{exc}')
+        else:
+            gathered.append(earlier)
+    return gathered
 
 
 # --- command line ----------------------------------------------------------
@@ -601,6 +676,10 @@ def main(argv: list[str] | None = None) -> int:
     command = commands.add_parser('core-ready', help='PyPI serves every core wheel core.lock names.')
     command.add_argument('--lock', type=Path, required=True)
 
+    command = commands.add_parser('update-baselines', help='Fetch the earlier releases this build must update from.')
+    command.add_argument('--repo', required=True)
+    command.add_argument('--dest', type=Path, required=True)
+
     args = parser.parse_args(argv)
     token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
     try:
@@ -635,6 +714,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise ReleaseRunError('PyPI does not yet serve every core wheel core.lock names: '
                                       'convert the core pre-release first and let its publication finish')
             print('PyPI serves every core wheel core.lock names')
+        elif args.command == 'update-baselines':
+            import build_release
+
+            versions = gather_baselines(args.repo, build_release.package_version(), args.dest, token)
+            if not versions:
+                print('::notice title=No update is tested::'
+                      f'This build is numbered {UPDATE_FLOOR}, the oldest release that updates start from.')
+            _output(versions=json.dumps(versions))
     except ReleaseRunError as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 1

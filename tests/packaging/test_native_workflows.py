@@ -165,7 +165,11 @@ def test_only_the_installed_verifier_receives_the_untested_bundle():
     assert upload['with']['name'] == 'release-candidate'
     assert upload['with']['retention-days'] == 1 and upload['with']['if-no-files-found'] == 'error'
     named = {path.name for path in WORKFLOWS.glob('*.yml') if 'release-candidate' in path.read_text(encoding='utf-8')}
-    assert named == {NATIVE_BUILD_WORKFLOW.name, RELEASE_PROFILE_WORKFLOW.name}
+    verifiers = {RELEASE_PROFILE_WORKFLOW.name, 'published-update.yml'}
+    assert named == {NATIVE_BUILD_WORKFLOW.name} | verifiers
+    for publishing in ('publish.yml', 'core-publish.yml'):
+        called = {str(job.get('uses', '')).rpartition('/')[2] for job in _load(WORKFLOWS / publishing)['jobs'].values()}
+        assert not called & verifiers, publishing
 
 
 def test_relay_jobs_install_the_wheels_the_build_reported(test_workflow):

@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import re
+import shlex
+
+import relay_matrix
+import release_run
+from installation_verifier import profiles
 
 from tests.packaging.test_ci_workflow_policy import (
     TEST_WORKFLOW,
     WORKFLOWS,
     _index,
     _load,
+    _runs,
 )
 
 NIGHTLY = _load(WORKFLOWS / 'nightly.yml')
+UPDATE = _load(WORKFLOWS / 'published-update.yml')
 
 
 def _called(name):
@@ -18,19 +25,20 @@ def _called(name):
 
 
 def test_the_nightly_run_tests_the_newest_main_with_the_released_core():
-    assert set(NIGHTLY['on']) == {'schedule', 'workflow_dispatch'}
+    assert set(NIGHTLY['on']) == {'schedule', 'workflow_dispatch'}, 'a release commit is checked by hand before its tag'
     (entry,) = NIGHTLY['on']['schedule']
     assert re.fullmatch(r'\d+ \d+ \* \* \*', entry['cron'])
     jobs = NIGHTLY['jobs']
-    assert set(jobs) == {'native-build', 'locked-core', 'release-profile'}
+    assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'published-update'}
     assert jobs['native-build']['uses'] == _called('native-build.yml')
-    assert set(jobs['release-profile']['needs']) == {'native-build', 'locked-core'}, 'it reads what this run built'
+    for name in ('release-profile', 'published-update'):
+        assert set(jobs[name]['needs']) == {'native-build', 'locked-core'}, 'both read what this run built and gathered'
 
 
 def test_a_nightly_check_never_decides_a_push():
     """A failure here must block no push and no release."""
     called = {job.get('uses') for job in _load(TEST_WORKFLOW)['jobs'].values()}
-    assert _called('nightly.yml') not in called
+    assert not called & {_called('nightly.yml'), _called('published-update.yml')}
 
 
 def test_the_full_installation_is_verified_with_each_installer_people_use():
@@ -43,3 +51,51 @@ def test_the_full_installation_is_verified_with_each_installer_people_use():
     steps = profile['jobs']['release-profile']['steps']
     run = steps[_index(steps, run='verify_installation.py')]
     assert run['env']['INSTALLER'] == '${{ inputs.installer }}' and '--installer "$INSTALLER"' in run['run']
+
+
+# --- the published update ----------------------------------------------------
+
+def test_every_system_updates_from_each_release_the_script_names():
+    assert set(UPDATE['on']) == {'workflow_call'}
+    earlier, update = UPDATE['jobs']['earlier-releases'], UPDATE['jobs']['update']
+    fetch = earlier['steps'][_index(earlier['steps'], run='release_run.py update-baselines')]
+    assert earlier['outputs'] == {'versions': f'${{{{ steps.{fetch["id"]}.outputs.versions }}}}'}
+    assert earlier['permissions'] == {'contents': 'read', 'actions': 'read'}, 'an earlier build is read from its run'
+    assert NIGHTLY['jobs']['published-update']['permissions'] == earlier['permissions'], 'a caller must grant it'
+    matrix = update['strategy']['matrix']
+    assert set(matrix['os']) == set(release_run.PROFILE_RUNNERS)
+    assert matrix['from'] == '${{ fromJSON(needs.earlier-releases.outputs.versions) }}'
+    assert update['needs'] == 'earlier-releases' and update['strategy']['fail-fast'] is False
+    # GitHub refuses an empty matrix, and a build with nothing to update from has one.
+    upload = earlier['steps'][_index(earlier['steps'], uses='upload-artifact')]
+    assert update['if'] == "needs.earlier-releases.outputs.versions != '[]'"
+    assert upload['if'] == f"steps.{fetch['id']}.outputs.versions != '[]'"
+
+
+def test_the_update_starts_from_the_fetched_release_and_ends_at_this_runs_build():
+    earlier, steps = UPDATE['jobs']['earlier-releases']['steps'], UPDATE['jobs']['update']['steps']
+    upload = earlier[_index(earlier, uses='upload-artifact')]['with']
+    downloads = {step['with']['name']: step['with']['path'] for step in steps if 'download-artifact' in step.get('uses', '')}
+    assert downloads == {'release-candidate': 'dist', 'locked-core-wheels': 'locked-core', upload['name']: 'earlier-releases'}
+    assert '--dest earlier-releases' in _runs(UPDATE, 'earlier-releases') and upload['path'] == 'earlier-releases/'
+    run = steps[_index(steps, run='verify_installation.py')]
+    assert run['env']['FROM'] == 'earlier-releases/${{ matrix.from }}'
+    assert f'--profile {profiles.PUBLISHED} --installer uv' in run['run']
+    command = shlex.split(run['run'].partition('"${verify[@]}"')[2].replace('\\\n', ' '))
+    options = dict(zip(command[::2], command[1::2], strict=True))
+    assert options == {
+        '--baseline-manifest': '$FROM/release-custody.json', '--baseline-dependency-wheel': '$earlier_core',
+        '--manifest': f'dist/{relay_matrix.CANDIDATE_FILENAME}', '--dependency-wheel': '$core',
+        '--receipt': '$RUNNER_TEMP/published-update/update-receipt.json',
+    }
+    assert '--core-dir "$FROM/core"' in run['run'] and '--core-dir locked-core' in run['run']
+    # A new program may be refused the key an older one stored in the keychain.
+    assert 'if [[ "$RUNNER_OS" == macOS ]]; then verify+=(--macos-keychain); fi' in run['run']
+
+
+def test_a_failed_update_leaves_what_it_printed():
+    steps = UPDATE['jobs']['update']['steps']
+    keep = _index(steps, run='installation-verifier/tooling/diagnostics')
+    assert steps[keep]['if'] == 'failure()', 'a step without it is skipped exactly when the job fails'
+    assert _index(steps, run='verify_installation.py') < keep < _index(steps, uses='upload-artifact')
+    assert steps[_index(steps, uses='upload-artifact')]['if'] == '${{ !cancelled() }}'
