@@ -2251,7 +2251,7 @@ def rename_handed_over_home(command: str, environment: dict, *, started: float) 
         return 1
     try:
         # Under the lock recovery takes, the note is read again: a recovery that ran meanwhile undid the move.
-        with held_lifecycle_lock():
+        with Loader("Moving Daecore's folder", stream=sys.stderr if '--json' in sys.argv else None), held_lifecycle_lock():
             current = read_rename_note()
             reason = ('Daecore undid the move before it could be renamed'
                       if current is None or current['journal'] != note['journal'] else rename_by_note(current))

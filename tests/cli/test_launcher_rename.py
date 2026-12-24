@@ -61,6 +61,24 @@ def test_the_launcher_renames_the_home_and_starts_the_runtime_again_to_report(tm
     assert 'started' in json.loads(environment_after['DAECORE_SCREEN'])
 
 
+def test_the_launcher_shows_a_row_while_it_waits_to_rename(tmp_path, monkeypatch):
+    """Another operation can hold the lock for up to 30 seconds, and the runtime's own row has gone by then."""
+    _source, target, _journal = _handed_over(tmp_path, monkeypatch)
+    rows, during = [], []
+    enter, leave, rename = entry.Loader.__enter__, entry.Loader.__exit__, entry.rename_by_note
+    monkeypatch.setattr(entry.Loader, '__enter__', lambda self: rows.append(self.label) or enter(self))
+    monkeypatch.setattr(entry.Loader, '__exit__', lambda self, *error: rows.clear() or leave(self, *error))
+    monkeypatch.setattr(entry, 'rename_by_note', lambda note: during.extend(rows) or rename(note))
+    statuses = [entry.RENAME_HOME_EXIT, 0]
+    monkeypatch.setattr(entry, 'runtime_run', lambda _argv, **_options: SimpleNamespace(returncode=statuses.pop(0)))
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'relocate', str(target), '--yes'])
+
+    with pytest.raises(SystemExit):
+        entry.main()
+
+    assert during == ["Moving Daecore's folder"] and rows == []
+
+
 def test_a_rename_the_launcher_refuses_starts_the_runtime_again_at_the_old_home(tmp_path, monkeypatch):
     source, target, journal = _handed_over(tmp_path, monkeypatch)
     target.mkdir()  # Something took the new name while Daecore was stopping.

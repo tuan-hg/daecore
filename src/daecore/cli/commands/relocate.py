@@ -88,6 +88,12 @@ def _old_copy() -> dict | None:
     return None if folder is None else folder.as_dict()
 
 
+def _left_to_report(flow, *, copied: bool) -> dict:
+    """The agent entries and the old folder that a recorded move's result names."""
+    with term.loading('Checking agent connections', flow=flow):
+        return {'connections': _connections(), 'old': _old_copy() if copied else None}
+
+
 def _render_connections(connections: Connections, *, stream) -> None:
     if connections.error is not None:
         term.step('warn', 'Connections', detail=f'could not be checked ({connections.error})', fix='daecore doctor',
@@ -146,8 +152,10 @@ def cmd_relocate_home(args) -> int:
     with term.lifecycle(f'Moving Daecore to {target}', stream=sys.stdout, verdicts={'failed': _UNFINISHED}) as flow:
         if outcome is not None:
             return _after_launcher(outcome, source, target, flow)
-        return _on_screen(planning.plan_relocate_home(source, target), flow, dry_run=dry_run,
-                          assume_yes=assume_yes)
+        # The plan reads every file's size.
+        with term.loading(_CHECKING, flow=flow):
+            plan = planning.plan_relocate_home(source, target)
+        return _on_screen(plan, flow, dry_run=dry_run, assume_yes=assume_yes)
 
 
 def _on_screen(plan: RelocatePlan, flow, *, dry_run: bool, assume_yes: bool) -> int:
@@ -225,7 +233,7 @@ def _apply(plan: RelocatePlan, flow, *, rename_refused: str | None = None) -> in
     if not result.storage_moved:
         flow.finish('failed', detail='Daecore still runs from its old folder')
         return exit_codes.FAILED
-    return _finish(_after_refusal(result, rename_refused), connections=_connections(), old=_old_copy(), flow=flow)
+    return _finish(_after_refusal(result, rename_refused), **_left_to_report(flow, copied=True), flow=flow)
 
 
 def _is_launcher_report(value) -> bool:
@@ -314,11 +322,12 @@ def _renamed_result(record: dict) -> RelocateResult:
 def _after_launcher(outcome: dict, source: Path, target: Path, flow) -> int:
     """Close the screen the first run opened: the renamed move's result, or the copy a refused rename falls back to."""
     try:
-        found = _launcher_result(outcome, source, target)
+        with term.loading(_CHECKING, flow=flow):
+            found = _launcher_result(outcome, source, target)
     except (OSError, RuntimeError, ValueError) as exc:
         return _failed(exc, flow)
     if isinstance(found, RelocateResult):
-        return _finish(found, connections=_connections(), old=None, flow=flow)
+        return _finish(found, **_left_to_report(flow, copied=False), flow=flow)
     if not found.allowed:
         term.step('fail', 'Move refused', detail=(f'the folder could not be renamed ({outcome["reason"]}), and '
                                                   f'copying it is not possible: {found.reason}'), stream=sys.stderr)
@@ -353,6 +362,7 @@ def _finish(result: RelocateResult, *, connections: Connections, old, flow) -> i
 
 
 _UNFINISHED = 'Move did not finish'
+_CHECKING = 'Checking the move'
 
 
 def _json(source: Path, target: Path, outcome: dict | None, *, dry_run: bool, approved: bool) -> int:

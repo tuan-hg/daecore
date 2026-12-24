@@ -7,6 +7,7 @@ import pytest
 
 import daecore.cli.commands.relocate as relocate_command
 from daecore.daemon.relocation.outcome import RelocatePlan, RelocateResult
+from tests._helpers.live_rows import note_row
 from tests.term.shape import closing_verdicts
 
 
@@ -222,6 +223,25 @@ def test_relocate_live_move_renders_one_success_with_its_four_parts(monkeypatch,
                 'Connections — agent apps need no change'):
         assert row in rendered
     assert closing_verdicts(rendered) == [f'Daecore moved — Daecore now runs from {target}']
+
+
+def test_a_row_names_each_slow_step_around_the_move(monkeypatch, tmp_path):
+    """Planning reads every file's size and the result reads every agent's files, so neither may look frozen."""
+    from daecore.daemon.relocation import last_move, planning
+    from daecore.setup import assurance_provider
+
+    _source, target = _recorded(monkeypatch, tmp_path)
+    seen = []
+    note_row(monkeypatch, planning, 'plan_relocate_home', seen)
+    note_row(monkeypatch, assurance_provider, 'inspect_host_integrations', seen, returns=SimpleNamespace(
+        entries_inside_home=(), entries_naming_old_home=()))
+    note_row(monkeypatch, last_move, 'old_folder', seen, returns=None)
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True)) == 0
+
+    assert seen == [('plan_relocate_home', 'Checking the move'),
+                    ('inspect_host_integrations', 'Checking agent connections'),
+                    ('old_folder', 'Checking agent connections')]
 
 
 def test_the_result_names_hand_edited_entries_and_the_old_copy_in_both_outputs(monkeypatch, tmp_path, capsys):
