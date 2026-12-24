@@ -158,36 +158,33 @@ class PromptSuiteTests(unittest.TestCase):
 class BrandPanelTests(unittest.TestCase):
     ROWS = [('Service', 'Online')]
 
-    def _tty_lines(self, **kwargs) -> list[str]:
+    def _tty_lines(self, release='v9.9.9') -> list[str]:
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
-            self.assertTrue(term.brand_panel('v9.9.9', self.ROWS, stream=s, **kwargs))
+            self.assertTrue(term.brand_panel(release, self.ROWS, stream=s))
         return [line.rstrip() for line in strip_ansi(s.getvalue()).splitlines() if line.strip()]
 
     def test_captured_stream_receives_the_version_and_rows_alone(self):
         s = Plain()
-        self.assertFalse(term.brand_panel('v9.9.9', self.ROWS, tagline=True, stream=s))
-        # The logo and tagline never reach pipes.
-        self.assertEqual(s.getvalue(), '\n  v9.9.9\n\n  Service  Online\n')
+        self.assertFalse(term.brand_panel('v9.9.9', self.ROWS, stream=s))
+        self.assertEqual(s.getvalue(), '\n  v9.9.9\n\n  Service  Online\n')  # the logo never reaches pipes
 
-    def test_tty_sets_the_name_and_version_beside_the_six_row_logo(self):
-        lines = self._tty_lines(note='from v9.9.8')
-        logo = [line[2:14] for line in lines[:6]]
-        self.assertTrue(all(len(row) == 12 and all('\u2800' <= ch <= '\u28ff' for ch in row)
+    def test_the_name_and_version_stand_level_with_the_centre_of_the_logo(self):
+        lines = self._tty_lines()
+        at = next(index for index, line in enumerate(lines) if 'Daecore' in line)
+        logo, below = lines[:2 * at + 1], lines[2 * at + 1:]
+        self.assertTrue(all(row[2:].split('   ')[0] and set(row[2:].split('   ')[0]) <= set(map(chr, range(0x2800, 0x2900)))
                             for row in logo), logo)
-        self.assertTrue(lines[2].endswith('   Daecore v9.9.9 · from v9.9.8'), lines[2])
-        self.assertEqual(lines[6:], ['  Service  Online'])
+        self.assertEqual({len(row[2:].split('   ')[0]) for row in logo}, {10})
+        self.assertEqual([row.partition('   ')[2] for row in logo if '   ' in row], ['Daecore v9.9.9'])
+        self.assertEqual(below, ['  Service  Online'])  # as many logo rows above the name as below it
 
-    def test_tagline_sits_beneath_the_name_only_when_asked(self):
-        self.assertTrue(self._tty_lines(tagline=True)[3].endswith('   ' + term.TAGLINE))
-        self.assertNotIn(term.TAGLINE, '\n'.join(self._tty_lines()))
-
-    def test_words_too_wide_for_their_logo_row_follow_beneath_the_logo(self):
+    def test_a_label_too_wide_for_the_logo_row_follows_beneath_the_logo(self):
         with mock.patch.dict(os.environ, {'COLUMNS': '40'}, clear=False):
-            lines = self._tty_lines(tagline=True)
-        self.assertTrue(all(len(line) <= 38 for line in lines), lines)
-        self.assertTrue(lines[2].endswith('   Daecore v9.9.9'), lines[2])
-        self.assertEqual(lines[6:], ['  one memory for all your AI agents', '  Service  Online'])
+            fits, wide = self._tty_lines(), self._tty_lines('v10.10.10 → v10.10.11')
+        self.assertTrue(all(len(line) <= 38 for line in (*fits, *wide)), wide)
+        self.assertNotIn('  Daecore v9.9.9', fits)
+        self.assertEqual(wide[-2:], ['  Daecore v10.10.10 → v10.10.11', '  Service  Online'])
 
     def test_logo_falls_back_to_the_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
@@ -266,6 +263,15 @@ class StepShapeTests(unittest.TestCase):
         # Too narrow for the value column, each line stacks beneath the label.
         self.assertEqual(narrow.getvalue().splitlines()[3:], [
             '  Folders', r'    C:\work\one\memory', r'    C:\work\two\memory'])
+
+    def test_a_verdict_wears_its_colour_only_when_the_command_worked_or_failed(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            for ok, line in ((True, '\x1b[32m✓\x1b[0m \x1b[32mUpdated\x1b[0m'),
+                             (False, '\x1b[1;31m✗\x1b[0m \x1b[1;31mUpdated\x1b[0m'),
+                             (None, '\x1b[33m▲\x1b[0m \x1b[1mUpdated\x1b[0m')):
+                s = ColorTTY()
+                term.summary('Updated', elapsed='4s', ok=ok, stream=s)
+                self.assertEqual(s.getvalue(), f'\n{line}\x1b[2m · 4s\x1b[0m\n')
 
     def test_summary_verdict_keeps_the_one_success_glyph(self):
         s = Plain()

@@ -61,8 +61,11 @@ LABEL_COLUMN = 4
 _FRAMES = ('⠐⠔', '⠐⠅', '⠐⠑', '⠀⠕')
 _ASCII = {'✗': 'x', '‒': '-', '·': '-', '—': '--'}
 _CODES = {'bold': '1', 'dim': '2', 'italic': '3', 'red': '31', 'yellow': '33'}
-_VERDICT_MARKS = {'failed': ('✗', 'red'), 'interrupted': ('‒', 'yellow')}
-_VERDICT_WORDS = {'failed': 'Failed', 'interrupted': 'Cancelled'}
+# Each ending's mark, the styles of its mark, its words and the styles of its words.
+_VERDICTS = {
+    'failed': ('✗', ('bold', 'red'), 'Failed', ('bold', 'red')),
+    'interrupted': ('‒', ('yellow',), 'Cancelled', ('bold',)),
+}
 _ANSI = re.compile('\x1b\\[[0-9;]*m')
 _BACKTICKED = re.compile(r'`([^`\n]+)`')
 
@@ -314,9 +317,9 @@ class Screen:
         """Close the screen: ``✗ Failed`` or ``‒ Cancelled``, the command's time, and what survived."""
         self.clear()
         stream = self.errors
-        mark, colour = _VERDICT_MARKS[status]
-        line = (_style(_glyph(mark, stream), colour, stream=stream) + ' '
-                + _style(_VERDICT_WORDS[status], 'bold', stream=stream)
+        mark, mark_styles, words, word_styles = _VERDICTS[status]
+        line = (_style(_glyph(mark, stream), *mark_styles, stream=stream) + ' '
+                + _style(words, *word_styles, stream=stream)
                 + _style(f' {_glyph("·", stream)} {self._elapsed()}', 'dim', stream=stream))
         if note:
             line += ' ' + _style(f'{_glyph("—", stream)} ', 'dim', stream=stream) + _style(note, 'dim', stream=stream)

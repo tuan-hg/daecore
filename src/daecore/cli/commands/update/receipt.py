@@ -30,7 +30,6 @@ class UpdateReceipt:
     ok: bool
     release_notes_url: str | None = None
     remains_disabled: bool = False
-    source_refresh: bool = False
     index_rebuild: tuple[str, dict | None] | None = None
     repaired: bool = False
 
@@ -101,17 +100,14 @@ def finish_blocked(version: str | None, flow) -> int | None:
     return exit_codes.PARTIAL if needs_setup else exit_codes.FAILED
 
 
-def _release(receipt: UpdateReceipt) -> tuple[str, str | None]:
-    """The version change as screens show it, and a note when only local source changed."""
+def _release(receipt: UpdateReceipt) -> str:
+    """The version, or the change of version, as screens show it."""
     before = display_version(receipt.version_before)
     after = display_version(receipt.version_after)
     if before and after and before != after:
-        release = f'{term.version(before)} {term.arrow(sys.stdout)} {term.version(after)}'
-    else:
-        shown = after or before
-        release = term.version(shown) if shown else 'version unknown'
-    note = 'local source refreshed' if receipt.source_refresh and before == after else None
-    return release, note
+        return f'{term.version(before)} {term.arrow(sys.stdout)} {term.version(after)}'
+    shown = after or before
+    return term.version(shown) if shown else 'version unknown'
 
 
 def _service_row(receipt: UpdateReceipt) -> tuple[str, str]:
@@ -143,8 +139,7 @@ def render_receipt(receipt: UpdateReceipt, *, flow=None) -> None:
     if flow is not None:
         # The work row spans the whole update; the verdict carries its time.
         flow.complete_stage(timed=False)
-    release, note = _release(receipt)
-    term.brand_panel(release, rows, note=note, stream=sys.stdout)
+    term.brand_panel(_release(receipt), rows, stream=sys.stdout)
     if outlook == 'paused':
         term.step('warn', 'Index rebuild paused', detail=pause.get('detail') or None,
                   fix=pause.get('required_action') or None, stream=sys.stdout)

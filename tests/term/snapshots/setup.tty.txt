@@ -1,11 +1,10 @@
 Setting up C:\Users\person\.daecore
 
-  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
-  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
-  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.3.0
-  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉   one memory for all your AI agents
-  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
-  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+  ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
+  ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀
+  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0
+  ⠀⠙⢿⣷⣄⣠⣶⡶⠂⠀
+  ⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀
 
 ✓ Ready on this device · <t>
 
@@ -14,11 +13,10 @@ Setting up C:\Users\person\.daecore
     Add your first workspace: daecore add <path>
 Setting up C:\Users\person\.daecore
 
-  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
-  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
-  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.3.0
-  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
-  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
-  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+  ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
+  ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀
+  ⢶⣶⣆⠀⢾⡷⠀⠹⠿⠷   Daecore v0.3.0
+  ⠀⠙⢿⣷⣄⣠⣶⡶⠂⠀
+  ⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀
 
 ✓ Ready on this device · <t>

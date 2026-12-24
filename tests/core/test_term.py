@@ -130,7 +130,7 @@ class TestLifecycleFlow:
         def isatty(self):
             return True
 
-    def test_unicode_tty_keeps_receipts_and_colours_only_the_verdict_mark(self, monkeypatch):
+    def test_unicode_tty_keeps_receipts_and_colours_only_the_verdict(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
         monkeypatch.setenv("FORCE_COLOR", "1")
         out = self._TTY()
@@ -148,8 +148,8 @@ class TestLifecycleFlow:
         assert visible[:2] == ["daecore setup", "  · Approval — interactive yes"]
         assert re.fullmatch(r"✓ Ready · [\d.]+s", visible[2])
         assert visible[3:] == ["  MCP health verified"]
-        colour = re.compile(r"\x1b\[[0-9;]*3[0-7]m")
-        assert colour.findall(text.replace(term.style("✓", "green", stream=out), "✓")) == []
+        coloured = re.findall(r"\x1b\[[0-9;]*3[0-7]m(.*?)\x1b\[0m", text)
+        assert coloured == ["✓", "Ready"]
 
     def test_ascii_tty_has_a_safe_fallback(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
@@ -294,7 +294,7 @@ class TestLifecycleFlow:
 
         assert out.getvalue().splitlines()[-1] == "✓ Ready · 2.5s"
 
-    def test_failure_close_uses_red_failure_glyph(self, monkeypatch):
+    def test_failure_close_is_red(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
         monkeypatch.setenv("FORCE_COLOR", "1")
         out = self._TTY()
@@ -305,7 +305,7 @@ class TestLifecycleFlow:
 
         plain = term.ANSI_RE.sub('', out.getvalue())
         assert re.search(r"\n✗ Failed · [\d.]+s\n  MCP health failed\n$", plain)
-        assert term.style("✗", "red", stream=out) in out.getvalue()
+        assert re.findall(r"\x1b\[1;31m(.*?)\x1b\[0m", out.getvalue()) == ["✗", "Failed"]
 
     def test_inherited_child_output_suspends_and_redraws_active_row(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)

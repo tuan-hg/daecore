@@ -6,6 +6,9 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.doctor.closing import closing_words
+from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
+
 
 class _Tty(io.StringIO):
     encoding = "utf-8"
@@ -154,7 +157,34 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     area = next(index for index, line in enumerate(plain) if 'Installation & settings' in line)
     assert plain[area] == "  ✗ Installation & settings · 2.0s — failed"
     assert plain[area + 1].startswith("    ✗ Installation and settings — The check returned results Doctor")
-    assert plain[-1].startswith("✗ 8 passed · 1 failed · not complete ·")
+    assert plain[-1].startswith("✗ 1 check failed · 8 passed · not complete ·")
+
+
+@pytest.mark.parametrize("ends, completeness, saved, words", [
+    ("", ScanCompleteness.COMPLETE, True, "All 27 checks passed"),
+    ("n", ScanCompleteness.COMPLETE, True, "All 26 checks passed · 1 not applicable"),
+    ("fa", ScanCompleteness.COMPLETE, True, "1 check failed · 25 passed · 1 needs attention"),
+    ("aa", ScanCompleteness.COMPLETE, True, "2 checks need attention · 25 passed"),
+    ("uaa", ScanCompleteness.PARTIAL, True, "1 check could not run · 24 passed · 2 need attention · not complete"),
+    ("ff", ScanCompleteness.COMPLETE, False, "2 checks failed · 25 passed · results not saved"),
+    # The run is not finished, so passing checks alone never read as a success.
+    ("", ScanCompleteness.INTERRUPTED, False, "Stopped early · 27 passed · results not saved"),
+    ("", ScanCompleteness.COMPLETE, False, "Results not saved · 27 passed"),
+])
+def test_the_closing_words_start_with_what_decided_the_result(ends, completeness, saved, words) -> None:
+    from dataclasses import replace
+
+    from tests._helpers.doctor import doctor_result
+
+    changes = {"f": {"verdict": DoctorVerdict.FAILED, "reason_code": "provider_missing"},
+               "u": {"verdict": DoctorVerdict.FAILED, "reason_code": "provider_missing", "available": False},
+               "a": {"verdict": DoctorVerdict.ATTENTION, "reason_code": "service_models_not_serving"},
+               "n": {"verdict": DoctorVerdict.NOT_APPLICABLE, "reason_code": "memory_not_initialized"}}
+    checks = [check for area in doctor_result().areas for check in area.checks]
+    for index, end in enumerate(ends):
+        checks[index] = replace(checks[index], **changes[end])
+    result = doctor_result(checks=tuple(checks), completeness=completeness, evidence_persisted=saved)
+    assert closing_words(result) == words
 
 
 def _views(monkeypatch, **options):

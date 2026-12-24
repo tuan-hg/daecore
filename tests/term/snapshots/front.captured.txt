@@ -1,5 +1,4 @@
   Daecore v0.3.0
-  one memory for all your AI agents
 
   daecore setup         Prepare Daecore and connect your AI agents
   daecore add <path>    Add a workspace's files to Daecore

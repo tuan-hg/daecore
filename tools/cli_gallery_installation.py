@@ -39,8 +39,7 @@ def update():
             show_installation_check(flow)
             term.step('info', 'Verifying installation', stream=sys.stdout)
             render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
-                                         ok=True, source_refresh=True, remains_disabled=disabled,
-                                         index_rebuild=rebuild), flow=flow)
+                                         ok=True, remains_disabled=disabled, index_rebuild=rebuild), flow=flow)
             flow.finish('complete', title='Updated')
 
 

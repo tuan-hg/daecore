@@ -59,7 +59,7 @@ def render_front_door(*, stream=None) -> None:
     from daecore import __version__
 
     s = stream or sys.stdout
-    lines = [*term.logo_lines(term.version(__version__), tagline=True, stream=s), '',
+    lines = [*term.logo_lines(term.version(__version__), stream=s), '',
              help_rows([(shown, command_help.summary(name)) for shown, name in _FRONT_DOOR], stream=s), '',
              help_copy(term.for_details('daecore --help'), 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)

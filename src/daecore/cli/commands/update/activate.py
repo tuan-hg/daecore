@@ -92,7 +92,6 @@ def _finished(needs: UpdateNeeds, attempt: _Attempt, flow) -> int:
         repaired=needs.repairs,
         release_notes_url=needs.packages.release_notes,
         remains_disabled=stopped,
-        source_refresh=needs.packages.is_local,
         index_rebuild=_index_rebuild_outlook() if outcome.daemon_restarted and not issues.failed else None,
     )
     update_receipt.render_receipt(receipt, flow=flow)

@@ -2,7 +2,7 @@ Updating from C:\Users\person\daecore
   Installed · <t>
   Installation verified
 
-  v0.3.0 · local source refreshed
+  v0.3.0
 
   Online  open agent sessions reconnect on their next request
 
@@ -11,7 +11,7 @@ Updating from C:\Users\person\daecore
   Installed · <t>
   Installation verified
 
-  v0.3.0 · local source refreshed
+  v0.3.0
 
   Disabled  run `daecore enable` when ready
 
@@ -20,7 +20,7 @@ Updating from C:\Users\person\daecore
   Installed · <t>
   Installation verified
 
-  v0.3.0 · local source refreshed
+  v0.3.0
 
            Online  open agent sessions reconnect on their next request
   Workspace files  update queued · Daecore applies it in the background
@@ -31,7 +31,7 @@ Updating from C:\Users\person\daecore
   Installed · <t>
   Installation verified
 
-  v0.3.0 · local source refreshed
+  v0.3.0
 
   Online  open agent sessions reconnect on their next request
   ▲ Index rebuild paused — the index uses a different passage geometry

@@ -2,8 +2,9 @@
 
 The outline register: a bold title, rows indented two spaces, a verdict flush
 left after a blank line, and hierarchy from weight and dimming alone. Colour
-appears only on the marks ✓ ✗ ▲; commands and versions are bold, metadata is
-dim, and ``fix:`` is italic. Success is quiet and anomalies carry a mark.
+appears on the marks ✓ ✗ ▲ and on the words of a verdict that says a command
+worked or failed; commands and versions are bold, metadata is dim, and ``fix:``
+is italic. Success is quiet and anomalies carry a mark.
 Everything here settles immediately; live rows belong to
 :mod:`daecore.term.lifecycle` and :mod:`daecore.term.progress`.
 """
@@ -326,23 +327,26 @@ def summary(
     emit_text(s, '\n'.join(rows) + '\n')
 
 
-# A verdict's mark carries its colour; its words are bold.
+# Green stays plain: many terminals draw bold colours in a second shade, which for green is grey in
+# some schemes and nearly invisible on light ones. Red is bold, because plain red is weak on dark ones.
 VERDICT_MARKS = {
     'complete': ('✓', ('green',)),
     'partial': ('▲', ('yellow',)),
     'interrupted': ('‒', ('yellow',)),
-    'failed': ('✗', ('red',)),
+    'failed': ('✗', ('bold', 'red')),
     'skip': ('‒', ('dim',)),
 }
+_COLOURED_WORDS = frozenset({'complete', 'failed'})
 
 
 def verdict_line(outcome: str | None, text: str, stream) -> str:
-    """A command's closing verdict, flush left: the coloured mark, then bold words.
+    """A command's closing verdict, flush left: its mark, then its words, in the mark's colour when
+    the command worked or failed and bold otherwise.
 
     ``outcome`` is complete | partial | interrupted | failed | skip, or None
     for a verdict that only reports, which carries no mark."""
-    words = marked(safe_text(text), ('bold',), stream)
     if outcome is None:
-        return words
+        return marked(safe_text(text), ('bold',), stream)
     mark_ch, codes = VERDICT_MARKS[outcome]
+    words = marked(safe_text(text), codes if outcome in _COLOURED_WORDS else ('bold',), stream)
     return style(glyph(mark_ch, stream), *codes, stream=stream) + ' ' + words

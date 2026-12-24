@@ -83,7 +83,6 @@ from daecore.term.wrapping import (  # noqa: F401
     wrap_text,
 )
 
-from ._brand import TAGLINE as TAGLINE
 from ._brand import brand_panel as brand_panel
 from ._brand import logo_lines as logo_lines
 from ._errors import crash_frame as crash_frame

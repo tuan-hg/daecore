@@ -23,9 +23,10 @@ HEALTH_RECORD_WAIT_SECONDS = 30.0
 
 
 def _inspect(config):
+    from daecore.doctor.closing import closing_words
     from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
     from daecore.doctor.findings import message_for_reason
-    from daecore.doctor.render import WAITING, render_human, tally
+    from daecore.doctor.render import WAITING, render_human
     from daecore.doctor.session import run_doctor
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
@@ -50,7 +51,7 @@ def _inspect(config):
         failed = not result.completed or not result.evidence_persisted or result.verdict is DoctorVerdict.FAILED
         context.cli_exit_code = int(failed)
     status = 'failed' if failed else 'advisory' if result.verdict is DoctorVerdict.ATTENTION else 'ok'
-    notes = [tally(result.areas)]
+    notes = [closing_words(result)]
     for area in result.areas:
         for check in area.checks:
             if check.verdict in {DoctorVerdict.ATTENTION, DoctorVerdict.FAILED}:

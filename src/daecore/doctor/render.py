@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import re
 import sys
-from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from daecore import term
+from daecore.doctor.closing import closing_words
 from daecore.doctor.contracts import (
     ASSURANCE_RECORD_CHANGED,
     AreaPresentation,
@@ -48,8 +48,6 @@ _AREA_ROWS = {
 }
 # Areas a command that only wants problems leaves out when nothing is listed beneath them.
 _QUIET_AREAS = frozenset({AreaPresentation.PASS, AreaPresentation.NOT_APPLICABLE})
-# How the verdict names a scan that did not run every check; an unfinished scan has its own screen.
-_SCAN_STATES = {ScanCompleteness.PARTIAL: 'not complete', ScanCompleteness.INTERRUPTED: 'stopped early'}
 # Guidance that is only "Run `command`." reads as the bare command on a fix: line.
 _SINGLE_COMMAND = re.compile(r'Run `([^`]+)`\.')
 # Each check's mark and its colors.
@@ -60,11 +58,6 @@ _MARKS = {
     AreaPresentation.NOT_APPLICABLE: ("–", ("dim",)),
     AreaPresentation.UNVERIFIED: ("▲", ("yellow", "bold")),
 }
-# How the closing counts name each verdict, in their order; an evidence gap counts as a check that could not run.
-_COULD_NOT_RUN = 'could not run'
-_COUNTED = {DoctorVerdict.PASS: 'passed', DoctorVerdict.FAILED: 'failed', DoctorVerdict.ATTENTION: 'need attention',
-            DoctorVerdict.NOT_APPLICABLE: 'not applicable'}
-_COUNT_ORDER = ('passed', 'failed', _COULD_NOT_RUN, 'need attention', 'not applicable')
 _DIAGNOSTICS = (('findings', 'Finding'), ('repairs', 'Repair'), ('breaches', 'Breach'))
 
 
@@ -159,13 +152,6 @@ def summary_status(
     return "ok"
 
 
-def tally(areas: Iterable[AreaResult]) -> str:
-    """How many checks ended each way, such as ``24 passed · 1 failed``."""
-    ended = Counter(_COULD_NOT_RUN if check.evidence_gap else _COUNTED[check.verdict]
-                    for area in areas for check in area.checks)
-    return ' · '.join(f'{ended[label]} {label}' for label in _COUNT_ORDER if ended[label])
-
-
 def _span(spans: Iterable[tuple[float, float]]) -> float:
     """The time from the first start to the last end, so overlapping checks count once."""
     spans = tuple(spans)
@@ -244,13 +230,9 @@ def _render_diagnostics(diagnostics: Mapping[str, Any] | None, output) -> None:
 
 
 def _finish(result: DoctorResult, flow) -> None:
-    """Close the flow with the counts and what kept the run from being complete or saved."""
-    parts = [tally(result.areas), _SCAN_STATES.get(result.scan.completeness, '')]
-    if not result.evidence_persisted:
-        parts.append('results not saved')
+    """Close the flow with what decided the result, then the other counts."""
     status = "fail" if result.blocker else summary_status(result.areas, result.verdict, completed=result.completed)
-    flow.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status],
-                title=' · '.join(part for part in parts if part) or None)
+    flow.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status], title=closing_words(result) or None)
 
 
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
@@ -283,4 +265,4 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
     _finish(result, flow)
 
 
-__all__ = ['TITLE', 'WAITING', 'check_lines', 'render_human', 'summary_status', 'tally']
+__all__ = ['TITLE', 'WAITING', 'check_lines', 'render_human', 'summary_status']

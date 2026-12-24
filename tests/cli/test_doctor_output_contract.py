@@ -87,8 +87,8 @@ def test_compact_checklist_and_verbose_use_the_same_complete_result(monkeypatch,
     compact = capsys.readouterr().out
     assert 'Checking Daecore' in compact
     assert 'could not run' in compact
-    assert '26 passed' in compact and '1 could not run' in compact
-    assert '1 failed' not in compact and 'PASS' not in compact and '....' not in compact
+    assert '▲ 1 check could not run · 26 passed · not complete' in compact
+    assert 'check failed' not in compact and 'PASS' not in compact and '....' not in compact
     assert 'checked ' not in compact
     assert '0.0s' in compact
     assert cmd_doctor(Namespace(json=False, verbose=True)) == 1

@@ -97,8 +97,7 @@ def close_flow(plan, result, flow, *, stream=None) -> None:
     from daecore import __version__
 
     status, title, detail = completion_verdict(plan, result, stream=stream)
-    if _ready(result) and term.brand_panel(term.version(__version__), tagline=not plan.existing_setup,
-                                           stream=stream):
+    if _ready(result) and term.brand_panel(term.version(__version__), stream=stream):
         detail = None
     flow.finish(status, title=title, detail=detail)
 
@@ -117,8 +116,8 @@ def _next_steps(plan) -> list:
 
 def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None, home=None):
     """Close setup like every long command: result rows in the flow, the
-    version beside the logo (with the tagline on a device's first setup),
-    one verdict, then a Next block when a next step remains.
+    version beside the logo, one verdict, then a Next block when a next step
+    remains.
 
     The captured path already closed its flow with the same verdict. The
     wizard's progress screen leaves no flow behind, so its receipt replays the

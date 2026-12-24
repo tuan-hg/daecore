@@ -32,7 +32,6 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
             host_rc=0,
             restarted=True,
             ok=True,
-            source_refresh=True,
         ))
 
     rendered = output.getvalue()
@@ -41,7 +40,6 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     assert '0.2.0' in rendered
     assert 'D A E C' not in rendered
     assert rendered.count('Updated') == 1
-    assert 'local source refreshed' in rendered
     assert 'open agent sessions reconnect' in rendered and 'recall ready' not in rendered
 
 

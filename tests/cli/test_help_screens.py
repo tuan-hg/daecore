@@ -35,8 +35,7 @@ def test_front_door_is_a_recipe_and_preserves_it_on_narrow_screens(monkeypatch):
         text = stream.getvalue()
         compact = ''.join(text.split())
         assert text.startswith('  Daecore v')
-        for value in ('one memory for all your AI agents', 'daecore setup',
-                      'daecore add <path>', 'daecore search "..."', "Search your agents' memory"):
+        for value in ('daecore setup', 'daecore add <path>', 'daecore search "..."', "Search your agents' memory"):
             assert ''.join(value.split()) in compact
         assert 'getting started' not in text and 'everyday' not in text
         assert max(map(cell_len, text.splitlines())) <= width
