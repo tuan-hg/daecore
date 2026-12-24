@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from daecore import read_posture
 from daecore.memory.records.annotations import notes_left
+from daecore.memory.records.contracts import ANNOTATIONS_CAP
 from daecore.request_deadline import ReadBudgetExceeded
 from daecore.time_utils import parse_time
 
@@ -39,6 +40,8 @@ def complete_write_reply(packet: dict, *, store, context, cwd, calendar, on_read
             # Advice only: a check that cannot run leaves it out.
             with _step(packet, None):
                 _named_successor(packet, store=store)
+    elif packet['tool'] == 'annotate_memory':
+        _one_text_instead(packet)
     with _step(packet, 'link_upkeep_unavailable'):
         add_mutation_link_summary(packet, store=store, context=context, cwd=cwd)
 
@@ -220,6 +223,21 @@ def _named_successor(packet: dict, *, store) -> None:
                        f'{shown} as `replacement`, so the two are linked. If the reason names it only as '
                        'evidence, do nothing.'),
         }]
+
+
+def _one_text_instead(packet: dict) -> None:
+    """Once an owned memory has no free note, offer the correction that states it and its notes in one text."""
+    if (packet['outcome'] != 'annotated' or packet.get('active_notes', 0) < ANNOTATIONS_CAP
+            or not packet['id'].startswith('mem_')):
+        return
+    packet['next'] = [{
+        'tool': 'correct_memory',
+        'arguments': {'operation': 'replace', 'targets': [
+            {'id': packet['id'], 'memory_revision': packet['memory_revision']}]},
+        'reason': ('This memory now holds as many notes as it can. If they change or extend its claim, inspect it, then '
+                   'state what is true now in one text: add new_content, correction_reason and model. If they are '
+                   'separate remarks, leave them.'),
+    }]
 
 
 def _held(packet: dict, record, *, cwd) -> None:

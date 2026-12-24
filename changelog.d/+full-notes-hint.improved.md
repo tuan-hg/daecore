@@ -1,0 +1,1 @@
+Improved `annotate_memory`: when a saved memory gets its fourth and last note, the reply suggests rewriting the memory and its notes as one text, so agents do not have to piece together the current rule.

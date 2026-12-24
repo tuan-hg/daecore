@@ -15,6 +15,7 @@ import daecore.server.tools.annotation as server_tools_annotation
 import daecore.server.tools.correction as server_tools_correction
 import daecore.server.tools.recall as server_tools_recall
 from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.records.contracts import ANNOTATIONS_CAP
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref, shown
@@ -684,10 +685,15 @@ class RevertToolTests(_CorrectionToolCase):
         assert 'was found' in result and 'no correction' in result
 
 
+def _fill_notes(memory_id):
+    """Every note the memory has room for, and each reply."""
+    return [json.loads(_text(server_tools_annotation.annotate_memory(
+        model='claude-test', id=memory_id, content=f'Context {index}.', **tool_revision_arguments(memory_id),
+    ))) for index in range(ANNOTATIONS_CAP)]
+
+
 class AnnotateToolTests(_CorrectionToolCase):
     def test_a_full_memory_lists_its_notes_so_one_can_be_withdrawn_without_a_read(self):
-        from daecore.memory.records.contracts import ANNOTATIONS_CAP
-
         rec = self._fresh_store().remember('The deploy window is Tuesday.').record
         for index in range(ANNOTATIONS_CAP):
             _text(server_tools_annotation.annotate_memory(model='claude-test', id=rec.id, content=f'Context {index}.',
@@ -713,6 +719,15 @@ class AnnotateToolTests(_CorrectionToolCase):
             **tool_revision_arguments(rec.id),
         )))
         assert (withdrawn['outcome'], added['outcome']) == ('withdrawn', 'annotated')
+
+    def test_the_last_free_note_suggests_one_text_for_an_owned_memory(self):
+        rec = self._fresh_store().remember('The deploy window is Tuesday.').record
+        replies = _fill_notes(rec.id)
+        assert len(replies) == ANNOTATIONS_CAP and not any('next' in reply for reply in replies[:-1])
+        (call,) = replies[-1]['next']
+        assert (call['tool'], call['arguments']) == ('correct_memory', {'operation': 'replace', 'targets': [
+            {'id': replies[-1]['id'], 'memory_revision': replies[-1]['memory_revision']}]})
+        assert 'if they are separate' in call['reason'].lower()
 
     def test_rejects_empty_content(self):
         rec = self._fresh_store().remember('A memory.').record
@@ -868,6 +883,12 @@ class AnnotateToolTests(_CorrectionToolCase):
         after = self._fresh_store().get(rec.id)
         assert json.loads(result)['outcome'] == 'annotated'
         assert after.metadata['annotations'][0]['content'] == 'source context remains useful'
+        # Imported text changes only at its source, so full notes suggest no correction.
+        first = json.loads(result)
+        _text(server_tools_annotation.annotate_memory(model='claude-test', id=rec.id, operation='withdraw',
+              note_id=first['note_id'], **tool_revision_arguments(rec.id)))
+        last = _fill_notes(rec.id)[-1]
+        assert last['active_notes'] == ANNOTATIONS_CAP and 'next' not in last
 
     def test_annotation_body_is_persisted_verbatim(self):
         # Annotation bodies are evidence: marker-like text is stored and read

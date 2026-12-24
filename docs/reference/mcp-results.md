@@ -354,6 +354,7 @@ Durations are whole milliseconds, left out when they round to 0.
 | `removed_count`, `retired`, `citations_removed` | What an undo took back |
 | `blockers`, `blockers_total` | Up to five later items that prevent an undo, and how many there are |
 | `active_notes`, `still_flagged` | Notes the memory now holds, or code references still flagged after an acknowledgment |
+| `next` after a fourth note | The memory's notes are full. For an owned memory, a `correct_memory` call that can turn the text and its notes into one |
 
 ## Select records and follow their evidence
 

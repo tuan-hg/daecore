@@ -1940,7 +1940,7 @@ Every refusal and error carries a code, a message, the next step and who takes i
 | `ambiguous_id` | Call again with one of the ids the error names. | agent | no |
 | `ambiguous_name` | Call again naming one of the paths the error lists, or narrow the workspaces. | agent | no |
 | `ambiguous_quote`, `quote_not_found` | Quote words that occur exactly once where the error says; only a source_quote, or the quote of a cited memory, may be dropped instead. | agent | no |
-| `annotation_capacity` | Edit one of the notes the error lists, or withdraw one before adding. | agent | no |
+| `annotation_capacity` | Edit or withdraw one of the notes the error lists; if the notes change or extend an owned memory's claim, replace it with one text that states what is true now. | agent | no |
 | `annotation_unknown` | Copy the note's note_id from inspect's notes. | agent | no |
 | `authority_denied` | This changes only at its source document; change it there. | agent | no |
 | `citation_edge_unknown` | Inspect the memory and copy an edge_ id from its citations; one it no longer lists was already removed. | agent | no |

@@ -101,7 +101,9 @@ _STEPS: dict[str, NextStep] = {
     'mutation_in_progress': _later('The identical call is still running; wait, then retry it.'),
     'retry_window_closed': _later('Nothing was written: retry the identical call, which now runs as a new action.'),
     # Notes and acknowledgments.
-    'annotation_capacity': NextStep('Edit one of the notes the error lists, or withdraw one before adding.', _AGENT),
+    'annotation_capacity': NextStep('Edit or withdraw one of the notes the error lists; if the notes change or extend an '
+                                    'owned memory\'s claim, replace it with one text that states what is true now.',
+                                    _AGENT),
     'annotation_unknown': NextStep('Copy the note\'s note_id from inspect\'s notes.', _AGENT),
     'code_references_not_flagged': NextStep('Inspect the memory with include ["code_references"] for the references '
                                             'flagged now.', _AGENT),

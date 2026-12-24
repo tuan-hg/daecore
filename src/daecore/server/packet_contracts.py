@@ -696,6 +696,8 @@ class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     note_id: NotRequired[str]
     active_notes: NotRequired[int]
+    # After the last free note of an owned memory: the correction that would state it all in one text.
+    next: NotRequired[list[NextCall]]
     # On a full memory's refusal, its notes, latest first, so one can be chosen without a read.
     notes: NotRequired[list[NotePreview]]
     # On a refused acknowledgment, the references it could not apply to.
