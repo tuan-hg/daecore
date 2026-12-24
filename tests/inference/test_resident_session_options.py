@@ -134,10 +134,9 @@ class SessionSitesUseResidentOptionsTests:
             if path.name == 'providers.py':
                 continue
             text = path.read_text(encoding='utf-8')
-            # accelerator.py contains two isolated, short-lived subprocess
-            # probes. Resident in-process sessions must still use the shared
-            # bounded options helper.
-            expected = 1 if path.name == 'accelerator.py' else 0
+            # The provider check is a short-lived process of its own. Every resident
+            # session must use the shared options helper, which bounds it.
+            expected = 1 if path.name == 'provider_check.py' else 0
             if text.count('SessionOptions()') != expected:
                 offenders.append(path.name)
         assert offenders == []

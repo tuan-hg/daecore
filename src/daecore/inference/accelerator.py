@@ -1,11 +1,6 @@
-"""Accelerator runtime detection and operator guidance.
+"""Find, explain, install and prove the ONNX Runtime provider of an installation.
 
-ONNX Runtime CPU and CUDA wheels expose the same
-``onnxruntime`` import package. That makes GPU acceleration a runtime
-environment concern, not a normal Python dependency toggle: the base install
-brings the CPU wheel, while accelerated wheels must be installed deliberately
-and last. This module centralises the detection and
-human-facing remediation text so doctor, install, and refresh do not drift.
+The CPU and CUDA packages share the import name ``onnxruntime``, so an accelerated one is installed on purpose, and last.
 """
 from __future__ import annotations
 
@@ -13,7 +8,6 @@ import json
 import subprocess
 import sys
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +16,7 @@ from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import (
+    ACCELERATOR_RECHECK_COMMAND,
     WEBGPU_PROVIDER,
     RuntimeInstallPlan,
     provider_label,
@@ -49,42 +44,25 @@ class AcceleratorStatus:
     gpu_hardware_detail: str | None
     platform: str
     import_error: str | None = None
-    # An installed accelerated distribution whose provider did not load —
-    # populated by `detect_accelerator_status` (see
-    # `_detect_shadowed_provider_package`); None when nothing is shadowed.
-    # A plain field, not a live probe, so synthetic statuses in tests stay
-    # independent of the host environment's installed packages.
+    # An installed accelerated package whose provider did not load (`_detect_shadowed_provider_package`).
     shadowed_provider_package: str | None = None
     gpu_driver: str | None = None
 
     @property
     def accelerated_providers(self) -> tuple[str, ...]:
-        # Whitelist the providers that actually run local GPU/NPU compute.
-        # ONNX Runtime >=1.20 ships non-compute stubs (e.g.
-        # AzureExecutionProvider, a cloud endpoint client) in the default
-        # provider list; counting "anything != CPU" mislabels those as GPU
-        # acceleration, which both prints a false "GPU ready" notice AND makes
-        # `choose_runtime_install` skip the real CUDA or Vulkan install.
-        return tuple(p for p in self.providers if p in _ACCELERATED_PROVIDERS)
+        return accelerated_provider_names(self.providers)
 
-# Subprocess-probe memo: a doctor pass asks for the provider list from
-# several checks, and each cold probe spawns an interpreter that imports
-# onnxruntime (seconds on Windows). Providers reflect on-disk install state,
-# which only a pip runtime switch changes — and that takes far longer than
-# this TTL, so a within-pass memo cannot mask a completed switch.
+
+# One Doctor pass asks several times, and each answer costs a new interpreter that imports onnxruntime. Only a change of
+# packages changes the answer, which takes far longer than this.
 _PROVIDERS_MEMO_TTL_SEC = 30.0
 _providers_memo: tuple[float, tuple[tuple[str, ...], str | None]] | None = None
 
 
 def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
-    """Provider list of the INSTALLED onnxruntime, probed in a subprocess.
+    """The providers of the installed onnxruntime, read in another process.
 
-    Importing onnxruntime here would load its DLLs into this process, and on
-    Windows loaded DLLs cannot be replaced — the GPU remediation would then
-    be defeated by its own detection. The subprocess also reports the
-    on-disk state (what the next cold process gets), which is the question
-    detection actually answers. Falls back to an in-process read only when
-    the module is already loaded anyway or the probe itself fails.
+    Windows cannot replace a loaded library, so importing onnxruntime here would block the repair this may lead to.
     """
     global _providers_memo
     memo = _providers_memo
@@ -159,14 +137,9 @@ def _detect_shadowed_provider_package(
     providers: tuple[str, ...],
     import_error: str | None,
 ) -> str | None:
-    """An installed accelerated distribution whose provider did not load.
+    """An installed accelerated package whose provider did not load.
 
-    `onnxruntime` and `onnxruntime-gpu` own the same `onnxruntime` import
-    namespace — whichever distribution was installed LAST wins, so a plain
-    `onnxruntime` pulled in by a later dependency bump silently shadows an
-    installed CUDA build and drops the runtime to CPU. Naming the shadowed
-    package turns doctor's generic "CPU-only" warning into the exact broken
-    state and repair.
+    `onnxruntime` and `onnxruntime-gpu` share one import name, so a plain `onnxruntime` installed later hides a CUDA build.
     """
     if import_error:
         return None
@@ -190,13 +163,7 @@ def _detect_shadowed_provider_package(
 
 
 def accelerated_provider_names(providers) -> tuple[str, ...]:
-    """Whitelist filter: the providers that run local GPU/NPU compute.
-
-    The one shared classification of "accelerated" — ONNX Runtime >= 1.20
-    ships non-compute stubs (AzureExecutionProvider is a cloud endpoint
-    client) in the default provider list, so anything counting
-    "provider != CPU" mislabels those as GPU acceleration.
-    """
+    """The providers that compute on a local device. ONNX Runtime also lists others, such as a client for a cloud."""
     return tuple(p for p in providers if str(p) in _ACCELERATED_PROVIDERS)
 
 
@@ -249,9 +216,7 @@ def _requested_resolution(status: AcceleratorStatus):
     if active.record is not None:
         requested = active.record.requested_mode
     else:
-        # Without a record the mode a healthy accelerated runtime already
-        # realizes is adopted — the same rule the updater applies — so an
-        # installed Vulkan runtime on NVIDIA hardware is preserved.
+        # As in an update, a working accelerated runtime without a record is kept, such as Vulkan on an NVIDIA GPU.
         realized_mode = (runtime_mode_for_provider(realized, platform=status.platform)
                          if realized != 'CPUExecutionProvider' else None)
         requested = (
@@ -265,6 +230,15 @@ def _requested_resolution(status: AcceleratorStatus):
         return None
 
 
+def _realizes(status: AcceleratorStatus, plan: RuntimeInstallPlan) -> bool:
+    """Whether the installed runtime works and already is ``plan``'s."""
+    if status.import_error is not None or status.shadowed_provider_package is not None:
+        return False
+    # A runtime offering DirectML needs the repair whatever else it offers.
+    providers = tuple(status.providers)
+    return "DmlExecutionProvider" not in providers and _realized_provider(providers) == plan.provider
+
+
 def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
     """Return the runtime plan selected by the execution-profile authority.
 
@@ -273,17 +247,8 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     resolution = _requested_resolution(status)
     if resolution is None or resolution.needs_timing:
         return None
-    providers = tuple(status.providers)
     plan = runtime_install_plan(resolution.profile.mode)
-    if (
-        status.import_error is None
-        and status.shadowed_provider_package is None
-        # A runtime offering DirectML needs the repair whatever else it offers.
-        and "DmlExecutionProvider" not in providers
-        and _realized_provider(providers) == plan.provider
-    ):
-        return None
-    return plan
+    return None if _realizes(status, plan) else plan
 
 
 def format_runtime_install_hint(plan: RuntimeInstallPlan | None) -> str:
@@ -294,6 +259,23 @@ def format_runtime_install_hint(plan: RuntimeInstallPlan | None) -> str:
     return f"run `daecore setup --accelerator {plan.provider_mode}`"
 
 
+# The provider check's exit status when the device or its driver would not build or run the graph.
+_REFUSED_EXIT = 3
+
+
+def _provider_check(plan: RuntimeInstallPlan) -> tuple[str, str]:
+    """The program that proves ``plan`` in the runtime it runs in, and its argument."""
+    requirements = (requirement.rsplit("==", 1) for requirement in plan.install_requirements)
+    expected = {
+        "provider": plan.provider,
+        "mode": plan.provider_mode,
+        "runtime_version": plan.runtime_version,
+        "distributions": {name.split("[", 1)[0]: version for name, version in requirements},
+        "refused_exit": _REFUSED_EXIT,
+    }
+    return Path(__file__).with_name("provider_check.py").read_text(encoding="utf-8"), json.dumps(expected)
+
+
 def verify_runtime_provider(
     plan: RuntimeInstallPlan,
     *,
@@ -301,105 +283,15 @@ def verify_runtime_provider(
 ) -> tuple[bool | None, str]:
     """Prove the fixed runtime can create a provider-only session and execute.
 
-    Runs in a fresh subprocess of ``python_executable`` (default: this
-    interpreter) so the probe sees the on-disk install state, not this
-    process's already-loaded DLLs. CUDA preloads the NVIDIA wheel DLL
-    directories first — the same step serving performs — so a green verdict
-    here matches what a daemon in that environment will actually realize.
-
-    ``None`` means the probe ran out of time: the route is unproven, not
-    failed. Callers that only need a proven route treat it as ``False``.
+    A new process of ``python_executable`` (default: this interpreter) sees the installed packages, not the libraries
+    this process already loaded. ``None`` means the check ran out of time: the route is unproven, not failed. Callers
+    that only need a proven route treat it as ``False``.
     """
-    expected_distributions = {}
-    for requirement in plan.install_requirements:
-        package_spec, version = requirement.rsplit("==", 1)
-        expected_distributions[package_spec.split("[", 1)[0]] = version
-    script = "\n".join((
-        "import contextlib",
-        "import importlib.metadata as metadata",
-        "import sys",
-        "import numpy as np",
-        "import onnxruntime as ort",
-        "from daecore.inference import accelerator as runtime_accelerator",
-        "from daecore.inference import providers as runtime_providers",
-        "from daecore.inference.execution import MODEL_SCHEDULER",
-        "from daecore.inference.failures import AcceleratorError",
-        "from daecore.inference.memory_budget import ModelMemory",
-        "from onnxruntime.datasets import get_example",
-        f"target_provider = {plan.provider!r}",
-        f"expected_runtime_version = {plan.runtime_version!r}",
-        f"expected_distributions = {expected_distributions!r}",
-        "assert ort.__version__ == expected_runtime_version, (",
-        "    ort.__version__, expected_runtime_version)",
-        "for package, expected in expected_distributions.items():",
-        "    actual = metadata.version(package)",
-        "    assert actual == expected, (package, actual, expected)",
-        "discover = getattr(runtime_accelerator, 'available_provider_names', None)",
-        "arguments = getattr(runtime_providers, 'session_arguments', None)",
-        "assert callable(discover) and callable(arguments), 'Incomplete provider helpers'",
-        "available = discover()",
-        "assert 'DmlExecutionProvider' not in available, 'DirectML runtimes are not supported'",
-        "selected = next((provider for provider in (",
-        f"    'CUDAExecutionProvider', {WEBGPU_PROVIDER!r}, 'CPUExecutionProvider'",
-        ") if provider in available), None)",
-        "assert selected == target_provider, (available, target_provider)",
-        "from daecore.runtime_contracts import runtime_mode_for_provider",
-        f"assert runtime_mode_for_provider(selected) == {plan.provider_mode!r}, 'Native backend mismatch'",
-        "preload = getattr(ort, 'preload_dlls', None)",
-        "if target_provider == 'CUDAExecutionProvider' and callable(preload):",
-        "    shown = getattr(runtime_providers, 'cuda_preload_output', lambda: contextlib.redirect_stdout(sys.stderr))",
-        "    with shown():",
-        "        preload(directory='')",
-        "options = ort.SessionOptions()",
-        # The runtime's session_arguments turns CPU fallback off for a WebGPU route itself; ONNX Runtime
-        # warns when a key is set twice.
-        "if target_provider == 'CUDAExecutionProvider':",
-        "    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
-        "session_kwargs = arguments([target_provider], options=options)",
-        # A GPU provider that will not build or run the graph exits 3, apart from every other failure: a typed
-        # accelerator failure other than the provider's own, memory, the model queue, a deadline or a file stays
-        # an ordinary failure, worth trying again. The rule is speed_check.provider_refused, written out here
-        # because this script runs in the runtime it checks, which may hold another release.
-        "def refused(exc):",
-        "    cause, seen = exc, set()",
-        "    while cause is not None and id(cause) not in seen:",
-        "        if isinstance(cause, OSError):",
-        "            return False",
-        "        seen.add(id(cause))",
-        "        cause = cause.__cause__",
-        "    if isinstance(exc, AcceleratorError) or getattr(exc, 'fault_kind', None) in ('capacity', 'queue'):",
-        "        return getattr(exc, 'code', None) == 'gpu_provider_failed'",
-        "    return True",
-        "def native(step):",
-        "    try:",
-        "        return step()",
-        "    except Exception as exc:",
-        "        if target_provider == 'CPUExecutionProvider' or not refused(exc):",
-        "            raise",
-        "        import traceback",
-        "        traceback.print_exc()",
-        f"        raise SystemExit({_REFUSED_EXIT})",
-        "with MODEL_SCHEDULER.hold(provider=target_provider, operation='runtime verification'):",
-        "    memory = ModelMemory(target_provider, get_example('sigmoid.onnx'))",
-        "    def build():",
-        "        with memory.construction():",
-        "            return ort.InferenceSession(get_example('sigmoid.onnx'), **session_kwargs)",
-        "    session = native(build)",
-        "    providers = session.get_providers()",
-        "    assert providers and providers[0] == target_provider, providers",
-        "    input_name = session.get_inputs()[0].name",
-        "    def execute():",
-        "        with memory.batch(None, {}):",
-        "            return session.run(None, {input_name: np.zeros((3, 4, 5), dtype=np.float32)})",
-        "    outputs = native(execute)",
-        "    assert outputs and np.isfinite(outputs[0]).all()",
-        "    del session",
-        "    memory.released()",
-    ))
-    try:
-        from daecore.inference.probe import run_python_probe
+    from daecore.inference.probe import run_python_probe
 
-        verified = run_python_probe(script, python=python_executable)
+    script, argument = _provider_check(plan)
+    try:
+        verified = run_python_probe(script, arguments=(argument,), python=python_executable)
     except subprocess.TimeoutExpired as exc:
         return None, f"runtime verification did not finish within {exc.timeout:g} s"
     except LockFault:
@@ -410,10 +302,6 @@ def verify_runtime_provider(
         return True, ""
     cause = failure_cause(verified.stderr or verified.stdout)
     return False, (ProviderRefusal(cause) if verified.returncode == _REFUSED_EXIT else cause)
-
-
-# The provider check's exit status when the device or its driver would not build or run the graph.
-_REFUSED_EXIT = 3
 
 
 class ProviderRefusal(str):
@@ -454,37 +342,11 @@ def failure_cause(output: str) -> str:
     return '; '.join(kept)[-_CAUSE_LIMIT:]
 
 
-def ensure_runtime_provider(
-    plan: RuntimeInstallPlan,
-    *,
-    python_executable: str,
-    install: Callable[[str], int | None] | None = None,
-    allow_install: bool = True,
-) -> None:
-    """Install and prove ``plan`` in a candidate before it may be promoted."""
-
-    verified, _ = verify_runtime_provider(
-        plan,
-        python_executable=python_executable,
-    )
-    if verified:
-        return
-    if not allow_install:
-        raise RuntimeError(
-            'the active runtime needs package repair; retry `daecore update` '
-            'to prepare a separate runtime before changing packages'
-        )
-
+def _install_provider(plan: RuntimeInstallPlan, python_executable: str) -> None:
     from daecore.package_install import PackageDownloadError, install_overlay
 
     try:
-        if install is None:
-            install_overlay(python_executable, plan.provider_mode, timeout=900)
-        else:
-            for requirement in plan.install_requirements:
-                result = install(requirement)
-                if result not in (None, 0):
-                    raise RuntimeError(f"{requirement} install exited {result}")
+        install_overlay(python_executable, plan.provider_mode, timeout=900)
     except Exception as exc:
         failure = PackageDownloadError if isinstance(exc, PackageDownloadError) else RuntimeError
         raise failure(
@@ -493,10 +355,23 @@ def ensure_runtime_provider(
             f"`daecore setup --accelerator {plan.provider_mode}`"
         ) from exc
 
-    verified, error = verify_runtime_provider(
-        plan,
-        python_executable=python_executable,
-    )
+
+def ensure_runtime_provider(
+    plan: RuntimeInstallPlan,
+    *,
+    python_executable: str,
+    allow_install: bool = True,
+) -> None:
+    """Install and prove ``plan`` in a candidate before it may be promoted."""
+    if verify_runtime_provider(plan, python_executable=python_executable)[0]:
+        return
+    if not allow_install:
+        raise RuntimeError(
+            'the active runtime needs package repair; retry `daecore update` '
+            'to prepare a separate runtime before changing packages'
+        )
+    _install_provider(plan, python_executable)
+    verified, error = verify_runtime_provider(plan, python_executable=python_executable)
     if verified is False and restore_every_file(Path(python_executable).parent.parent):
         verified, error = verify_runtime_provider(plan, python_executable=python_executable)
     if isinstance(error, ProviderRefusal):
@@ -525,16 +400,27 @@ def restore_every_file(runtime: Path) -> bool:
     return restored
 
 
-def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
-    """Describe release placements and the supported NVIDIA recommendation."""
+def _prefers_cuda(mode: str, gpu_detail: str | None) -> bool:
+    """Whether this NVIDIA GPU would do more with CUDA than with ``mode``."""
     from daecore.inference.profile import (
-        ModelRole,
         classify_gpu_vendor,
         cpu_kept_by_timing,
         load_speed_check,
         load_state,
         profile_for_mode,
     )
+
+    if mode == "cuda" or classify_gpu_vendor(gpu_detail) != "nvidia":
+        return False
+    if any(placement.provider != "CUDAExecutionProvider" for placement in profile_for_mode("cuda").placements):
+        return False
+    # Under `auto`, the timing that kept the CPU says what to do.
+    return mode != "cpu" or not cpu_kept_by_timing(load_state().record, load_speed_check())
+
+
+def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
+    """Describe release placements and the supported NVIDIA recommendation."""
+    from daecore.inference.profile import ModelRole, profile_for_mode
 
     profile = profile_for_mode(mode)
 
@@ -543,11 +429,7 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
         return provider_label(provider, mode=mode) if provider else "off"
 
     detail = f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. Reranking: {label(ModelRole.RERANKING)}."
-    cuda = profile_for_mode("cuda")
-    if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
-            and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)
-            # Under `auto`, the timing that kept the CPU says what to do.
-            and not (mode == "cpu" and cpu_kept_by_timing(load_state().record, load_speed_check()))):
+    if _prefers_cuda(mode, gpu_detail):
         detail += (
             " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding. "
             "Use `daecore setup --accelerator cuda`."
@@ -555,32 +437,17 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     return detail
 
 
-def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
-    """Short warning shown before long indexing work."""
-
+def _repair_step(plan: RuntimeInstallPlan | None, *, untimed: bool) -> str:
     from daecore.inference.profile import PROFILE_STATE_REPAIR
 
-    status = status or detect_accelerator_status()
-    if discovery_unproven(status):
-        return f"ONNX Runtime {status.import_error}, so acceleration is unverified for now."
-    from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
+    if plan is not None:
+        return format_runtime_install_hint(plan)
+    return f"run `{ACCELERATOR_RECHECK_COMMAND if untimed else PROFILE_STATE_REPAIR}`"
 
-    plan = choose_runtime_install(status)
-    # An automatic GPU route setup has not timed gets no runtime of its own: the timing decides it.
-    untimed = (resolution := _requested_resolution(status)) is not None and resolution.needs_timing
-    if untimed and not status.import_error and not status.accelerated_providers:
-        return ("Daecore has not yet timed this GPU against the CPU, so models run on the CPU; "
-                f"run `{ACCELERATOR_RECHECK_COMMAND}`.")
-    repair = (
-        format_runtime_install_hint(plan) if plan is not None
-        else f"run `{ACCELERATOR_RECHECK_COMMAND}`" if untimed
-        else f"run `{PROFILE_STATE_REPAIR}`"
-    )
-    if status.import_error:
-        return f"ONNX Runtime is not importable ({status.import_error}), so refresh will fail; {repair}."
-    if "DmlExecutionProvider" in status.providers:
-        return f"The installed ONNX Runtime offers DirectML, which is not supported; {repair}."
-    if plan is not None and not status.gpu_hardware_detected:
+
+def _mismatch_notice(status: AcceleratorStatus, plan: RuntimeInstallPlan, repair: str) -> str:
+    """The installed runtime is not the one this device needs."""
+    if not status.gpu_hardware_detected:
         shadowed = (
             f" ({status.shadowed_provider_package} is installed but its provider did not load)"
             if status.shadowed_provider_package
@@ -590,29 +457,47 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
             f"The installed ONNX Runtime does not match the {plan.label} runtime this "
             f"machine needs{shadowed}; {repair}."
         )
-    if plan is not None:
-        detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
-        current = (
-            f" Current providers: {list(status.accelerated_providers)}."
-            if status.accelerated_providers
-            else ""
-        )
-        effect = "Indexing and reranking will use the CPU, which is much slower"
-        return (
-            f"GPU hardware detected{detail}, but the required {plan.label} "
-            f"runtime is unavailable.{current} {effect}; {repair}."
-        )
-    if status.accelerated_providers:
-        labels = [
-            provider_label(provider, platform=status.platform)
-            for provider in status.accelerated_providers
-        ]
-        ready = f"GPU acceleration ready ({', '.join(labels)})"
-        lead = ('CUDAExecutionProvider' if 'CUDAExecutionProvider' in status.accelerated_providers
-                else WEBGPU_PROVIDER)
-        mode = runtime_mode_for_provider(lead, platform=status.platform)
-        return f"{ready}. {model_runtime_notice(mode, gpu_detail=status.gpu_hardware_detail)}"
-    return None
+    detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
+    current = (
+        f" Current providers: {list(status.accelerated_providers)}."
+        if status.accelerated_providers
+        else ""
+    )
+    effect = "Indexing and reranking will use the CPU, which is much slower"
+    return (
+        f"GPU hardware detected{detail}, but the required {plan.label} "
+        f"runtime is unavailable.{current} {effect}; {repair}."
+    )
+
+
+def _ready_notice(status: AcceleratorStatus) -> str | None:
+    accelerated = status.accelerated_providers
+    if not accelerated:
+        return None
+    labels = [provider_label(provider, platform=status.platform) for provider in accelerated]
+    lead = 'CUDAExecutionProvider' if 'CUDAExecutionProvider' in accelerated else WEBGPU_PROVIDER
+    mode = runtime_mode_for_provider(lead, platform=status.platform)
+    notice = model_runtime_notice(mode, gpu_detail=status.gpu_hardware_detail)
+    return f"GPU acceleration ready ({', '.join(labels)}). {notice}"
+
+
+def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
+    """Short warning shown before long indexing work."""
+    status = status or detect_accelerator_status()
+    if discovery_unproven(status):
+        return f"ONNX Runtime {status.import_error}, so acceleration is unverified for now."
+    plan = choose_runtime_install(status)
+    # An automatic GPU route setup has not timed gets no runtime of its own: the timing decides it.
+    untimed = (resolution := _requested_resolution(status)) is not None and resolution.needs_timing
+    if untimed and not (status.import_error or status.accelerated_providers):
+        return ("Daecore has not yet timed this GPU against the CPU, so models run on the CPU; "
+                f"run `{ACCELERATOR_RECHECK_COMMAND}`.")
+    repair = _repair_step(plan, untimed=untimed)
+    if status.import_error:
+        return f"ONNX Runtime is not importable ({status.import_error}), so refresh will fail; {repair}."
+    if "DmlExecutionProvider" in status.providers:
+        return f"The installed ONNX Runtime offers DirectML, which is not supported; {repair}."
+    return _ready_notice(status) if plan is None else _mismatch_notice(status, plan, repair)
 
 
 __all__ = [

@@ -28,6 +28,7 @@ MAIN_BLOCKS = {
     'src/daecore/document_extraction/probe_entry.py': 'runs one installed decoder protection check for its parent',
     'src/daecore/document_extraction/windows_probe_owner.py': 'holds one checked decoder open until its parent kills it',
     'src/daecore/entry.py': Installs('src/daecore/entry.py', '_start'),
+    'src/daecore/inference/provider_check.py': 'runs one small graph in a child that checks a runtime, and admits nothing',
     'src/daecore/relay.py': 'the generated relay imports no Daecore module',
     'src/daecore/relay_support/broker_entry.py': 'starts the selected service in a Windows broker and admits no operation',
     'src/daecore/scripts/mcp_launcher.py': _MCP,

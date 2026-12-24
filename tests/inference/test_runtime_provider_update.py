@@ -1,6 +1,7 @@
 """Provider preservation is one fail-closed candidate gate."""
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from types import ModuleType, SimpleNamespace
@@ -64,29 +65,30 @@ def test_cpu_recovery_hint_names_only_the_managed_switch():
     assert hint == "run `daecore setup --accelerator cpu`"
 
 
-def test_candidate_gate_installs_then_proves_the_exact_provider():
+@pytest.fixture
+def installed(monkeypatch):
+    """Every accelerator mode installed, with the Python it went to, in place of the real installer."""
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr('daecore.package_install.install_overlay',
+                        lambda python, mode, *, timeout: calls.append((python, mode)))
+    return calls
+
+
+def test_candidate_gate_installs_then_proves_the_exact_provider(installed):
     plan = accelerator.runtime_install_plan("vulkan")
-    installed: list[str] = []
 
     with mock.patch.object(
         accelerator,
         "verify_runtime_provider",
         side_effect=[(False, "CPU only"), (True, "")],
     ) as verify:
-        accelerator.ensure_runtime_provider(
-            plan,
-            python_executable="C:/candidate/python.exe",
-            install=lambda requirement: installed.append(requirement),
-        )
+        accelerator.ensure_runtime_provider(plan, python_executable="C:/candidate/python.exe")
 
-    assert installed == [
-        f"onnxruntime=={hardware.ONNX_RUNTIME_VERSION}",
-        f"onnxruntime-ep-webgpu=={hardware.WEBGPU_PLUGIN_VERSION}",
-    ]
+    assert installed == [("C:/candidate/python.exe", "vulkan")]
     assert verify.call_count == 2
 
 
-def test_candidate_gate_refuses_an_unverified_provider_and_names_recovery():
+def test_candidate_gate_refuses_an_unverified_provider_and_names_recovery(installed):
     plan = accelerator.runtime_install_plan("vulkan")
 
     with mock.patch.object(
@@ -95,14 +97,11 @@ def test_candidate_gate_refuses_an_unverified_provider_and_names_recovery():
         return_value=(False, "provider fell back to CPU"),
     ):
         with pytest.raises(RuntimeError, match=r"daecore setup --accelerator vulkan"):
-            accelerator.ensure_runtime_provider(
-                plan,
-                python_executable="C:/candidate/python.exe",
-                install=lambda _requirement: None,
-            )
+            accelerator.ensure_runtime_provider(plan, python_executable="C:/candidate/python.exe")
+    assert installed
 
 
-def test_provider_verifier_checks_version_and_disables_cpu_fallback():
+def test_the_provider_check_names_the_exact_packages_it_expects():
     plan = accelerator.runtime_install_plan("vulkan")
     completed = SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -116,12 +115,12 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
             python_executable="C:/candidate/python.exe",
         ) == (True, "")
 
-    script = run.call_args.args[0]
-    assert "onnxruntime-ep-webgpu" in script
-    assert hardware.ONNX_RUNTIME_VERSION in script
-    assert "session.disable_cpu_ep_fallback" in script
-    assert "arguments([target_provider], options=options)" in script
-    assert "assert selected == target_provider" in script
+    assert json.loads(run.call_args.kwargs['arguments'][0]) == {
+        'provider': 'WebGpuExecutionProvider', 'mode': 'vulkan', 'runtime_version': hardware.ONNX_RUNTIME_VERSION,
+        'distributions': {'onnxruntime': hardware.ONNX_RUNTIME_VERSION,
+                          'onnxruntime-ep-webgpu': hardware.WEBGPU_PLUGIN_VERSION},
+        'refused_exit': accelerator._REFUSED_EXIT,
+    }
 
 
 # How ONNX Runtime refused an Intel GPU on an old driver, below a run of its ordinary log lines.
@@ -159,7 +158,11 @@ def _verifier_runtime(monkeypatch, mode, *, exports=HELPERS, offered=(), build_e
     plan = accelerator.runtime_install_plan(mode)
     with mock.patch.object(probe, 'run_python_probe', return_value=SimpleNamespace(returncode=0)) as run:
         assert accelerator.verify_runtime_provider(plan)[0]
-    state = SimpleNamespace(script=run.call_args.args[0], plan=plan, config=[], native_calls=[], preloaded=[])
+    state = SimpleNamespace(plan=plan, config=[], native_calls=[], preloaded=[])
+    # As `python -c` runs it, with its argument.
+    state.check = lambda: exec(run.call_args.args[0], {'__name__': '__main__'})
+    monkeypatch.setattr(sys, 'argv', ['-c', *run.call_args.kwargs['arguments']])
+    monkeypatch.setattr(sys, 'tracebacklimit', 1000, raising=False)
     state.options = SimpleNamespace(add_session_config_entry=lambda *entry: state.config.append(entry))
 
     def execute(*_):
@@ -223,10 +226,10 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     state = _verifier_runtime(monkeypatch, mode, exports=exports, offered=offered)
     if refusal:
         with pytest.raises(AssertionError, match=refusal):
-            exec(state.script, {})
+            state.check()
         assert not state.native_calls
     else:
-        exec(state.script, {})
+        state.check()
         assert state.native_calls == [{'sess_options': state.options, 'route': [state.plan.provider]}]
         # CUDA loads the NVIDIA wheels' libraries first; an accelerated session may not fall back to CPU.
         # The option is set exactly once: ONNX Runtime warns when a key is set twice, and that warning
@@ -240,7 +243,7 @@ def test_a_device_that_refuses_the_graph_exits_apart_from_every_other_failure(mo
     refusal = RuntimeError('Failed to get a WebGPU adapter: No supported adapters')
     state = _verifier_runtime(monkeypatch, 'vulkan', **{f'{stage}_error': refusal})
     with pytest.raises(SystemExit) as exited:
-        exec(state.script, {})
+        state.check()
     assert exited.value.code == accelerator._REFUSED_EXIT
     assert 'No supported adapters' in capsys.readouterr().err
 
@@ -255,14 +258,14 @@ def test_a_gpu_failure_that_is_not_the_providers_own_stays_an_ordinary_failure(m
     state = _verifier_runtime(monkeypatch, 'vulkan', build_error=error)
     # The model memory wrapper reports a native error as the provider's, raised from the original.
     with pytest.raises(AcceleratorError) as raised:
-        exec(state.script, {})
+        state.check()
     assert error in (raised.value, raised.value.__cause__)
 
 
 def test_a_cpu_check_never_blames_a_gpu_driver(monkeypatch):
     state = _verifier_runtime(monkeypatch, 'cpu', build_error=RuntimeError('the graph is invalid'))
     with pytest.raises(RuntimeError, match='the graph is invalid'):
-        exec(state.script, {})
+        state.check()
 
 
 def test_a_failed_check_keeps_its_last_line_even_when_it_names_no_failure():
@@ -275,43 +278,34 @@ def test_a_device_short_of_memory_stays_an_ordinary_failure_worth_retrying(monke
 
     state = _verifier_runtime(monkeypatch, 'vulkan', build_error=RuntimeError('Failed to allocate: out of memory'))
     with pytest.raises(AcceleratorError) as caught:
-        exec(state.script, {})
+        state.check()
     assert caught.value.fault_kind == 'capacity'
 
 
-def test_a_refused_device_is_told_apart_from_a_failed_install(monkeypatch):
+def test_a_refused_device_is_told_apart_from_a_failed_install(installed):
     plan = accelerator.runtime_install_plan('vulkan')
     refused = SimpleNamespace(returncode=accelerator._REFUSED_EXIT, stdout='',
                               stderr=f'{_DAWN_REFUSAL}\nTraceback (most recent call last):\n{_NO_ADAPTER}\n')
     with mock.patch.object(probe, 'run_python_probe', return_value=refused):
         verified, cause = accelerator.verify_runtime_provider(plan)
         assert verified is False and isinstance(cause, accelerator.ProviderRefusal)
-        installed = []
         with pytest.raises(accelerator.ProviderRefused) as caught:
-            accelerator.ensure_runtime_provider(plan, python_executable='candidate', install=installed.append)
-    assert installed == list(plan.install_requirements)
+            accelerator.ensure_runtime_provider(plan, python_executable='candidate')
+    assert installed == [('candidate', 'vulkan')]
     assert caught.value.cause.endswith('Failed to get a WebGPU adapter: No supported adapters')
     assert 'Update the GPU driver' in str(caught.value)
     failed = SimpleNamespace(returncode=1, stdout='', stderr='AssertionError: wrong runtime version')
     with mock.patch.object(probe, 'run_python_probe', return_value=failed):
         with pytest.raises(RuntimeError) as plain:
-            accelerator.ensure_runtime_provider(plan, python_executable='candidate', install=lambda _r: None)
+            accelerator.ensure_runtime_provider(plan, python_executable='candidate')
     assert not isinstance(plain.value, accelerator.ProviderRefused)
 
 
 @pytest.mark.parametrize('healthy', [False, True])
-def test_current_runtime_is_verified_but_never_repaired_in_place(monkeypatch, healthy):
+def test_current_runtime_is_verified_but_never_repaired_in_place(monkeypatch, installed, healthy):
     monkeypatch.setattr(accelerator, 'verify_runtime_provider', lambda *a, **kw: (healthy, 'missing'))
-    install = mock.Mock(side_effect=AssertionError('the active runtime was modified'))
-    if healthy:
+    refusal = contextlib.nullcontext() if healthy else pytest.raises(RuntimeError, match='separate runtime')
+    with refusal:
         accelerator.ensure_runtime_provider(
-            accelerator.runtime_install_plan('cuda'), python_executable='active-python',
-            install=install, allow_install=False,
-        )
-    else:
-        with pytest.raises(RuntimeError, match='separate runtime'):
-            accelerator.ensure_runtime_provider(
-                accelerator.runtime_install_plan('cuda'), python_executable='active-python',
-                install=install, allow_install=False,
-            )
-    install.assert_not_called()
+            accelerator.runtime_install_plan('cuda'), python_executable='active-python', allow_install=False)
+    assert installed == []
