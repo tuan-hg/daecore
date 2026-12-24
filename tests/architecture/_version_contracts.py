@@ -714,7 +714,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
-        "src/daecore/inference/roles/lora_reranker.py:constructor:revision='f037e4840872b0cc83ce995e14b7fec52d3c4dde'": 1,
+        "src/daecore/inference/roles/reranker_bundle.py:constructor:revision='f037e4840872b0cc83ce995e14b7fec52d3c4dde'": 1,
         "src/daecore/inference/model/registry.py:constructor:revision='c4c0c059469e617d57ba9643d4269ca2bd9b49f4'": 1,
         "src/daecore/inference/profile/registry.py:constructor:revision='c4c0c059469e617d57ba9643d4269ca2bd9b49f4'": 1,
     }),

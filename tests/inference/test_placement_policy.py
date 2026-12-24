@@ -156,7 +156,7 @@ def test_doctor_inspection_selects_the_serving_graph_from_a_shared_bundle(
     tmp_path, monkeypatch, provider, realization, filename,
 ):
     from daecore.inference.model_status import RoleStatus
-    from daecore.inference.roles.lora_reranker import RERANKER_MODEL_ID
+    from daecore.model_ids import RERANKER_MODEL_ID
 
     for graph in ('model.onnx', 'model.vulkan.onnx'):
         (tmp_path / graph).write_bytes(b'graph')
@@ -383,7 +383,7 @@ def test_doctor_inspection_carries_each_failing_role_with_its_reason(
     """Doctor's model probe must be able to say WHY a graph failed; a
     placement verdict and a graph that would not run are different faults."""
     from daecore.inference.model_status import RoleStatus
-    from daecore.inference.roles.lora_reranker import RERANKER_MODEL_ID
+    from daecore.model_ids import RERANKER_MODEL_ID
 
     reranker = tmp_path / 'model.onnx'
     reranker.write_bytes(b'graph')

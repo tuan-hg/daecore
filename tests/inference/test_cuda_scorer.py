@@ -19,7 +19,7 @@ CUDA = ['CUDAExecutionProvider', 'CPUExecutionProvider']
 
 
 def test_packaged_operations_match_the_registered_build():
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
     from daecore.model_ids import RERANKER_MODEL_ID
 
     build = scoring.BUILD

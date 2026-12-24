@@ -9,7 +9,7 @@ from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import bundle_state
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model.cache import CacheCollectionReport
-from daecore.inference.roles import lora_reranker
+from daecore.inference.roles import reranker_bundle
 from daecore.storage.index import model_policy
 
 pytestmark = pytest.mark.usefixtures('configuration_authority')
@@ -22,7 +22,7 @@ def test_a_reused_model_check_leases_every_ready_bundle_or_none(monkeypatch) -> 
         "daecore.inference.model.registry.embed_bundle", lambda _model: bundles['embedder'],
     )
     monkeypatch.setattr(
-        lora_reranker,
+        reranker_bundle,
         "RERANK_BUNDLE_SPECS",
         {'reranker': SimpleNamespace(managed_bundle=lambda: bundles['reranker'])},
     )
@@ -41,7 +41,7 @@ def test_a_reused_model_check_leases_every_ready_bundle_or_none(monkeypatch) -> 
     ready.discard('reranker')
     assert prepare_mod.lease_prepared_models(config) is False
     # A model without a managed bundle is always prepared in full.
-    monkeypatch.setattr(lora_reranker, "RERANK_BUNDLE_SPECS", {})
+    monkeypatch.setattr(reranker_bundle, "RERANK_BUNDLE_SPECS", {})
     ready.add('reranker')
     assert prepare_mod.lease_prepared_models(config) is False
     assert len(leased) == 1
@@ -57,7 +57,7 @@ def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
         managed_bundle=lambda: cuda_bundle,
     )
     monkeypatch.setattr(
-        lora_reranker,
+        reranker_bundle,
         "RERANK_BUNDLE_SPECS",
         {model_policy.DEFAULT_RERANKER_MODEL: cuda},
     )

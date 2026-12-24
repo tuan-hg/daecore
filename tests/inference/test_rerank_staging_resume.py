@@ -7,6 +7,7 @@ import pytest
 
 from daecore.inference.model import assets, stage_lock
 from daecore.inference.roles import lora_reranker as reranker
+from daecore.inference.roles import reranker_files
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
 from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
 
@@ -43,7 +44,7 @@ def test_tokenizer_only_stage_preserves_graph_transfer_state(
     partial.write_bytes(b"x" * 200)
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", copy_download(source))
-    staged = reranker.stage_reranker_tokenizer(model_id)
+    staged = reranker_files.stage_reranker_tokenizer(model_id)
 
     assert staged.read_bytes() == tokenizer_bytes
     assert partial.exists(), "the resumable partial must survive a tokenizer stage"

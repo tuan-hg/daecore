@@ -19,6 +19,7 @@ from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.model import assets, bundle_state, stage_lock, staging
 from daecore.inference.model.bundle_state import bundle_ready
 from daecore.inference.roles import lora_reranker as L
+from daecore.inference.roles import reranker_files
 from daecore.inference.sequence_budget import (
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
 )
@@ -48,7 +49,7 @@ class RerankStagingTests:
 
     def test_stages_flat_layout_with_shared_sentinel(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
-            resolved = L._stage_rerank_bundle(self.spec)
+            resolved = reranker_files.stage_rerank_bundle(self.spec)
         assert resolved == self.dest
         # ONNX flattened from the repo's onnx/ subdir to the bundle root.
         assert (self.dest / "model_int8.onnx").is_file()
@@ -61,9 +62,9 @@ class RerankStagingTests:
 
     def test_idempotent_no_redownload(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
             first = len(self.calls)
-            L._stage_rerank_bundle(self.spec)  # second call, already staged
+            reranker_files.stage_rerank_bundle(self.spec)  # second call, already staged
         assert len(self.calls) == first  # no new downloads
 
     def test_read_only_model_home_refuses_incomplete_bundle(self):
@@ -72,7 +73,7 @@ class RerankStagingTests:
         ):
             with mock.patch('huggingface_hub.hf_hub_download') as download:
                 with pytest.raises(RuntimeError, match='read-only model home'):
-                    L._stage_rerank_bundle(self.spec)
+                    reranker_files.stage_rerank_bundle(self.spec)
             download.assert_not_called()
 
     def test_download_failure_leaves_no_sentinel(self):
@@ -82,7 +83,7 @@ class RerankStagingTests:
             return self._ok_dl(repo, filename, **kw)
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=partial):
             with pytest.raises(RuntimeError):
-                L._stage_rerank_bundle(self.spec)
+                reranker_files.stage_rerank_bundle(self.spec)
         # A partial bundle must NOT be trusted: no sentinel -> not ready.
         assert not (self.dest / assets.BUNDLE_SENTINEL).is_file()
         assert not bundle_ready(self.spec.managed_bundle())
@@ -95,12 +96,12 @@ class RerankStagingTests:
         with mock.patch(
             "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
         ), mock.patch.object(
-            L,
+            reranker_files,
             "content_tokenizer_fingerprint",
             return_value="b" * 64,
         ):
             with pytest.raises(RuntimeError, match="content tokenizer does not match"):
-                L._stage_rerank_bundle(spec)
+                reranker_files.stage_rerank_bundle(spec)
         assert not (spec.managed_bundle().dir() / assets.BUNDLE_SENTINEL).is_file()
 
     def test_registered_artifact_hash_mismatch_is_not_marked_ready(self):
@@ -116,7 +117,7 @@ class RerankStagingTests:
             "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
         ):
             with pytest.raises(RuntimeError, match="registered identity"):
-                L._stage_rerank_bundle(spec)
+                reranker_files.stage_rerank_bundle(spec)
         assert not (spec.managed_bundle().dir() / assets.BUNDLE_SENTINEL).is_file()
 
     def test_realizations_coexist_instead_of_overwriting(self):
@@ -127,8 +128,8 @@ class RerankStagingTests:
         fp16 = _fixture_spec(onnx_file="onnx/model_fp16.onnx")
         assert int8.managed_bundle().dir() != fp16.managed_bundle().dir()
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._ok_dl):
-            L._stage_rerank_bundle(int8)
-            L._stage_rerank_bundle(fp16)
+            reranker_files.stage_rerank_bundle(int8)
+            reranker_files.stage_rerank_bundle(fp16)
         assert bundle_ready(int8.managed_bundle())
         assert bundle_ready(fp16.managed_bundle())
         assert (int8.managed_bundle().dir() / "model_int8.onnx").is_file()
@@ -167,14 +168,14 @@ class SingleCopyStagingTests:
 
     def test_download_never_touches_the_global_hub_cache(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
         assert self.local_dirs, "every download must be given a local_dir"
         for local_dir in self.local_dirs:
             assert logical_path(local_dir) == stage_lock.bundle_staging_dir(self.dest)
 
     def test_exactly_one_persistent_copy_survives(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
         assert bundle_ready(self.spec.managed_bundle())
         assert not stage_lock.bundle_staging_dir(self.dest).exists(), "the staging directory is duplication once the bundle is verified"
         # The staging dir is a SIBLING, so nothing that reads the bundle dir
@@ -191,7 +192,7 @@ class SingleCopyStagingTests:
 
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=partial):
             with pytest.raises(RuntimeError):
-                L._stage_rerank_bundle(self.spec)
+                reranker_files.stage_rerank_bundle(self.spec)
         # No sentinel, so the staging dir stays: the next attempt resumes from
         # what already landed instead of restarting the whole transfer — from
         # ANY process, because the directory name is stable.
@@ -200,13 +201,13 @@ class SingleCopyStagingTests:
 
     def test_ready_fast_path_preserves_shared_staging_state(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
         # A repair may have downloaded complete bytes just before a crash. A
         # serving fast path cannot prove the shared sibling is disposable.
         staging = stage_lock.bundle_staging_dir(self.dest)
         staging.mkdir(parents=True, exist_ok=True)
         (staging / "leftover").write_text("x", encoding="utf-8")
-        L._stage_rerank_bundle(self.spec)
+        reranker_files.stage_rerank_bundle(self.spec)
         assert staging.exists()
 
     def test_allow_list_is_enforced_before_any_network(self):
@@ -235,7 +236,7 @@ class MakeRerankerArchitectureAwareTests:
 
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(
-                 L, "_stage_rerank_bundle",
+                 L, "stage_rerank_bundle",
                  side_effect=lambda spec, **_kwargs: Path("C:/staged-reranker"),
              ):
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -252,7 +253,7 @@ class MakeRerankerArchitectureAwareTests:
         assert kwargs["geometry"].max_rows == 16
 
     def test_registered_bundle_refuses_an_unregistered_provider_before_staging(self):
-        with mock.patch.object(L, "_stage_rerank_bundle") as staged:
+        with mock.patch.object(L, "stage_rerank_bundle") as staged:
             with pytest.raises(L.RerankerProviderUnavailable, match="needs CUDA"):
                 L.make_reranker(
                     providers=["DmlExecutionProvider"],
@@ -283,7 +284,7 @@ class MakeRerankerArchitectureAwareTests:
         with mock.patch.dict(sys.modules, {"onnxruntime": runtime}), \
              mock.patch("daecore.inference.providers._cuda_dlls_preloaded", False), \
              mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
-             mock.patch.object(L, "_stage_rerank_bundle", side_effect=_stage):
+             mock.patch.object(L, "stage_rerank_bundle", side_effect=_stage):
             L.make_reranker(
                 providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
                 model_id="daecore/ettin-150m-memory-reranker-ft-v1",
@@ -305,7 +306,7 @@ class MakeRerankerArchitectureAwareTests:
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(
                  L,
-                 "_stage_rerank_bundle",
+                 "stage_rerank_bundle",
                  return_value=Path("C:/staged-reranker"),
              ):
             with pytest.raises(L.RerankerProviderUnavailable, match="fell back"):
@@ -370,7 +371,7 @@ class StagingProgressScopeTests:
                 mock.patch("huggingface_hub.hf_hub_download", side_effect=self._dl), \
                 mock.patch("huggingface_hub.utils.disable_progress_bars"), \
                 mock.patch("huggingface_hub.utils.enable_progress_bars") as enable:
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
             assert "HF_HUB_DISABLE_PROGRESS_BARS" not in os.environ
             # Ignore the scope's own restore; only the embedder stage that
             # follows is under test here.
@@ -401,7 +402,7 @@ class StagingProgressScopeTests:
 
         with self._without_hub_disable_vars(), \
                 mock.patch("huggingface_hub.hf_hub_download", side_effect=dl):
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
         assert during and all(during)
         assert not are_progress_bars_disabled()
 
@@ -423,7 +424,7 @@ class StagingProgressScopeTests:
         with self._without_hub_disable_vars(), \
                 mock.patch("huggingface_hub.hf_hub_download", side_effect=boom):
             with pytest.raises(RuntimeError):
-                L._stage_rerank_bundle(self.spec)
+                reranker_files.stage_rerank_bundle(self.spec)
         assert not are_progress_bars_disabled()
 
     def test_an_operator_opt_out_survives_a_stage(self):
@@ -432,5 +433,5 @@ class StagingProgressScopeTests:
         with mock.patch.dict(
             os.environ, {"HF_HUB_DISABLE_PROGRESS_BARS": "1"}, clear=False,
         ), mock.patch("huggingface_hub.hf_hub_download", side_effect=self._dl):
-            L._stage_rerank_bundle(self.spec)
+            reranker_files.stage_rerank_bundle(self.spec)
             assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"

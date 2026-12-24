@@ -159,7 +159,7 @@ def _tracked_bundle(role: str, config):
         return embed_bundle(model_id)
     if role == 'reranker':
         from daecore.inference.model_status import selected_reranker_realization
-        from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+        from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
         model_id = str(config.reranker_model)
         realization = selected_reranker_realization(model_id)

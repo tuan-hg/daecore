@@ -20,7 +20,7 @@ def test_every_runtime_model_repository_is_attributed_with_a_license():
         DEFAULT_RERANKER_MODEL,
     )
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     notice = _notice()
     reranker = RERANK_BUNDLE_SPECS[DEFAULT_RERANKER_MODEL]

@@ -89,9 +89,6 @@
  "daecore.inference.roles.embedding": [
   "_RoleEncoder"
  ],
- "daecore.inference.roles.lora_reranker": [
-  "_stage_rerank_bundle"
- ],
  "daecore.inference.sessions.model_worker": [
   "_WorkerClient"
  ],

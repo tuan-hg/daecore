@@ -9,6 +9,7 @@ import pytest
 
 from daecore.inference.model import assets, stage_lock
 from daecore.inference.roles import lora_reranker as reranker
+from daecore.inference.roles import reranker_files
 from daecore.inference.sequence_budget import (
     RerankSequenceProfile,
     tokenizer_identity_fingerprints,
@@ -67,8 +68,8 @@ def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch,
     with mock.patch(
         "huggingface_hub.hf_hub_download", side_effect=download,
     ) as fetched:
-        staged = reranker.stage_reranker_tokenizer(model_id)
-        repeated = reranker.stage_reranker_tokenizer(model_id)
+        staged = reranker_files.stage_reranker_tokenizer(model_id)
+        repeated = reranker_files.stage_reranker_tokenizer(model_id)
 
     assert staged == destination / "tokenizer.json"
     assert repeated == staged

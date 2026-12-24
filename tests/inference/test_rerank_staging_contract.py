@@ -12,6 +12,7 @@ from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.model import assets, bundle_state
 from daecore.inference.model.bundle_state import bundle_ready
 from daecore.inference.roles import lora_reranker as reranker
+from daecore.inference.roles import reranker_files
 from tests._helpers.rerank_staging import (
     _COMPANIONS,
     _content,
@@ -50,7 +51,7 @@ def test_ready_bundle_rechecks_the_exact_registered_bytes(
 ) -> None:
     spec = _fixture_spec()
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
-    destination = reranker._stage_rerank_bundle(spec)
+    destination = reranker_files.stage_rerank_bundle(spec)
     assert bundle_ready(spec.managed_bundle()) is True
 
     # A same-length rewrite of the graph must fail exact verification — the
@@ -67,7 +68,7 @@ def test_verified_bundle_fast_path_does_not_rehash_unchanged_bytes(
 ) -> None:
     spec = _fixture_spec()
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
-    reranker._stage_rerank_bundle(spec)
+    reranker_files.stage_rerank_bundle(spec)
     bundle_state._VERIFIED_MEMO.clear()
 
     real_sha256 = assets.sha256_file
@@ -103,7 +104,7 @@ def test_alien_sentinel_is_never_trusted(model_home, monkeypatch) -> None:
     assert bundle_ready(spec.managed_bundle()) is False
     monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
     with pytest.raises(RuntimeError, match="read-only model home"):
-        reranker._stage_rerank_bundle(spec)
+        reranker_files.stage_rerank_bundle(spec)
 
     download.assert_not_called()
     assert json.loads(
@@ -115,13 +116,13 @@ def test_pair_template_drift_is_not_marked_ready(model_home, monkeypatch) -> Non
     spec = _fixture_spec(pair_template_sha256="a" * 64)
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
     monkeypatch.setattr(
-        reranker,
+        reranker_files,
         "tokenizer_post_processor_fingerprint",
         lambda _path: "b" * 64,
     )
 
     with pytest.raises(RuntimeError, match="pair template does not match"):
-        reranker._stage_rerank_bundle(spec)
+        reranker_files.stage_rerank_bundle(spec)
     assert not (spec.managed_bundle().dir() / assets.BUNDLE_SENTINEL).is_file()
 
 
@@ -144,7 +145,7 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     monkeypatch.setattr(reranker, "LoraOnnxReranker", _FakeReranker)
     monkeypatch.setattr(
         reranker,
-        "_stage_rerank_bundle",
+        "stage_rerank_bundle",
         lambda _spec, **_kwargs: tmp_path,
     )
     monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda _b, **_k: None)

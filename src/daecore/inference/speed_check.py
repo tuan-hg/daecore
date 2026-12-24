@@ -289,7 +289,7 @@ def time_device(profile, hardware, *, python: str, unstable_keeps: str) -> Speed
 def stage_models() -> None:
     """Download and verify the models the timing loads, without loading them."""
     from daecore.inference.model.registry import register_embed_model
-    from daecore.inference.roles.lora_reranker import stage_reranker
+    from daecore.inference.roles.reranker_files import stage_reranker
 
     register_embed_model(EMBED_MODEL)
     stage_reranker(RERANKER_MODEL)

@@ -37,7 +37,7 @@ def _graph(source: Path) -> bytes:
     import onnx
     from onnx import helper
 
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
     from daecore.model_ids import RERANKER_MODEL_ID
 
     spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]

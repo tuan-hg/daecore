@@ -473,7 +473,7 @@ def _no_real_reranker_download(monkeypatch):
     session; staging tests replace the download with their own fixture bytes."""
     import huggingface_hub
 
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     repositories = {spec.hf_repo for spec in RERANK_BUNDLE_SPECS.values()}
     download = huggingface_hub.hf_hub_download

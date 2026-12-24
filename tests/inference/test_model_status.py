@@ -157,7 +157,7 @@ def test_a_registered_realization_without_a_manifest_reports_not_raises(
     # never raise out of Doctor's exact model inventory.
     import dataclasses
 
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     _providers(monkeypatch, ('CUDAExecutionProvider', 'CPUExecutionProvider'))
     spec = RERANK_BUNDLE_SPECS[_DEFAULT_RERANKER]

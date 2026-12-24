@@ -12,7 +12,7 @@ from tokenizers.processors import TemplateProcessing
 
 from daecore.inference import passage_geometry
 from daecore.inference.model import registry
-from daecore.inference.roles import lora_reranker
+from daecore.inference.roles import lora_reranker, reranker_files
 from daecore.inference.sequence_budget import (
     RerankSequenceProfile,
     content_tokenizer_fingerprint,
@@ -138,7 +138,7 @@ def test_passage_geometry_counts_distinct_registered_reranker_tokenizer(
     )
     monkeypatch.setitem(lora_reranker.RERANK_BUNDLE_SPECS, "reranker-distinct", spec)
     monkeypatch.setattr(
-        lora_reranker,
+        reranker_files,
         "stage_reranker_tokenizer",
         lambda _model_id: reranker_path,
     )

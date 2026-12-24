@@ -85,7 +85,7 @@ def test_the_reranker_refuses_a_worker_that_opened_another_graph(monkeypatch, op
     simulate_host(monkeypatch, 'linux')
     closed = []
     session = SimpleNamespace(scorer=opened, get_providers=lambda: VULKAN)
-    monkeypatch.setattr(lora_reranker, '_stage_rerank_bundle', lambda *_a, **_kw: 'bundle')
+    monkeypatch.setattr(lora_reranker, 'stage_rerank_bundle', lambda *_a, **_kw: 'bundle')
     monkeypatch.setattr('daecore.inference.model.cache.record_runtime_bundle', lambda *_a, **_kw: None)
     monkeypatch.setattr(lora_reranker, 'LoraOnnxReranker',
                         lambda **_kw: SimpleNamespace(session=session, close=lambda: closed.append(True)))

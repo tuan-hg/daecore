@@ -17,7 +17,7 @@ class PassageGeometryError(ValueError):
 def document_tokenizer_digests() -> frozenset[str]:
     """Artifact identities qualified for exact document counts without character positions."""
     from daecore.inference.model.registry import SEARCH_TOKENIZER_SHA256
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
     from daecore.model_ids import RERANKER_MODEL_ID
 
     spec = RERANK_BUNDLE_SPECS.get(RERANKER_MODEL_ID)
@@ -129,7 +129,7 @@ def _cached_passage_counter(retrieval, reranker):
 
 
 def _reranker_tokenizer(model, spec, retrieval, prepared_only):
-    from daecore.inference.roles.lora_reranker import (
+    from daecore.inference.roles.reranker_files import (
         resolve_staged_reranker_tokenizer,
         stage_reranker_tokenizer,
     )
@@ -179,7 +179,7 @@ def passage_geometry_for_config(
     """Check passage rules. Agent imports use prepared_only to avoid downloading missing models."""
     from daecore.chunking.geometry import PassageGeometry
     from daecore.inference.model.registry import get_embed_spec
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
     from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
     model_id = str(config.embedder_model)

@@ -120,7 +120,7 @@ def selected_reranker_realization(model_id: str):
     """The release-fixed realization the current provider chain would serve,
     or ``None`` when that chain cannot be inspected or names no registered
     realization's provider; the reranker is required either way."""
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(model_id)
     if spec is None:
@@ -142,7 +142,7 @@ def selected_reranker_realization(model_id: str):
 
 def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the configured reranker."""
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     model_id = str(config.reranker_model)
     spec = RERANK_BUNDLE_SPECS.get(model_id)
@@ -251,7 +251,7 @@ def _quick_reranker_state(model_id: str) -> RoleServingState:
     """
     try:
         from daecore.inference.profile import ModelRole, active_profile
-        from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+        from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
         placement = active_profile().profile.placement(ModelRole.RERANKING)
         if placement.model_id != model_id or placement.realization is None:
@@ -334,7 +334,7 @@ def models_staging_in_progress() -> bool:
     answered from one stat."""
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
     from daecore.inference.model.stage_lock import model_stage_in_progress
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     bundles = [embed_bundle(model_id) for model_id in EMBED_MODEL_SPECS]
     for spec in RERANK_BUNDLE_SPECS.values():

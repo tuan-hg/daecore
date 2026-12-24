@@ -71,7 +71,7 @@ def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
     A shared bundle can contain multiple graphs. Probing a preferred filename
     would test a different provider's calculations instead of the serving path.
     """
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     if record is None:
         from daecore.inference.model_status import reranker_status

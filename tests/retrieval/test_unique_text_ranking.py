@@ -52,7 +52,7 @@ def test_other_locations_count_every_distinct_eligible_file_after_ranking(native
 
 def _release_identity(realization_name):
     """The serving identities a release session of ``realization_name`` carries."""
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
     from daecore.model_ids import RERANKER_MODEL_ID
 
     spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]

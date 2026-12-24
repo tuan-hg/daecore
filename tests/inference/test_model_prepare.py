@@ -560,7 +560,7 @@ def test_the_processor_profile_needs_both_models_weights_and_one_row_of_work(con
     # models: both weight sets plus the larger single row (the reranker's).
     from daecore.inference import profile
     from daecore.inference.model.registry import get_embed_spec
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     _reading(monkeypatch, installed=8 << 30, used=7 << 30)
     need = prepare_mod.processor_memory_need(config, profile.FLOOR_PROFILE)

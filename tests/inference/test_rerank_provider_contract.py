@@ -75,7 +75,7 @@ def test_unsupported_registered_runtime_refuses_before_staging(
     )
     monkeypatch.setattr(
         reranker,
-        "_stage_rerank_bundle",
+        "stage_rerank_bundle",
         lambda *_args, **_kwargs: pytest.fail("unsupported runtime must not stage a graph"),
     )
 

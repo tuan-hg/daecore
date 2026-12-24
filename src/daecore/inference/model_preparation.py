@@ -384,7 +384,7 @@ def processor_memory_need(config, profile) -> MemoryNeed | None:
     from daecore.inference.memory_budget import MEMORY_BUDGET
     from daecore.inference.model.registry import get_embed_spec
     from daecore.inference.profile import ModelRole
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     def weights(artifacts) -> int:
         return sum(item.local_bytes for item in artifacts if not item.local_path.endswith(_NOT_WEIGHTS))
@@ -631,7 +631,7 @@ def _role_bundles(embedder: str, reranker: str) -> tuple:
     """The managed bundles serving these models: the embedder's, and the
     reranker's when the release registers one."""
     from daecore.inference.model.registry import embed_bundle
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(reranker)
     return embed_bundle(embedder), spec.managed_bundle() if spec is not None else None

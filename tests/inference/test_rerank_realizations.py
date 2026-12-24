@@ -132,7 +132,7 @@ def test_ambiguous_or_unbound_realizations_are_refused_before_staging(shared_bun
         spec.serving_identity(dataclasses.replace(spec.realizations[0], onnx_file="other.onnx"))
 
     broken = dataclasses.replace(spec, artifacts=tuple(a for a in spec.artifacts if a.local_path != "model.vulkan.onnx"))
-    monkeypatch.setattr(reranker, "_stage_rerank_bundle", lambda *_a, **_kw: pytest.fail("must not stage an unbound graph"))
+    monkeypatch.setattr(reranker, "stage_rerank_bundle", lambda *_a, **_kw: pytest.fail("must not stage an unbound graph"))
     monkeypatch.setitem(reranker.RERANK_BUNDLE_SPECS, broken.bundle_id, broken)
     with pytest.raises(ValueError, match="absent from the registered manifest"):
         reranker.make_reranker(model_id=broken.bundle_id, providers=["WebGpuExecutionProvider", "CPUExecutionProvider"])

@@ -15,7 +15,7 @@ from daecore import input_budget
 from daecore.chunking.counter import CompositeTotalTokenCounter
 from daecore.inference import passage_geometry
 from daecore.inference.model import registry
-from daecore.inference.roles import lora_reranker
+from daecore.inference.roles import lora_reranker, reranker_files
 from daecore.inference.sequence_budget import (
     RETRIEVAL_PASSAGE_TOTAL_TOKENS,
     RerankSequenceProfile,
@@ -118,8 +118,8 @@ def _wire_tokenizers(
             passage_geometry_identity=lambda: {'sha256': 'a' * 64},
         )
         monkeypatch.setitem(lora_reranker.RERANK_BUNDLE_SPECS, reranker_model, spec)
-        monkeypatch.setattr(lora_reranker, 'resolve_staged_reranker_tokenizer', lambda _model_id: reranker_path)
-        monkeypatch.setattr(lora_reranker, 'stage_reranker_tokenizer', _never_download)
+        monkeypatch.setattr(reranker_files, 'resolve_staged_reranker_tokenizer', lambda _model_id: reranker_path)
+        monkeypatch.setattr(reranker_files, 'stage_reranker_tokenizer', _never_download)
 
     config = SimpleNamespace(
         repo_root=tmp_path / 'project',

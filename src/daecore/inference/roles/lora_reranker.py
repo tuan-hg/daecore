@@ -13,19 +13,16 @@ applying the tokenizer's pair template.
 
 from __future__ import annotations
 
-import hashlib as _hashlib
 import json as _json
 import threading as _threading
 import time as _time
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf
 from daecore._exclusive_lock import ExecutionQueueLockError
-from daecore.file_hash import sha256_file
-from daecore.filesystem_walk import physical_path
 from daecore.inference import vulkan_scorer
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
@@ -40,47 +37,22 @@ from daecore.inference.execution import (
     start_within,
 )
 from daecore.inference.failures import AcceleratorError
-from daecore.inference.hardware import (
-    CUDA_RUNTIME_REQUIREMENT,
-    ONNX_RUNTIME_BASE_REQUIREMENT,
-    WEBGPU_RUNTIME_REQUIREMENT,
+from daecore.inference.roles.reranker_bundle import (
+    RERANK_BUNDLE_SPECS,
+    RerankBundleSpec,
+    RerankRealization,
 )
-from daecore.inference.model.assets import (
-    ArtifactFile,
-    ManagedBundle,
-    ModelAssetsReadOnly,
-    artifact_path,
-    artifact_verified,
-    read_only_model_opens,
-)
-from daecore.inference.model.stage_lock import (
-    bundle_staging_dir,
-    model_stage_lock,
-)
-from daecore.inference.model.staging import (
-    _quiet_hub_noise,
-    quiet_hub_progress,
-    stage_managed_bundle,
-)
+from daecore.inference.roles.reranker_files import stage_rerank_bundle
 from daecore.inference.sequence_budget import (
-    MODERNBERT_CONTENT_TOKENIZER_SHA256,
-    MODERNBERT_PAIR_TEMPLATE_SHA256,
-    PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
-    PRODUCTION_RERANK_SEQUENCE_PROFILE,
     RerankQueryOverflow,
     RerankSequenceProfile,
     content_tokenizer_fingerprint,
-    rerank_contract_identity,
-    tokenizer_identity_fingerprints,
-    tokenizer_post_processor_fingerprint,
 )
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.inference.sessions.model_worker import (
     create_resident_session,
 )
-from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
-from daecore.operation_files import replace_file
 from daecore.relay_support.diagnostics import stderr_note
 
 
@@ -607,461 +579,6 @@ def _gpu_dispatch_available(providers) -> bool:
     return any(p in providers for p in ("WebGpuExecutionProvider", "CUDAExecutionProvider"))
 
 
-def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
-    encoded = _json.dumps(
-        material,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-    return {**material, "sha256": _hashlib.sha256(encoded).hexdigest()}
-
-
-@dataclass(frozen=True)
-class RerankRealization:
-    """One qualified graph and execution policy within a shared model bundle."""
-
-    onnx_file: str
-    precision: str
-    required_provider: str
-    runtime_requirement: str
-    geometry: RealizationGeometry
-    include_cpu_control_provider: bool = False
-    plugin_requirement: str = ""
-    # Historical qualification input retained only in the published identity.
-    # Admission and batch planning use measured capacity, never this value.
-    qualified_session_bytes: int | None = None
-    # A WebGPU provider has distinct native backends. The existing Vulkan
-    # identity predates this discriminator and must retain its calibration.
-    backend: str | None = None
-    pad_multiple_of_four: bool = False
-    # The graph in this package that serves in place of ``onnx_file``, whose
-    # weights it reads. Its scores differ, so it is part of the identity.
-    packaged_graph_sha256: str | None = None
-
-    @property
-    def local_onnx_file(self) -> str:
-        return Path(self.onnx_file).name
-
-    @property
-    def realization(self) -> str:
-        """Short realization key for status output, e.g. ``cuda-fp16``."""
-        provider = self.backend or {
-            "CUDAExecutionProvider": "cuda",
-            "WebGpuExecutionProvider": "vulkan",
-            "CPUExecutionProvider": "cpu",
-        }.get(self.required_provider, self.required_provider.lower())
-        return f"{provider}-{self.precision}"
-
-
-@dataclass(frozen=True)
-class RerankBundleSpec:
-    """One immutable artifact set shared by its qualified execution policies.
-
-    Graphs may differ by provider while sharing weights, tokenizer, staging,
-    and cache ownership. Passage geometry is independent of graph selection.
-    """
-
-    bundle_id: str
-    hf_repo: str
-    revision: str
-    realizations: tuple[RerankRealization, ...]
-    artifacts: tuple[ArtifactFile, ...] = ()
-    max_seq_len: int = 512
-    sequence_profile: RerankSequenceProfile | None = None
-    content_tokenizer_sha256: str | None = None
-    pair_template_sha256: str | None = None
-
-    def __post_init__(self) -> None:
-        providers = [(item.required_provider, item.backend) for item in self.realizations]
-        if not providers or len(set(providers)) != len(providers):
-            raise ValueError("reranker requires one realization per supported provider/backend")
-
-    def managed_bundle(self) -> ManagedBundle:
-        if not self.artifacts:
-            raise ValueError(
-                f"reranker bundle {self.bundle_id} has no registered artifact manifest"
-            )
-        return ManagedBundle(
-            bundle=self.bundle_id.removeprefix("daecore/"),
-            hf_repo=self.hf_repo,
-            revision=self.revision,
-            artifacts=self.artifacts,
-        )
-
-    def serving_identity(self, realization: RerankRealization) -> dict[str, object]:
-        if realization not in self.realizations:
-            raise ValueError("reranker realization does not belong to this bundle")
-        artifact = next(
-            (item for item in self.artifacts if item.local_path == realization.local_onnx_file),
-            None,
-        )
-        if artifact is None:
-            raise ValueError("reranker graph is absent from the registered manifest")
-        return _identity_with_sha256(
-            {
-                "schema": "daecore.rerank-serving-realization.v2",
-                "artifact_sha256": artifact.source_sha256,
-                "include_cpu_control_provider": realization.include_cpu_control_provider,
-                "batch_geometry": {
-                    **asdict(realization.geometry),
-                    # The v2 qualification record included these memory inputs.
-                    # They bind its score mapping, not current admission policy.
-                    **({'session_bytes': realization.qualified_session_bytes,
-                        'headroom_fraction': 0.10,
-                        'headroom_floor_bytes': 512 << 20}
-                       if realization.qualified_session_bytes is not None else {}),
-                },
-                "onnx_file": realization.onnx_file,
-                "precision": realization.precision,
-                "required_provider": realization.required_provider,
-                "runtime_requirement": realization.runtime_requirement,
-                **({"plugin_requirement": realization.plugin_requirement}
-                   if realization.plugin_requirement else {}),
-                **({'backend': realization.backend} if realization.backend else {}),
-                **({'sequence_padding': 'avoid-multiple-of-four'} if realization.pad_multiple_of_four else {}),
-                **({'packaged_graph_sha256': realization.packaged_graph_sha256}
-                   if realization.packaged_graph_sha256 else {}),
-            }
-        )
-
-    def ranking_contract_identity(self) -> dict[str, object] | None:
-        if self.sequence_profile is None:
-            return None
-        if not self.content_tokenizer_sha256 or not self.pair_template_sha256:
-            raise ValueError("registered reranker sequence profile is incomplete")
-        return rerank_contract_identity(
-            profile=self.sequence_profile,
-            reranker_model=self.hf_repo,
-            reranker_revision=self.revision,
-            content_tokenizer_sha256=str(self.content_tokenizer_sha256),
-            pair_template_sha256=str(self.pair_template_sha256),
-        )
-
-    def passage_geometry_identity(self) -> dict[str, object] | None:
-        """Return only the reranker fields that can change stored passages."""
-
-        if self.sequence_profile is None:
-            return None
-        if not self.content_tokenizer_sha256:
-            raise ValueError("registered reranker passage geometry is incomplete")
-        return _identity_with_sha256(
-            {
-                "schema": "daecore.rerank-passage-geometry.v1",
-                "content_tokenizer_sha256": self.content_tokenizer_sha256,
-                "passage_total_tokens": self.sequence_profile.passage_total_tokens,
-                "single_template_tokens": self.sequence_profile.single_template_tokens,
-            }
-        )
-
-
-RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
-    RERANKER_MODEL_ID: RerankBundleSpec(
-        bundle_id=RERANKER_MODEL_ID,
-        hf_repo="Daecore/ettin-150m-memory-reranker-ft-v1",
-        revision="f037e4840872b0cc83ce995e14b7fec52d3c4dde",
-        realizations=(RerankRealization(
-            onnx_file="model.onnx",
-            precision="fp16",
-            required_provider="CUDAExecutionProvider",
-            include_cpu_control_provider=True,
-            runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
-            qualified_session_bytes=768 << 20,
-            geometry=RealizationGeometry(
-                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=16,
-                bytes_per_row_token=256 << 10,
-                reference_ms_per_row=47,
-            ),
-        ), RerankRealization(
-            onnx_file="model.vulkan.onnx",
-            precision="fp32",
-            required_provider="WebGpuExecutionProvider",
-            include_cpu_control_provider=True,
-            runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
-            plugin_requirement=WEBGPU_RUNTIME_REQUIREMENT,
-            qualified_session_bytes=1024 << 20,
-            packaged_graph_sha256=vulkan_scorer.GRAPH_SHA256,
-            geometry=RealizationGeometry(
-                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=4,
-                bytes_per_row_token=512 << 10,
-                reference_ms_per_row=200,
-            ),
-        ), RerankRealization(
-            onnx_file="model.vulkan.onnx",
-            precision="fp32",
-            required_provider="WebGpuExecutionProvider",
-            backend="metal",
-            pad_multiple_of_four=True,
-            include_cpu_control_provider=True,
-            runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
-            plugin_requirement=WEBGPU_RUNTIME_REQUIREMENT,
-            geometry=RealizationGeometry(
-                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=1,
-                bytes_per_row_token=512 << 10,
-                reference_ms_per_row=200,
-            ),
-        ), RerankRealization(
-            # The bundle's FP32 graph and shared weights on the CPU itself. One
-            # passage at a time is faster and uses less memory than a group,
-            # with identical scores. Its relevance mapping binds these exact
-            # values (1043.0 stays a float).
-            onnx_file="model.vulkan.onnx",
-            precision="fp32",
-            required_provider="CPUExecutionProvider",
-            runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
-            geometry=RealizationGeometry(
-                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=1,
-                bytes_per_row_token=384 << 10,
-                reference_ms_per_row=1043.0,
-            ),
-        )),
-        artifacts=(
-            ArtifactFile(
-                'model.onnx', 'model.onnx',
-                '7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073', 2231565,
-            ),
-            ArtifactFile(
-                'model.onnx.data', 'model.onnx.data',
-                '78ddab681c2f506d62bbcd475fec5c10c62d867ed60d97a0170828efaff5bdde', 299270144,
-            ),
-            ArtifactFile(
-                'model.vulkan.onnx', 'model.vulkan.onnx',
-                'cf27725a15982be3a0c329aec48486e5e048de5b4d3028f0cf88915eafa79b40', 2243288,
-            ),
-            ArtifactFile(
-                'serving.vulkan.json', 'serving.vulkan.json',
-                '908e092f9c2197fe1028ece2aa8aa142dc088528dacc7237b25c81bfdd44a837', 946,
-            ),
-            ArtifactFile(
-                'config.json', 'config.json',
-                'a897acffc99f97238bb5bc0e1bccd6b7fe8fdfebe1450d4db3a9ab026cce6795', 2020,
-            ),
-            ArtifactFile(
-                'serving.json', 'serving.json',
-                '381c2fba69bd65cd1e90eac10b4048f1bcaac35f77bac358709194e05432f742', 704,
-            ),
-            ArtifactFile(
-                'tokenizer.json', 'tokenizer.json',
-                '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30', 3583228,
-            ),
-            ArtifactFile(
-                'tokenizer_config.json', 'tokenizer_config.json',
-                '49f7e9eb9f8224fb11a34784684bfff2dd896f5f7941be3b56f5be54b194685d', 488,
-            ),
-            ArtifactFile(
-                'vulkan-derivation.json', 'vulkan-derivation.json',
-                'e3b08005807fb6b9974d327fa8db1d90df317109879762be55397d8a4c42baa3', 972,
-            ),
-        ),
-        max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
-        sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
-        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
-        pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
-    ),
-}
-
-# In-process memo for tokenizer identity checks: chunk-geometry paths may
-# re-probe the registered tokenizer often, and re-fingerprinting a multi-MB
-# JSON per probe is avoidable. The stat stamp guards only this process's memo;
-# a fresh process always re-fingerprints once.
-_RERANK_TOKENIZER_VERIFICATION_CACHE: dict[
-    str,
-    tuple[tuple[object, ...], bool],
-] = {}
-_RERANK_TOKENIZER_VERIFICATION_CACHE_LOCK = _threading.Lock()
-
-
-def _tokenizer_artifact(spec: RerankBundleSpec) -> ArtifactFile | None:
-    return next(
-        (item for item in spec.artifacts if item.local_path == "tokenizer.json"),
-        None,
-    )
-
-
-def _registered_tokenizer_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
-    """Verify registered tokenizer bytes without requiring the ONNX graph.
-
-    Exact evidence: the registered artifact byte count and digest plus both
-    tokenizer identity fingerprints. Memoized in-process behind a file-identity
-    stamp so chunk-geometry probes stay cheap."""
-
-    tokenizer_artifact = _tokenizer_artifact(spec)
-    if tokenizer_artifact is None:
-        return False
-    path = dest / "tokenizer.json"
-    try:
-        stat = path.stat()
-    except OSError:
-        return False
-    stamp = (
-        stat.st_dev,
-        stat.st_ino,
-        stat.st_size,
-        stat.st_mtime_ns,
-        stat.st_ctime_ns,
-        spec.content_tokenizer_sha256,
-        spec.pair_template_sha256,
-    )
-    cache_key = str(path.resolve())
-    with _RERANK_TOKENIZER_VERIFICATION_CACHE_LOCK:
-        cached = _RERANK_TOKENIZER_VERIFICATION_CACHE.get(cache_key)
-        if cached is not None and cached[0] == stamp:
-            return cached[1]
-    try:
-        valid = artifact_verified(dest, tokenizer_artifact)
-        if valid:
-            content_sha256, template_sha256 = tokenizer_identity_fingerprints(path)
-            valid = (
-                content_sha256 == spec.content_tokenizer_sha256
-                and template_sha256 == spec.pair_template_sha256
-            )
-    except (OSError, TypeError, ValueError):
-        valid = False
-    with _RERANK_TOKENIZER_VERIFICATION_CACHE_LOCK:
-        if len(_RERANK_TOKENIZER_VERIFICATION_CACHE) >= 16:
-            _RERANK_TOKENIZER_VERIFICATION_CACHE.clear()
-        _RERANK_TOKENIZER_VERIFICATION_CACHE[cache_key] = (stamp, valid)
-    return valid
-
-
-def resolve_staged_reranker_tokenizer(model_id: str) -> Path | None:
-    """Return a verified registered tokenizer already present on this host.
-
-    Every realization shares the same tokenizer bytes, so whichever
-    realization's managed bundle holds a verified copy serves the geometry
-    path — no realization selection and no download."""
-
-    spec = RERANK_BUNDLE_SPECS.get(model_id)
-    if spec is None:
-        return None
-    dest = spec.managed_bundle().dir()
-    if _registered_tokenizer_staged_ok(dest, spec):
-        return dest / "tokenizer.json"
-    return None
-
-
-def stage_reranker(model_id: str) -> Path:
-    """Download and verify a registered reranker's whole bundle, every realization included, without loading it."""
-    spec = RERANK_BUNDLE_SPECS.get(model_id)
-    if spec is None:
-        raise ValueError(f"reranker model {model_id!r} is not registered by this Daecore release")
-    return _stage_rerank_bundle(spec)
-
-
-def stage_reranker_tokenizer(model_id: str) -> Path | None:
-    """Stage only registered tokenizer bytes needed by passage geometry.
-
-    Targets the primary realization's managed bundle directory; a later full
-    stage of that realization skips the already-verified tokenizer artifact."""
-
-    spec = RERANK_BUNDLE_SPECS.get(model_id)
-    if spec is None:
-        return None
-    existing = resolve_staged_reranker_tokenizer(model_id)
-    if existing is not None:
-        return existing
-    tokenizer_artifact = _tokenizer_artifact(spec)
-    if tokenizer_artifact is None:
-        return None
-    dest = spec.managed_bundle().dir()
-    if read_only_model_opens():
-        raise ModelAssetsReadOnly(
-            f"reranker tokenizer is missing or invalid in read-only model home: {dest}"
-        )
-    with model_stage_lock(dest):
-        existing = resolve_staged_reranker_tokenizer(model_id)
-        if existing is not None:
-            return existing
-        try:
-            from huggingface_hub import hf_hub_download
-        except ImportError as exc:  # pragma: no cover - a base dependency
-            raise RuntimeError(
-                "huggingface_hub is required to stage the reranker tokenizer"
-            ) from exc
-        # Telemetry/symlink noise off, progress silence SCOPED: a quiet stage
-        # must not plant the sticky progress opt-out the interactive policy
-        # reads as operator intent (see `quiet_hub_download`).
-        _quiet_hub_noise()
-        dest.mkdir(parents=True, exist_ok=True)
-        staging = bundle_staging_dir(dest)
-        staging.mkdir(parents=True, exist_ok=True)
-        with quiet_hub_progress():
-            fetched = Path(
-                hf_hub_download(
-                    spec.hf_repo,
-                    tokenizer_artifact.source_path,
-                    revision=spec.revision,
-                    local_dir=str(physical_path(staging)),
-                )
-            )
-        try:
-            if (
-                fetched.stat().st_size != tokenizer_artifact.download_bytes
-                or sha256_file(fetched) != tokenizer_artifact.source_sha256
-            ):
-                raise RuntimeError(
-                    f"staging reranker {model_id}: tokenizer bytes do not match "
-                    "the registered source identity"
-                )
-            content_sha256, template_sha256 = tokenizer_identity_fingerprints(fetched)
-            if (
-                content_sha256 != spec.content_tokenizer_sha256
-                or template_sha256 != spec.pair_template_sha256
-            ):
-                raise RuntimeError(f"staging reranker {model_id}: tokenizer identity mismatch")
-        except Exception:
-            fetched.unlink(missing_ok=True)
-            raise
-        target = artifact_path(dest, tokenizer_artifact.local_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Retried: a concurrent verification reader holding the published
-        # file open makes a bare os.replace fail with PermissionError on
-        # Windows.
-        replace_file(fetched, target)
-        verified = resolve_staged_reranker_tokenizer(model_id)
-        if verified is None:
-            raise RuntimeError(f"staging reranker {model_id}: tokenizer verification failed")
-        # This sibling is shared with the full realization stage. It may hold
-        # a complete graph downloaded just before an interrupted publication,
-        # not only a `*.incomplete` transfer. Tokenizer-only preparation never
-        # owns enough evidence to delete it; the full bundle stage cleans the
-        # sibling after successful publication.
-        return verified
-
-
-def _verify_reranker_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> None:
-    """Registered tokenizer fingerprints, checked after byte verification."""
-    tokenizer_path = dest / "tokenizer.json"
-    if spec.content_tokenizer_sha256 is not None:
-        if content_tokenizer_fingerprint(tokenizer_path) != spec.content_tokenizer_sha256:
-            raise RuntimeError(
-                f"staging reranker {spec.bundle_id}: content tokenizer "
-                "does not match the registered profile"
-            )
-    if spec.pair_template_sha256 is not None:
-        if tokenizer_post_processor_fingerprint(tokenizer_path) != spec.pair_template_sha256:
-            raise RuntimeError(
-                f"staging reranker {spec.bundle_id}: pair template "
-                "does not match the registered profile"
-            )
-
-
-def _stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
-    """Deliver the model's registered artifacts through the shared
-    managed layer: pinned immutable revision, exact per-file verification,
-    cross-process locking, resumable staging, sentinel-last publication.
-
-    Stays quiet even on an attached terminal: the reranker stages on serving
-    paths whose progress rendering the caller owns."""
-    return stage_managed_bundle(
-        spec.managed_bundle(),
-        wait=wait,
-        quiet=True,
-        verify_extra=lambda dest: _verify_reranker_tokenizer_identity(spec, dest),
-        label=f"reranker {spec.bundle_id}",
-    )
-
-
 def select_serving_realization(
     spec: RerankBundleSpec,
     providers,
@@ -1123,7 +640,7 @@ def _construct_registered(
                 f"version is {expected_version}. Upgrade and verify it with:\n\n"
                 f"  {repair}"
             )
-    onnx_dir = _stage_rerank_bundle(spec, wait=wait)
+    onnx_dir = stage_rerank_bundle(spec, wait=wait)
     # Claim immediately after staging releases its lock. If collection wins
     # this race, the claim fails before session construction; if the claim
     # wins, the graph stays protected throughout construction and serving.

@@ -12,7 +12,7 @@ from tokenizers.processors import TemplateProcessing
 
 from daecore.chunking.counter import CompositeTotalTokenCounter
 from daecore.inference import passage_geometry
-from daecore.inference.roles import lora_reranker
+from daecore.inference.roles import lora_reranker, reranker_files
 from daecore.inference.sequence_budget import content_tokenizer_fingerprint
 
 
@@ -34,7 +34,7 @@ def staged(tmp_path, monkeypatch):
     spec = SimpleNamespace(content_tokenizer_sha256=content_tokenizer_fingerprint(reranker),
                            sequence_profile=profile, passage_geometry_identity=lambda: {'sha256': 'a' * 64})
     monkeypatch.setitem(lora_reranker.RERANK_BUNDLE_SPECS, 'fixture', spec)
-    monkeypatch.setattr(lora_reranker, 'stage_reranker_tokenizer', lambda _: reranker)
+    monkeypatch.setattr(reranker_files, 'stage_reranker_tokenizer', lambda _: reranker)
     config = SimpleNamespace(embedder_model='fixture', reranker_model='fixture')
 
     def geometry():

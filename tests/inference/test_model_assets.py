@@ -556,7 +556,7 @@ def test_revision_replacement_stages_beside_the_previous_bundle(
 def test_different_graph_manifests_never_share_a_directory(
     model_home, monkeypatch,
 ) -> None:
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     primary = RERANK_BUNDLE_SPECS['daecore/ettin-150m-memory-reranker-ft-v1']
     # Staging one realization leaves the other's verified bundle untouched.
@@ -763,7 +763,7 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
         DEFAULT_RERANKER_MODEL,
     )
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.inference.roles.reranker_bundle import RERANK_BUNDLE_SPECS
 
     reranker = RERANK_BUNDLE_SPECS[DEFAULT_RERANKER_MODEL]
     specs = (
