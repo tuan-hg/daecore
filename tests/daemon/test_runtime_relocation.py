@@ -251,8 +251,9 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
 
     from daecore.daemon.relocation.mover import move_home_payload
     from daecore.daemon.relocation.planning import plan_relocate_home
-    from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
+    from daecore.inference.model.assets import ArtifactFile, ManagedBundle
     from daecore.inference.model.cache import inspect_model_cache, record_runtime_lease
+    from daecore.inference.model.staging import stage_managed_bundle
     from daecore.paths import models_home
 
     source, target = tmp_path / 'source', tmp_path / 'target'

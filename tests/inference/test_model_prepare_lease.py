@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import model_preparation as prepare_mod
-from daecore.inference.model import assets
+from daecore.inference.model import bundle_state
 from daecore.inference.model import cache as cache_mod
 from daecore.inference.model.cache import CacheCollectionReport
 from daecore.inference.roles import lora_reranker
@@ -66,7 +66,7 @@ def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
     monkeypatch.setattr(
         "daecore.inference.model.registry.embed_bundle", lambda _model: None,
     )
-    monkeypatch.setattr(assets, "bundle_ready", lambda _bundle: True)
+    monkeypatch.setattr(bundle_state, "bundle_ready", lambda _bundle: True)
     leased = []
     monkeypatch.setattr(
         cache_mod,

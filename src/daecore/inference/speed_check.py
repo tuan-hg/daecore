@@ -85,8 +85,9 @@ def provider_refused(exc: BaseException) -> bool:
     verification applies the same rule in its own script.
     """
     from daecore.inference.failures import CAPACITY, QUEUE, accelerator_failure, classify_fault
-    from daecore.inference.model.assets import ModelAssetsReadOnly, ModelStageBusy
+    from daecore.inference.model.assets import ModelAssetsReadOnly
     from daecore.inference.model.registry import ModelStagingInProgress
+    from daecore.inference.model.stage_lock import ModelStageBusy
 
     cause, seen = exc, set()
     while cause is not None and id(cause) not in seen:

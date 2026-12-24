@@ -409,7 +409,7 @@ def _worker_fault(code='gpu_worker_failed'):
 def left_out(monkeypatch, prepared_model_ownership):
     """A runtime without some package files: how often they were asked for, and whether they are back."""
     from daecore import package_install
-    from daecore.inference.model import assets
+    from daecore.inference.model import bundle_state
 
     state = SimpleNamespace(asked=0, back=False, delivered=True, restore=lambda: True)
 
@@ -419,7 +419,7 @@ def left_out(monkeypatch, prepared_model_ownership):
         return state.back
 
     monkeypatch.setattr(package_install, 'restore_unused_files', restore)
-    monkeypatch.setattr(assets, 'bundle_ready', lambda bundle: state.delivered)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda bundle: state.delivered)
     return state
 
 

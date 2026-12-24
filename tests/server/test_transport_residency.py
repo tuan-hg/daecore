@@ -8,7 +8,7 @@ from tests._helpers.serving_index import create_index
 
 def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch):
     from daecore.inference import profile, providers
-    from daecore.inference.model import assets, registry
+    from daecore.inference.model import bundle_state, registry
     from daecore.inference.roles import lora_reranker
 
     base, read = health
@@ -25,7 +25,7 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])

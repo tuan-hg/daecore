@@ -9,8 +9,8 @@ from unittest import mock
 import pytest
 
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
-from daecore.inference.model import assets as ma
-from daecore.inference.model.assets import bundle_ready
+from daecore.inference.model import assets, bundle_state
+from daecore.inference.model.bundle_state import bundle_ready
 from daecore.inference.roles import lora_reranker as reranker
 from tests._helpers.rerank_staging import (
     _COMPANIONS,
@@ -58,7 +58,7 @@ def test_ready_bundle_rechecks_the_exact_registered_bytes(
     graph = destination / spec.realizations[0].local_onnx_file
     original = graph.read_bytes()
     graph.write_bytes(b"X" * len(original))
-    ma._VERIFIED_MEMO.clear()
+    bundle_state._VERIFIED_MEMO.clear()
     assert bundle_ready(spec.managed_bundle()) is False
 
 
@@ -68,11 +68,11 @@ def test_verified_bundle_fast_path_does_not_rehash_unchanged_bytes(
     spec = _fixture_spec()
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
     reranker._stage_rerank_bundle(spec)
-    ma._VERIFIED_MEMO.clear()
+    bundle_state._VERIFIED_MEMO.clear()
 
-    real_sha256 = ma.sha256_file
+    real_sha256 = assets.sha256_file
     hashes = mock.Mock(side_effect=real_sha256)
-    monkeypatch.setattr(ma, "sha256_file", hashes)
+    monkeypatch.setattr(assets, "sha256_file", hashes)
 
     assert bundle_ready(spec.managed_bundle()) is True
     first = hashes.call_count
@@ -94,7 +94,7 @@ def test_alien_sentinel_is_never_trusted(model_home, monkeypatch) -> None:
     for source in ("onnx/model_int8.onnx", *_COMPANIONS):
         (destination / Path(source).name).write_bytes(_content(source))
     alien = {**spec.managed_bundle().sentinel_payload(), "schema": "daecore.other.v0"}
-    (destination / ma.BUNDLE_SENTINEL).write_text(
+    (destination / assets.BUNDLE_SENTINEL).write_text(
         json.dumps(alien), encoding="utf-8",
     )
     download = mock.Mock()
@@ -107,7 +107,7 @@ def test_alien_sentinel_is_never_trusted(model_home, monkeypatch) -> None:
 
     download.assert_not_called()
     assert json.loads(
-        (destination / ma.BUNDLE_SENTINEL).read_text(encoding="utf-8"),
+        (destination / assets.BUNDLE_SENTINEL).read_text(encoding="utf-8"),
     ) == alien
 
 
@@ -122,7 +122,7 @@ def test_pair_template_drift_is_not_marked_ready(model_home, monkeypatch) -> Non
 
     with pytest.raises(RuntimeError, match="pair template does not match"):
         reranker._stage_rerank_bundle(spec)
-    assert not (spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file()
+    assert not (spec.managed_bundle().dir() / assets.BUNDLE_SENTINEL).is_file()
 
 
 def test_make_reranker_stamps_contract_and_realization_identity(

@@ -18,11 +18,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from daecore.inference.model.assets import (
-    BundleStatus,
     ManagedBundle,
-    bundle_quick_state,
     expected_download_bytes,
     expected_installed_bytes,
+)
+from daecore.inference.model.bundle_state import (
+    BundleStatus,
+    bundle_quick_state,
     managed_bundle_status,
 )
 
@@ -330,8 +332,8 @@ def models_staging_in_progress() -> bool:
     watched only the embedder would go quiet for exactly the wait its
     consumers (the MCP staging notice) exist to explain. Cheap when idle: a bundle without a staging sibling on disk is
     answered from one stat."""
-    from daecore.inference.model.assets import model_stage_in_progress
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
+    from daecore.inference.model.stage_lock import model_stage_in_progress
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     bundles = [embed_bundle(model_id) for model_id in EMBED_MODEL_SPECS]

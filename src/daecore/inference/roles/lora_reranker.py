@@ -49,13 +49,17 @@ from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
     ModelAssetsReadOnly,
-    _quiet_hub_noise,
     artifact_path,
     artifact_verified,
+    read_only_model_opens,
+)
+from daecore.inference.model.stage_lock import (
     bundle_staging_dir,
     model_stage_lock,
+)
+from daecore.inference.model.staging import (
+    _quiet_hub_noise,
     quiet_hub_progress,
-    read_only_model_opens,
     stage_managed_bundle,
 )
 from daecore.inference.sequence_budget import (

@@ -118,14 +118,12 @@ def _staging_note(
     completed one."""
     from daecore.inference.model.assets import (
         artifact_path,
-        bundle_staging_bytes,
-        bundle_staging_dir,
         expected_download_bytes,
     )
+    from daecore.inference.model.staging import bundle_staging_bytes
 
     total = expected_download_bytes(bundle.artifacts)
     dest = bundle.dir()
-    staging = bundle_staging_dir(dest)
     while not stop.wait(0.5):
         try:
             done = bundle_staging_bytes(dest)
@@ -136,14 +134,6 @@ def _staging_note(
                 except OSError:
                     continue
                 done += item.download_bytes
-                if item.installed_sha256 is not None:
-                    # A transformed artifact's pristine hub copy stays in
-                    # staging until end-of-stage cleanup; the walk above
-                    # already counted it once.
-                    with contextlib.suppress(OSError):
-                        done -= artifact_path(
-                            staging, item.source_path
-                        ).stat().st_size
             with note_lock:
                 if stop.is_set():
                     return

@@ -90,7 +90,7 @@ def _pin_ready(monkeypatch) -> None:
 def _pin_failed(monkeypatch) -> None:
     """Settle readiness on the terminal missing-required-bundle failure."""
     from daecore.inference import profile as execution_profile
-    from daecore.inference.model import assets
+    from daecore.inference.model import bundle_state
     from daecore.inference.model import registry as model_registry
 
     monkeypatch.setattr(
@@ -104,7 +104,7 @@ def _pin_failed(monkeypatch) -> None:
         lambda: types.SimpleNamespace(embedder_model='test/embedder'),
     )
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: object())
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: False)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: False)
     serving_context().readiness.begin()
     assert serving_context().readiness.wait(5).failure_class == 'models-missing'
 
@@ -112,7 +112,7 @@ def _pin_failed(monkeypatch) -> None:
 def _pin_warming(monkeypatch, request) -> None:
     """Park readiness in the warming phase for the length of one test."""
     from daecore.inference import profile as execution_profile
-    from daecore.inference.model import assets
+    from daecore.inference.model import bundle_state
     from daecore.inference.model import registry as model_registry
 
     started = threading.Event()
@@ -133,7 +133,7 @@ def _pin_warming(monkeypatch, request) -> None:
         lambda: types.SimpleNamespace(embedder_model='test/embedder'),
     )
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: object())
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(serving_context(), 'warm', _warmup)
     # A parked warm thread must never outlive its test.
     request.addfinalizer(release.set)

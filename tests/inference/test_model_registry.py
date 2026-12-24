@@ -21,7 +21,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.inference.model import assets as ma
+from daecore.inference.model import assets, bundle_state, stage_lock, staging
 from daecore.inference.model import registry as mr
 
 MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
@@ -37,9 +37,9 @@ def _fixture_spec(*, max_seq_len: int = 512) -> tuple[mr.EmbedModelSpec, dict[st
         "special_tokens_map.json": b"{}",
     }
 
-    def artifact(source: str) -> ma.ArtifactFile:
+    def artifact(source: str) -> assets.ArtifactFile:
         raw = contents[source]
-        return ma.ArtifactFile(source, source, hashlib.sha256(raw).hexdigest(), len(raw))
+        return assets.ArtifactFile(source, source, hashlib.sha256(raw).hexdigest(), len(raw))
 
     spec = mr.EmbedModelSpec(
         model_id=MODEL,
@@ -135,7 +135,7 @@ class StageModelTests:
                 assert (dest / spec.onnx_file).is_file()
                 tc = json.loads((dest / "tokenizer_config.json").read_text())
                 assert tc["model_max_length"] == spec.max_seq_len
-                assert (dest / ma.BUNDLE_SENTINEL).is_file()
+                assert (dest / assets.BUNDLE_SENTINEL).is_file()
 
                 # Idempotent: a verified staged dir is reused without any
                 # re-download (a re-download would restore the unclamped
@@ -183,8 +183,8 @@ class StageModelTests:
             ):
                 new_dest = mr._stage_model(new_spec)
             assert old_dest != new_dest
-            assert (old_dest / ma.BUNDLE_SENTINEL).is_file()
-            assert (new_dest / ma.BUNDLE_SENTINEL).is_file()
+            assert (old_dest / assets.BUNDLE_SENTINEL).is_file()
+            assert (new_dest / assets.BUNDLE_SENTINEL).is_file()
 
     def test_staged_embed_onnx_path_requires_full_verification(self):
         spec, contents = _fixture_spec()
@@ -205,7 +205,7 @@ class StageModelTests:
                 # (not the sentinel, not timestamps) is what gates serving.
                 graph = dest / spec.onnx_file
                 graph.write_bytes(b"tiny-int8-grapX")
-                ma._VERIFIED_MEMO.clear()
+                bundle_state._VERIFIED_MEMO.clear()
                 assert mr.staged_embed_onnx_path(MODEL) is None
 
 
@@ -225,8 +225,8 @@ class StagingConcurrencyTests:
         def hold():
             # A real stager creates the staging sibling right after taking
             # the lock; the probe short-circuits to "not staging" without it.
-            with ma.model_stage_lock(dest):
-                ma.bundle_staging_dir(dest).mkdir(parents=True, exist_ok=True)
+            with stage_lock.model_stage_lock(dest):
+                stage_lock.bundle_staging_dir(dest).mkdir(parents=True, exist_ok=True)
                 holder.set()
                 release.wait(10)
 
@@ -286,7 +286,7 @@ class StagingConcurrencyTests:
                 return_value=spec.content_tokenizer_sha256,
             ):
                 dest = mr._stage_model(spec)  # no wait= -> blocking default
-            assert (dest / ma.BUNDLE_SENTINEL).is_file()
+            assert (dest / assets.BUNDLE_SENTINEL).is_file()
 
     def test_lock_is_released_when_staging_raises(self):
         # A checksum/completeness refusal raises OUT of the critical section.
@@ -327,7 +327,7 @@ class StagingProgressTests:
 
     @pytest.fixture(autouse=True)
     def _outside_the_server(self, monkeypatch):
-        monkeypatch.setattr(ma, "_SERVER_CONTEXT", False)
+        monkeypatch.setattr(staging, "_SERVER_CONTEXT", False)
 
     def _quiet(self, stream, env=None):
         """Run quiet_hub_download against `stream`; return (env, enabled?)."""
@@ -344,7 +344,7 @@ class StagingProgressTests:
                 mock.patch(
                     "huggingface_hub.utils.disable_progress_bars",
                 ) as disable:
-            ma.quiet_hub_download()
+            staging.quiet_hub_download()
             return dict(os.environ), enable.called, disable.called
 
     def test_tty_outside_a_server_shows_progress(self):
@@ -357,7 +357,7 @@ class StagingProgressTests:
         assert env.get("HF_HUB_DISABLE_SYMLINKS_WARNING") == "1"
 
     def test_server_context_suppresses_progress_even_on_a_tty(self):
-        ma.suppress_staging_progress()
+        staging.suppress_staging_progress()
         env, enabled, disabled = self._quiet(_FakeTTY())
         assert env.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
         assert disabled
@@ -376,19 +376,19 @@ class StagingProgressTests:
         clean = {k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
         with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
             with pytest.raises(ImportError, match="huggingface_hub.utils"):
-                with ma.quiet_hub_progress():
+                with staging.quiet_hub_progress():
                     pass
             with pytest.raises(ImportError, match="huggingface_hub.utils"):
-                ma.quiet_hub_download()
+                staging.quiet_hub_download()
 
     def test_a_hub_without_the_progress_switches_is_left_as_it_is(self, monkeypatch):
         # A stand-in module: hub 1.x resolves its utilities lazily, so they cannot be deleted.
         monkeypatch.setitem(sys.modules, "huggingface_hub.utils", types.ModuleType("huggingface_hub.utils"))
         clean ={k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
         with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
-            with ma.quiet_hub_progress():
+            with staging.quiet_hub_progress():
                 pass
-            ma.quiet_hub_download()
+            staging.quiet_hub_download()
             assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
 
     @pytest.mark.parametrize("suppressed", [False, True])
@@ -398,7 +398,7 @@ class StagingProgressTests:
         import importlib
 
         spec, contents = _fixture_spec()
-        bundle = ma.ManagedBundle("progress", spec.hf_repo, spec.revision, spec.artifacts)
+        bundle = assets.ManagedBundle("progress", spec.hf_repo, spec.revision, spec.artifacts)
         events = []
         active = [False]
 
@@ -426,9 +426,9 @@ class StagingProgressTests:
         monkeypatch.setattr(sys, "stderr", _FakeTTY())
         monkeypatch.setattr("huggingface_hub.hf_hub_download", observed_download)
         if suppressed:
-            ma.suppress_staging_progress()
-        result = ma.stage_managed_bundle(bundle)
-        assert (result / ma.BUNDLE_SENTINEL).is_file()
+            staging.suppress_staging_progress()
+        result = staging.stage_managed_bundle(bundle)
+        assert (result / assets.BUNDLE_SENTINEL).is_file()
         assert "download" in events and not active[0]
         if suppressed:
             assert set(events) == {"download"}

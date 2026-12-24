@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon.runtime import lease_runtime_targets
-from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
+from daecore.inference.model.assets import ArtifactFile, ManagedBundle
 from daecore.inference.model.cache import (
     collect_model_cache,
     inspect_model_cache,
     record_runtime_lease,
 )
+from daecore.inference.model.staging import stage_managed_bundle
 from tests._helpers.model_cache import protect_runtimes
 
 

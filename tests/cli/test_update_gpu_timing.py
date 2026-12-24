@@ -232,7 +232,7 @@ def test_an_incomplete_comparison_keeps_the_verified_gpu_and_names_the_retry(lap
 @pytest.mark.parametrize('serving', ['cpu', 'vulkan'])
 @pytest.mark.parametrize('fault', ['corrupt', 'unreadable'])
 def test_a_rejected_model_cannot_pass_as_an_inconclusive_gpu_timing(laptop, monkeypatch, capsys, serving, fault):
-    from daecore.inference.model.assets import bundle_ready
+    from daecore.inference.model.bundle_state import bundle_ready
     from daecore.inference.model.registry import embed_bundle
 
     def damaged(_repo, filename, *, local_dir, **_kwargs):
@@ -248,7 +248,7 @@ def test_a_rejected_model_cannot_pass_as_an_inconclusive_gpu_timing(laptop, monk
     laptop.outcome = 'bad-model'
     assert laptop.run() == 1
     output = capsys.readouterr()
-    expected = 'registered installed identity' if fault == 'corrupt' else 'cannot access the model file'
+    expected = 'registered identity' if fault == 'corrupt' else 'cannot access the model file'
     assert expected in output.out + output.err
     assert 'already up to date' not in output.out
     assert not bundle_ready(embed_bundle(speed_check.EMBED_MODEL))

@@ -114,7 +114,7 @@ class _CacheCollection:
             self.errors.append(f"{residue}: {exception_text.reason(exc)}")
 
     def collect_bundle(self, path, protected):
-        from daecore.inference.model.assets import ModelStageBusy, model_stage_lock
+        from daecore.inference.model.stage_lock import ModelStageBusy, model_stage_lock
 
         record = _bundle_record(path)
         if path.resolve() in protected:
@@ -145,7 +145,7 @@ class _CacheCollection:
             self.errors.append(f"{path}: {exception_text.reason(exc)}")
 
     def collect_staging(self, staging, destination):
-        from daecore.inference.model.assets import ModelStageBusy, model_stage_lock
+        from daecore.inference.model.stage_lock import ModelStageBusy, model_stage_lock
 
         if not _old_enough(staging, self.current_time, self.grace_seconds):
             return

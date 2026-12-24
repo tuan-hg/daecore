@@ -21,7 +21,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     monkeypatch, tmp_path, blocked_component,
 ):
     from daecore.inference import profile, providers
-    from daecore.inference.model import assets, registry
+    from daecore.inference.model import bundle_state, registry
     from daecore.inference.roles import lora_reranker
 
     configured_server(_BASIC_TOML)
@@ -54,7 +54,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_k: profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(model_residency, 'make_embedder', construct)
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
@@ -148,7 +148,7 @@ def _gpu_dead_cpu_served(monkeypatch, *, cpu_entered=None, cpu_gate=None, cpu_ru
     """A CUDA profile whose GPU query model cannot be built, beside fake CPU and rerank models."""
     from daecore.inference import providers
     from daecore.inference.failures import AcceleratorError, FailureEvidence
-    from daecore.inference.model import assets, registry
+    from daecore.inference.model import bundle_state, registry
     from daecore.inference.roles import lora_reranker
     from daecore.model_ids import EMBEDDER_MODEL_ID
     from tests._helpers.execution_profile import write_execution_profile
@@ -190,7 +190,7 @@ def _gpu_dead_cpu_served(monkeypatch, *, cpu_entered=None, cpu_gate=None, cpu_ru
         def rerank(self, _query, passages, **_kwargs):
             return [0.5] * len(passages)
 
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: True)
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(model_residency, 'make_embedder', construct)
     monkeypatch.setattr('daecore.retrieval.embedders.make_embedder', construct)

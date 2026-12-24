@@ -16,10 +16,9 @@ from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
-from daecore.inference.model import _locking, blob_store
-from daecore.inference.model import assets as assets_mod
+from daecore.inference.model import _locking, blob_store, bundle_state, stage_lock
 from daecore.inference.model import cache as cache_mod
-from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
+from daecore.inference.model.assets import ArtifactFile, ManagedBundle
 from daecore.inference.model.blob_store import blob_path
 from daecore.inference.model.cache import (
     collect_model_cache,
@@ -27,6 +26,7 @@ from daecore.inference.model.cache import (
     record_runtime_bundle,
     record_runtime_lease,
 )
+from daecore.inference.model.staging import stage_managed_bundle
 from tests._helpers.model_cache import protect_runtimes
 
 _REV_A = "a" * 40
@@ -75,14 +75,14 @@ def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
     runtime = tmp_path / "runtime"
     runtime.mkdir()
     record_runtime_lease((first,), runtime_path=runtime)
-    real_ready = assets_mod.bundle_ready
+    real_ready = bundle_state.bundle_ready
 
     def guarded_ready(bundle):
         with pytest.raises(TimeoutError, match="model cache lock timed out"):
             record_runtime_lease((), runtime_path=runtime, lock_timeout=0)
         return real_ready(bundle)
 
-    monkeypatch.setattr(assets_mod, "bundle_ready", guarded_ready)
+    monkeypatch.setattr(bundle_state, "bundle_ready", guarded_ready)
     lease = record_runtime_bundle(second, runtime_path=runtime)
     payload = json.loads(lease.read_text(encoding="utf-8"))
     assert {models_home.joinpath("managed", row["path"]).resolve() for row in payload["bundles"]} == {
@@ -453,15 +453,15 @@ def test_read_only_model_home_never_reports_an_unprovable_active_stage(
     models_home, monkeypatch,
 ) -> None:
     destination = models_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
-    assets_mod.bundle_staging_dir(destination).mkdir(parents=True)
+    stage_lock.bundle_staging_dir(destination).mkdir(parents=True)
     monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
     monkeypatch.setattr(
-        assets_mod,
+        stage_lock,
         "exclusive_lock_held",
         lambda _path: pytest.fail("read-only status must not probe a writable lock"),
     )
 
-    assert assets_mod.model_stage_in_progress(destination) is False
+    assert stage_lock.model_stage_in_progress(destination) is False
 
 
 @pytest.mark.parametrize('field', ['seal', 'bundle'])

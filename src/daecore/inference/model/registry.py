@@ -15,10 +15,10 @@ from daecore.inference.batch_geometry import RealizationGeometry
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
-    ModelStageBusy,
-    bundle_ready,
-    stage_managed_bundle,
 )
+from daecore.inference.model.bundle_state import bundle_ready
+from daecore.inference.model.stage_lock import ModelStageBusy
+from daecore.inference.model.staging import stage_managed_bundle
 from daecore.inference.sequence_budget import (
     content_tokenizer_fingerprint,
 )

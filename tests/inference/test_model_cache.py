@@ -14,15 +14,17 @@ from daecore.inference.model.assets import (
     BUNDLE_SENTINEL,
     ArtifactFile,
     ManagedBundle,
-    bundle_staging_dir,
-    model_stage_lock,
-    stage_managed_bundle,
 )
 from daecore.inference.model.cache import (
     collect_model_cache,
     inspect_model_cache,
     record_runtime_lease,
 )
+from daecore.inference.model.stage_lock import (
+    bundle_staging_dir,
+    model_stage_lock,
+)
+from daecore.inference.model.staging import stage_managed_bundle
 from tests._helpers.model_cache import protect_runtimes
 
 _REV_A = "a" * 40

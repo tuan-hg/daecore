@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from daecore.inference.model import assets as ma
+from daecore.inference.model import assets, stage_lock
 from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
 from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
@@ -27,8 +27,8 @@ def test_tokenizer_only_stage_preserves_graph_transfer_state(
         realizations=(_fixture_realization("onnx/model.onnx"),),
         revision="2" * 40,
         artifacts=(
-            ma.ArtifactFile("onnx/model.onnx", "model.onnx", "a" * 64, 100),
-            ma.ArtifactFile(
+            assets.ArtifactFile("onnx/model.onnx", "model.onnx", "a" * 64, 100),
+            assets.ArtifactFile(
                 "tokenizer.json", "tokenizer.json",
                 hashlib.sha256(tokenizer_bytes).hexdigest(), len(tokenizer_bytes),
             ),
@@ -37,7 +37,7 @@ def test_tokenizer_only_stage_preserves_graph_transfer_state(
         pair_template_sha256=template_sha256,
     )
     monkeypatch.setitem(reranker.RERANK_BUNDLE_SPECS, model_id, spec)
-    staging = ma.bundle_staging_dir(spec.managed_bundle().dir())
+    staging = stage_lock.bundle_staging_dir(spec.managed_bundle().dir())
     partial = staging / ".cache" / "huggingface" / "download" / transfer_name
     partial.parent.mkdir(parents=True)
     partial.write_bytes(b"x" * 200)

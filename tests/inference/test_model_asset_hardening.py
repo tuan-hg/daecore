@@ -7,19 +7,19 @@ from pathlib import Path
 
 import pytest
 
-from daecore.inference.model import assets as ma
+from daecore.inference.model import assets, bundle_state, staging
 
 _REV = 'a' * 40
 
 
-def _artifact(content: bytes = b'graph') -> ma.ArtifactFile:
-    return ma.ArtifactFile(
+def _artifact(content: bytes = b'graph') -> assets.ArtifactFile:
+    return assets.ArtifactFile(
         'model.onnx', 'model.onnx', hashlib.sha256(content).hexdigest(), len(content),
     )
 
 
-def _bundle(name: str = 'demo') -> ma.ManagedBundle:
-    return ma.ManagedBundle(name, 'example/repo', _REV, (_artifact(),))
+def _bundle(name: str = 'demo') -> assets.ManagedBundle:
+    return assets.ManagedBundle(name, 'example/repo', _REV, (_artifact(),))
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def model_home(monkeypatch, tmp_path):
 )
 def test_managed_bundle_rejects_unsafe_directory_names(name) -> None:
     with pytest.raises(ValueError, match='bare directory name'):
-        ma.ManagedBundle(name, 'example/repo', _REV, (_artifact(),))
+        assets.ManagedBundle(name, 'example/repo', _REV, (_artifact(),))
 
 
 @pytest.mark.parametrize(
@@ -43,7 +43,7 @@ def test_managed_bundle_rejects_unsafe_directory_names(name) -> None:
 )
 def test_managed_bundle_rejects_unpinned_source_identity(repo, revision) -> None:
     with pytest.raises(ValueError):
-        ma.ManagedBundle('demo', repo, revision, (_artifact(),))
+        assets.ManagedBundle('demo', repo, revision, (_artifact(),))
 
 
 def test_status_never_verifies_identity_that_changes_mid_hash(
@@ -58,19 +58,19 @@ def test_status_never_verifies_identity_that_changes_mid_hash(
         return str(target)
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
-    ma.stage_managed_bundle(bundle, quiet=True)
+    staging.stage_managed_bundle(bundle, quiet=True)
     artifact = bundle.dir() / "model.onnx"
     stat = artifact.stat()
     os.utime(artifact, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))
-    real_verify = ma.artifact_verified
+    real_verify = assets.artifact_verified
 
     def replace_after_verification(root, item):
         verified = real_verify(root, item)
-        path = ma.artifact_path(root, item.local_path)
+        path = assets.artifact_path(root, item.local_path)
         replacement = path.with_suffix(".changed")
         replacement.write_bytes(path.read_bytes())
         replacement.replace(path)
         return verified
 
-    monkeypatch.setattr(ma, "artifact_verified", replace_after_verification)
-    assert ma.managed_bundle_status(bundle).state == 'unstable'
+    monkeypatch.setattr(assets, "artifact_verified", replace_after_verification)
+    assert bundle_state.managed_bundle_status(bundle).state == 'unstable'

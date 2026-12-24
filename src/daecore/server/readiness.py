@@ -366,7 +366,7 @@ def _profile_state_repair() -> str:
 
 def _missing_required_bundles(model_id: str) -> str | None:
     """Only the required embedder can block readiness on missing bytes."""
-    from daecore.inference.model.assets import bundle_ready
+    from daecore.inference.model.bundle_state import bundle_ready
     from daecore.inference.model.registry import embed_bundle
     bundle = embed_bundle(model_id)
     if bundle is None:

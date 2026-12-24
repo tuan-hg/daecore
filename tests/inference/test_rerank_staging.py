@@ -16,8 +16,8 @@ import pytest
 
 from daecore.filesystem_walk import logical_path
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
-from daecore.inference.model import assets as ma
-from daecore.inference.model.assets import bundle_ready
+from daecore.inference.model import assets, bundle_state, stage_lock, staging
+from daecore.inference.model.bundle_state import bundle_ready
 from daecore.inference.roles import lora_reranker as L
 from daecore.inference.sequence_budget import (
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
@@ -56,7 +56,7 @@ class RerankStagingTests:
             assert (self.dest / f).is_file(), f
         # An unregistered fixture retains the conservative total-pair floor.
         assert self.spec.max_seq_len == 512
-        assert (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert (self.dest / assets.BUNDLE_SENTINEL).is_file()
         assert bundle_ready(self.spec.managed_bundle())
 
     def test_idempotent_no_redownload(self):
@@ -84,7 +84,7 @@ class RerankStagingTests:
             with pytest.raises(RuntimeError):
                 L._stage_rerank_bundle(self.spec)
         # A partial bundle must NOT be trusted: no sentinel -> not ready.
-        assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
+        assert not (self.dest / assets.BUNDLE_SENTINEL).is_file()
         assert not bundle_ready(self.spec.managed_bundle())
 
     def test_content_tokenizer_drift_is_not_marked_ready(self):
@@ -101,7 +101,7 @@ class RerankStagingTests:
         ):
             with pytest.raises(RuntimeError, match="content tokenizer does not match"):
                 L._stage_rerank_bundle(spec)
-        assert not (spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file()
+        assert not (spec.managed_bundle().dir() / assets.BUNDLE_SENTINEL).is_file()
 
     def test_registered_artifact_hash_mismatch_is_not_marked_ready(self):
         # The registered graph digest disagrees with what the hub serves:
@@ -115,9 +115,9 @@ class RerankStagingTests:
         with mock.patch(
             "huggingface_hub.hf_hub_download", side_effect=self._ok_dl,
         ):
-            with pytest.raises(RuntimeError, match="registered installed identity"):
+            with pytest.raises(RuntimeError, match="registered identity"):
                 L._stage_rerank_bundle(spec)
-        assert not (spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file()
+        assert not (spec.managed_bundle().dir() / assets.BUNDLE_SENTINEL).is_file()
 
     def test_realizations_coexist_instead_of_overwriting(self):
         # The retired flat layout kept ONE graph per bundle dir and unlinked
@@ -170,17 +170,17 @@ class SingleCopyStagingTests:
             L._stage_rerank_bundle(self.spec)
         assert self.local_dirs, "every download must be given a local_dir"
         for local_dir in self.local_dirs:
-            assert logical_path(local_dir) == ma.bundle_staging_dir(self.dest)
+            assert logical_path(local_dir) == stage_lock.bundle_staging_dir(self.dest)
 
     def test_exactly_one_persistent_copy_survives(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
             L._stage_rerank_bundle(self.spec)
         assert bundle_ready(self.spec.managed_bundle())
-        assert not ma.bundle_staging_dir(self.dest).exists(), "the staging directory is duplication once the bundle is verified"
+        assert not stage_lock.bundle_staging_dir(self.dest).exists(), "the staging directory is duplication once the bundle is verified"
         # The staging dir is a SIBLING, so nothing that reads the bundle dir
         # can be perturbed by a stage that was interrupted. (The readiness
         # probe above left its persisted verification stamp behind.)
-        expected = ["model_int8.onnx", ma.BUNDLE_SENTINEL, ma._VERIFIED_STAMP, *_COMPANIONS]
+        expected = ["model_int8.onnx", assets.BUNDLE_SENTINEL, bundle_state._VERIFIED_STAMP, *_COMPANIONS]
         assert sorted(p.name for p in self.dest.iterdir()) == sorted(expected)
 
     def test_failed_stage_keeps_the_staging_dir_for_resume(self):
@@ -195,15 +195,15 @@ class SingleCopyStagingTests:
         # No sentinel, so the staging dir stays: the next attempt resumes from
         # what already landed instead of restarting the whole transfer — from
         # ANY process, because the directory name is stable.
-        assert not (self.dest / ma.BUNDLE_SENTINEL).is_file()
-        assert ma.bundle_staging_dir(self.dest).exists()
+        assert not (self.dest / assets.BUNDLE_SENTINEL).is_file()
+        assert stage_lock.bundle_staging_dir(self.dest).exists()
 
     def test_ready_fast_path_preserves_shared_staging_state(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):
             L._stage_rerank_bundle(self.spec)
         # A repair may have downloaded complete bytes just before a crash. A
         # serving fast path cannot prove the shared sibling is disposable.
-        staging = ma.bundle_staging_dir(self.dest)
+        staging = stage_lock.bundle_staging_dir(self.dest)
         staging.mkdir(parents=True, exist_ok=True)
         (staging / "leftover").write_text("x", encoding="utf-8")
         L._stage_rerank_bundle(self.spec)
@@ -341,7 +341,7 @@ class StagingProgressScopeTests:
             # this process had: a suppression leaked from here would silently
             # weaken every later staging test in the same interpreter.
             restore = disable_progress_bars if are_progress_bars_disabled() else enable_progress_bars
-            monkeypatch.setattr(ma, "_SERVER_CONTEXT", False)
+            monkeypatch.setattr(staging, "_SERVER_CONTEXT", False)
             self.spec = _fixture_spec()
             self.dest = self.spec.managed_bundle().dir()
             yield
@@ -375,7 +375,7 @@ class StagingProgressScopeTests:
             # Ignore the scope's own restore; only the embedder stage that
             # follows is under test here.
             enable.reset_mock()
-            ma.quiet_hub_download()
+            staging.quiet_hub_download()
             assert enable.called
             assert "HF_HUB_DISABLE_PROGRESS_BARS" not in os.environ
 

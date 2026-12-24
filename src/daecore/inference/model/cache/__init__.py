@@ -319,7 +319,7 @@ def record_runtime_lease(
     runtime's prior valid lease so a transient provider or probe fault cannot
     make the collector delete bytes the running process may still serve.
     """
-    from daecore.inference.model.assets import bundle_ready
+    from daecore.inference.model.bundle_state import bundle_ready
 
     subject = _runtime_path(runtime_path)
     requested = tuple(bundles)

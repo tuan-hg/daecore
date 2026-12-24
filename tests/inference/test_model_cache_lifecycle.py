@@ -14,10 +14,10 @@ from daecore.inference.model.assets import (
     BUNDLE_SENTINEL,
     ArtifactFile,
     ManagedBundle,
-    bundle_ready,
-    stage_managed_bundle,
 )
+from daecore.inference.model.bundle_state import bundle_ready
 from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
+from daecore.inference.model.staging import stage_managed_bundle
 from tests._helpers.model_cache import protect_runtimes
 
 
@@ -326,7 +326,7 @@ def test_native_stage_lease_blocks_pool_eviction_before_destination_exists(model
     child = subprocess.Popen([sys.executable, '-c', '''
 import sys
 from pathlib import Path
-from daecore.inference.model.assets import model_stage_lock
+from daecore.inference.model.stage_lock import model_stage_lock
 with model_stage_lock(Path(sys.argv[1])):
     Path(sys.argv[2]).write_text('ready')
     sys.stdin.readline()

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.model.assets import ArtifactFile, stage_managed_bundle
+from daecore.inference.model.assets import ArtifactFile
+from daecore.inference.model.staging import stage_managed_bundle
 from daecore.inference.model_status import (
     POSTURE_MANAGED,
     embedder_status,

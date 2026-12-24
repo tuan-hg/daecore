@@ -43,7 +43,7 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
     ))
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: _Store())
     monkeypatch.setattr(
-        'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
+        'daecore.inference.model.staging.suppress_staging_progress', lambda: None,
     )
     monkeypatch.setattr(
         serving_context().readiness, 'begin', lambda **_kwargs: None,
@@ -89,7 +89,7 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
     ))
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: _Store())
     monkeypatch.setattr(
-        'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
+        'daecore.inference.model.staging.suppress_staging_progress', lambda: None,
     )
     monkeypatch.setattr(
         serving_context().readiness, 'begin', lambda **_kwargs: None,

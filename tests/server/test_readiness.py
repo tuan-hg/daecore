@@ -77,7 +77,7 @@ def _pin_profile(monkeypatch, provenance: str) -> None:
 
 def _pin_bundle(monkeypatch, *, ready: bool, bundle: object = _BUNDLE) -> None:
     """Resolve the required embedder to a verified/unverified/native bundle."""
-    from daecore.inference.model import assets, registry
+    from daecore.inference.model import bundle_state, registry
 
     monkeypatch.setattr(
         serving_context(),
@@ -85,7 +85,7 @@ def _pin_bundle(monkeypatch, *, ready: bool, bundle: object = _BUNDLE) -> None:
         lambda: types.SimpleNamespace(embedder_model='test/embedder'),
     )
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: bundle)
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: ready)
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: ready)
 
 
 def _require_models(monkeypatch) -> None:
@@ -146,11 +146,11 @@ def test_profile_provenance_controls_model_requirements(monkeypatch, warm, prove
 
 
 def test_unmanaged_model_proves_itself_by_opening_without_a_bundle_check(monkeypatch, warm):
-    from daecore.inference.model import assets
+    from daecore.inference.model import bundle_state
 
     _pin_profile(monkeypatch, 'record')
     _pin_bundle(monkeypatch, ready=False, bundle=None)
-    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: pytest.fail('unmanaged model has no bundle'))
+    monkeypatch.setattr(bundle_state, 'bundle_ready', lambda _bundle: pytest.fail('unmanaged model has no bundle'))
     coordinator = serving_context().readiness
     coordinator.begin()
     assert coordinator.wait(5).ready
@@ -223,10 +223,10 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'record')
-        from daecore.inference.model import assets
+        from daecore.inference.model import bundle_state
 
         _pin_bundle(monkeypatch, ready=True)
-        monkeypatch.setattr(assets, 'bundle_ready',
+        monkeypatch.setattr(bundle_state, 'bundle_ready',
                             lambda _bundle: (_ for _ in ()).throw(OSError('bundle manifest unreadable')))
 
         coordinator = serving_context().readiness

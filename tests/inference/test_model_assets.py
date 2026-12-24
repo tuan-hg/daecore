@@ -21,17 +21,21 @@ from daecore.inference.model.assets import (
     BUNDLE_SENTINEL,
     ArtifactFile,
     ManagedBundle,
-    ModelStageBusy,
     artifact_manifest_identity,
-    bundle_ready,
-    bundle_staging_dir,
     expected_download_bytes,
     expected_installed_bytes,
-    managed_bundle_status,
-    model_stage_lock,
-    stage_managed_bundle,
     verify_artifacts,
 )
+from daecore.inference.model.bundle_state import (
+    bundle_ready,
+    managed_bundle_status,
+)
+from daecore.inference.model.stage_lock import (
+    ModelStageBusy,
+    bundle_staging_dir,
+    model_stage_lock,
+)
+from daecore.inference.model.staging import stage_managed_bundle
 
 _REV = 'a' * 40
 _REV_B = 'b' * 40
@@ -42,20 +46,12 @@ def _artifact(
     content: bytes,
     *,
     local: str | None = None,
-    installed: bytes | None = None,
 ) -> ArtifactFile:
-    kwargs = {}
-    if installed is not None:
-        kwargs = {
-            'installed_sha256': hashlib.sha256(installed).hexdigest(),
-            'installed_bytes': len(installed),
-        }
     return ArtifactFile(
         source_path=source,
         local_path=local or source,
         source_sha256=hashlib.sha256(content).hexdigest(),
         download_bytes=len(content),
-        **kwargs,
     )
 
 
@@ -109,27 +105,14 @@ def test_artifact_file_rejects_invalid_digest_or_size() -> None:
         ArtifactFile('model.onnx', 'model.onnx', 'a' * 64, 0)
 
 
-def test_transformed_artifact_records_both_identities_together() -> None:
-    with pytest.raises(ValueError, match='together'):
-        ArtifactFile('a.json', 'a.json', 'a' * 64, 10, installed_bytes=5)
-    item = ArtifactFile(
-        'a.json', 'a.json', 'a' * 64, 10,
-        installed_sha256='b' * 64, installed_bytes=5,
-    )
-    assert item.local_sha256 == 'b' * 64 and item.local_bytes == 5
-    plain = ArtifactFile('b.json', 'b.json', 'c' * 64, 7)
-    assert plain.installed_sha256 is None
-    assert plain.local_sha256 == 'c' * 64 and plain.local_bytes == 7
-
-
-def test_manifest_identity_is_order_independent_and_separates_byte_kinds() -> None:
+def test_manifest_identity_is_order_independent() -> None:
     first = _artifact('a', b'aaaa' * 5)
-    second = _artifact('remote/b', b'raw-remote-bytes', local='b', installed=b'short')
+    second = _artifact('remote/b', b'raw-remote-bytes', local='b')
     assert artifact_manifest_identity((first, second)) == (
         artifact_manifest_identity((second, first))
     )
     assert expected_download_bytes((first, second)) == 20 + 16
-    assert expected_installed_bytes((first, second)) == 20 + 5
+    assert expected_installed_bytes((first, second)) == 20 + 16
 
 
 # --- Verification ----------------------------------------------------------
@@ -232,7 +215,10 @@ def test_stage_accepts_long_hub_temporary_filenames(model_home, monkeypatch) -> 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows staging scratch path boundary')
 def test_stage_counts_and_cleans_long_temporary_files(model_home) -> None:
     from daecore.filesystem_walk import physical_path
-    from daecore.inference.model.assets import bundle_staging_bytes, cleanup_bundle_staging
+    from daecore.inference.model.staging import (
+        bundle_staging_bytes,
+        cleanup_bundle_staging,
+    )
 
     dest = _bundle('demo', {'model.onnx': b'graph'}).dir()
     staging = physical_path(bundle_staging_dir(dest))
@@ -282,7 +268,7 @@ def test_stage_refuses_wrong_source_bytes_and_stays_retryable(
         'huggingface_hub.hf_hub_download',
         _fake_download({'model.onnx': b'tampered-bytes'}),
     )
-    with pytest.raises(RuntimeError, match='registered installed identity'):
+    with pytest.raises(RuntimeError, match='registered identity'):
         stage_managed_bundle(bundle, quiet=True)
     assert not bundle_ready(bundle)
     assert not (bundle.dir() / BUNDLE_SENTINEL).exists()
@@ -292,39 +278,6 @@ def test_stage_refuses_wrong_source_bytes_and_stays_retryable(
     )
     stage_managed_bundle(bundle, quiet=True)
     assert bundle_ready(bundle)
-
-
-def test_stage_transform_produces_the_registered_installed_identity(
-    model_home, monkeypatch,
-) -> None:
-    raw = b'{"model_max_length": 100000000}'
-    clamped = b'{"model_max_length": 512}'
-    bundle = ManagedBundle(
-        bundle='demo', hf_repo='example/repo', revision=_REV,
-        artifacts=(_artifact('tc.json', raw, installed=clamped),),
-    )
-    monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download({'tc.json': raw}))
-
-    def clamp(item, path):
-        path.write_bytes(clamped)
-
-    dest = stage_managed_bundle(bundle, transform=clamp, quiet=True)
-    assert (dest / 'tc.json').read_bytes() == clamped
-    assert bundle_ready(bundle)
-
-    # A transform whose output does not match the registered installed
-    # identity must refuse before publication.
-    other_expected = b'{"model_max_length": 256}'
-    wrong = ManagedBundle(
-        bundle='demo2', hf_repo='example/repo', revision=_REV,
-        artifacts=(_artifact('tc.json', raw, installed=other_expected),),
-    )
-    with pytest.raises(RuntimeError, match='registered installed identity'):
-        stage_managed_bundle(
-            wrong,
-            transform=lambda item, path: path.write_bytes(b'{"other": 1}'),
-            quiet=True,
-        )
 
 
 def test_verify_extra_failure_blocks_the_sentinel(model_home, monkeypatch) -> None:
@@ -357,94 +310,40 @@ def test_verify_extra_failure_blocks_the_sentinel(model_home, monkeypatch) -> No
     assert len(downloads) == first, 'verified bytes must not be re-fetched'
 
 
-def test_interrupted_transform_never_corrupts_the_resume_source(
-    model_home, monkeypatch,
-) -> None:
-    # The hub's local-dir metadata hands an already-downloaded file back
-    # without re-hashing it, so the transform must never mutate that file in
-    # place: a run killed between the transform and publication would
-    # otherwise resurface the mutated copy as a false integrity failure.
-    import daecore.inference.model.assets as ma
+def test_a_publication_that_fails_leaves_nothing_a_retry_could_mistake(model_home, monkeypatch) -> None:
+    from daecore.inference.model import staging
 
-    raw = b'{"model_max_length": 100000000}'
-    clamped = b'{"model_max_length": 512}'
-    bundle = ManagedBundle(
-        bundle='demo', hf_repo='example/repo', revision=_REV,
-        artifacts=(_artifact('tc.json', raw, installed=clamped),),
-    )
-
-    def resume_download(repo, filename, *, local_dir=None, **_kw):
-        target = Path(local_dir) / Path(filename)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
-            target.write_bytes(raw)
-        return str(target)
-
-    monkeypatch.setattr('huggingface_hub.hf_hub_download', resume_download)
-
-    def clamp(item, path):
-        path.write_bytes(clamped)
-
-    real_replace = ma.replace_file
-    monkeypatch.setattr(
-        ma, 'replace_file',
-        lambda src, dst: (_ for _ in ()).throw(
-            ConnectionError('killed between transform and publication')
-        ),
-    )
-    with pytest.raises(ConnectionError):
-        stage_managed_bundle(bundle, transform=clamp, quiet=True)
-    monkeypatch.setattr(ma, 'replace_file', real_replace)
-    dest = stage_managed_bundle(bundle, transform=clamp, quiet=True)
-    assert (dest / 'tc.json').read_bytes() == clamped
+    contents = {'model.onnx': b'graph'}
+    bundle = _bundle('demo', contents)
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
+    with monkeypatch.context() as fault:
+        fault.setattr(staging, 'replace_file', lambda _source, _target: (_ for _ in ()).throw(ConnectionError('killed')))
+        with pytest.raises(ConnectionError):
+            stage_managed_bundle(bundle, quiet=True)
+    assert not (bundle.dir() / 'model.onnx').exists() and not list(bundle_staging_dir(bundle.dir()).rglob('*.onnx'))
+    assert (stage_managed_bundle(bundle, quiet=True) / 'model.onnx').read_bytes() == b'graph'
     assert bundle_ready(bundle)
 
 
-def test_stage_hashes_each_artifact_only_as_the_evidence_requires(
-    model_home, monkeypatch,
-) -> None:
-    # A fresh untransformed artifact is streamed once for source identity;
-    # atomic publication carries that proof through a stat recheck instead of
-    # hashing the same 600 MB graph again. A transformed artifact pays one
-    # additional stream for its installed identity. The
-    # transform runs ONLY for artifacts registering an installed identity:
-    # were it invoked on model.onnx too, the clamp below would corrupt it
-    # and the manifest gate would refuse the stage.
-    import daecore.inference.model.assets as ma
+def test_stage_hashes_each_artifact_once(model_home, monkeypatch) -> None:
+    # A fresh file is streamed once, in its serving place. Publication carries that proof through a stat recheck
+    # instead of hashing the same 600 MB graph again.
+    from daecore.inference.model import assets
 
-    raw = b'{"model_max_length": 100000000}'
-    clamped = b'{"model_max_length": 512}'
-    bundle = ManagedBundle(
-        bundle='demo', hf_repo='example/repo', revision=_REV,
-        artifacts=(
-            _artifact('model.onnx', b'graph-bytes'),
-            _artifact('tc.json', raw, installed=clamped),
-        ),
-    )
-    monkeypatch.setattr(
-        'huggingface_hub.hf_hub_download',
-        _fake_download({'model.onnx': b'graph-bytes', 'tc.json': raw}),
-    )
-    real = ma.sha256_file
+    contents = {'model.onnx': b'graph-bytes', 'tc.json': b'{}'}
+    bundle = _bundle('demo', contents)
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
+    real = assets.sha256_file
     counted: list[Path] = []
-    monkeypatch.setattr(
-        ma, 'sha256_file', lambda p: counted.append(Path(p)) or real(p),
-    )
-
-    dest = stage_managed_bundle(
-        bundle,
-        transform=lambda item, path: path.write_bytes(clamped),
-        quiet=True,
-    )
-    assert (dest / 'model.onnx').read_bytes() == b'graph-bytes'
-    assert (dest / 'tc.json').read_bytes() == clamped
-    assert len(counted) == 3, 'one source hash per artifact plus one transform hash'
+    monkeypatch.setattr(assets, 'sha256_file', lambda p: counted.append(Path(p)) or real(p))
+    stage_managed_bundle(bundle, quiet=True)
+    assert sorted(path.name for path in counted) == ['model.onnx', 'tc.json']
 
 
 def test_status_memoizes_hashing_behind_the_file_identity_stamp(
     model_home, monkeypatch,
 ) -> None:
-    import daecore.inference.model.assets as ma
+    from daecore.inference.model import assets
 
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
@@ -455,8 +354,8 @@ def test_status_memoizes_hashing_behind_the_file_identity_stamp(
     # free of payload I/O.
     assert managed_bundle_status(bundle).state == 'verified'
     hashed: list[Path] = []
-    real = ma.sha256_file
-    monkeypatch.setattr(ma, 'sha256_file', lambda p: hashed.append(p) or real(p))
+    real = assets.sha256_file
+    monkeypatch.setattr(assets, 'sha256_file', lambda p: hashed.append(p) or real(p))
     assert managed_bundle_status(bundle).state == 'verified'
     assert hashed == [], 'a bundle verified this process must not re-stream digests'
     # Any file change invalidates the identity stamp and forces the digest.
@@ -471,24 +370,24 @@ def test_a_fresh_process_reuses_the_persisted_stamp_without_rehashing(
     # Short-lived CLI processes resolve models on every invocation; without
     # the persisted stamp each one would re-stream the full bundle digest
     # before doing any work.
-    import daecore.inference.model.assets as ma
+    from daecore.inference.model import assets, bundle_state
 
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     stage_managed_bundle(bundle, quiet=True)
     assert bundle_ready(bundle)  # publication already persisted the stamp
-    assert (bundle.dir() / ma._VERIFIED_STAMP).is_file()
-    ma._VERIFIED_MEMO.clear()  # simulate a fresh process
+    assert (bundle.dir() / bundle_state._VERIFIED_STAMP).is_file()
+    bundle_state._VERIFIED_MEMO.clear()  # simulate a fresh process
     hashed: list[Path] = []
-    real = ma.sha256_file
-    monkeypatch.setattr(ma, 'sha256_file', lambda p: hashed.append(p) or real(p))
+    real = assets.sha256_file
+    monkeypatch.setattr(assets, 'sha256_file', lambda p: hashed.append(p) or real(p))
     assert bundle_ready(bundle)
     assert hashed == [], 'an unchanged bundle must answer from the stamp'
     # Any metadata drift — here a same-sized rewrite bumping mtime — forces
     # the full re-hash, which catches the corruption.
     (bundle.dir() / 'model.onnx').write_bytes(b'grapX')
-    ma._VERIFIED_MEMO.clear()
+    bundle_state._VERIFIED_MEMO.clear()
     assert not bundle_ready(bundle)
     assert hashed, 'a drifted stamp must force the digest'
 
@@ -500,7 +399,7 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
     # no separate serving path), so a valid stamp must spare the per-process
     # re-hash; any drift falls into the locked path, whose double-check
     # re-proves the bytes and repairs.
-    import daecore.inference.model.assets as ma
+    from daecore.inference.model import assets, bundle_state
 
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
@@ -510,16 +409,16 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
     )
     stage_managed_bundle(bundle, quiet=True)
     assert bundle_ready(bundle)  # hashes once, persists the stamp
-    ma._VERIFIED_MEMO.clear()  # simulate a fresh process
+    bundle_state._VERIFIED_MEMO.clear()  # simulate a fresh process
     hashed: list[Path] = []
-    real = ma.sha256_file
-    monkeypatch.setattr(ma, 'sha256_file', lambda p: hashed.append(p) or real(p))
+    real = assets.sha256_file
+    monkeypatch.setattr(assets, 'sha256_file', lambda p: hashed.append(p) or real(p))
     assert stage_managed_bundle(bundle, quiet=True) == bundle.dir()
     assert hashed == [], 'a stamped unchanged bundle must not re-hash'
-    monkeypatch.setattr(ma, 'sha256_file', real)
+    monkeypatch.setattr(assets, 'sha256_file', real)
     # Same-size corruption bumps the stamp: the engine re-hashes and repairs.
     (bundle.dir() / 'model.onnx').write_bytes(b'grapX')
-    ma._VERIFIED_MEMO.clear()
+    bundle_state._VERIFIED_MEMO.clear()
     calls.clear()
     stage_managed_bundle(bundle, quiet=True)
     assert calls == [], 'the independently verified pool copy repairs serving-file drift without network'
@@ -528,20 +427,20 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
 
 @pytest.mark.parametrize('policy', ['home', 'serving'])
 def test_read_only_model_opens_never_write_the_stamp(model_home, monkeypatch, policy) -> None:
-    import daecore.inference.model.assets as ma
+    from daecore.inference.model import assets, bundle_state
 
     contents = {'model.onnx': b'graph'}
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     stage_managed_bundle(bundle, quiet=True)
-    (bundle.dir() / ma._VERIFIED_STAMP).unlink()
-    ma._VERIFIED_MEMO.clear()
+    (bundle.dir() / bundle_state._VERIFIED_STAMP).unlink()
+    bundle_state._VERIFIED_MEMO.clear()
     if policy == 'home':
         monkeypatch.setenv('DAECORE_MODELS_READ_ONLY', '1')
     else:
-        ma.enforce_read_only_model_opens()
+        assets.enforce_read_only_model_opens()
     assert bundle_ready(bundle), 'verification itself must still pass'
-    assert not (bundle.dir() / ma._VERIFIED_STAMP).exists()
+    assert not (bundle.dir() / bundle_state._VERIFIED_STAMP).exists()
 
 
 def test_corruption_after_readiness_is_detected_exactly(model_home, monkeypatch) -> None:
@@ -699,7 +598,7 @@ def test_model_stage_lock_refuses_a_second_process_without_waiting(
     source_root = Path(__file__).resolve().parents[2] / 'src'
     child = (
         'from pathlib import Path\n'
-        'from daecore.inference.model.assets import model_stage_lock, ModelStageBusy\n'
+        'from daecore.inference.model.stage_lock import model_stage_lock, ModelStageBusy\n'
         f'dest = Path({str(dest)!r})\n'
         'try:\n'
         '    with model_stage_lock(dest, wait=False):\n'
@@ -737,9 +636,9 @@ def test_waiting_for_a_stuck_lock_diagnoses_instead_of_hanging(
     # A holder that never releases (a stalled stager, or a filesystem that
     # refuses byte-range locks) must surface as a diagnostic, not an
     # unbounded silent 10 Hz spin.
-    import daecore.inference.model.assets as ma
+    from daecore.inference.model import stage_lock
 
-    monkeypatch.setattr(ma, '_STAGE_WAIT_TIMEOUT', 0.3)
+    monkeypatch.setattr(stage_lock, '_STAGE_WAIT_TIMEOUT', 0.3)
     dest = tmp_path / 'bundle'
     holder = threading.Event()
     release = threading.Event()
@@ -762,7 +661,7 @@ def test_waiting_for_a_stuck_lock_diagnoses_instead_of_hanging(
 
 
 def test_status_probe_leaves_the_lock_acquirable(tmp_path) -> None:
-    from daecore.inference.model.assets import model_stage_in_progress
+    from daecore.inference.model.stage_lock import model_stage_in_progress
 
     dest = tmp_path / 'bundle'
     with model_stage_lock(dest, wait=False):
@@ -777,14 +676,14 @@ def test_stage_probe_skips_the_os_lock_without_staging_residue(tmp_path, monkeyp
     # staging report) call it repeatedly — each hold is a blip a non-waiting
     # stager must retry past. With no staging sibling on disk nothing can be
     # mid-stage, so the probe must answer without touching the lock at all.
-    import daecore.inference.model.assets as ma
-    from daecore.inference.model.assets import model_stage_in_progress
+    from daecore.inference.model import stage_lock
+    from daecore.inference.model.stage_lock import model_stage_in_progress
 
     dest = tmp_path / 'bundle'
     with model_stage_lock(dest, wait=False):
         pass  # the lock file now exists
     monkeypatch.setattr(
-        ma, 'exclusive_lock_held',
+        stage_lock, 'exclusive_lock_held',
         lambda _path: (_ for _ in ()).throw(AssertionError('lock touched')),
     )
     assert model_stage_in_progress(dest) is False
@@ -892,7 +791,6 @@ def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
 
     for item in EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL].artifacts:
-        assert item.installed_sha256 is None and item.installed_bytes is None
         assert item.source_path == item.local_path
 
 
@@ -901,9 +799,9 @@ def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
 def test_a_connection_that_drops_for_a_moment_is_tried_again(model_home, monkeypatch) -> None:
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    from daecore.inference.model import assets
+    from daecore.inference.model import staging
 
-    monkeypatch.setattr(assets, '_FETCH_RETRY_SECONDS', 0.0)
+    monkeypatch.setattr(staging, '_FETCH_RETRY_SECONDS', 0.0)
     contents = {'model.onnx': b'graph-bytes'}
     bundle = _bundle('dropped', contents)
     faults = iter([LocalEntryNotFoundError('no connection')])
@@ -923,9 +821,9 @@ def test_a_connection_that_drops_for_a_moment_is_tried_again(model_home, monkeyp
 def test_a_network_that_stays_down_fails_after_three_tries(model_home, monkeypatch) -> None:
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    from daecore.inference.model import assets
+    from daecore.inference.model import staging
 
-    monkeypatch.setattr(assets, '_FETCH_RETRY_SECONDS', 0.0)
+    monkeypatch.setattr(staging, '_FETCH_RETRY_SECONDS', 0.0)
     bundle = _bundle('offline', {'model.onnx': b'graph-bytes'})
     tries = []
 

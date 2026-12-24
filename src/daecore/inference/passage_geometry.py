@@ -23,7 +23,7 @@ def document_tokenizer_digests() -> frozenset[str]:
     spec = RERANK_BUNDLE_SPECS.get(RERANKER_MODEL_ID)
     hashes = {SEARCH_TOKENIZER_SHA256}
     if spec is not None:
-        hashes.update(a.installed_sha256 or a.source_sha256 for a in spec.artifacts if a.local_path == 'tokenizer.json')
+        hashes.update(a.local_sha256 for a in spec.artifacts if a.local_path == 'tokenizer.json')
     return frozenset(hashes)
 
 
@@ -37,7 +37,7 @@ def stage_embedder_bundle(model_id: str) -> Path:
 
 def resolve_staged_embedder_bundle(model_id: str) -> Path | None:
     """Return an already-qualified bundle without downloading or migrating it."""
-    from daecore.inference.model.assets import bundle_ready
+    from daecore.inference.model.bundle_state import bundle_ready
     from daecore.inference.model.registry import embed_bundle
 
     bundle = embed_bundle(model_id)

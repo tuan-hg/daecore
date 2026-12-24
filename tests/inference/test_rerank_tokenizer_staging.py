@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.inference.model import assets as ma
+from daecore.inference.model import assets, stage_lock
 from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import (
     RerankSequenceProfile,
@@ -34,8 +34,8 @@ def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch,
         realizations=(_fixture_realization("onnx/model.onnx"),),
         revision="1" * 40,
         artifacts=(
-            ma.ArtifactFile("onnx/model.onnx", "model.onnx", "a" * 64, 100),
-            ma.ArtifactFile(
+            assets.ArtifactFile("onnx/model.onnx", "model.onnx", "a" * 64, 100),
+            assets.ArtifactFile(
                 "tokenizer.json", "tokenizer.json",
                 hashlib.sha256(tokenizer_bytes).hexdigest(), len(tokenizer_bytes),
             ),
@@ -75,8 +75,8 @@ def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch,
     assert staged.read_bytes() == tokenizer_bytes
     # Tokenizer-only staging never claims the whole bundle is ready and never
     # destroys transfer state owned by a later full stage.
-    assert not (destination / ma.BUNDLE_SENTINEL).exists()
-    assert ma.bundle_staging_dir(destination).exists()
+    assert not (destination / assets.BUNDLE_SENTINEL).exists()
+    assert stage_lock.bundle_staging_dir(destination).exists()
     fetched.assert_called_once()
     # A later FULL stage skips the already-verified tokenizer artifact.
-    assert ma.artifact_verified(destination, spec.artifacts[1])
+    assert assets.artifact_verified(destination, spec.artifacts[1])

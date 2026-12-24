@@ -45,14 +45,14 @@ def _fixture_realization(onnx_file: str = "onnx/model_int8.onnx", **overrides):
 
 
 def _fixture_spec(*, onnx_file: str = "onnx/model_int8.onnx", **overrides):
-    from daecore.inference.model import assets as ma
+    from daecore.inference.model import assets
     from daecore.inference.roles import lora_reranker as L
 
     sources = (onnx_file, *_COMPANIONS)
 
-    def artifact(source: str) -> ma.ArtifactFile:
+    def artifact(source: str) -> assets.ArtifactFile:
         data = _content(source)
-        return ma.ArtifactFile(
+        return assets.ArtifactFile(
             source, Path(source).name,
             hashlib.sha256(data).hexdigest(), len(data),
         )

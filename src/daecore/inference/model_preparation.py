@@ -25,8 +25,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from daecore import disk_capacity, exception_text
-from daecore.inference.model.assets import quiet_hub_download
 from daecore.inference.model.cache import CacheCollectionReport
+from daecore.inference.model.staging import quiet_hub_download
 from daecore.relay_support.diagnostics import stderr_note
 
 PREPARE_READY = "ready"
@@ -496,7 +496,7 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
 
     def _runnable_with_every_file(role: str, exc: Exception) -> bool:
         """Only a model whose own files arrived whole can be missing a package file."""
-        from daecore.inference.model.assets import bundle_ready
+        from daecore.inference.model.bundle_state import bundle_ready
 
         try:
             bundle = _role_bundles(embedder, reranker)[('embedder', 'reranker').index(role)]
@@ -588,7 +588,7 @@ def prepare_models(config, *, observe=None, collect, require_mapping,
     by_role = {row.role: row for row in outcomes}
 
     def _publish_ownership() -> None:
-        from daecore.inference.model.assets import bundle_ready
+        from daecore.inference.model.bundle_state import bundle_ready
 
         embed, rerank = _role_bundles(embedder, reranker)
         bundles = []
