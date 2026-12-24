@@ -1,4 +1,4 @@
-"""Find, explain, install and prove the ONNX Runtime provider of an installation.
+"""Find, install and prove the ONNX Runtime provider of an installation.
 
 The CPU and CUDA packages share the import name ``onnxruntime``, so an accelerated one is installed on purpose, and last.
 """
@@ -20,7 +20,6 @@ from daecore.runtime_contracts import (
     RuntimeInstallPlan,
     provider_label,
     runtime_install_plan,
-    runtime_mode_for_provider,
 )
 from daecore.subprocesses import no_window_kwargs, runtime_check_command
 
@@ -184,72 +183,6 @@ def detect_accelerator_status() -> AcceleratorStatus:
     )
 
 
-def _realized_provider(providers: tuple[str, ...]) -> str | None:
-    """The provider an installed runtime realizes, preferring an accelerated one."""
-    return (
-        "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
-        else WEBGPU_PROVIDER if WEBGPU_PROVIDER in providers
-        else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
-        else None
-    )
-
-
-def _requested_resolution(status: AcceleratorStatus):
-    """How the execution-profile authority resolves the recorded request on this hardware, or None."""
-    import platform
-
-    from daecore.inference import profile as execution_profile
-
-    active = execution_profile.active_profile()
-    snapshot = execution_profile.HardwareSnapshot(
-        platform=str(status.platform),
-        machine=platform.machine().upper(),
-        gpu_detected=bool(status.gpu_hardware_detected),
-        gpu_detail=status.gpu_hardware_detail,
-        gpu_vendor=execution_profile.classify_gpu_vendor(
-            status.gpu_hardware_detail
-        ) if status.gpu_hardware_detected else None,
-        gpu_driver=status.gpu_driver,
-    )
-    realized = _realized_provider(tuple(status.providers))
-    if active.record is not None:
-        requested = active.record.requested_mode
-    else:
-        # As in an update, a working accelerated runtime without a record is kept, such as Vulkan on an NVIDIA GPU.
-        realized_mode = (runtime_mode_for_provider(realized, platform=status.platform)
-                         if realized != 'CPUExecutionProvider' else None)
-        requested = (
-            realized_mode
-            if realized_mode in execution_profile.supported_modes(snapshot)
-            else "auto"
-        )
-    try:
-        return execution_profile.resolve_requested(requested, snapshot)
-    except execution_profile.ProfileError:
-        return None
-
-
-def _realizes(status: AcceleratorStatus, plan: RuntimeInstallPlan) -> bool:
-    """Whether the installed runtime works and already is ``plan``'s."""
-    if status.import_error is not None or status.shadowed_provider_package is not None:
-        return False
-    # A runtime offering DirectML needs the repair whatever else it offers.
-    providers = tuple(status.providers)
-    return "DmlExecutionProvider" not in providers and _realized_provider(providers) == plan.provider
-
-
-def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
-    """Return the runtime plan selected by the execution-profile authority.
-
-    An automatic route setup has still to time needs no runtime yet: the timing decides.
-    """
-    resolution = _requested_resolution(status)
-    if resolution is None or resolution.needs_timing:
-        return None
-    plan = runtime_install_plan(resolution.profile.mode)
-    return None if _realizes(status, plan) else plan
-
-
 # The provider check's exit status when the device or its driver would not build or run the graph.
 _REFUSED_EXIT = 3
 
@@ -397,7 +330,6 @@ __all__ = [
     "available_provider_names",
     "RuntimeInstallPlan",
     "accelerated_provider_names",
-    "choose_runtime_install",
     "detect_accelerator_status",
     "ensure_runtime_provider",
     "restore_every_file",

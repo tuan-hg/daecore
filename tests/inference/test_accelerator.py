@@ -7,132 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.hardware import ONNX_RUNTIME_VERSION
-from tests._helpers.gpu_timing import gpu_timing
 from tests._helpers.simulated_host import simulate_host
 
 
-def _setup_kept_the_gpu(gpu, adapter):
-    """Setup timed the ``gpu`` profile on ``adapter`` and kept it, so automatic acceleration routes to it."""
-    from daecore.inference import profile
+def test_azure_stub_provider_is_not_counted_as_acceleration():
+    # ONNX Runtime lists AzureExecutionProvider by default: a client for a cloud, not a device of this computer.
+    from daecore.inference.accelerator import accelerated_provider_names
 
-    profile.speed_check_path().parent.mkdir(parents=True, exist_ok=True)
-    profile.write_speed_check(gpu_timing('gpu', 'gpu', gpu=gpu, adapter=adapter))
-
-
-def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda(monkeypatch):
-    """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
-    on Windows as on Linux; Vulkan stays an explicit choice there."""
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        choose_runtime_install,
-    )
-
-    _setup_kept_the_gpu('cuda-hybrid.r3', "NVIDIA GeForce RTX 3060 Ti")
-    status = AcceleratorStatus(
-        providers=("CPUExecutionProvider",),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    )
-
-    plan = choose_runtime_install(status)
-
-    assert plan is not None
-    assert plan.provider == "CUDAExecutionProvider"
-    assert plan.install_requirements[-1] == f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}"
-    assert plan.provider_mode == "cuda"
-    assert "CUDA" in plan.label
-
-
-def test_linux_nvidia_cpu_runtime_recommends_cuda(monkeypatch):
-    simulate_host(monkeypatch, 'linux')
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        choose_runtime_install,
-    )
-
-    _setup_kept_the_gpu('cuda-hybrid.r3', "NVIDIA A10")
-    status = AcceleratorStatus(
-        providers=("CPUExecutionProvider",),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA A10",
-        platform="linux",
-    )
-
-    plan = choose_runtime_install(status)
-
-    assert plan is not None
-    assert plan.provider == "CUDAExecutionProvider"
-    assert plan.provider_mode == "cuda"
-
-
-def test_vulkan_on_nvidia_is_preserved(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        choose_runtime_install,
-    )
-
-    status = AcceleratorStatus(
-        providers=("WebGpuExecutionProvider", "CPUExecutionProvider"),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    )
-
-    assert choose_runtime_install(status) is None
-
-
-def test_vulkan_on_non_nvidia_accelerated_machine_plans_nothing(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    # A non-NVIDIA machine with an accelerated provider is already on its
-    # best runtime — no switch is offered.
-    from daecore.inference.accelerator import (
-        AcceleratorStatus,
-        choose_runtime_install,
-    )
-
-    status = AcceleratorStatus(
-        providers=("WebGpuExecutionProvider", "CPUExecutionProvider"),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="AMD Radeon RX 7800 XT",
-        platform="win32",
-    )
-
-    assert choose_runtime_install(status) is None
-
-
-def test_azure_stub_provider_is_not_counted_as_acceleration(monkeypatch):
-    simulate_host(monkeypatch, 'win32')
-    # ONNX Runtime >=1.20 ships AzureExecutionProvider in the default list; it
-    # is a cloud-endpoint stub, not local GPU compute. It must NOT register as
-    # acceleration, else the real Vulkan install is silently skipped.
-    from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
-
-    _setup_kept_the_gpu('cuda-hybrid.r3', "NVIDIA GeForce RTX 3060 Ti")
-    status = AcceleratorStatus(
-        providers=("AzureExecutionProvider", "CPUExecutionProvider"),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    )
-
-    assert status.accelerated_providers == ()
-    plan = choose_runtime_install(status)
-    assert plan is not None and plan.provider == "CUDAExecutionProvider"
-
-
-@pytest.mark.parametrize('gpu_detail', ["NVIDIA GeForce RTX 3060 Ti", "AMD Radeon RX 6800"])
-def test_a_gpu_setup_has_not_timed_is_sent_to_the_timing_not_to_an_explicit_route(monkeypatch, gpu_detail):
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
-
-    status = AcceleratorStatus(providers=("CPUExecutionProvider",), gpu_hardware_detected=True,
-                               gpu_hardware_detail=gpu_detail, platform="win32")
-
-    assert choose_runtime_install(status) is None
+    assert accelerated_provider_names(("AzureExecutionProvider", "CPUExecutionProvider")) == ()
 
 
 def test_real_accelerator_still_counts():
@@ -145,25 +27,6 @@ def test_real_accelerator_still_counts():
         platform="win32",
     )
     assert status.accelerated_providers == ("WebGpuExecutionProvider",)
-
-
-@pytest.mark.parametrize('providers, gpu_detail, mode', [
-    (('DmlExecutionProvider', 'CPUExecutionProvider'), None, 'cpu'),
-    (('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider'), 'NVIDIA GeForce RTX 3060 Ti', 'cuda'),
-    (('DmlExecutionProvider', 'CPUExecutionProvider', 'WebGpuExecutionProvider'), 'AMD Radeon RX 6800', 'vulkan'),
-])
-def test_a_directml_runtime_gets_the_repair_on_any_hardware(monkeypatch, providers, gpu_detail, mode):
-    simulate_host(monkeypatch, 'win32')
-    from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
-
-    status = AcceleratorStatus(
-        providers=providers,
-        gpu_hardware_detected=gpu_detail is not None,
-        gpu_hardware_detail=gpu_detail,
-        platform="win32",
-    )
-
-    assert choose_runtime_install(status).provider_mode == mode
 
 
 def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):

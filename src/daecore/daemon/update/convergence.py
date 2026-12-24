@@ -157,7 +157,7 @@ def _converge_data(config, fence) -> dict:
 
 
 def _prepare_profile(journal: update_journal.Journal):
-    """Persist the selected profile before publishing its pending activation."""
+    """Persist the selected profile before publishing its pending activation, and return its record."""
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
 
@@ -198,7 +198,7 @@ def _prepare_profile(journal: update_journal.Journal):
             selection_reason=record.selection_reason,
             onnx_runtime_version=runtime_install_plan(selected.mode).runtime_version,
         )
-    return record, selected
+    return record
 
 
 def _models_already_proven(config, journal: update_journal.Journal, fingerprint: str | None) -> bool:
@@ -251,7 +251,7 @@ def show_gpu_timing_notice(record, gpu) -> None:
         update_progress.warn("GPU timing out of date", due, ACCELERATOR_RECHECK_COMMAND)
 
 
-def _prepare_models(config, journal: update_journal.Journal, record, selected) -> None:
+def _prepare_models(config, journal: update_journal.Journal, record) -> None:
     """Reuse only proven model checks; persist the evidence of this attempt."""
     from daecore.inference.hardware import detect_gpu_hardware
     from daecore.inference.model_preparation import PREPARE_READY
@@ -302,8 +302,8 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase, held
         with measure_update_step('cutover', update_id=journal.id):
             fence.mark_cutover()
     next_phase('cutover_to_reopen')
-    record, selected = _prepare_profile(journal)
-    _prepare_models(config, journal, record, selected)
+    record = _prepare_profile(journal)
+    _prepare_models(config, journal, record)
     from daecore.decoder_activation import enroll_reader
 
     # A cold candidate can need documents before the runtime pointer flips. Use its own packages and pin.

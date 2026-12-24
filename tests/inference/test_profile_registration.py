@@ -63,6 +63,14 @@ def test_current_profile_update_preserves_selection_metadata(tmp_path):
     assert (mode, source, reason) == (record.requested_mode, record.requested_source, record.selection_reason)
 
 
+def test_an_update_without_a_record_keeps_the_runtime_that_works(monkeypatch):
+    """Vulkan on an NVIDIA GPU stays, although a new choice there would be CUDA."""
+    monkeypatch.setattr('daecore.inference.hardware.detect_runtime_mode', lambda python: 'vulkan')
+    selected, mode, source, reason = execution_profile.select_update_target(None, None, 'python')
+    assert selected is VULKAN_PROFILE
+    assert (mode, source) == ('auto', 'auto') and 'adopted' in reason
+
+
 @pytest.mark.parametrize('change', [
     {'active_runtime': {'distribution': 'unregistered', 'onnx_runtime_version': '1', 'runtime_target': None}},
     {'embedding_compatibility': ''},
