@@ -71,11 +71,11 @@ _BACKTICKED = re.compile(r'`([^`\n]+)`')
 
 
 def fmt_secs(seconds: float) -> str:
-    """A duration as every screen shows it: ``4.2s`` or ``1m 04s``."""
-    if seconds >= 60:
-        minutes, rest = divmod(int(round(seconds)), 60)
-        return f'{minutes}m {rest:02d}s'
-    return f'{seconds:.1f}s'
+    """How long something took, as every screen shows it: ``4.2s``, ``23s`` or ``1m 04s``."""
+    if round(seconds, 1) < 10:
+        return f'{seconds:.1f}s'
+    minutes, rest = divmod(round(seconds), 60)
+    return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
 
 
 def version(value: str) -> str:

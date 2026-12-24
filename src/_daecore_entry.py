@@ -1910,10 +1910,10 @@ def _styled(text: str, code: str, stream) -> str:
 
 
 def _fmt_secs(seconds: float) -> str:
-    if seconds >= 60:
-        minutes, rest = divmod(int(round(seconds)), 60)
-        return f'{minutes}m {rest:02d}s'
-    return f'{seconds:.1f}s'
+    if round(seconds, 1) < 10:
+        return f'{seconds:.1f}s'
+    minutes, rest = divmod(round(seconds), 60)
+    return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
 
 
 def _enable_windows_vt() -> None:

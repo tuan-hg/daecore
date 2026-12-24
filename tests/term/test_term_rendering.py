@@ -39,6 +39,20 @@ def test_a_dead_stderr_loses_the_note_while_a_dead_result_stream_still_fails(
         term.step('fail', 'result', stream=BrokenStream(stream_error))
 
 
+@pytest.mark.parametrize('seconds, shown', [
+    (0.04, '0.0s'), (9.94, '9.9s'), (9.96, '10s'), (23.4, '23s'), (59.4, '59s'), (59.97, '1m 00s'), (184.2, '3m 04s'),
+])
+def test_a_time_shows_a_tenth_only_below_ten_seconds_and_never_sixty_seconds(seconds, shown):
+    assert term.fmt_secs(seconds) == shown
+
+
+@pytest.mark.parametrize('milliseconds, shown', [
+    (None, '?'), (12.4, '12 ms'), (999.6, '1.0s'), (59970, '1m 00s'), (3_599_800, '1h 00m'), (5_450_000, '1h 30m'),
+])
+def test_a_recorded_time_reads_like_every_other_time(milliseconds, shown):
+    assert term.format_duration_ms_with_seconds(milliseconds) == shown
+
+
 def test_rich_imports_are_confined_to_terminal_facade():
     """Command/domain modules must not bypass the shared rendering boundary."""
     package_root = SRC / 'daecore'

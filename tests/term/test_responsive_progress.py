@@ -31,9 +31,9 @@ def test_progress_keeps_label_counts_time_and_note(monkeypatch, width):
         frame = stream.getvalue()
     assert all(cell_len(row) <= width - 2 for row in frame.splitlines())
     compact = ''.join(frame.split())
-    for text in (label, note, '1,234/9,876', '12%', '58.0s', 'left'):
+    for text in (label, note, '1,234/9,876', '12%', '58s', 'left'):
         assert ''.join(text.split()) in compact
-    assert frame.index('58.0s') < frame.index('1,234')
+    assert frame.index('58s') < frame.index('1,234')
 
 
 def test_a_bar_without_counts_shows_only_its_percentage(monkeypatch):

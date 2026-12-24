@@ -26,10 +26,11 @@ def count(value: int, noun: str, plural: str | None = None) -> str:
 
 
 def fmt_secs(seconds: float) -> str:
-    if seconds >= 60:
-        m, s = divmod(int(round(seconds)), 60)
-        return f'{m}m {s:02d}s'
-    return f'{seconds:.1f}s'
+    """How long something took: ``4.2s``, ``23s`` or ``1m 04s``. A tenth says something only below ten seconds."""
+    if round(seconds, 1) < 10:
+        return f'{seconds:.1f}s'
+    minutes, rest = divmod(round(seconds), 60)
+    return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
 
 
 def fmt_eta_coarse(seconds: float) -> str:
@@ -100,16 +101,11 @@ def format_duration_ms_with_seconds(raw: Any) -> str:
         return '?'
     if not math.isfinite(value) or value < 0:
         return '?'
-    seconds = value / 1000.0
-    if seconds < 1.0:
+    if round(value) < 1000:
         return f'{value:.0f} ms'
-    if seconds < 60.0:
-        return f'{seconds:.1f}s'
-    minutes, secs = divmod(int(round(seconds)), 60)
-    if minutes < 60:
-        return f'{minutes}m {secs:02d}s'
-    hours, minutes = divmod(minutes, 60)
-    return f'{hours}h {minutes:02d}m'
+    seconds = value / 1000.0
+    hours, minutes = divmod(round(seconds) // 60, 60)
+    return f'{hours}h {minutes:02d}m' if hours else fmt_secs(seconds)
 
 
 _BYTE_SCALES = {'B': 1, 'KiB': 1 << 10, 'MiB': 1 << 20, 'GiB': 1 << 30}
