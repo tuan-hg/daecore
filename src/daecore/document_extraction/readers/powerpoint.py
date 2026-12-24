@@ -4,14 +4,11 @@ Text follows the stored order of the shapes, and table cells keep their spans.
 """
 from __future__ import annotations
 
-import io
 from collections.abc import Iterator
 
-from pptx import Presentation
-
 from daecore.document_extraction.limits import PPTX_SLIDES, ExtractionLimit
-from daecore.document_extraction.readers.office_package import check_package
-from daecore.document_extraction.readers.office_xml import is_on, positive
+from daecore.document_extraction.readers.office_package import OfficePackage, Part
+from daecore.document_extraction.readers.office_xml import R, is_on, positive
 from daecore.document_extraction.readers.slide_text import A, Place, SlideText, shown_children
 from daecore.documents.native.builder import NativeBuilder
 from daecore.documents.native.pieces import Cell, Piece, has_words
@@ -23,16 +20,18 @@ _NO_TEXT = frozenset(_P + name for name in ('pic', 'graphicFrame', 'cxnSp', 'con
 
 
 def read(data: bytes) -> NativeBuilder:
-    omissions = check_package(data, '.pptx')
-    slides = Presentation(io.BytesIO(data)).slides
+    package = OfficePackage(data, '.pptx')
+    main = package.main
+    slides = [main.links[slide.get(R + 'id')].target for slide in main.root.iterfind(f'{_P}sldIdLst/{_P}sldId')]
     if len(slides) > PPTX_SLIDES:
         raise ExtractionLimit(f'PowerPoint slide limit exceeded ({PPTX_SLIDES:,} slides)')
     builder = NativeBuilder('pptx')
-    for reason in sorted(omissions):
+    for reason in sorted(package.omissions):
         builder.omit(reason)
-    numbers = {str(slide.part.partname): number for number, slide in enumerate(slides, 1)}
-    for number, slide in enumerate(slides, 1):
-        _SlideReader(builder, Place(number, len(slides), numbers)).read(slide)
+    numbers = {name: number for number, name in enumerate(slides, 1)}
+    for number, name in enumerate(slides, 1):
+        notes = next((part for _kind, part in package.linked(name, {'notesSlide'})), None)
+        _SlideReader(builder, Place(number, len(slides), numbers)).read(package.part(name), notes)
     return builder
 
 
@@ -42,9 +41,9 @@ class _SlideReader:
         self._place = place
         self._location = {'slide': place.number}
 
-    def read(self, slide) -> None:
-        content = list(self._shapes(slide.element.find(_SHAPES), SlideText(self._builder, slide.part, self._place)))
-        notes = self._notes(slide)
+    def read(self, slide: Part, notes_page: Part | None) -> None:
+        content = list(self._shapes(slide.root.find(_SHAPES), SlideText(self._builder, slide.links, self._place)))
+        notes = [] if notes_page is None else self._notes(notes_page)
         if not has_words(notes) and not any(_shows_words(kind, value) for kind, value in content):
             self._builder.omit('slides_without_text', self._location, extent=1, measure='slides')
             return
@@ -58,15 +57,12 @@ class _SlideReader:
             self._builder.block('paragraph', ['Speaker notes:'], self._location, role='label')
             self._builder.block('note', notes, self._location)
 
-    def _notes(self, slide) -> list[Piece]:
+    def _notes(self, page: Part) -> list[Piece]:
         """The speaker notes: the text of the notes page's body, not of its header, footer or slide picture."""
-        if not slide.has_notes_slide:
-            return []
-        page = slide.notes_slide
-        for shape in shown_children(page.element.find(_SHAPES)):
+        for shape in shown_children(page.root.find(_SHAPES)):
             place = shape.find(f'{_P}nvSpPr/{_P}nvPr/{_P}ph')
             if place is not None and place.get('type') == 'body':
-                return SlideText(self._builder, page.part, self._place).pieces(shape.find(_P + 'txBody'))
+                return SlideText(self._builder, page.links, self._place).pieces(shape.find(_P + 'txBody'))
         return []
 
     def _shapes(self, group, text: SlideText) -> Iterator[tuple[str, list]]:

@@ -37,19 +37,10 @@ def _load_reader_modules():
 
     # lxml's reader surface is etree and its element-path helper. Walking all of lxml would also
     # execute unrelated programs, including usedoctest, which rewrites its caller's test runner.
-    for name in ('lxml.etree', 'lxml._elementpath', 'xml.dom.expatbuilder', 'xml.parsers.expat'):
+    for name in ('lxml.etree', 'lxml._elementpath'):
         import_module(name)
     # Importing the binding loads its native library and the text, page and document helpers.
     pdfium()
-    for name in ('docx', 'pptx'):
-        package = import_module(name)
-        for module in pkgutil.walk_packages(package.__path__, name + '.'):
-            try:
-                import_module(module.name)
-            except ModuleNotFoundError as error:
-                if error.name and error.name.partition('.')[0] == name:
-                    raise
-                # An optional dependency of an installed reader may be absent.
     # Python loads codecs on first use, including modules that no alias names.
     import encodings
 
@@ -117,13 +108,7 @@ def warm_and_seal():
     from daecore.document_extraction.worker import extract
 
     if sys.platform == 'linux':
-        from docx.parts.styles import StylesPart
-
         _load_reader_modules()
-        # python-docx rereads this immutable package asset for every document without a styles part.
-        # Keep the bytes, so each document still receives its own newly parsed style tree.
-        default_styles = StylesPart._default_styles_xml()
-        StylesPart._default_styles_xml = staticmethod(lambda: default_styles)
         for encoding in sorted(set(aliases.values())):
             try:
                 codecs.lookup(encoding)

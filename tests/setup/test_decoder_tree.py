@@ -25,7 +25,7 @@ def identity(path):
 def installed(tmp_path):
     runtime = tmp_path / 'runtime' / 'daecore-fixture'
     site = runtime / 'Lib' / 'site-packages'
-    for name in ('docx', 'lxml', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'pptx', 'unrelated'):
+    for name in ('lxml', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'unrelated'):
         (site / name).mkdir(parents=True)
         (site / name / '__init__.py').write_bytes(name.encode())
     entry = site / DecoderTree.ENTRY
@@ -163,8 +163,8 @@ def test_every_new_file_is_opened_with_others_before_its_checked_read(tmp_path, 
     publish(tree)
     assert not late
     assert sorted(seen[False]) == sorted(seen[True])
-    # Each of the 12 files is opened where it is installed and again in the copy.
-    assert len(seen[True]) == len(set(seen[True])) == 2 * 12
+    # Each of the 10 files is opened where it is installed and again in the copy.
+    assert len(seen[True]) == len(set(seen[True])) == 2 * 10
 
 
 def test_a_file_that_cannot_be_opened_early_is_still_copied(tmp_path, watch_opens):

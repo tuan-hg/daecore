@@ -14,8 +14,6 @@ from daecore.file_read import open_checked_regular
 from daecore.operation_files import WorkArea
 from daecore.private_files import control_directory, create_private_directory
 
-# Supporting modules in the reader closure. Python's own modules come from the versioned base.
-_SUPPORT = {'PIL', 'linkify_it', 'markdown_it', 'mdurl', 'yaml'}
 _OPEN_TOGETHER = 8
 
 
@@ -45,13 +43,12 @@ def _required_packages():
 
 
 def _installed(site):
-    """The reader's own packages among everything installed there."""
-    packages = _required_packages() | _SUPPORT
+    """The reader's own packages among everything installed there. Python's modules come from the versioned base."""
+    packages = _required_packages()
     for path in site.iterdir():
-        directory = path.name in packages
-        if not directory and path.name != 'typing_extensions.py':
+        if path.name not in packages:
             continue
-        if directory != path.is_dir():
+        if not path.is_dir():
             raise OSError(f'unexpected reader package layout: {path}')
         yield path
 

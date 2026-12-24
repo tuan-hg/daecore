@@ -204,6 +204,6 @@ def test_a_decoder_package_that_is_not_installed_has_no_version(monkeypatch):
     identity.package_identity.cache_clear()
     monkeypatch.setattr(identity, 'version', mock.Mock(side_effect=identity.PackageNotFoundError))
     try:
-        assert identity.package_identity('docx')['provider'] == {'python-docx': None, 'lxml': None}
+        assert identity.package_identity('docx')['provider'] == {'lxml': None}
     finally:
         identity.package_identity.cache_clear()

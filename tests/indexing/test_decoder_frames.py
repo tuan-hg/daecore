@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import pytest
 
 from daecore.document_extraction import frames, session
+from daecore.document_formats import READER_PACKAGES
 from daecore.file_hash import sha256_file
 from daecore.input_budget import DocumentLimitExceeded
 from tests._helpers import decoder_program
@@ -103,7 +104,9 @@ def opened(event, args):
 sys.addaudithook(opened)
 def report():
     modules = sorted(m for m in sys.modules if m.split('.')[0] == 'daecore')
-    print(json.dumps([modules, writes]), file=sys.stderr)
+    installed = {m.split('.')[0] for m, module in sys.modules.items()
+                 if 'site-packages' in (getattr(module, '__file__', None) or '')}
+    print(json.dumps([modules, writes, sorted(installed - {'daecore'})]), file=sys.stderr)
 atexit.register(report)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
@@ -119,8 +122,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     for number in range(1, 5):
         assert json.loads(frames.receive(replies, frames.RESULT, number))['disposition'] == 'parsed'
     assert replies.read() == b''
-    actual, writes = json.loads(result.stderr.splitlines()[-1])
+    actual, writes, installed = json.loads(result.stderr.splitlines()[-1])
     assert writes == []
+    # The reader's private copy on Windows holds these packages and no other.
+    assert installed == ['lxml', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw']
+    assert set(installed) == {root for packages in READER_PACKAGES.values() for roots in packages.values() for root in roots}
     assert actual == sorted({
         'daecore', 'daecore.document_extraction', 'daecore.document_extraction.frames',
         'daecore.document_extraction.limits', 'daecore.document_extraction.readers',

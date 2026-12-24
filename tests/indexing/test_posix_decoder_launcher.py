@@ -89,7 +89,7 @@ def test_four_formats_identical_in_one_confined_process(program, tmp_path):
     for n, suffix in enumerate(('pdf', 'html', 'docx', 'pptx'), 1):
         data = getattr(extracted_documents, suffix)(tmp_path / ('guide.' + suffix)).read_bytes()
         frames.send(requests, ('.' + suffix).encode(), n, data)
-    # This valid Word file lacks styles.xml and needs python-docx's packaged fallback every time.
+    # A valid Word file can lack styles.xml.
     from zipfile import ZipFile
 
     with ZipFile(ENTRY.with_name('warmup.zip')) as samples:

@@ -111,8 +111,6 @@ runtime = [
     # participate in the parser contract and are qualified together.
     "pypdfium2==5.15.2",
     "lxml==6.2.1",
-    "python-docx==1.2.0",
-    "python-pptx==1.0.2",
     # tomlkit preserves shared-index workspace config during withdrawal.
     # Setup uses pyyaml for `--plan setup.yaml`; questionary
     # drives the interactive TUI (falls back to plain stdin if absent).
@@ -189,6 +187,9 @@ dev = [
     "tzdata>=2024.1; sys_platform == 'win32'",
     # A release assembles CHANGELOG.md from the notes in changelog.d/.
     "towncrier>=26.9",
+    # Tests write the Word and PowerPoint files that Daecore reads.
+    "python-docx>=1.2",
+    "python-pptx>=1.0",
 ]
 
 # ---------------------------------------------------------------------

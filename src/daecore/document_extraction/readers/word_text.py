@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from functools import partial
 
+from daecore.document_extraction.readers.office_package import Link
 from daecore.document_extraction.readers.office_xml import EQUATIONS, R
 from daecore.document_extraction.readers.symbol_fonts import symbol, typed
 from daecore.document_extraction.readers.word_styles import Style, WordStyles
@@ -20,11 +22,11 @@ _PROPERTIES = frozenset({W + 'pPr', W + 'rPr'})
 
 
 class WordText:
-    """Reads the text of one part of the document, whose relationships its links name."""
+    """Reads the text of one part of the document, whose links its hyperlinks name."""
 
-    def __init__(self, builder: NativeBuilder, part, styles: WordStyles):
+    def __init__(self, builder: NativeBuilder, links: Mapping[str, Link], styles: WordStyles):
         self._builder = builder
-        self._part = part
+        self._links = links
         self._styles = styles
         self._paragraph_style = Style()
         # Where the block being read lies, for the notes of what it leaves out.
@@ -92,9 +94,9 @@ class WordText:
         return linked(pieces, target) if target else pieces
 
     def _target(self, hyperlink) -> str | None:
-        relation = self._part.rels.get(hyperlink.get(R + 'id'))
+        link = self._links.get(hyperlink.get(R + 'id'))
         anchor = hyperlink.get(W + 'anchor')
-        base = relation.target_ref if relation is not None and relation.is_external else ''
+        base = link.target if link is not None and link.external else ''
         return f'{base}#{anchor}' if anchor else base
 
 

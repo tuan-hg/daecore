@@ -5,6 +5,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
 
+from daecore.document_extraction.readers.office_package import Link
 from daecore.document_extraction.readers.office_xml import ALTERNATE_CONTENT, EQUATIONS, R, forms
 from daecore.document_extraction.readers.symbol_fonts import typed
 from daecore.documents.native.builder import NativeBuilder
@@ -40,11 +41,11 @@ class Place:
 
 
 class SlideText:
-    """Reads the text of a slide or of its notes, whose part holds the targets of its links."""
+    """Reads the text of a slide or of its notes, whose part's links its runs and shapes name."""
 
-    def __init__(self, builder: NativeBuilder, part, place: Place):
+    def __init__(self, builder: NativeBuilder, links: Mapping[str, Link], place: Place):
         self._builder = builder
-        self._part = part
+        self._links = links
         self._place = place
         self._location = {'slide': place.number}
 
@@ -86,12 +87,12 @@ class SlideText:
 
     def _opened(self, click) -> str | None:
         action = click.get('action', '')
-        relation = self._part.rels.get(click.get(R + 'id'))
-        if relation is not None and relation.is_external:
-            return None if action else relation.target_ref
+        link = self._links.get(click.get(R + 'id'))
+        if link is not None and link.external:
+            return None if action else link.target
         number = self._place.jump(action)
-        if relation is not None and action in {'', 'ppaction://hlinksldjump'}:
-            number = self._place.numbers.get(str(relation.target_part.partname))
+        if link is not None and action in {'', 'ppaction://hlinksldjump'}:
+            number = self._place.numbers.get(link.target)
         return None if number is None else f'#slide-{number}'
 
 

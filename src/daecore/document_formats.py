@@ -43,8 +43,8 @@ TEXT_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
 READER_PACKAGES = {
     'pdf': {'pypdfium2': ('pypdfium2', 'pypdfium2_raw', 'pypdfium2_cfg')},
     'html': {'lxml': ('lxml',)},
-    'docx': {'python-docx': ('docx',), 'lxml': ('lxml',)},
-    'pptx': {'python-pptx': ('pptx',), 'lxml': ('lxml',)},
+    'docx': {'lxml': ('lxml',)},
+    'pptx': {'lxml': ('lxml',)},
 }
 
 # Structured data and logs: the index keeps their records without a text to quote from.

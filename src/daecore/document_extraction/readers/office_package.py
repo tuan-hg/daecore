@@ -1,9 +1,11 @@
-"""The checks an Office file's container passes before an Office library loads any of its parts."""
+"""An Office file's parts and the links between them, read once its container passes the checks."""
 from __future__ import annotations
 
 import io
 import posixpath
 import zipfile
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass
 
 from lxml import etree
 
@@ -24,8 +26,8 @@ _CONTENT_TYPES = {
 }
 
 
-def checked_xml(content: bytes):
-    """One package part's XML, parsed within the part limits: no DTD, no entities, no Strict Open XML."""
+def _checked_xml(content: bytes):
+    """One part's XML, parsed within the part limits: no DTD, no entities, no Strict Open XML."""
     if len(content) > XML_BYTES:
         raise ExtractionLimit(f'Office XML expanded size limit exceeded ({XML_BYTES >> 20} MiB)')
     tree = _parsed(content)
@@ -48,85 +50,106 @@ def _parsed(content: bytes):
         raise
 
 
-def check_package(data: bytes, suffix: str) -> set[str]:
-    """Check the container; return the reasons for what it holds that no reader reads."""
-    if data.startswith(_LEGACY_OFFICE):
-        raise ExtractionRefused('encrypted_or_legacy_Office')
-    if not data.startswith(b'PK\x03\x04'):
-        raise ExtractionRefused('format_mismatch', 'malformed')
-    package = _Package()
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        _check_size(archive.infolist())
-        for member in archive.infolist():
-            package.admit(member)
-            if _is_xml(member.filename):
-                package.read(member.filename, _member_xml(archive, member))
-    if _CONTENT_TYPES[suffix] not in package.types:
-        raise ExtractionRefused('unsupported_Office_variant')
-    package.check_links()
-    return package.omissions
+@dataclass(frozen=True, slots=True)
+class Link:
+    """Where a link of a part leads: to another part, by its name, or to an address outside the file."""
+
+    kind: str
+    target: str
+    external: bool
 
 
-def _check_size(members: list[zipfile.ZipInfo]) -> None:
-    if len(members) > PACKAGE_PARTS or sum(member.file_size for member in members) > ZIP_BYTES:
-        raise ExtractionLimit(f'Office expanded size or part count limit exceeded '
-                              f'({ZIP_BYTES >> 20} MiB, {PACKAGE_PARTS:,} parts)')
+@dataclass(frozen=True, slots=True)
+class Part:
+    """One part's name, its XML and its links by their ids."""
+
+    name: str
+    root: etree._Element
+    links: Mapping[str, Link]
 
 
-def _is_xml(name: str) -> bool:
-    return name.endswith(('.xml', '.rels'))
+class OfficePackage:
+    """An Office file whose container and parts passed the checks. A part is parsed when a reader asks for it."""
 
-
-def _member_xml(archive: zipfile.ZipFile, member: zipfile.ZipInfo):
-    if member.file_size > XML_BYTES:
-        raise ExtractionLimit(f'Office XML part size limit exceeded ({XML_BYTES >> 20} MiB)')
-    with archive.open(member) as source:
-        return checked_xml(source.read(XML_BYTES + 1))
-
-
-class _Package:
-    """The container's parts, their content types and the links between them, gathered member by member."""
-
-    def __init__(self):
+    def __init__(self, data: bytes, suffix: str):
+        if data.startswith(_LEGACY_OFFICE):
+            raise ExtractionRefused('encrypted_or_legacy_Office')
+        if not data.startswith(b'PK\x03\x04'):
+            raise ExtractionRefused('format_mismatch', 'malformed')
+        self._archive = zipfile.ZipFile(io.BytesIO(data))
+        # The reasons for what the file holds that no reader reads.
         self.omissions: set[str] = set()
-        self.types: set[str] = set()
-        self._names: set[str] = set()
-        self._targets: dict[str, list[str]] = {}
+        self._types: set[str] = set()
+        # Each part's links by their ids. The file's own links, such as the one to its main part, have no owner.
+        self._links: dict[str, dict[str, Link]] = {}
         self._relationships = 0
+        self._gather_parts()
+        if _CONTENT_TYPES[suffix] not in self._types:
+            raise ExtractionRefused('unsupported_Office_variant')
+        self._check_links()
 
-    def admit(self, member: zipfile.ZipInfo) -> None:
-        name = member.filename
-        if _is_unsafe(name) or name in self._names:
-            raise ExtractionRefused('unsafe_Office_part_path', 'malformed')
-        self._names.add(name)
-        if member.flag_bits & 1:
-            raise ExtractionRefused('password_protected')
-        if name.lower().endswith('vbaproject.bin'):
-            raise ExtractionRefused('macro_enabled_Office')
-        if not _is_xml(name) and any(folder in name for folder in ('/embeddings/', '/media/')):
-            self.omissions.add('Office_images_and_embedded_objects')
+    @property
+    def main(self) -> Part:
+        """The part that holds the document's text, or the list of its slides."""
+        main = next(self.linked('', {'officeDocument'}), None)
+        if main is None:
+            raise ExtractionRefused('missing_Office_part', 'malformed')
+        return main[1]
 
-    def read(self, name: str, tree) -> None:
-        if name == '[Content_Types].xml':
-            self.types.update(element.get('ContentType', '') for element in tree)
-        if name.endswith('.rels'):
-            base = posixpath.dirname(name).removesuffix('/_rels') if name != '_rels/.rels' else ''
-            owner = posixpath.join(base, posixpath.basename(name).removesuffix('.rels'))
-            for relation in tree:
-                self._add_relation(relation, owner, base)
+    def part(self, name: str) -> Part:
+        return Part(name, self._xml(name), self._links.get(name, {}))
 
-    def _add_relation(self, relation, owner: str, base: str) -> None:
-        self._relationships += 1
+    def linked(self, owner: str, kinds: Collection[str]) -> Iterator[tuple[str, Part]]:
+        """The other parts that a part links to as one of these kinds, each once and with its kind."""
+        seen = {owner}
+        for link in self._inner_links(owner):
+            if link.kind in kinds and link.target not in seen:
+                seen.add(link.target)
+                yield link.kind, self.part(link.target)
+
+    def _inner_links(self, owner: str) -> list[Link]:
+        return [link for link in self._links.get(owner, {}).values() if not link.external]
+
+    def _xml(self, name: str):
+        member = self._archive.getinfo(name)
+        if member.file_size > XML_BYTES:
+            raise ExtractionLimit(f'Office XML part size limit exceeded ({XML_BYTES >> 20} MiB)')
+        with self._archive.open(member) as source:
+            return _checked_xml(source.read(XML_BYTES + 1))
+
+    def _gather_parts(self) -> None:
+        members = self._archive.infolist()
+        _check_size(members)
+        names: set[str] = set()
+        for member in members:
+            name = member.filename
+            _check_member(member, names)
+            names.add(name)
+            if name.endswith('.rels'):
+                self._gather_links(name)
+            elif name.endswith('.xml'):
+                tree = self._xml(name)
+                if name == '[Content_Types].xml':
+                    self._types.update(element.get('ContentType', '') for element in tree.iterchildren('*'))
+            elif '/embeddings/' in name or '/media/' in name:
+                self.omissions.add('Office_images_and_embedded_objects')
+
+    def _gather_links(self, name: str) -> None:
+        """Read the links part of the part that its name gives, or of the file itself."""
+        base = posixpath.dirname(name).removesuffix('_rels').removesuffix('/')
+        owner = posixpath.join(base, posixpath.basename(name).removesuffix('.rels'))
+        links = self._links[owner] = {link.get('Id'): _link(link, base)
+                                      for link in self._xml(name).iterchildren('{*}Relationship')}
+        self._relationships += len(links)
         if self._relationships > PACKAGE_PARTS:
             raise ExtractionLimit(f'Office relationship limit exceeded ({PACKAGE_PARTS:,} relationships)')
-        if relation.get('TargetMode') != 'External':
-            self._targets.setdefault(owner, []).append(_part_target(relation.get('Target', ''), base))
-        elif not relation.get('Type', '').endswith('/hyperlink'):
+        if any(link.external and link.kind != 'hyperlink' for link in links.values()):
             self.omissions.add('Office_external_resources')
 
-    def check_links(self) -> None:
+    def _check_links(self) -> None:
         """Follow every link once and bound its depth. Parts may be shared, and cycles are valid in some Office
         graphs, such as a slide's notes that link back to it."""
+        names = set(self._archive.namelist())
         visited: set[str] = set()
         pending = [('', 0)]
         while pending:
@@ -136,14 +159,33 @@ class _Package:
             if owner in visited:
                 continue
             visited.add(owner)
-            targets = self._targets.get(owner, ())
-            if not self._names.issuperset(targets):
+            targets = [link.target for link in self._inner_links(owner)]
+            if not names.issuperset(targets):
                 raise ExtractionRefused('missing_Office_part', 'malformed')
             pending.extend((target, depth + 1) for target in targets)
 
 
-def _is_unsafe(name: str) -> bool:
-    return name.startswith('/') or any(character in name for character in '\\\x00') or '..' in name.split('/')
+def _check_size(members: list[zipfile.ZipInfo]) -> None:
+    if len(members) > PACKAGE_PARTS or sum(member.file_size for member in members) > ZIP_BYTES:
+        raise ExtractionLimit(f'Office expanded size or part count limit exceeded '
+                              f'({ZIP_BYTES >> 20} MiB, {PACKAGE_PARTS:,} parts)')
+
+
+def _check_member(member: zipfile.ZipInfo, names: set[str]) -> None:
+    name = member.filename
+    if name in names or name.startswith('/') or '\\' in name or '..' in name.split('/'):
+        raise ExtractionRefused('unsafe_Office_part_path', 'malformed')
+    if member.flag_bits & 1:
+        raise ExtractionRefused('password_protected')
+    if name.lower().endswith('vbaproject.bin'):
+        raise ExtractionRefused('macro_enabled_Office')
+
+
+def _link(relation, base: str) -> Link:
+    kind = relation.get('Type', '').rsplit('/', 1)[-1]
+    target = relation.get('Target', '')
+    external = relation.get('TargetMode') == 'External'
+    return Link(kind, target if external else _part_target(target, base), external)
 
 
 def _part_target(target: str, base: str) -> str:

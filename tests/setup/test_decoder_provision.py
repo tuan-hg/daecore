@@ -31,7 +31,7 @@ def runtime(home, name, version='3.14.10'):
         shutil.copyfile(Path(sys.base_prefix) / 'python.exe', base / 'python.exe')
     root = home / 'runtime' / ('daecore-' + name)
     site = root / 'Lib' / 'site-packages'
-    for package in ('daecore', 'docx', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'pptx', 'lxml', 'unrelated'):
+    for package in ('daecore', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'lxml', 'unrelated'):
         (site / package).mkdir(parents=True)
         (site / package / '__init__.py').write_bytes(b'')
     entry = site / DecoderTree.ENTRY
@@ -193,7 +193,7 @@ def test_selection_repair_rollback_and_retirement(installs):
         second, _, site2 = runtime(owner.home, 'second')
         (first.parent / 'current').write_text(str(second))
         assert owner.select(None, full=False) is not None
-        assert has_entry(DecoderTree(second).root / 'docx', sid) and not has_entry(site2, sid)
+        assert has_entry(DecoderTree(second).root / 'lxml', sid) and not has_entry(site2, sid)
         third, new_base, _ = runtime(owner.home, 'third', '3.14.11')
         owner.select(third)
         assert has_entry(new_base / 'python.exe', sid)

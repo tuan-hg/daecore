@@ -5,12 +5,11 @@ Table cells keep their spans; text hidden by Word's own setting is left out with
 """
 from __future__ import annotations
 
-import io
 import re
 
-from docx import Document
+from lxml import etree
 
-from daecore.document_extraction.readers.office_package import check_package, checked_xml
+from daecore.document_extraction.readers.office_package import OfficePackage, Part
 from daecore.document_extraction.readers.word_styles import WordStyles
 from daecore.document_extraction.readers.word_tables import table_rows
 from daecore.document_extraction.readers.word_text import WordText
@@ -21,60 +20,38 @@ from daecore.documents.native.pieces import has_words
 
 
 def read(data: bytes) -> NativeBuilder:
-    omissions = check_package(data, '.docx')
-    document = Document(io.BytesIO(data))
+    package = OfficePackage(data, '.docx')
     builder = NativeBuilder('docx')
-    for reason in sorted(omissions):
+    for reason in sorted(package.omissions):
         builder.omit(reason)
-    others = _other_parts(document.part)
-    _note_footnotes(builder, others)
-    styles = WordStyles(document.styles.element)
-    _PartReader(builder, document.part, styles, None).read(document.element.body)
+    main = package.main
+    for kind, part in package.linked(main.name, {'footnotes', 'endnotes'}):
+        if written := _written_notes(part, kind):
+            builder.omit('Word_footnotes_and_endnotes', extent=written, measure='elements')
+    # A document may have no styles; a paragraph that names one all the same is then plain text.
+    sheet = next((part.root for _kind, part in package.linked(main.name, {'styles'})), etree.Element(W + 'styles'))
+    styles = WordStyles(sheet)
+    _PartReader(builder, main, styles, None).read(main.root.find(W + 'body'))
     counts: dict[str, int] = {}
-    for kind, part in others:
-        if kind in {'header', 'footer'}:
-            counts[kind] = counts.get(kind, 0) + 1
-            label = kind.title() if counts[kind] == 1 else f'{kind.title()} {counts[kind]}'
-            _PartReader(builder, part, styles, label).read(part.element)
+    for kind, part in package.linked(main.name, {'header', 'footer'}):
+        counts[kind] = counts.get(kind, 0) + 1
+        label = kind.title() if counts[kind] == 1 else f'{kind.title()} {counts[kind]}'
+        _PartReader(builder, part, styles, label).read(part.root)
     return builder
 
 
-def _other_parts(main) -> list[tuple[str, object]]:
-    """The headers, footers and notes parts the document names, each once."""
-    seen = {str(main.partname)}
-    parts = []
-    for relation in main.rels.values():
-        kind = relation.reltype.rsplit('/', 1)[-1]
-        if relation.is_external or kind not in {'header', 'footer', 'footnotes', 'endnotes'}:
-            continue
-        part = relation.target_part
-        if str(part.partname) not in seen:
-            seen.add(str(part.partname))
-            parts.append((kind, part))
-    return parts
-
-
-def _note_footnotes(builder: NativeBuilder, parts) -> None:
-    for kind, part in parts:
-        if kind in {'footnotes', 'endnotes'} and (written := _written_notes(part, kind)):
-            builder.omit('Word_footnotes_and_endnotes', extent=written, measure='elements')
-
-
-def _written_notes(part, kind: str) -> int:
+def _written_notes(part: Part, kind: str) -> int:
     """How many notes a footnotes or endnotes part holds that someone wrote. Word saves its separator lines in such
-    a part, typed, even when the document has no note; a written note has no type, or the type ``normal``.
-
-    The package check reads only parts named ``.xml``, so this part is parsed here with the same limits."""
-    root = checked_xml(part.blob)
+    a part, typed, even when the document has no note; a written note has no type, or the type ``normal``."""
     tag = W + kind.removesuffix('s')
-    return sum(1 for note in root if note.tag == tag and note.get(W + 'type', 'normal') == 'normal')
+    return sum(1 for note in part.root if note.tag == tag and note.get(W + 'type', 'normal') == 'normal')
 
 
 def _shown_part(partname: str) -> str:
     """A part's name as its places show it: its path in the package, any control character percent-encoded as its
     UTF-8 bytes, and a longer name cut to the parent's bound with a ``~`` that keeps a ``..`` step from forming."""
     name = re.sub(r'[\x00-\x1f\x7f-\x9f]',
-                  lambda match: ''.join(f'%{byte:02X}' for byte in match.group().encode()), partname.lstrip('/'))
+                  lambda match: ''.join(f'%{byte:02X}' for byte in match.group().encode()), partname)
     return name if len(name) <= PART_CHARS else name[:PART_CHARS - 1] + '~'
 
 
@@ -82,11 +59,11 @@ class _PartReader:
     """Reads the blocks of the body, or of one header or footer, which opens with a generated heading once it
     shows words."""
 
-    def __init__(self, builder: NativeBuilder, part, styles: WordStyles, label: str | None):
+    def __init__(self, builder: NativeBuilder, part: Part, styles: WordStyles, label: str | None):
         self._builder = builder
         self._styles = styles
-        self._name = _shown_part(str(part.partname))
-        self._text = WordText(builder, part, styles)
+        self._name = _shown_part(part.name)
+        self._text = WordText(builder, part.links, styles)
         self._pending_label = label
 
     def read(self, root) -> None:
