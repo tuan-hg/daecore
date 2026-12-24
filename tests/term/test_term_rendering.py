@@ -23,6 +23,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 import pytest  # noqa: E402
+from rich.cells import cell_len  # noqa: E402
 
 from daecore import term  # noqa: E402
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream  # noqa: E402
@@ -280,51 +281,40 @@ class LifecycleRowWidthTests(unittest.TestCase):
                     flow.finish('complete')
 
 
-class ProgressNoteTests(unittest.TestCase):
-    """Notes share the bar's owned region and remain complete at narrow widths."""
+class ProgressPlaceTests(unittest.TestCase):
+    """Where the work is now has a row of its own beneath the bar, so it never moves the numbers."""
 
-    def test_note_is_complete_in_the_owned_region(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            stream = _ColorTTY()
-            p = term.Progress('ingesting', 100, stream=stream)
-            try:
-                p.update(20)  # starts the live region
-                p.set_note('throttling · RAM 81% · batch 32')
-                row = '\n'.join(redrawn(stream))
-            finally:
-                p.close()
-        self.assertIn('throttling', row)
-        self.assertIn('81%', row)
-        self.assertIn('batch 32', row)
-
-    def test_clearing_note_drops_it_from_the_line(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+    def _rows(self, place, columns='80'):
+        with mock.patch.dict(os.environ, {'COLUMNS': columns, 'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             stream = _ColorTTY()
             with term.Progress('ingesting', 100, stream=stream) as p:
-                p.set_note('busy')
-                self.assertIn('busy', '\n'.join(redrawn(stream)))
-                p.set_note('')
-                self.assertNotIn('busy', '\n'.join(redrawn(stream)))
+                p.update(20)
+                p.set_place('earlier.md')
+                p.set_place(place)
+                return redrawn(stream)
 
-    def test_captured_notes_never_print(self):
-        # Notes are transient: a log receives only the settled row.
+    def test_a_place_stands_beneath_the_bar_and_goes_when_it_is_cleared(self):
+        rows = self._rows('docs/guide.md')
+        self.assertIn('20/100', rows[-2])
+        self.assertEqual(rows[-1], '    docs/guide.md')
+        self.assertIn('20/100', self._rows('')[-1])
+
+    def test_a_place_too_long_for_its_row_keeps_its_end(self):
+        for folder in ('folder/', '資料/'):  # single and double width characters
+            with self.subTest(folder=folder):
+                row = self._rows(folder * 40 + 'guide.md', columns='40')[-1]
+                self.assertRegex(row, r'^    ….*guide\.md$')
+                self.assertIn(cell_len(row), (37, 38))
+
+    def test_a_captured_place_never_prints(self):
         s = _Plain()
         p = term.Progress('ingesting', 100, stream=s)
-        p.set_note('throttling x')
+        p.set_place('docs/guide.md')
         p.update(100)
         self.assertEqual(s.getvalue(), '')
         p.close()
-        self.assertNotIn('throttling', s.getvalue())
+        self.assertNotIn('guide', s.getvalue())
         self.assertEqual(len(s.getvalue().splitlines()), 1)
-
-    def test_note_wraps_to_terminal_width_without_loss(self):
-        with mock.patch.dict(os.environ, {'COLUMNS': '40', 'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            stream = _ColorTTY()
-            with term.Progress('ingesting', 100, stream=stream) as p:
-                p.set_note('x' * 200)
-                rows = redrawn(stream)
-        self.assertTrue(all(len(row) <= 38 for row in rows))
-        self.assertEqual(''.join(rows).count('x'), 200)
 
 
 def test_a_compact_moment_takes_its_time_and_the_year_from_the_machine_calendar(monkeypatch):

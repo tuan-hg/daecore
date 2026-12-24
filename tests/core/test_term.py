@@ -87,7 +87,7 @@ class TestStatusHelpers:
         # B′ register: settled success carries no glyph; elapsed follows the
         # operation ('-' for '·' on a plain stream), then the reason joins
         # with an em-dash ('--').
-        assert text == "  did a thing - 1.2s -- note\n"
+        assert text == "    did a thing - 1.2s -- note\n"
 
     def test_step_skip_glyph(self):
         out = io.StringIO()
@@ -527,7 +527,7 @@ class TestTask:
             t.stop("ok", detail="ready")
         text = out.getvalue()
         # One quiet settled row: no announce line in a log and no ok-glyph.
-        assert re.fullmatch(r"  loading thing - \d+\.\ds -- ready\n", text), text
+        assert re.fullmatch(r"    loading thing - \d+\.\ds -- ready\n", text), text
 
     def test_no_live_region_off_tty(self):
         # Off a TTY there must be no live region (no hang, no repaint spam).

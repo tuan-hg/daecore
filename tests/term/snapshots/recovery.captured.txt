@@ -1,5 +1,5 @@
 Updating from C:\Users\person\daecore
-  Installed · <t>
+    Installed · <t>
   ✗ Verifying the installation, models and stored data · <t> — the prepared installation refused a recall: service unavailable
 
 ✗ Update failed · <t>

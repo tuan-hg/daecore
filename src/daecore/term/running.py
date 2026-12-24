@@ -1,18 +1,64 @@
-"""One piece of work in progress, and the rows that show it at every terminal width."""
+"""One piece of work in progress, and the rows that show it at every terminal width.
+
+Each part keeps its place while the work runs: the loader in the margin, the words, their time in whole seconds,
+the bar, the count and the time left.
+"""
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 
 from daecore.term.capabilities import glyph, style, use_unicode
 from daecore.term.events import ProgressEvent
-from daecore.term.formatting import fmt_eta_coarse, fmt_secs, measured
-from daecore.term.loader import LABEL_COLUMN, lead, working
+from daecore.term.formatting import fmt_clock, fmt_eta_coarse, measured
+from daecore.term.loader import LABEL_COLUMN, frame, lead, working
 from daecore.term.styled_text import with_elapsed, with_reason
 from daecore.term.tables import bar_cells
 from daecore.term.wrapping import visible_len, wrap_row
 
-_HANG = ' ' * LABEL_COLUMN
-_CELLS = 24
+_TEXT = ' ' * LABEL_COLUMN
+_CONTINUED = _TEXT + '  '
+# Room for the longest time beside the words, such as `` · 12m 04s``, and for the longest text after a count, such as
+# `` ·  52% · ~20 min left``, so nothing moves as they change.
+_CLOCK = 10
+_AFTER_COUNT = 22
+_CELLS, _FEWEST = 24, 10
+_GLIDE = 0.4
+"""Seconds a bar takes to reach a new count."""
+
+
+@dataclass(frozen=True)
+class Canvas:
+    """Where a row is drawn. ``mark`` is the loader's frame, on a row that is redrawn; a row without one stays as
+    written. ``column`` is where the command's earlier bars started."""
+
+    stream: object
+    width: int
+    mark: str = ''
+    column: int = 0
+
+    def dim(self, text: str) -> str:
+        return style(text, 'dim', stream=self.stream)
+
+    def row(self, text: str) -> str:
+        """Text in the shared column. What does not fit continues two columns deeper."""
+        return wrap_row(text, self.width, prefix=_TEXT, hang=_CONTINUED)
+
+    def leading(self, text: str) -> str:
+        """The row that carries the loader."""
+        prefix = lead(self.stream) + self.mark + ' ' if self.mark else _TEXT
+        return wrap_row(text, self.width, prefix=prefix, hang=_CONTINUED)
+
+    def ending(self, text: str) -> str:
+        """The end of a place too long for one row, because the end of a path says most."""
+        room = self.width - LABEL_COLUMN
+        if visible_len(text) <= room:
+            return self.row(self.dim(text))
+        cut = glyph('…', self.stream)
+        start, room = len(text), room - visible_len(cut)
+        while start and (room := room - visible_len(text[start - 1])) >= 0:
+            start -= 1
+        return self.row(self.dim(cut + text[start:]))
 
 
 class Running:
@@ -25,7 +71,8 @@ class Running:
         self.began = time.monotonic() if began is None else began
         self.passing = passing
         self.told: tuple | None = None
-        self._heard = self.began
+        self._heard = self._counted = self.began
+        self._from = event.done or 0
 
     @property
     def words(self) -> tuple[str, str]:
@@ -36,69 +83,81 @@ class Running:
     def is_measured(self) -> bool:
         return self.event.done is not None
 
+    @property
+    def column(self) -> int:
+        """Where a bar or a count can start: after its words and room for their time."""
+        return visible_len(working(self.event.label)) + _CLOCK
+
     def update(self, event: ProgressEvent) -> None:
-        self.event, self._heard = event, time.monotonic()
-
-    def left(self, now: float) -> str:
-        """The time that remains, counted down since it was estimated."""
-        return '' if self.event.left is None else fmt_eta_coarse(self.event.left - (now - self._heard))
-
-    def rows(self, *, width: int, stream, mark: str = '') -> str:
-        """The work as it stands now, with ``mark``, the loader's frame, before work that is not measured."""
         now = time.monotonic()
-        elapsed = fmt_secs(max(0.0, now - self.began))
+        if self.is_measured and event.done != self.event.done:
+            self._from, self._counted = self._reached(now), now
+        self.event, self._heard = event, now
+
+    def _reached(self, now: float) -> float:
+        """The count its bar shows: it glides to a new one, because work that ends in bursts would make it jump."""
+        return self._from + (self.event.done - self._from) * min(1.0, (now - self._counted) / _GLIDE)
+
+    def _left(self, now: float) -> str:
+        """The time that remains, counted down since it was estimated."""
+        left = '' if self.event.left is None else fmt_eta_coarse(self.event.left - (now - self._heard))
+        return f'{left} left' if left else ''
+
+    def rows(self, canvas: Canvas, *, began: float | None = None) -> str:
+        """The work as it stands now. ``began`` replaces its own start, on a screen that times the step around it."""
+        now, event = time.monotonic(), self.event
+        elapsed = fmt_clock(now - (self.began if began is None else began))
+        words = with_elapsed(working(event.label), elapsed, canvas.stream)
+        if self.is_measured:
+            rows = self._measured(words, now, canvas)
+        else:
+            rows = [canvas.leading(with_reason(words, event.note or None, canvas.stream))]
+        if event.heading is not None:
+            title, detail = event.heading
+            rows.insert(0, canvas.row(with_elapsed(style(title, 'bold', stream=canvas.stream), detail or '', canvas.stream)))
+        if event.place:
+            rows.append(canvas.ending(event.place))
+        return '\n'.join(rows)
+
+    def _measured(self, words: str, now: float, canvas: Canvas) -> list[str]:
+        """Its count beside its words, with a bar between them when the total is known. The bar starts where earlier
+        ones did if it fits there, and takes a row of its own when it fits nowhere beside the words."""
         event = self.event
-        if not self.is_measured:
-            body = with_reason(with_elapsed(working(event.label), elapsed, stream), event.note or None, stream)
-            return wrap_row(body, width, prefix=lead(stream) + mark + ' ', hang=_HANG)
-        body = with_elapsed(working(event.label), elapsed, stream)
         if event.total is None:
-            rows = _count_rows(body, event, width=width, mark=mark, stream=stream)
-        else:
-            left = self.left(now)
-            rows = _bar_rows(with_elapsed(body, f'{left} left' if left else '', stream), event, width=width, stream=stream)
-        _trail(rows, (event.place, event.note), width, stream)
-        return '\n'.join([*_heading(event.heading, width, stream), *rows])
+            return [canvas.leading(_padded(words, self.column) + canvas.dim(f'{event.done:,} {event.tally}'))]
+        full = measured(event.total, event.total, unit=event.unit) if event.counts else ''
+        ends = 0 if use_unicode(canvas.stream) else 2
+        room = canvas.width - LABEL_COLUMN - ends - 2 - len(full) - _AFTER_COUNT
+        columns = (max(canvas.column, self.column), self.column)
+        start = next((column for column in columns if room - column - 2 >= _FEWEST), None)
+        cells = max(6, min(_CELLS, room if start is None else room - start - 2))
+        reached = self._reached(now) if canvas.mark else event.done
+        bar = bar_cells(reached, event.total, cells, stream=canvas.stream) + '  ' + canvas.dim(self._tail(full, now, canvas))
+        if start is None:
+            return [canvas.leading(words), canvas.row(bar)]
+        return [canvas.leading(_padded(words, start) + bar)]
+
+    def _tail(self, full: str, now: float, canvas: Canvas) -> str:
+        """What follows the bar: the count, as wide as its last one, then the share and the time left."""
+        event = self.event
+        count = measured(event.done, event.total, unit=event.unit).rjust(len(full)) if event.counts else ''
+        share = f'{event.done * 100 // event.total if event.total else 0}%'
+        return f' {glyph("·", canvas.stream)} '.join(filter(None, (count, share.rjust(4), self._left(now))))
 
 
-def _bar_rows(body: str, event: ProgressEvent, *, width: int, stream) -> list[str]:
-    """Measured work: its bar beside its words while both fit, and beneath them otherwise."""
-    percent = f'{event.done * 100 // event.total if event.total else 0}%'
-    meta = f'{measured(event.done, event.total, unit=event.unit)} {glyph("·", stream)} {percent}' if event.counts else percent
-    room = width - LABEL_COLUMN
-    edges = 0 if use_unicode(stream) else 2
-    beside = room - visible_len(body) - len(meta) - 4 - edges
-    cells = max(6, min(_CELLS, beside if beside >= 6 else room - len(meta) - 2 - edges))
-    drawn = bar_cells(event.done, event.total, cells, stream=stream) + '  ' + style(meta, 'dim', stream=stream)
-    return [_wrapped(row, width) for row in ([f'{body}  {drawn}'] if beside >= 6 else [body, drawn])]
+def _padded(words: str, column: int) -> str:
+    return words + ' ' * (column + 2 - visible_len(words))
 
 
-def _count_rows(body: str, event: ProgressEvent, *, width: int, mark: str, stream) -> list[str]:
-    """Work without a known total: the loader and what was counted so far."""
-    body += style(f' {glyph("·", stream)} {event.done:,} {event.tally}', 'dim', stream=stream)
-    prefix = ' ' * (LABEL_COLUMN - visible_len(mark) - 1) + mark + ' '
-    return [wrap_row(body, width, prefix=prefix, hang=_HANG)]
+class Redrawn:
+    """The running row of one command, drawn again and again: the loader turns by the clock from ``since`` on, and
+    every bar starts where the one with the longest words did."""
 
+    def __init__(self, stream, *, since: float) -> None:
+        self._s, self._since, self._column = stream, since, 0
 
-def _wrapped(text: str, width: int) -> str:
-    return wrap_row(text, width, prefix=_HANG, hang=_HANG)
-
-
-def _trail(rows: list[str], texts, width: int, stream) -> None:
-    """Continue the last row with each dim text while it fits, otherwise on a row of its own."""
-    for text in filter(None, texts):
-        if visible_len(rows[-1].split('\n')[-1]) + 2 + visible_len(text) <= width:
-            rows[-1] += '  ' + style(text, 'dim', stream=stream)
-        else:
-            rows.append(_wrapped(style(text, 'dim', stream=stream), width))
-
-
-def _heading(heading: tuple[str, str | None] | None, width: int, stream) -> list[str]:
-    """What measured work is on, above its row: a bold title and its dim detail."""
-    if heading is None:
-        return []
-    title, detail = heading
-    line = '  ' + style(title, 'bold', stream=stream)
-    if detail:
-        line += style(f' {glyph("·", stream)} {detail}', 'dim', stream=stream)
-    return [wrap_row(line, width, hang='  ')]
+    def draw(self, running: Running, width: int, *, began: float | None = None) -> str:
+        if running.event.total is not None:
+            self._column = max(self._column, running.column)
+        mark = style(frame(time.monotonic() - self._since, self._s), 'bold', stream=self._s)
+        return running.rows(Canvas(self._s, width, mark, self._column), began=began)

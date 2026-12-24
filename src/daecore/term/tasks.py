@@ -5,7 +5,7 @@ import time
 
 from daecore.term.capabilities import _resolve
 from daecore.term.events import _OBSERVER, _OUTPUT, ProgressEvent, _notify
-from daecore.term.formatting import fmt_secs, measured
+from daecore.term.formatting import fmt_secs
 from daecore.term.live_region import _active_lifecycle_flow
 from daecore.term.live_row import RowUse, Shown
 from daecore.term.rendering import step
@@ -82,11 +82,8 @@ class _Task:
         if total <= 0 or done >= total:
             self._end_measure()
             return
-        if not self._in_flow:
-            self.set_note(measured(done, total, unit=unit))
-            return
         if self._bar is None:
-            self._bar = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0)
+            self._bar = self._bar_factory(self.label, total, stream=self._s, unit=unit, started=self._t0, settle=False)
             self._bar.__enter__()
         self._bar.update(done)
 
@@ -100,8 +97,7 @@ class _Task:
         text = safe_text(text or '').strip()
         if text == self._note or self._done:
             return
-        if self._in_flow:
-            self._end_measure()
+        self._end_measure()
         self._note = text
         event = ProgressEvent(self.label, note=text)
         _notify(self._observer, event)

@@ -13,16 +13,15 @@ from tests.term.streams import ColorTTY
 
 
 @pytest.mark.parametrize('width', [24, 40, 80, 140])
-def test_progress_keeps_label_counts_time_and_note(monkeypatch, width):
+def test_progress_keeps_label_counts_time_and_place(monkeypatch, width):
     monkeypatch.setenv('NO_COLOR', '1')
     monkeypatch.setenv('COLUMNS', str(width))
     clock = [0.0]
     monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     label = 'Embedding source documents and saved memories'
-    note = 'Waiting for memory to become available'
     stream = ColorTTY()
     with term.Progress(label, 9876, stream=stream) as progress:
-        progress.set_note(note)
+        progress.set_place('notes/2026.md')
         for elapsed, done in [(14, 300), (29, 617), (42, 900), (58, 1234)]:
             clock[0] = elapsed
             stream.seek(0)
@@ -31,7 +30,7 @@ def test_progress_keeps_label_counts_time_and_note(monkeypatch, width):
         frame = stream.getvalue()
     assert all(cell_len(row) <= width - 2 for row in frame.splitlines())
     compact = ''.join(frame.split())
-    for text in (label, note, '1,234/9,876', '12%', '58s', 'left'):
+    for text in (label, 'notes/2026.md', '1,234/9,876', '12%', '58s', 'left'):
         assert ''.join(text.split()) in compact
     assert frame.index('58s') < frame.index('1,234')
 
@@ -56,7 +55,7 @@ def test_a_bar_that_takes_over_a_loaders_wait_keeps_its_time(monkeypatch):
     stream = ColorTTY()
     with term.Progress('Analyzing', 10, stream=stream, started=45.0) as progress:
         progress.update(5)
-    assert '5.0s' in stream.getvalue().splitlines()[0]
+    assert '· 5s ' in stream.getvalue().splitlines()[0]
 
 
 def test_live_details_wrap_and_disappear_after_stage_change(monkeypatch):
@@ -70,7 +69,7 @@ def test_live_details_wrap_and_disappear_after_stage_change(monkeypatch):
         plain = '\n'.join(redrawn(stream))
         assert 'stored data' in plain
         assert 'saved memories' in plain
-        assert re.search(r'· \d+\.\ds', plain), plain  # the timer stays beside the work
+        assert re.search(r'· \d+s', plain), plain  # the timer stays beside the work
         flow.stage('verify', 'Finishing')
         screen = '\n'.join(terminal_screen(stream.getvalue()))
         assert 'stored data' not in screen
@@ -164,18 +163,18 @@ def test_summary_survives_an_unavailable_terminal_probe():
 
 def test_progress_without_a_terminal_reaches_an_observer():
     seen = []
-    with term.observe_progress(lambda event: seen.append((event.label, event.done, event.total, event.note))):
+    with term.observe_progress(lambda event: seen.append((event.label, event.done, event.total, event.note or event.place))):
         with term.task('Planning sources', stream=io.StringIO()) as loader:
             loader.set_note('3 planned')
         with term.Progress('Embedding texts', 4, stream=io.StringIO()) as bar:
             bar.update(2)
-            bar.set_note('2 reused')
+            bar.set_place('notes.md')
     with term.Progress('Embedding texts', 4, stream=io.StringIO()) as bar:
         bar.update(4)
 
     assert seen == [
         ('Planning sources', None, None, ''), ('Planning sources', None, None, '3 planned'),
-        ('Embedding texts', 2, 4, ''), ('Embedding texts', 2, 4, '2 reused'),
+        ('Embedding texts', 2, 4, ''), ('Embedding texts', 2, 4, 'notes.md'),
     ]
 
 
@@ -185,4 +184,4 @@ def test_a_failing_progress_observer_never_reaches_the_work():
 
     with term.observe_progress(broken), term.Progress('Embedding texts', 1, stream=io.StringIO()) as bar:
         bar.update(1)
-        bar.set_note('done')
+        bar.set_place('notes.md')

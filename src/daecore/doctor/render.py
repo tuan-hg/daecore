@@ -59,6 +59,9 @@ _MARKS = {
     AreaPresentation.UNVERIFIED: ("▲", ("yellow", "bold")),
 }
 _DIAGNOSTICS = (('findings', 'Finding'), ('repairs', 'Repair'), ('breaches', 'Breach'))
+# A check's mark stands under its area's text, and everything about the check under the check's own.
+_CHECK = ' ' * 6
+_BENEATH = ' ' * 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,23 +74,18 @@ class _Page:
 
     def beneath(self, text: str, *, dim: bool = False, least: int = 1) -> list[str]:
         """``text`` wrapped under a check's own text, like every other screen's problems."""
-        lines = term.wrap_text(safe_text(text), max(least, self.width - 6))
-        return ['      ' + (term.style(line, 'dim', stream=self.stream) if dim else line) for line in lines]
+        lines = term.wrap_text(safe_text(text), max(least, self.width - len(_BENEATH)))
+        return [_BENEATH + (term.style(line, 'dim', stream=self.stream) if dim else line) for line in lines]
 
 
 def _row_lines(check: CheckResult, page: _Page) -> list[str]:
     """A check's mark and name; anything but a pass adds a dim dash and its reason."""
     stream = page.stream
     glyph, styles = _MARKS[AreaPresentation.UNVERIFIED if check.evidence_gap else AreaPresentation(check.verdict.value)]
-    mark, name = term.style(term.glyph(glyph, stream), *styles, stream=stream), safe_text(check.name)
-    if check.verdict is DoctorVerdict.PASS:
-        head, *rest = term.wrap_text(name, max(1, page.width - 6))
-    else:
-        reason = safe_text(check.message or message_for_reason(check.reason_code))
-        head, *rest = term.wrap_text(f"{name} {term.glyph('—', stream)} {reason}", max(1, page.width - 6))
-        head = head[:len(name)] + term.style(head[len(name):], 'dim', stream=stream)
-        rest = [term.style(line, 'dim', stream=stream) for line in rest]
-    return [f'    {mark} {head}', *('      ' + line for line in rest)]
+    text = f'{term.style(term.glyph(glyph, stream), *styles, stream=stream)} {safe_text(check.name)}'
+    if check.verdict is not DoctorVerdict.PASS:
+        text = term.with_reason(text, safe_text(check.message or message_for_reason(check.reason_code)), stream)
+    return term.wrap_row(text, page.width, prefix=_CHECK, hang=_BENEATH + '  ').split('\n')
 
 
 def _timing_lines(check: CheckResult, page: _Page, seconds: float | None) -> list[str]:
@@ -98,7 +96,7 @@ def _timing_lines(check: CheckResult, page: _Page, seconds: float | None) -> lis
     if observed is None:
         return []
     took = '' if seconds is None else f' · {term.fmt_secs(seconds)}'
-    return ["      " + term.style(f"checked {term.format_when(observed)}{took}", "dim", stream=page.stream)]
+    return [_BENEATH + term.style(f"checked {term.format_when(observed)}{took}", "dim", stream=page.stream)]
 
 
 def check_lines(check: CheckResult, *, width: int, verbose: bool, stream, seconds: float | None = None) -> list[str]:
@@ -115,7 +113,7 @@ def check_lines(check: CheckResult, *, width: int, verbose: bool, stream, second
         for detail in check.details:
             lines += page.beneath(detail)
     if problem and check.action:
-        lines += term.fix_lines(_fix_text(check.action), indent="      ", width=max(23, width), stream=stream)
+        lines += term.fix_lines(_fix_text(check.action), indent=_BENEATH, width=max(23, width), stream=stream)
     if verbose:
         lines += _timing_lines(check, page, seconds)
     return lines

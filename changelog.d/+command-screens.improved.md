@@ -1,1 +1,1 @@
-Changed how command screens look: a smaller, sharper logo, a last line that is green after a success and red after a failure, times without a tenth from ten seconds up, and a `daecore doctor` result that starts with any failed check.
+Changed how command screens look: a smaller, sharper logo, a running line that keeps its time, bar and numbers in place, a last line in green after a success and in red after a failure, whole seconds from ten seconds up, and a `daecore doctor` result that starts with any failed check.

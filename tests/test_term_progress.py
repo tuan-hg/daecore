@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import time
 import unittest
 from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from unittest import mock
 
 from daecore import term
 from daecore.term import ANSI_RE, Progress, bar_cells, fmt_eta_coarse, live_region
+from daecore.term.eta import Estimate
 from tests.term.shape import redrawn, terminal_screen
 
 
@@ -77,11 +79,11 @@ class TtyTests(unittest.TestCase):
                 for i in range(1, 5):
                     p.update(i)
         self.assertEqual(out.getvalue().splitlines(), [
-            '    embedding... - 0.0s  [######..................]  1/4 - 25%',
-            '    embedding... - 0.0s  [############............]  2/4 - 50%',
-            '    embedding... - 0.0s  [##################......]  3/4 - 75%',
-            '    embedding... - 0.0s  [########################]  4/4 - 100%',
-            '  embedding - 0.0s -- 4/4',  # B′: quiet settled row, no ok-glyph
+            '    embedding... - 0s       [#####................]  1/4 -  25%',
+            '    embedding... - 0s       [##########...........]  2/4 -  50%',
+            '    embedding... - 0s       [###############......]  3/4 -  75%',
+            '    embedding... - 0s       [#####################]  4/4 - 100%',
+            '    embedding - 0.0s -- 4/4',  # B′: quiet settled row, no ok-glyph
         ])
 
     def test_done_never_exceeds_total(self):
@@ -92,8 +94,8 @@ class TtyTests(unittest.TestCase):
             p.update(99)
             p.close()
         self.assertEqual(out.getvalue().splitlines(), [
-            '    x... - 0.0s  [########################]  3/3 - 100%',
-            '  x - 0.0s -- 3/3',
+            '    x... - 0s       [########################]  3/3 - 100%',
+            '    x - 0.0s -- 3/3',
         ])
 
     def test_update_after_close_is_ignored(self):
@@ -143,11 +145,8 @@ class TtyTests(unittest.TestCase):
             p.close()
         text = out.getvalue()
         clean = ANSI_RE.sub('', text).replace('\x1b[?25l', '').replace('\x1b[?25h', '')
-        # The transient bar left a settled result line. B′: the two-space
-        # indent marks it (bar frames render '⠙ embedding' — one space);
-        # no newline anchor, because Rich's non-SGR erase codes survive the
-        # SGR-only strip and sit glued before the line.
-        self.assertIn('  embedding', clean)
+        # No newline anchor: Rich's erase codes survive the strip and sit glued before the settled row.
+        self.assertIn('    embedding · ', clean)
         self.assertNotIn('✓ embedding', clean)  # quiet success, no ok-glyph
         self.assertTrue(text.endswith('\n'))
 
@@ -176,7 +175,7 @@ class TtyTests(unittest.TestCase):
                 p.close()
         self.assertIn('embedding', clean)
         self.assertIn('62%', clean)
-        self.assertIn('62/100 · 62%', clean)  # one compact count, then the share
+        self.assertIn(' 62/100 ·  62%', clean)  # as wide as the last count and share, so neither moves
         self.assertNotIn('/s', clean)       # no rate
 
 
@@ -338,7 +337,7 @@ class LiveLogBridgeTests(unittest.TestCase):
                         else:
                             bar = nested.enter_context(Progress('nested work', 10, stream=out))
                             bar.update(1)
-                            bar.set_note('detail')
+                            bar.set_place('detail')
                     # A nested indicator that cannot own the row renders its
                     # settled row above the outer one, never through it.
                     lines = [line for line in terminal_screen(out.getvalue()) if 'nested work' in line]
@@ -507,169 +506,83 @@ class EtaCoarseTests(unittest.TestCase):
         self.assertEqual(fmt_eta_coarse(90), '~2 min')
         self.assertEqual(fmt_eta_coarse(3900), '~1h 5m')
 
+    def _run(self, estimate, *samples):
+        """Feed ``(elapsed, done)`` samples and return the seconds left after the last one."""
+        for elapsed, done in samples:
+            left = estimate.update(elapsed, done, complete=False)
+        return left
+
     def test_eta_waits_for_stable_samples_and_counts_down_once_shown(self):
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'embedding', 1000, stream=out,
-                eta_min_elapsed=5.0, eta_min_updates=2,
-            )
-            now[0] = 1.0
-            p.update(100)
-            self.assertIsNone(p._eta_seconds)
-            now[0] = 6.0
-            p.update(200)
-            # The first two lifetime projections disagree sharply, so showing
-            # either one would be false precision.
-            self.assertIsNone(p._eta_seconds)
-            now[0] = 11.0
-            p.update(300)
-            first = p._eta_seconds
-            self.assertIsNotNone(first)
-            now[0] = 16.0
-            p.update(400)
-            self.assertLess(p._eta_seconds, first)
-            p.close()
+        estimate = Estimate(1000, min_elapsed=5.0, min_updates=2)
+        self.assertIsNone(self._run(estimate, (1.0, 100)))
+        # The first two lifetime projections disagree sharply, so showing
+        # either one would be false precision.
+        self.assertIsNone(self._run(estimate, (6.0, 200)))
+        first = self._run(estimate, (11.0, 300))
+        self.assertIsNotNone(first)
+        self.assertLess(self._run(estimate, (16.0, 400)), first)
 
     def test_eta_hides_when_a_slowdown_invalidates_the_locked_finish(self):
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'embedding', 1000, stream=out,
-                eta_min_elapsed=1.0, eta_min_updates=2,
-            )
-            for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
-                now[0] = elapsed
-                p.update(done)
-            self.assertIsNotNone(p._eta_seconds)
-
-            # A severe sustained slowdown would require moving the displayed
-            # finish later. Hiding the stale ETA is more honest than raising it
-            # or continuing to count down toward a finish that is no longer
-            # credible.
-            now[0] = 45.0
-            p.update(310)
-            self.assertIsNone(p._eta_seconds)
-            p.close()
+        estimate = Estimate(1000, min_elapsed=1.0, min_updates=2)
+        self.assertIsNotNone(self._run(estimate, (5.0, 100), (10.0, 200), (15.0, 300)))
+        # A severe sustained slowdown would require moving the displayed
+        # finish later. Hiding the stale ETA is more honest than raising it
+        # or continuing to count down toward a finish that is no longer
+        # credible.
+        self.assertIsNone(self._run(estimate, (45.0, 310)))
 
     def test_eta_follows_a_speedup_down_instead_of_holding_a_stale_finish(self):
         # A run that accelerates mid-flight (vector reuse kicking in, models
         # warmed) must not keep counting down toward the early conservative
-        # lock — that is how a bar reads "~20 min" at the moment the work
+        # lock: that is how a bar reads "~20 min" at the moment the work
         # actually completes.
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'embedding', 1000, stream=out,
-                eta_min_elapsed=1.0, eta_min_updates=2,
-            )
-            # Slow, consistent start locks a distant finish (~50s total).
-            for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
-                now[0] = elapsed
-                p.update(done)
-            locked = p._eta_seconds
-            self.assertIsNotNone(locked)
-
-            # A dramatic speedup: most of the remaining work lands at 16s.
-            now[0] = 16.0
-            p.update(980)
-            self.assertIsNotNone(p._eta_seconds)
-            self.assertLess(p._eta_seconds, locked)
-            self.assertLess(p._eta_seconds, 5.0)
-            p.close()
+        estimate = Estimate(1000, min_elapsed=1.0, min_updates=2)
+        # Slow, consistent start locks a distant finish (~50s total).
+        locked = self._run(estimate, (5.0, 100), (10.0, 200), (15.0, 300))
+        self.assertIsNotNone(locked)
+        # A dramatic speedup: most of the remaining work lands at 16s.
+        left = self._run(estimate, (16.0, 980))
+        self.assertLess(left, locked)
+        self.assertLess(left, 5.0)
 
     def test_eta_returns_after_an_overrun_instead_of_vanishing_for_the_run(self):
         # The locked finish only ever ratchets DOWN while elapsed only grows,
         # so an overrun used to extinguish the ETA permanently: the bar ran to
         # 100% with no estimate at all. An overrun now retires the spent lock
         # and re-measures instead.
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'embedding', 1000, stream=out,
-                eta_min_elapsed=1.0, eta_min_updates=2,
-            )
-            for elapsed, done in ((5.0, 100), (10.0, 200), (15.0, 300)):
-                now[0] = elapsed
-                p.update(done)
-            self.assertIsNotNone(p._eta_seconds)  # ~50s finish locked
-
-            # A hard slowdown first hides the promise, then outlives it.
-            for elapsed, done in ((30.0, 330), (60.0, 360)):
-                now[0] = elapsed
-                p.update(done)
-            self.assertIsNone(p._eta_seconds)
-            self.assertEqual(p._eta_epochs, 1)  # spent lock retired, not frozen
-
-            # Steady work at the new rate earns a fresh promise.
-            for elapsed, done in ((90.0, 390), (120.0, 420), (150.0, 450)):
-                now[0] = elapsed
-                p.update(done)
-            self.assertIsNotNone(p._eta_seconds)
-            p.close()
+        estimate = Estimate(1000, min_elapsed=1.0, min_updates=2)
+        self.assertIsNotNone(self._run(estimate, (5.0, 100), (10.0, 200), (15.0, 300)))  # ~50s finish locked
+        # A hard slowdown first hides the promise, then outlives it.
+        self.assertIsNone(self._run(estimate, (30.0, 330), (60.0, 360)))
+        self.assertEqual(estimate.epochs, 1)  # spent lock retired, not frozen
+        # Steady work at the new rate earns a fresh promise.
+        self.assertIsNotNone(self._run(estimate, (90.0, 390), (120.0, 420), (150.0, 450)))
 
     def test_a_new_promise_waits_for_the_settling_window_after_an_overrun(self):
         # The bound on re-lock churn: under sustained collapse every new lock
         # is also overrun, so the settling window is what keeps the ETA from
         # strobing on and off.
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'embedding', 1000, stream=out,
-                eta_min_elapsed=20.0, eta_min_updates=1,
-            )
-            for elapsed, done in ((20.0, 100), (40.0, 200)):
-                now[0] = elapsed
-                p.update(done)
-            self.assertIsNotNone(p._eta_seconds)
+        estimate = Estimate(1000, min_elapsed=20.0, min_updates=1)
+        self.assertIsNotNone(self._run(estimate, (20.0, 100), (40.0, 200)))
+        self._run(estimate, (210.0, 210))  # outlives the ~200s finish
+        self.assertEqual(estimate.epochs, 1)
+        # Inside the new epoch's settling window: still silent, however many updates arrive.
+        for sample in ((215.0, 250), (220.0, 290), (225.0, 330)):
+            self.assertIsNone(self._run(estimate, sample))
+        self.assertIsNotNone(self._run(estimate, (235.0, 410)))  # 25s of the epoch elapsed, past the 20s window
 
-            now[0] = 210.0  # outlives the ~200s finish
-            p.update(210)
-            self.assertEqual(p._eta_epochs, 1)
-
-            # Inside the new epoch's settling window: still silent, however
-            # many updates arrive.
-            for elapsed, done in ((215.0, 250), (220.0, 290), (225.0, 330)):
-                now[0] = elapsed
-                p.update(done)
-                self.assertIsNone(p._eta_seconds)
-
-            now[0] = 235.0  # 25s of epoch elapsed — past the 20s window
-            p.update(410)
-            self.assertIsNotNone(p._eta_seconds)
-            p.close()
-
-    def test_eta_can_be_disabled_for_non_uniform_work_units(self):
-        now = [0.0]
-        out = _Stream(tty=True)
-        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
-                mock.patch('daecore.term.progress.time.monotonic',
-                           side_effect=lambda: now[0]):
-            p = Progress(
-                'preparing source files', 100, stream=out,
-                eta_min_elapsed=0.0, eta_min_updates=1, show_eta=False,
-            )
-            for elapsed, done in ((10.0, 10), (20.0, 20), (30.0, 30)):
-                now[0] = elapsed
-                p.update(done)
-            self.assertIsNone(p._eta_seconds)
-            self.assertNotIn('~', out.getvalue())
-            p.close()
+    def test_time_left_closes_the_row_and_can_be_left_out(self):
+        for shown in (True, False):
+            with self.subTest(show_eta=shown):
+                now, out = [0.0], _Stream(tty=True)
+                with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False), \
+                        mock.patch('daecore.term.progress.time.monotonic', side_effect=lambda now=now: now[0]):
+                    with Progress('indexing', 100, stream=out, show_eta=shown) as p:
+                        for elapsed, done in ((10.0, 10), (20.0, 20), (30.0, 30), (40.0, 40), (50.0, 50)):
+                            now[0] = elapsed
+                            p.update(done)
+                last = [line for line in out.getvalue().splitlines() if ' 50%' in line][0]
+                self.assertEqual(last.endswith(' - ~50s left'), shown, last)
 
 
 class UnicodeBarTests(unittest.TestCase):
@@ -692,17 +605,18 @@ class UnicodeBarTests(unittest.TestCase):
 
     def test_full_render_on_utf8_has_bar_and_color(self):
         # The color-TTY tier's composed row: a UTF-8 color stream yields a
-        # drawn bar + color, and a full bar reads 100%.
+        # drawn bar + color, and a full bar reads 100% once it has glided there.
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)  # NO_COLOR short-circuits use_color first
             out = _Utf8Tty()
             p = Progress('embedding', 4, stream=out)
             try:
                 p.update(4)
-                self.assertIn('100%', '\n'.join(redrawn(out)))
+                with mock.patch('time.monotonic', return_value=time.monotonic() + 1):
+                    self.assertRegex('\n'.join(redrawn(out)), '▮{10,}  4/4 · 100%')
             finally:
                 p.close()
-        self.assertIn(term.style('▮' * 24, 'bold', stream=out), out.getvalue())
+        self.assertRegex(out.getvalue(), '\x1b\\[1m▮{10,}\x1b\\[0m')
 
 
 if __name__ == '__main__':

@@ -39,8 +39,6 @@ class Progress:
         total: int | None,
         *,
         stream=None,
-        eta_min_elapsed: float = 8.0,
-        eta_min_updates: int = 3,
         show_eta: bool = True,
         counts: bool = True,
         unit: str | None = None,
@@ -62,8 +60,8 @@ class Progress:
         # A bar that takes over a loader's wait under the same label keeps its time.
         self._start = time.monotonic() if started is None else started
         self._done = 0
-        self._place = self._note = ''
-        self._estimate = Estimate(self.total, max(0.0, float(eta_min_elapsed)), max(1, int(eta_min_updates)))
+        self._place = ''
+        self._estimate = Estimate(self.total)
         self._closed = False
         self._in_flow = False
         self._use: RowUse | None = None
@@ -74,18 +72,10 @@ class Progress:
     def _has_work(self) -> bool:
         return self.total > 0 or self.tally is not None
 
-    @property
-    def _eta_seconds(self) -> float | None:
-        return self._estimate.seconds
-
-    @property
-    def _eta_epochs(self) -> int:
-        return self._estimate.epochs
-
     def _event(self) -> ProgressEvent:
-        return ProgressEvent(self.label, self._done, None if self.tally is not None else self.total, self._note, self.unit,
-                             self.tally, self._place, self.heading, self._estimate.seconds,
-                             self.counts)
+        return ProgressEvent(self.label, self._done, None if self.tally is not None else self.total, unit=self.unit,
+                             tally=self.tally, place=self._place, heading=self.heading, left=self._estimate.seconds,
+                             counts=self.counts)
 
     def _show(self) -> None:
         """Give the row its first event, whether or not the bar was entered as a context."""
@@ -114,15 +104,8 @@ class Progress:
         if not self._closed and self._shown is not None:
             self._shown.update(event)
 
-    def set_note(self, text: str) -> None:
-        """Change or clear the transient note without writing it into a captured log."""
-        text = safe_text(text or '').strip()
-        if not self._closed and text != self._note:
-            self._note = text
-            self._publish()
-
     def set_place(self, text: str) -> None:
-        """Show the current location on the same row as the measured work."""
+        """Show beneath the bar where the work is now. It never reaches a captured log."""
         text = safe_text(text or '').strip()
         if not self._closed and text != self._place:
             self._place = text

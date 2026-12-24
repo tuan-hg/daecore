@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from daecore.term._console import console_for
-from daecore.term.capabilities import glyph
-from daecore.term.formatting import fmt_secs, measured
-from daecore.term.loader import frame, working
-from daecore.term.tables import bar_cells
+from daecore.term.capabilities import live_width
+from daecore.term.events import ProgressEvent
+from daecore.term.formatting import fmt_secs
+from daecore.term.rendering import step_rows
+from daecore.term.running import Redrawn, Running
 from daecore.term.wrapping import visible_len
+
+_STATUS = {'ok': 'ok', 'failed': 'fail', 'unfinished': 'warn'}
 
 
 def literal_transcript_line(line):
@@ -62,53 +65,37 @@ def progress_screen(stream, render):
                 screen=True, refresh_per_second=20, redirect_stdout=False, redirect_stderr=False)
 
 
-def progress_frame(*, title, elapsed, running, completed, height, stream, steps=None, total_elapsed=None):
-    """Setup's full-screen progress, drawn with the shared rows: finished
-    steps with their time, then the loader or the bar row for the step that
-    is running. ``steps`` is ``(current, total)`` once the plan is approved,
-    and ``total_elapsed`` the time since setup began."""
+def finished_steps(completed, *, limit, stream):
+    """The newest ``limit`` finished steps as every command shows them, after how many came before."""
+    shown = completed[-limit:]
+    rows = [f'    {len(completed) - len(shown)} earlier steps completed'] if len(shown) < len(completed) else []
+    for label, result, seconds in shown:
+        rows += step_rows(_STATUS.get(result.status, 'skip'), label, detail=result.note or None,
+                          elapsed=fmt_secs(seconds) if seconds is not None else None, stream=stream)
+    return rows
+
+
+class StepRow:
+    """The step in progress: its bar while the work inside it is measured, and otherwise its name above what it does
+    now. The time is always the step's own."""
+
+    def __init__(self, stream, *, since: float) -> None:
+        self._stream, self._row = stream, Redrawn(stream, since=since)
+
+    def draw(self, label: str, inside: Running | None, *, began: float) -> str:
+        if inside is None or not inside.is_measured:
+            inside = Running(ProgressEvent(label, place=' · '.join(filter(None, inside.words)) if inside else ''))
+        return self._row.draw(inside, live_width(self._stream), began=began)
+
+
+def progress_frame(rows, *, place):
+    """Setup's full screen while it works: its name and ``place``, then ``rows`` of terminal text, and how to stop it."""
     from rich.console import Group
     from rich.layout import Layout
     from rich.text import Text
 
-    dot = glyph('·', stream)
-    place = [f'step {steps[0]} of {steps[1]}'] if steps else []
-    if total_elapsed is not None:
-        place.append(fmt_secs(total_elapsed))
-    rows = [Text.assemble(('  Daecore setup', 'bold'), (f'   {f" {dot} ".join(place)}' if place else '', 'dim')), Text('')]
-    visible = completed[-max(1, height - 10):]
-    if len(visible) < len(completed):
-        rows.append(Text(f'     {len(completed) - len(visible)} earlier steps completed', style='dim'))
-    marks = {'failed': ('✗', 'red'), 'unfinished': ('▲', 'yellow')}
-    for label, result, seconds in visible:
-        took = (f' {dot} {fmt_secs(seconds)}', 'dim') if seconds is not None else ('', '')
-        if result.status == 'ok':
-            rows.append(Text.assemble(f'     {label}', took))
-            continue
-        mark, color = marks.get(result.status, ('‒', 'dim'))
-        rows.append(Text.assemble('   ', (glyph(mark, stream), color), f' {label}', took))
-        if result.note:
-            rows.append(Text(f'       {result.note}', style='dim'))
-    rows.append(Text.assemble('  ', (frame(elapsed, stream), 'bold'), f' {working(title)}  ', (fmt_secs(elapsed), 'dim')))
-    if running is not None and running.is_measured:
-        work = running.event
-        if work.heading is not None:
-            heading, detail = work.heading
-            rows.append(Text.assemble('     ', (heading, 'bold'), (f' {dot} {detail}' if detail else '', 'dim')))
-        if work.total is None:
-            row = Text.assemble(f'     {working(work.label)}', (f' {dot} {work.done or 0:,} {work.tally}', 'dim'))
-        else:
-            pct = work.done * 100 // work.total if work.total else 0
-            row = Text.assemble(f'     {working(work.label)}  ',
-                                Text.from_ansi(bar_cells(work.done, work.total, width=16, stream=stream)),
-                                f'  {measured(work.done, work.total, unit=work.unit)} ', (f'{dot} {pct}%', 'dim'))
-        for trail in (work.place, work.note):
-            if trail:
-                row.append(f'  {trail}', style='dim')
-        rows.append(row)
-    elif running is not None:
-        rows.append(Text('     ' + f' {dot} '.join(item for item in running.words if item), style='dim'))
+    head = Text.assemble(('  Daecore setup', 'bold'), (f'   {place}' if place else '', 'dim'))
     layout = Layout()
-    layout.split_column(Layout(Group(*rows)), Layout(
+    layout.split_column(Layout(Group(head, Text(''), Text.from_ansi('\n'.join(rows)))), Layout(
         Text.assemble('  ', ('ctrl-c', 'bold'), (' stops setup; finished steps are kept', 'dim')), size=3))
     return layout

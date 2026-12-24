@@ -33,6 +33,12 @@ def fmt_secs(seconds: float) -> str:
     return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
 
 
+def fmt_clock(seconds: float) -> str:
+    """The time of work that still runs: whole seconds, so its row holds still between them."""
+    minutes, rest = divmod(int(max(0.0, seconds)), 60)
+    return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
+
+
 def fmt_eta_coarse(seconds: float) -> str:
     if seconds < 5:
         return ''

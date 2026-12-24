@@ -71,6 +71,7 @@ from daecore.term.styled_text import (  # noqa: F401
     command,
     fix_lines,
     for_details,
+    with_reason,
 )
 from daecore.term.tables import (  # noqa: F401
     bar_cells,
@@ -86,6 +87,7 @@ from daecore.term.verdicts import (  # noqa: F401
 )
 from daecore.term.wrapping import (  # noqa: F401
     ANSI_RE,
+    wrap_row,
     wrap_text,
 )
 

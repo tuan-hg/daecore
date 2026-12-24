@@ -13,20 +13,19 @@ class EncodedTTY(io.TextIOWrapper):
 
 
 @pytest.mark.parametrize('encoding', ['ascii', 'cp437', 'utf-8'])
-def test_report_and_wrapped_progress_note_obey_stream_encoding(monkeypatch, encoding):
+def test_a_report_and_a_place_cut_to_one_row_obey_stream_encoding(monkeypatch, encoding):
     monkeypatch.setenv('NO_COLOR', '1')
     monkeypatch.setenv('COLUMNS', '48')
     output = io.BytesIO()
     with EncodedTTY(output, encoding=encoding, errors='strict', newline='\n', write_through=True) as stream:
         term.report([('warn', 'Long label ' * 8, 'Required action stays complete')], stream=stream)
         with term.Progress('Copy', 10, stream=stream) as progress:
+            progress.set_place('a long folder/' * 9 + 'last file.md')
             progress.update(1)
-            progress.set_note('A long temporary progress note ' * 5)
         text = output.getvalue().decode(encoding)
         assert 'Required action stays complete' in text
         assert 'Long label' in text
-        assert 'A long' in text
-        assert text.count('temporary') == 5
+        assert 'last file.md' in text and text.count('a long folder/') < 9
         assert '\x1b[' not in text
 
 

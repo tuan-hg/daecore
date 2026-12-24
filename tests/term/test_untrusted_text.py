@@ -79,7 +79,7 @@ def test_error_and_work_renderers_escape_data(surface, monkeypatch):
         term.step('fail', PAYLOAD, detail=PAYLOAD, path=PAYLOAD, fix=PAYLOAD, elapsed=PAYLOAD, stream=output)
     else:
         with term.Progress(PAYLOAD, 2, stream=output) as progress:
-            progress.set_note(PAYLOAD)
+            progress.set_place(PAYLOAD)
             progress.update(1)
     rendered = output.getvalue()
     assert all(ch not in rendered for ch in ('\x1b', '\x07', '\r', '\u202e'))

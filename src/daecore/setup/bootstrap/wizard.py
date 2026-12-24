@@ -43,6 +43,8 @@ def available(opts) -> bool:
 
 class InstallWizard:
     def __init__(self, *, stream=None, input=None, output=None):
+        from daecore.term.wizard import StepRow
+
         self.stream = stream or sys.stdout
         self.input, self.output = input, output
         self.transcript = Transcript()
@@ -54,6 +56,7 @@ class InstallWizard:
         self.completed = []
         self.current = 'Checking this device'
         self.began = self.started = time.monotonic()
+        self.row = StepRow(self.stream, since=self.began)
         self.result = None
         self.plan = None
 
@@ -71,16 +74,17 @@ class InstallWizard:
 
     def _progress(self):
         from daecore.term.capabilities import term_width
-        from daecore.term.wizard import progress_frame
+        from daecore.term.formatting import fmt_clock
+        from daecore.term.wizard import finished_steps, progress_frame
 
         if self.live is not None:
             self.live.console.width = max(1, term_width(self.stream) - 1)
-        now = time.monotonic()
+        height = self.live.console.height if self.live else 24
         total = len(self.plan.nodes) if self.plan is not None and getattr(self.plan, 'nodes', None) else None
-        return progress_frame(title=self.current, elapsed=now - self.started, running=self.flow.working,
-                              completed=self.completed, height=self.live.console.height if self.live else 24,
-                              stream=self.transcript, total_elapsed=now - self.began,
-                              steps=(min(len(self.completed) + 1, total), total) if total else None)
+        step = f'step {min(len(self.completed) + 1, total)} of {total}' if total else None
+        rows = finished_steps(self.completed, limit=max(1, height - 10), stream=self.stream)
+        return progress_frame([*rows, self.row.draw(self.current, self.flow.working, began=self.started)],
+                              place=' · '.join(filter(None, (step, fmt_clock(time.monotonic() - self.began)))))
 
     def step(self, label, result=None):
         if result is None:

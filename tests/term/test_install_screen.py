@@ -70,6 +70,7 @@ def test_the_copies_keep_the_terminal_packages_timing_frames_and_words():
     assert install._CODES.items() <= capabilities._CODES.items()
     for seconds in (0.04, 4.25, 9.94, 9.96, 23.4, 59.97, 64.4, 3600.0):
         assert install.fmt_secs(seconds) == formatting.fmt_secs(seconds)
+        assert install.fmt_clock(seconds) == formatting.fmt_clock(seconds)
     for value in ('0.3.1', 'v0.3.1'):
         assert install.version(value) == formatting.version(value)
 
@@ -101,7 +102,7 @@ def test_a_problem_and_its_verdict_match_the_terminal_package(stream, frozen, mo
     else:
         # A captured stream keeps a reason beside its problem; the install screen puts it beneath.
         mark = capabilities.glyph('✗', expected)
-        expected.write(f'  {mark} Could not install v0.3.1\n    no route to the index\n    fix: daecore update\n')
+        expected.write(f'  {mark} Could not install v0.3.1\n      no route to the index\n    fix: daecore update\n')
     verdict = rendering.verdict_line('failed', 'Failed', expected)
     expected.write('\n' + _timed(verdict, '12s', expected) + '\n')
     assert stream.getvalue() == expected.getvalue()
@@ -131,7 +132,7 @@ def test_the_loader_row_matches_the_terminal_package(monkeypatch, frozen):
     for elapsed in (1.0, 1.2, 9.96, 41.25, 59.97, 64.4):
         now = started + elapsed
         for label, row in (('Installing v0.3.1', screen._row(now)), ('Checking for updates', gate._row(now))):
-            body = _timed(loader.working(label), formatting.fmt_secs(elapsed), stream)
+            body = _timed(loader.working(label), formatting.fmt_clock(elapsed), stream)
             frame = capabilities.style(loader.frame(elapsed - _shipped(loader, 'DELAY'), stream), 'bold', stream=stream)
             assert row == loader.lead(stream) + frame + ' ' + body
 
@@ -153,7 +154,7 @@ def test_a_pipe_gets_the_rows_that_stay_and_no_loader(monkeypatch):
     screen.work('Installing v0.3.0')
     time.sleep(0.05)
     screen.done('Installed v0.3.0')
-    assert re.fullmatch(r'Setting up home\n  Installed v0\.3\.0 · \d+\.\ds\n', stream.getvalue())
+    assert re.fullmatch(r'Setting up home\n    Installed v0\.3\.0 · \d+\.\ds\n', stream.getvalue())
 
 
 def test_a_terminal_without_animation_gets_one_line_for_a_step_past_its_first_second(monkeypatch):
@@ -221,7 +222,7 @@ def test_the_handovers_step_keeps_its_clock_and_its_line_in_the_install_stage(mo
     stage.work('Installing')
     time.sleep(0.05)
     stage.done('Installed')
-    assert re.fullmatch(r'Setting up home\n    Installing\.\.\.\n  Installed (·|-) 4\.0s\n', stream.getvalue()), \
+    assert re.fullmatch(r'Setting up home\n    Installing\.\.\.\n    Installed (·|-) 4\.0s\n', stream.getvalue()), \
         'one title, one line for the step, and its time from the handover on'
 
 

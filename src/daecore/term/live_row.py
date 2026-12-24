@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from contextlib import suppress
 
-from daecore.term.capabilities import LiveDimensions, style, use_color, use_unicode
+from daecore.term.capabilities import LiveDimensions, use_color, use_unicode
 from daecore.term.events import ProgressEvent
 from daecore.term.live_region import (
     _ROWS,
@@ -20,9 +20,9 @@ from daecore.term.live_region import (
     _stop_renderer,
     row_of,
 )
-from daecore.term.loader import Hold, appear_at, frame, plain_line
+from daecore.term.loader import Hold, appear_at, plain_line
 from daecore.term.output import is_terminal
-from daecore.term.running import Running
+from daecore.term.running import Canvas, Redrawn, Running
 from daecore.term.safety import safe_text
 
 
@@ -72,7 +72,7 @@ class _Lines:
 
     def _frame(self, running: Running) -> tuple:
         event = running.event
-        return event.done * 100 // event.total // 10 if event.total else 0, event.note, self._width.read()
+        return event.done * 100 // event.total // 10 if event.total else 0, self._width.read()
 
     def _tell_at(self, since: float) -> None:
         self._hold = Hold(self._s, self._line, at=appear_at(since))
@@ -83,7 +83,7 @@ class _Lines:
         if not running.is_measured:
             return plain_line(*running.words, self._s)
         running.told = self._frame(running)
-        return running.rows(width=self._width.read(), stream=self._s) + '\n'
+        return running.rows(Canvas(self._s, self._width.read())) + '\n'
 
     def _leave(self) -> None:
         hold, self._hold = self._hold, None
@@ -100,6 +100,7 @@ class _Animated:
 
     def __init__(self, stream, since: float) -> None:
         self._s, self._since = stream, since
+        self._row = Redrawn(stream, since=since)
         self._running: Running | None = None
         self.live = None
 
@@ -118,11 +119,8 @@ class _Animated:
         """The row redraws many times a second, so a new count needs no redraw of its own."""
 
     def _drawn(self, width: int) -> str:
-        now, running = time.monotonic(), self._running
-        if running is None or now < self._since:
-            return ''
-        mark = style(frame(now - self._since, self._s), 'bold', stream=self._s)
-        return running.rows(width=width, stream=self._s, mark=mark)
+        running = self._running
+        return '' if running is None or time.monotonic() < self._since else self._row.draw(running, width)
 
     def _signature(self) -> tuple:
         """What a row taller than the terminal is written again for: another step, or a tenth of its work."""
@@ -130,7 +128,7 @@ class _Animated:
         if running is None:
             return ()
         event = running.event
-        return event.label, event.note, event.done * 100 // event.total // 10 if event.total else event.done
+        return *running.words, event.done * 100 // event.total // 10 if event.total else event.done
 
     def _clear(self) -> None:
         live, self.live = self.live, None

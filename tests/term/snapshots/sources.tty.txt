@@ -12,7 +12,7 @@ Agent memory
   Claude Code · Atlas  200 memories
                 Codex  66 memories
   · 1 more Claude Code memory folder found, not connected
-    daecore sources -v for details
+      daecore sources -v for details
 
 ▲ automatic sync on · 1 workspace · 2 agent memory sources · needs attention ·
   <t>

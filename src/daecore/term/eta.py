@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 @dataclass
 class Estimate:
     total: int
-    min_elapsed: float
-    min_updates: int
+    min_elapsed: float = 8.0
+    min_updates: int = 3
     seconds: float | None = None
     epochs: int = 0
     _start: float = 0.0

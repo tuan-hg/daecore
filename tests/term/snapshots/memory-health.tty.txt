@@ -13,8 +13,8 @@ Needs attention
 
 Checks
   · 2 code references missing for under a day
-    a code reference flags its memory once it has been missing from every
-    workspace for 24 hours
+      a code reference flags its memory once it has been missing from every
+      workspace for 24 hours
 
 Composition
            saved  982

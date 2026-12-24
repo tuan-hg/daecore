@@ -11,22 +11,21 @@ from daecore.setup.bootstrap.transcript import Transcript
 
 
 @pytest.mark.parametrize('total, tally', [(10, None), (None, 'found')])
-def test_note_changes_reach_the_wizard_without_a_count_update(total, tally):
+def test_a_new_place_reaches_the_wizard_without_a_count_update(total, tally):
     stream = Transcript()
     seen = []
     with term.lifecycle('Setup', stream=stream) as flow, term.observe_progress(seen.append):
         with term.Progress('Reading', total, tally=tally, stream=stream) as bar:
             bar.update(2)
             bar.set_place('notes')
-            bar.set_note('paused')
             shown = flow.working.event
             assert shown == seen[-1]
-            assert (shown.done, shown.place, shown.note) == (2, 'notes', 'paused')
-            bar.set_note('paused')
-            bar.set_note('')
+            assert (shown.done, shown.place) == (2, 'notes')
+            bar.set_place('notes')
+            bar.set_place('')
             assert flow.working.event == seen[-1]
-            assert flow.working.event.note == ''
-    assert [event.note for event in seen] == ['', '', 'paused', '']
+            assert flow.working.event.place == ''
+    assert [event.place for event in seen] == ['', 'notes', '']
 
 
 def test_observer_cannot_receive_late_changes_after_close():
@@ -35,11 +34,10 @@ def test_observer_cannot_receive_late_changes_after_close():
     with term.observe_progress(seen.append):
         with term.Progress('Reading', 5, stream=stream) as bar:
             bar.update(2)
-            bar.set_note('finishing')
+            bar.set_place('notes')
         settled = stream.getvalue()
         bar.update(4)
         bar.set_place('elsewhere')
-        bar.set_note('late')
         bar.close()
-    assert [(e.done, e.note, e.place) for e in seen] == [(2, '', ''), (2, 'finishing', '')]
+    assert [(e.done, e.place) for e in seen] == [(2, ''), (2, 'notes')]
     assert settled and stream.getvalue() == settled

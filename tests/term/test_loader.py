@@ -41,7 +41,7 @@ def test_a_wait_shows_nothing_for_its_first_second_then_the_loader(clock):
         clock[0] += 0.1
         redrawn(stream)
         row = terminal_screen(stream.getvalue())[-1]
-    assert row == f' {loader.frame(0.0, stream)} Checking sources... · 1.0s'
+    assert row == f' {loader.frame(0.0, stream)} Checking sources... · 1s'
 
 
 def test_work_that_ends_within_a_second_shows_only_its_result(clock):
@@ -50,7 +50,7 @@ def test_work_that_ends_within_a_second_shows_only_its_result(clock):
         clock[0] += 0.4
         redrawn(stream)
     assert 'Checking sources...' not in strip_ansi(stream.getvalue())
-    assert terminal_screen(stream.getvalue()) == ['  Checking sources · 0.4s']
+    assert terminal_screen(stream.getvalue()) == ['    Checking sources · 0.4s']
 
 
 def test_a_bar_draws_after_a_second_without_waiting_for_its_next_update(clock):
@@ -64,7 +64,7 @@ def test_a_bar_draws_after_a_second_without_waiting_for_its_next_update(clock):
         redrawn(stream)
         row = terminal_screen(stream.getvalue())[-1]
     # Its time counts from the start of the work, not from when it appeared.
-    assert row.startswith('    Embedding texts... · 1.0s  ')
+    assert row.startswith(f' {loader.frame(0.0, stream)} Embedding texts... · 1s  ')
 
 
 def test_a_slow_first_batch_shows_its_bar_once_the_hold_ends(monkeypatch):
@@ -79,7 +79,7 @@ def test_a_slow_first_batch_shows_its_bar_once_the_hold_ends(monkeypatch):
         deadline = time.monotonic() + 5
         while 'Embedding' not in strip_ansi(stream.getvalue()) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert terminal_screen(stream.getvalue())[-1].startswith('    Embedding texts... · ')
+        assert terminal_screen(stream.getvalue())[-1][3:].startswith(' Embedding texts... · ')
 
 
 def test_a_bar_that_ends_within_a_second_shows_only_its_result(clock):
@@ -115,7 +115,7 @@ def test_after_a_flows_first_second_each_new_stage_shows_at_once(clock):
         clock[0] += 1.5
         flow.stage('verify', 'Verifying the index')
         redrawn(stream)
-        assert terminal_screen(stream.getvalue())[-1].endswith('Verifying the index... · 0.0s')
+        assert terminal_screen(stream.getvalue())[-1].endswith('Verifying the index... · 0s')
         flow.finish('complete')
 
 
@@ -274,9 +274,9 @@ def test_a_wait_inside_a_flow_is_one_of_its_steps_and_leaves_the_flows_clock_alo
         clock[0] += 1.5
         with term.waiting('Reading status', stream=stream):
             redrawn(stream)
-            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 0.0s')
+            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 0s')
         redrawn(stream)
-        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 1.5s')
+        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 1s')
         flow.finish('complete')
 
 
@@ -288,7 +288,7 @@ def test_a_child_repeating_its_step_keeps_the_parents_time(clock):
         clock[0] += 1.5
         child.stage('apply', 'Searching')
         redrawn(stream)
-        assert terminal_screen(stream.getvalue())[-1].endswith('Searching... · 1.5s')
+        assert terminal_screen(stream.getvalue())[-1].endswith('Searching... · 1s')
         child.finish('complete')
         flow.finish('complete')
 
@@ -339,7 +339,7 @@ def test_a_report_wait_leaves_no_row_whatever_ends_it(clock, ending):
         with term.waiting('Reading status', stream=stream):
             clock[0] += 1.5
             redrawn(stream)
-            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1.5s')
+            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1s')
             if ending:
                 raise ending
     assert 'Reading status' not in ''.join(terminal_screen(stream.getvalue()))

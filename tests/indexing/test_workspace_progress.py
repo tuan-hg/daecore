@@ -56,4 +56,4 @@ def test_finishing_leaves_one_result_line_and_no_phase_rows():
 
     lines = stream.getvalue().splitlines()
     assert len(lines) == 1, lines
-    assert lines[0].startswith('  Handbook ') and lines[0].endswith(_line('2 files', '1 changed', stream=stream))
+    assert lines[0].startswith('    Handbook ') and lines[0].endswith(_line('2 files', '1 changed', stream=stream))

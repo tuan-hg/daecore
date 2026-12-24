@@ -26,11 +26,11 @@ def test_a_row_that_fits_the_width_stays_one_line_with_its_margin():
     assert lines == ['  ▲ 5 citations to recheck — 4 with a changed source · 1 with a removed source']
 
 
-def test_a_longer_row_keeps_its_margin_and_hangs_the_rest():
+def test_a_longer_row_keeps_its_margin_and_continues_two_columns_deeper():
     label = 'A retained index generation is waiting for a verified replacement before its diagnostic expiry'
     first, second = _screen(label=label)
     assert first.startswith('  ▲ A retained index generation') and len(first) <= 78
-    assert second.startswith('    ') and not second.startswith('     ')
+    assert second.startswith('      ') and not second.startswith('       ')
 
 
 @pytest.mark.parametrize('item', ['- ', '* ', '-   ', '  - '])

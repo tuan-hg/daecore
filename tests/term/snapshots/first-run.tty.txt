@@ -1,5 +1,5 @@
 Setting up C:\Users\person\.daecore
-  Runtime installed · <t>
+    Runtime installed · <t>
 
   ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
   ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀

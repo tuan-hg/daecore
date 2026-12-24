@@ -1,46 +1,46 @@
 Checking Daecore
-  Installation & settings · <t>
-  Models & hardware · <t>
-  Storage & encryption · <t>
-  Memory store · <t>
-  Search index · <t>
-  Background services · <t>
-  Self-checks · <t>
-  Agent apps · <t>
-  Backups & recovery · <t>
+    Installation & settings · <t>
+    Models & hardware · <t>
+    Storage & encryption · <t>
+    Memory store · <t>
+    Search index · <t>
+    Background services · <t>
+    Self-checks · <t>
+    Agent apps · <t>
+    Backups & recovery · <t>
 
 ✓ All 27 checks passed · <t>
 Checking Daecore
-  Installation & settings · <t>
+    Installation & settings · <t>
   ▲ Models & hardware · <t> — could not run
-    ▲ Model test run — The model test could not finish, because the accelerator
-      was busy or out of memory.
-      fix: Wait until other GPU work ends or memory frees up, then run
-           `daecore doctor` again.
-  Storage & encryption · <t>
-  Memory store · <t>
-  Search index · <t>
-  Background services · <t>
-  Self-checks · <t>
-  Agent apps · <t>
-  Backups & recovery · <t>
+      ▲ Model test run — The model test could not finish, because the
+          accelerator was busy or out of memory.
+        fix: Wait until other GPU work ends or memory frees up, then run
+             `daecore doctor` again.
+    Storage & encryption · <t>
+    Memory store · <t>
+    Search index · <t>
+    Background services · <t>
+    Self-checks · <t>
+    Agent apps · <t>
+    Backups & recovery · <t>
 
 ▲ 1 check could not run · 26 passed · <t>
 Checking Daecore
-  Installation & settings · <t>
-  Models & hardware · <t>
-  Storage & encryption · <t>
-  Memory store · <t>
-  Search index · <t>
-  Background services · <t>
-  Self-checks · <t>
-  Agent apps · <t>
+    Installation & settings · <t>
+    Models & hardware · <t>
+    Storage & encryption · <t>
+    Memory store · <t>
+    Search index · <t>
+    Background services · <t>
+    Self-checks · <t>
+    Agent apps · <t>
   ✗ Backups & recovery · <t> — failed
-    ✗ Backups and restore — There is no verified automatic backup.
-      0 verified automatic backups
-      fix: Run `daecore status -v` to see what blocks backups, and leave
-           Daecore idle so it can make or retry an automatic backup; then run
-           `daecore doctor` again. For a separate copy, run
-           `daecore memory backup <path>`.
+      ✗ Backups and restore — There is no verified automatic backup.
+        0 verified automatic backups
+        fix: Run `daecore status -v` to see what blocks backups, and leave
+             Daecore idle so it can make or retry an automatic backup; then run
+             `daecore doctor` again. For a separate copy, run
+             `daecore memory backup <path>`.
 
 ✗ 1 check failed · 26 passed · <t>

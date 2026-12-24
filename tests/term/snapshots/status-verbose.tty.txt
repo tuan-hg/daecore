@@ -43,7 +43,7 @@ Memory use
             workers  60 MiB · peak 1.2 GiB · 2 processes · 1.8 GiB GPU memory
   agent connections  58 MiB · peak 126 MiB · 3 connected
   · Private memory, as Task Manager shows it
-    a peak is the most held since start, shared memory included
+      a peak is the most held since start, shared memory included
 
 Disk use
            Runtimes  6.0 GiB
@@ -53,7 +53,7 @@ Disk use
             Indexes  512 MiB
              Memory  256 MiB
   · Measured in /state/daecore and /state/daecore-previous
-    shared files counted once
+      shared files counted once
 
 MCP tool use · all time
      total  75 calls since 27 Sep 2025 19:06 · 1 error · 4 refused

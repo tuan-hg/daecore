@@ -1,7 +1,8 @@
 """Static rows: headers, steps, paragraphs, excerpts, notices and verdicts.
 
-The outline register: a bold title, rows indented two spaces, a verdict flush
-left after a blank line, and hierarchy from weight and dimming alone. Colour
+The outline register: a bold title, rows whose text starts in one column with
+any mark in the margin before it, a verdict flush left after a blank line, and
+hierarchy from weight and dimming alone. Colour
 appears on the marks ✓ ✗ ▲ and on the words of a verdict that says a command
 worked or failed; commands and versions are bold, metadata is dim, and ``fix:``
 is italic. Success is quiet and anomalies carry a mark.
@@ -18,6 +19,7 @@ from daecore.term.capabilities import _resolve, glyph, live_width, style, term_w
 from daecore.term.evidence import wrap_evidence
 from daecore.term.formatting import count, fmt_secs
 from daecore.term.live_region import _active_lifecycle_flow
+from daecore.term.loader import LABEL_COLUMN
 from daecore.term.output import emit_text, is_terminal
 from daecore.term.safety import safe_text
 from daecore.term.styled_text import (
@@ -39,9 +41,11 @@ STATUS_MARKS = {
     'info': ('·', ('dim',)),
 }
 
-# Every static row starts two spaces in; a problem's reason, path and fix sit
-# two more spaces in, under the problem's text.
 _MARGIN = '  '
+# A step's text starts where a running row's does, so nothing moves sideways when the step ends. What continues
+# the text stands two deeper, so it never reads as a row of its own.
+_TEXT = ' ' * LABEL_COLUMN
+_CONTINUED = _TEXT + '  '
 
 
 def status_mark(status: str, stream=None) -> str:
@@ -177,16 +181,16 @@ def excerpt(text: str, *, max_lines: int, inspect: str, complete: bool = True, i
         emit_text(s, '\n'.join(lines) + '\n')
 
 
-def _step_head(status: str, label: str, stream) -> tuple[str, str]:
-    """A step's marked label, and the indent of the rows beneath it."""
+def _step_head(status: str, label: str, stream) -> str:
+    """A step's label, after its mark when it has one."""
     text = marked(label, (), stream)
     if status == 'ok':
-        return _MARGIN + text, _MARGIN
+        return _TEXT + text
     mark_ch, codes = STATUS_MARKS.get(status, ('·', ()))
-    return f'{_MARGIN}{style(glyph(mark_ch, stream), *codes, stream=stream)} {text}', _MARGIN + '  '
+    return f'{_MARGIN}{style(glyph(mark_ch, stream), *codes, stream=stream)} {text}'
 
 
-def _reason_rows(head: str, detail: str | None, stream, *, indent: str, keep_together: tuple[str, ...]) -> list[str]:
+def _reason_rows(head: str, detail: str | None, stream, *, keep_together: tuple[str, ...]) -> list[str]:
     """A step's row continued by its reason, which moves beneath the label when it does not fit."""
     inline = with_reason(head, detail, stream)
     if not is_terminal(stream):
@@ -194,9 +198,17 @@ def _reason_rows(head: str, detail: str | None, stream, *, indent: str, keep_tog
         return [inline]
     width = live_width(stream)
     if not detail or visible_len(inline) <= width:
-        return [wrap_row(inline, width, hang=indent)]
-    beneath = wrap_copy(detail, max(8, width - visible_len(indent)), keep_together=keep_together)
-    return [wrap_row(head, width, hang=indent), *(indent + marked(chunk, (), stream) for chunk in beneath)]
+        return [wrap_row(inline, width, hang=_CONTINUED)]
+    beneath = wrap_copy(detail, max(8, width - len(_CONTINUED)), keep_together=keep_together)
+    return [wrap_row(head, width, hang=_CONTINUED), *(_CONTINUED + marked(chunk, (), stream) for chunk in beneath)]
+
+
+def step_rows(status: str, label: str, *, detail: str | None = None, elapsed: str | None = None,
+              keep_together: tuple[str, ...] = (), stream=None) -> list[str]:
+    """A settled step as text: its row, then its reason beneath it when one row cannot hold both."""
+    s = _resolve(stream)
+    head = with_elapsed(_step_head(status, safe_text(label), s), safe_text(elapsed) if elapsed else '', s)
+    return _reason_rows(head, safe_text(detail) if detail is not None else None, s, keep_together=keep_together)
 
 
 def step(
@@ -225,21 +237,17 @@ def step(
     commands, and required recovery/next-action guidance.
     """
     s = _resolve(stream)
-    label = safe_text(label)
-    detail = safe_text(detail) if detail is not None else None
     flow = _active_lifecycle_flow(s)
     routine = status in {'ok', 'info'} and not persistent and path is None and fix is None
     if flow is not None and routine:
         flow._show_transient(label, detail)
         return
-    head, indent = _step_head(status, label, s)
-    head = with_elapsed(head, safe_text(elapsed) if elapsed else '', s)
-    rows = _reason_rows(head, detail, s, indent=indent, keep_together=keep_together)
+    rows = step_rows(status, label, detail=detail, elapsed=elapsed, keep_together=keep_together, stream=s)
     if path:
-        rows.append(indent + style(safe_text(path), 'dim', stream=s))
+        rows.append(_TEXT + style(safe_text(path), 'dim', stream=s))
     if fix:
         # One line, as typed: a command written without backticks must never break.
-        rows.extend(fix_lines(fix, indent=indent, stream=s))
+        rows.extend(fix_lines(fix, indent=_TEXT, stream=s))
     emit_text(s, '\n'.join(row.rstrip() for row in rows) + '\n')
 
 
@@ -251,7 +259,7 @@ def fix_hint(action: str, *, stream=None) -> None:
     taught by the output rather than by documentation.
     """
     s = _resolve(stream)
-    emit_text(s, '\n'.join(fix_lines(action, indent=_MARGIN + '  ', stream=s)) + '\n')
+    emit_text(s, '\n'.join(fix_lines(action, indent=_TEXT, stream=s)) + '\n')
 
 
 def next_steps(items, *, title: str = 'Next', stream=None) -> None:

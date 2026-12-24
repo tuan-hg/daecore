@@ -7,10 +7,10 @@ Moving Daecore to D:\Daecore
   Afterwards  the old copy is removed automatically once nothing uses it
 
   · Approve move — approved by --yes
-  Storage — moved to D:\Daecore
-  Service — running at the new folder
-  Connections — agent apps need no change
-  Old copy — C:\Users\person\.daecore · removed
+    Storage — moved to D:\Daecore
+    Service — running at the new folder
+    Connections — agent apps need no change
+    Old copy — C:\Users\person\.daecore · removed
 
 ✓ Daecore moved · <t>
   Daecore now runs from D:\Daecore

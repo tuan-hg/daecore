@@ -1,8 +1,8 @@
 Updating from C:\Users\person\daecore
-  Installed · <t>
+    Installed · <t>
   ✗ Could not switch installations
-    Daecore could not be paused safely: it did not confirm the pause and is
-    accepting work again
+      Daecore could not be paused safely: it did not confirm the pause and is
+      accepting work again
     fix: daecore disable, then daecore update
 
 ✗ Update not applied · <t>

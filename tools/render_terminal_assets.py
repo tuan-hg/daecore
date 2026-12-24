@@ -26,7 +26,7 @@ from daecore.term.events import ProgressEvent
 from daecore.term.live_row import LiveRow, Silent
 from daecore.term.loader import FRAME_SECONDS
 from daecore.term.loader import frame as loader_frame
-from daecore.term.running import Running
+from daecore.term.running import Canvas, Running
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'assets' / 'terminal'
@@ -51,6 +51,7 @@ class Recording:
 
     def __init__(self, command: str, columns: int) -> None:
         self.stream, self.columns = Terminal(), columns
+        self.column = 0  # where the bars start
         sign = term.style('$ ', 'dim', stream=self.stream)
         self.prompt = sign + command + '\n\n'
         self.frames = [(sign + command[:index] + '▍', 60 if index else 500) for index in range(len(command) + 1)]
@@ -65,9 +66,11 @@ class Recording:
         """The live row, one event a frame, beneath what the command has printed so far."""
         above = self.screen()
         for index, event in enumerate(events):
+            running = Running(event)
+            if event.total is not None:
+                self.column = max(self.column, running.column)
             mark = term.style(loader_frame(index * FRAME_SECONDS, self.stream), 'bold', stream=self.stream)
-            row = Running(event).rows(width=self.columns - 2, stream=self.stream, mark=mark)
-            self.add(above + row, milliseconds)
+            self.add(above + running.rows(Canvas(self.stream, self.columns - 2, mark, self.column)), milliseconds)
 
     def answer(self) -> str:
         """Hold on the question, then answer it."""
@@ -111,7 +114,7 @@ def record_ingestion(sample: dict, columns: int) -> list[tuple[str, int]]:
     row = LiveRow(stream, display=Silent())
     # A historical rebuild is not a first-add benchmark. Keep timing
     # out of this illustration rather than inventing a faster result.
-    with (patch('daecore.term.lifecycle.fmt_secs', return_value=''), patch('daecore.term.running.fmt_secs', return_value=''),
+    with (patch('daecore.term.lifecycle.fmt_secs', return_value=''), patch('daecore.term.running.fmt_clock', return_value=''),
           command._flow(SimpleNamespace(), root, False, stream) as flow):
         for kind, label in (('preflight', 'Reading the folder'), ('resolved', 'Checking its files')):
             flow.stage(kind, label, detail=root)

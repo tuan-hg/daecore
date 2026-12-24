@@ -58,6 +58,7 @@ DELAY = 1.0
 """Seconds a wait runs before any loader appears."""
 FRAME_SECONDS = 0.15
 LABEL_COLUMN = 4
+_TEXT = ' ' * LABEL_COLUMN
 _FRAMES = ('⠐⠔', '⠐⠅', '⠐⠑', '⠀⠕')
 _ASCII = {'✗': 'x', '‒': '-', '·': '-', '—': '--'}
 _CODES = {'bold': '1', 'dim': '2', 'italic': '3', 'red': '31', 'yellow': '33'}
@@ -75,6 +76,12 @@ def fmt_secs(seconds: float) -> str:
     if round(seconds, 1) < 10:
         return f'{seconds:.1f}s'
     minutes, rest = divmod(round(seconds), 60)
+    return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
+
+
+def fmt_clock(seconds: float) -> str:
+    """The time of work that still runs: whole seconds, so its row holds still between them."""
+    minutes, rest = divmod(int(max(0.0, seconds)), 60)
     return f'{minutes}m {rest:02d}s' if minutes else f'{rest}s'
 
 
@@ -252,14 +259,14 @@ class Screen:
         with self._lock:
             if self._step is None or self._step[0] != label:
                 return
-            self._write(self.stream, ' ' * LABEL_COLUMN + self._working(label) + '\n')
+            self._write(self.stream, _TEXT + self._working(label) + '\n')
             self._written = True
 
     def _row(self, now: float) -> str:
         label, since = self._step
         frame = _FRAMES[int(max(0.0, now - (self.started + DELAY)) / FRAME_SECONDS) % len(_FRAMES)]
         lead = ' ' * (LABEL_COLUMN - len(frame) - 1)
-        timing = f' {_glyph("·", self.stream)} {fmt_secs(max(0.0, now - since))}'
+        timing = f' {_glyph("·", self.stream)} {fmt_clock(now - since)}'
         row = (lead + _style(frame, 'bold', stream=self.stream) + ' ' + self._working(label)
                + _style(timing, 'dim', stream=self.stream))
         width = _width(self.stream)
@@ -299,7 +306,7 @@ class Screen:
         since = self._step[1] if self._step is not None else self.started
         self.clear()
         timing = _style(f' {_glyph("·", self.stream)} {self._elapsed(since)}', 'dim', stream=self.stream)
-        self._write(self.stream, '  ' + label + timing + '\n')
+        self._write(self.stream, _TEXT + label + timing + '\n')
 
     # Endings.
 
@@ -308,9 +315,9 @@ class Screen:
         self.clear()
         stream = self.errors
         lines = [f'  {_style(_glyph("✗", stream), "red", stream=stream)} {text}']
-        lines.extend('    ' + line.rstrip() for line in (reason or '').strip().splitlines())
+        lines.extend(_TEXT + '  ' + line.rstrip() for line in (reason or '').strip().splitlines())
         if fix:
-            lines.append('    ' + _style('fix:', 'italic', stream=stream) + ' ' + _fix(fix, stream))
+            lines.append(_TEXT + _style('fix:', 'italic', stream=stream) + ' ' + _fix(fix, stream))
         self._write(stream, '\n'.join(lines) + '\n')
 
     def verdict(self, status: str, note: str | None = None) -> None:

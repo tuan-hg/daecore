@@ -221,7 +221,7 @@ class StepShapeTests(unittest.TestCase):
         s = Plain()
         term.step('ok', 'installed runtime', elapsed='2.0s', stream=s)
         line = s.getvalue().rstrip('\n')
-        self.assertTrue(line.startswith('  installed runtime'), repr(line))
+        self.assertTrue(line.startswith('    installed runtime'), repr(line))
         self.assertNotIn('+', line)          # no ok-mark on any tier
         self.assertTrue(line.endswith('2.0s'), repr(line))
         assert_clean(s.getvalue(), tier='piped')
@@ -331,6 +331,9 @@ class StepShapeTests(unittest.TestCase):
 class LiveRegionGuardTests(unittest.TestCase):
     """One live row per stream: work nested in other work borrows it and gives it back."""
 
+    def _running(self, stream):
+        return [line.split('...')[0].strip(' ⠐⠔⠅⠑⠀⠕') for line in redrawn(stream) if '...' in line]
+
     def test_nested_work_borrows_the_one_row_and_gives_it_back(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
@@ -338,10 +341,8 @@ class LiveRegionGuardTests(unittest.TestCase):
                 outer.update(1)
                 for inner in (term.task('inner', stream=s), term.Progress('inner', 10, stream=s)):
                     with inner:
-                        shown = [line for line in redrawn(s) if '...' in line]
-                        self.assertEqual([line.split('...')[0].strip(' ⠐⠔⠅⠑⠀⠕') for line in shown], ['inner'])
-                    shown = [line for line in redrawn(s) if '...' in line]
-                    self.assertEqual([line.split('...')[0].strip() for line in shown], ['outer'])
+                        self.assertEqual(self._running(s), ['inner'])
+                    self.assertEqual(self._running(s), ['outer'])
             self.assertNotIn(id(s), live_region._LIVE_STREAMS)
 
 
@@ -395,7 +396,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             (ln for ln in live.splitlines() if 'ingesting sources' in ln), None,
         )
         self.assertIsNotNone(row, live)
-        self.assertTrue(row.startswith('    ingesting sources... · '), repr(row))
+        self.assertRegex(row, r'^ \S\S ingesting sources\.\.\. · ')
 
     def test_a_measured_loader_shows_its_bytes_as_the_bar_then_returns_to_the_loader(self):
         # A download or copy with a known size takes its own row's place as the bar,
@@ -412,13 +413,13 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                     checking = '\n'.join(redrawn(s))
                 flow.finish('complete')
         self.assertIn('Preparing reranker... · ', measuring)
-        self.assertIn('380/500 MiB · 76%', measuring)
+        self.assertIn('380/500 MiB ·  76%', measuring)
         self.assertNotIn('MiB', checking)
         self.assertIn('Checking files and running a model test', checking)
 
     def test_a_running_count_shows_its_heading_count_and_place_on_the_flow_row(self):
         # Work whose total is unknown keeps the loader and counts up, under a heading that names
-        # what it works on, with the folder it is in after the count.
+        # what it works on, with the folder it is in beneath.
         with self._color_env():
             s = ColorTTY()
             with term.lifecycle('Refreshing every workspace', stream=s) as flow:
@@ -432,8 +433,9 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             finished = '\n'.join(terminal_screen(s.getvalue()))
         heading = next((line for line in live.splitlines() if 'Handbook' in line), '')
         row = next((line for line in live.splitlines() if 'Finding files' in line), '')
-        self.assertEqual(heading, '  Handbook · workspace 1 of 2')
-        self.assertRegex(row, r'^ \S\S Finding files\.\.\. · \d+\.\ds · 184 found  docs/cli/$')
+        self.assertEqual(heading, '    Handbook · workspace 1 of 2')
+        self.assertRegex(row, r'^ \S\S Finding files\.\.\. · \d+s {7}184 found$')
+        self.assertIn('    docs/cli/', live.splitlines())
         self.assertNotIn('Finding files', finished)
 
     def test_a_file_that_starts_right_after_another_is_named_while_it_runs(self):
@@ -474,15 +476,17 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIn('Looking for changes', s.getvalue())
         self.assertIn('failed', s.getvalue())
 
-    def test_a_measured_loader_outside_a_flow_states_the_size_as_its_note(self):
-        # Without a flow there is no row to lend, so the size reads beside the loader.
+    def test_a_measured_loader_outside_a_flow_shows_the_same_bar(self):
         with self._color_env():
             s = ColorTTY()
             with term.task('Copying', stream=s) as task:
                 task.measure(3 << 30, 6 << 30, unit='bytes')
-                screen = '\n'.join(redrawn(s))
+                with mock.patch('time.monotonic', return_value=time.monotonic() + 1):  # once the bar has glided there
+                    screen = '\n'.join(redrawn(s))
         self.assertIn('Copying... · ', screen)
-        self.assertIn('3.0/6.0 GiB', screen)
+        self.assertIn('▮▯', screen)
+        self.assertIn('3.0/6.0 GiB ·  50%', screen)
+        self.assertEqual(len(terminal_screen(s.getvalue())), 1)  # the task's own row, and none for its bar
 
     def test_captured_lifecycle_matches_the_finished_screen_and_buffers_approval(self):
         s = Plain()

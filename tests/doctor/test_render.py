@@ -152,11 +152,11 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     assert r'\x1b[' not in rendered, 'Doctor must preserve its own styling'
     assert '....' not in rendered and 'FAILED' not in rendered
     # A passing area is one row; its passing checks are listed only with --verbose.
-    assert "  Models & hardware" in plain and not any("Proof 1" in line for line in plain)
+    assert "    Models & hardware" in plain and not any("Proof 1" in line for line in plain)
     # The area's row carries its time; its problem sits indented beneath it.
     area = next(index for index, line in enumerate(plain) if 'Installation & settings' in line)
     assert plain[area] == "  ✗ Installation & settings · 2.0s — failed"
-    assert plain[area + 1].startswith("    ✗ Installation and settings — The check returned results Doctor")
+    assert plain[area + 1].startswith("      ✗ Installation and settings — The check returned results")
     assert plain[-1].startswith("✗ 1 check failed · 8 passed · not complete ·")
 
 
@@ -235,15 +235,15 @@ def test_each_area_is_one_row_with_only_its_problems_beneath_and_verbose_lists_e
     writes a problem row; `--verbose` lists every check, passing and not applicable."""
     compact = _views(monkeypatch)
     assert not any(name in line for line in compact for name in ("Hardware setup", "Proof 0", "Model test run"))
-    assert sum(line.startswith("  ") and not line.startswith("    ") for line in compact) == 9
+    assert sum(line[4:5] not in {"", " "} for line in compact if line.startswith("  ")) == 9
     # The problem's evidence sits under it, above its fix.
     problem = next(index for index, line in enumerate(compact)
-                   if line.startswith("    ▲ Running models — One or more models"))
-    detail = compact.index("      reranker degraded (gpu_provider_failed)")
+                   if line.startswith("      ▲ Running models — One or more models"))
+    detail = compact.index("        reranker degraded (gpu_provider_failed)")
     fix = next(index for index, line in enumerate(compact) if line.lstrip().startswith("fix:"))
     assert problem < detail < fix
     verbose = _views(monkeypatch, verbose=True)
-    assert "    ✓ Hardware setup" in verbose and "    ✓ Proof 0" in verbose
+    assert "      ✓ Hardware setup" in verbose and "      ✓ Proof 0" in verbose
     assert any("Model test run" in line for line in verbose)
 
 
@@ -270,7 +270,7 @@ def test_a_check_inside_another_command_shows_only_the_areas_with_something_bene
     with term.lifecycle(TITLE, stream=stream) as flow:
         render_human(result, flow=flow, stream=stream, only_problems=True)
     lines = stream.getvalue().splitlines()
-    shown = [name for line in lines if line.startswith("  ") and not line.startswith("    ")
+    shown = [name for line in lines if line.startswith("  ") and line[4:5] not in {"", " "}
              for name in names if line.lstrip("✗▲ ").split(" — ")[0].split(" · ")[0] == name]
     assert shown == [area.name for area in result.areas if any(check.check_id in changed for check in area.checks)]
     assert len(shown) == 2
@@ -399,9 +399,9 @@ def test_a_verbose_check_says_when_it_ran_in_local_time(monkeypatch):
 
 
 @pytest.mark.parametrize(('action', 'expected'), [
-    ('Run `daecore update`.', '      fix: daecore update'),
+    ('Run `daecore update`.', '        fix: daecore update'),
     ('Retry `daecore doctor` after the active scan finishes.',
-     '      fix: Retry `daecore doctor` after the active scan finishes.'),
+     '        fix: Retry `daecore doctor` after the active scan finishes.'),
 ])
 def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
     from daecore.assurance.contracts import AssuranceArea
@@ -411,7 +411,7 @@ def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
     check = CheckResult('test', 'Model test run', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
                         message='A required model is missing or incomplete.', action=action)
     lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
-    assert lines[0].startswith('    ') and lines[-1] == expected
+    assert lines[0].startswith('      ') and lines[-1] == expected
 
 
 @pytest.mark.parametrize('reason', [
@@ -461,5 +461,5 @@ def test_a_problem_detail_shows_how_much_the_check_scanned():
                         DoctorVerdict.ATTENTION, reason_code='event_schema_drift',
                         counts={'issues': 2}, measures={'records_checked': 1234})
     lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
-    assert '      2 format problems · 1,234 events checked' in lines
+    assert '        2 format problems · 1,234 events checked' in lines
     assert check.as_dict()['measures'] == {'records_checked': 1234}
