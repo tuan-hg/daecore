@@ -163,13 +163,26 @@ class Installation:
             binding = {'path': str(storage), 'identity': access.identity(storage),
                        'profile_folder': access.identity(storage.parent)}
             previous = state['storage']
-            if previous is None or ('profile_folder' not in previous and
-                                    previous == {k: binding[k] for k in ('path', 'identity')}):
-                state['storage'] = binding  # The directory identity first exists after profile creation.
+            if previous != binding:
+                if previous is not None and previous['path'] != binding['path']:
+                    raise OSError('decoder profile storage was rebound')
+                # A Windows feature update gives every profile new folders at the same path. Callers have checked that
+                # the profile is still registered to this installation, so the folder Windows names for it is its own.
+                self._forget_levels(state)
+                state['storage'] = binding
                 self._save(state)
-            elif state['storage'] != binding:
-                raise OSError('decoder profile storage was rebound')
             yield storage, binding['identity']
+
+    def _forget_levels(self, state):
+        """A level counts only for the storage folder it was measured with."""
+        from daecore.document_extraction.level import RuntimeLevel
+
+        for name in state['runtimes']:
+            try:
+                level = RuntimeLevel(self.home, self.home / 'runtime' / name)
+            except OSError:
+                continue  # Nothing can read a level whose runtime cannot be identified.
+            level.discard()
 
     @staticmethod
     def _revoke(tree, record, sid):

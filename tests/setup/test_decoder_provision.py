@@ -15,6 +15,7 @@ import pytest
 from daecore import decoder_installation as provision
 from daecore.decoder_tree import DecoderTree
 from daecore.runtime_enrollment import enroll_runtime, prepare_process_names
+from daecore.runtime_use import RUNTIME_USE_RECORD
 from tests.setup.test_uninstall import fake_home as fake_home
 
 pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='Windows decoder provisioning')
@@ -91,6 +92,23 @@ def state(owner):
     return json.loads(owner.receipt.read_bytes())
 
 
+def upgrade_windows(owner, *, grant=True):
+    """Recreate the profile's folders as a Windows feature update does. The one seen left the profile no access to them;
+    ``grant`` opens them to it, as a new profile's folders are."""
+    from tests._helpers.windows_decoder_profile import change_entry, has_entry, profile_storage
+
+    sid = state(owner)['sid']
+    storage = profile_storage(sid)
+    shutil.rmtree(storage.parent)
+    storage.mkdir(parents=True)
+    assert provision.access.identity(storage) != state(owner)['storage']['identity']
+    if grant:
+        change_entry(storage, '/grant', f'*{sid}:(OI)(CI)(F)')
+    (storage / 'Temp').mkdir()
+    assert has_entry(storage / 'Temp', sid) == grant
+    return storage
+
+
 def test_profile_storage_requires_the_exact_profile_under_packages(installs, tmp_path, monkeypatch):
     with installs() as (owner, name, _):
         root, _, _ = runtime(owner.home, 'first')
@@ -103,6 +121,13 @@ def test_profile_storage_requires_the_exact_profile_under_packages(installs, tmp
                 with pytest.raises(OSError, match='unexpected decoder profile storage path'):
                     owner.select(root, first=True)
             assert state(owner)['storage'] is None
+        owner.select(root, first=True)
+        before, elsewhere = state(owner), tmp_path / 'Packages' / name / 'AC'
+        elsewhere.mkdir()
+        with monkeypatch.context() as patch, pytest.raises(OSError, match='profile storage was rebound'):
+            patch.setattr(provision.access, 'storage_folder', lambda _: elsewhere)
+            owner.select(root)
+        assert state(owner) == before
 
 
 def test_unenrolled_installation_has_no_external_effect(tmp_path, monkeypatch):
@@ -489,6 +514,38 @@ def test_relocation_reenrolls_the_surviving_home(installs, monkeypatch, moved_by
         assert not moved.receipt.exists()
 
 
+@pytest.mark.parametrize(('then', 'grant'), [('start', True), ('start', False), ('uninstall', False), ('relocate', False)])
+def test_a_windows_upgrade_that_recreates_the_profile_folders_needs_no_help(installs, then, grant):
+    from daecore.document_extraction import level
+    from tests._helpers.windows_decoder_profile import has_entry
+
+    with installs() as (owner, name, pool):
+        earlier, _, _ = runtime(owner.home, 'earlier')
+        owner.select(earlier, first=True)
+        root, _, _ = runtime(owner.home, 'selected')
+        owner.select(root)
+        store = level.RuntimeLevel(owner.home, root)
+        assert store.check(lambda _: dict.fromkeys(level.protections(sys.platform), 'denied')).state == 'held'
+        if then == 'start':
+            # A kept runtime that can no longer be identified must not hold the selected one back.
+            (earlier / RUNTIME_USE_RECORD).write_bytes(b'damaged')
+        before = state(owner)
+        storage = upgrade_windows(owner, grant=grant)
+        assert name.lower() in pool.profiles()
+        if then == 'start':
+            assert owner.select(root, full=False)
+            after = state(owner)
+            assert not any(has_entry(path, after['sid']) for path in (storage, storage / 'Temp'))
+            assert after['storage'] == dict(path=before['storage']['path'], identity=provision.access.identity(storage),
+                                            profile_folder=provision.access.identity(storage.parent))
+            # The level was measured on the folder that is gone.
+            assert level.RuntimeLevel(owner.home, root).observed().state == 'moment'
+            assert owner.program(root)
+        else:
+            owner.uninstall(relocating=then == 'relocate')
+            assert not owner.receipt.exists() and name.lower() not in pool.profiles() and not storage.parent.exists()
+
+
 @pytest.mark.parametrize('rebound', [False, True])
 def test_retry_after_registration_disappears_checks_profile_folder_identity(tmp_path, monkeypatch, rebound):
     from daecore.runtime_use import ensure_runtime_control_pool
@@ -769,13 +826,28 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
         target = storage / 'reader-write-test'
         assert storage.parent.name.casefold() == name.casefold()
         script = tree.entry.with_name('storage_probe.py')
-        script.write_text(f'from pathlib import Path\ntry:\n    Path({str(target)!r}).write_bytes(b"x")\n'
-                          'except PermissionError:\n    print("denied")\nelse:\n    print("allowed")\n')
-        for confined in (False, True):
-            with running((name, base / 'python.exe', script, tree.root), confined=confined) as child:
-                assert child.stdout.readline().strip() == (b'denied' if confined else b'allowed')
-                assert child.wait(limits.WORKER_SECONDS) == 0
-            if not confined:
-                assert target.read_bytes() == b'x'
-                target.unlink()
-        assert not target.exists()
+        probe = (f'from pathlib import Path\ntry:\n    Path({str(target)!r}).write_bytes(b"x")\n'
+                 'except PermissionError:\n    print("denied")\nelse:\n    print("allowed")\n')
+        script.write_text(probe)
+
+        def storage_is_closed():
+            for confined in (False, True):
+                with running((name, base / 'python.exe', script, tree.root), confined=confined) as child:
+                    assert child.stdout.readline().strip() == (b'denied' if confined else b'allowed')
+                    assert child.wait(limits.WORKER_SECONDS) == 0
+                if not confined:
+                    assert target.read_bytes() == b'x'
+                    target.unlink()
+            assert not target.exists()
+
+        storage_is_closed()
+        upgrade_windows(owner)
+        with running((name, base / 'python.exe', script, tree.root), confined=True) as child:
+            assert child.stdout.readline().strip() == b'allowed'  # Until the reader is prepared again.
+        target.unlink()
+        script.unlink()  # The repair measures the private tree as it was published.
+        site.with_name('withheld-site').rename(site)
+        with activate_selected(daemon=False, first=True) as note:
+            assert note is None
+        script.write_text(probe)
+        storage_is_closed()
