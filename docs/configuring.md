@@ -214,8 +214,9 @@ when it creates the repository; outside a repository it ignores case on Windows
 and macOS and respects it elsewhere. Daecore reads `core.ignoreCase` and
 `core.excludesFile` from your global git configuration (`~/.config/git/config`
 or `$XDG_CONFIG_HOME/git/config`, then `~/.gitconfig`, including files they
-include) and from the repository's configuration. It does not read the
-system-wide configuration or conditional includes, and it never runs git.
+include) and from the repository's configuration. It reads these files itself,
+without running git, and skips the system-wide configuration and conditional
+includes.
 
 A repository nested inside the workspace applies its own rules below its
 folder; the rules around it decide whether that folder is entered at all. If

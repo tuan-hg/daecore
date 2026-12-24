@@ -71,9 +71,9 @@ so a slow or failed search leaves the new memory intact.
 A memory cites the documents it rests on by
 [quoting the words its claim depends on](architecture/documents.md#citations-preserve-what-was-cited). When a
 cited document changes, moves or disappears, every agent that reads the memory sees a flag with the repair to
-make. Code gets the same care: if a memory mentions a function and later checks stop finding it in your projects,
-readers see a [notice](reference/mcp-results.md#code-references). Daecore never edits the memory or the citation
-to match.
+make. Code gets the same care: a memory can quote a line of source code, and an edit to that line raises the same
+flag. If a file that a memory only names disappears, readers see a
+[notice](reference/mcp-results.md#code-references). Daecore never edits the memory or the citation to match.
 
 A document can keep the quoted sentence and add an exception that makes the memory wrong. Only a reader who
 understands the claim can tell, so the flag puts the question to the agent that has the context to answer it.
