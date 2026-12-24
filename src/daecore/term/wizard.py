@@ -1,6 +1,8 @@
 """Full-screen progress rendering, kept behind the terminal facade."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from daecore.term._console import console_for
 from daecore.term.capabilities import live_width
 from daecore.term.events import ProgressEvent
@@ -76,16 +78,23 @@ def finished_steps(completed, *, limit, stream):
 
 
 class StepRow:
-    """The step in progress: its bar while the work inside it is measured, and otherwise its name above what it does
-    now. The time is always the step's own."""
+    """The step in progress: what it does now in its own name's place, with a bar while that is measured, and beneath
+    it the work inside that. The time is always the step's own."""
 
     def __init__(self, stream, *, since: float) -> None:
         self._stream, self._row = stream, Redrawn(stream, since=since)
 
-    def draw(self, label: str, inside: Running | None, *, began: float) -> str:
-        if inside is None or not inside.is_measured:
-            inside = Running(ProgressEvent(label, place=' · '.join(filter(None, inside.words)) if inside else ''))
-        return self._row.draw(inside, live_width(self._stream), began=began)
+    def draw(self, label: str, nested: tuple[Running, ...], *, began: float) -> str:
+        return self._row.draw(_shown(label, nested), live_width(self._stream), began=began)
+
+
+def _shown(label: str, nested: tuple[Running, ...]) -> Running:
+    if not nested:
+        return Running(ProgressEvent(label))
+    first, last = nested[0], nested[-1]
+    if last is first or last.is_measured:
+        return last
+    return Running(replace(first.event, place=' — '.join(filter(None, last.words))))
 
 
 def progress_frame(rows, *, place):

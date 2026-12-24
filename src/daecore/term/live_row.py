@@ -3,7 +3,7 @@
 Work that starts goes on top of what already runs and comes off when it ends, so nested work borrows the
 row and gives it back. A colour UTF-8 terminal redraws the row in place. An interactive terminal that cannot
 gets one line for each step that passes its first second, and one for each further tenth of measured work.
-Captured output gets nothing here: it receives only settled rows.
+Captured output gets nothing here: it receives only settled rows, unless the process that captures it draws them.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from daecore.term.live_region import (
 )
 from daecore.term.loader import Hold, appear_at, plain_line
 from daecore.term.output import is_terminal
+from daecore.term.relay import RelayDisplay, has_a_reader
 from daecore.term.running import Canvas, Redrawn, Running
 from daecore.term.safety import safe_text
 
@@ -145,7 +146,7 @@ class _Animated:
 
 def _display_for(stream, since: float):
     if not is_terminal(stream):
-        return Silent()
+        return RelayDisplay(stream) if has_a_reader(stream) else Silent()
     if not (use_color(stream) and use_unicode(stream)):
         return _Lines(stream)
     return _Animated(stream, since) if _acquire_live(stream) else Silent()
@@ -163,10 +164,14 @@ class LiveRow:
         _ROWS[id(stream)] = self
 
     @property
+    def work(self) -> tuple[Running, ...]:
+        """Everything in progress, outermost first."""
+        return self._work
+
+    @property
     def top(self) -> Running | None:
         """The work the row shows."""
-        work = self._work
-        return work[-1] if work else None
+        return self._work[-1] if self._work else None
 
     def add(self, running: Running) -> None:
         """Show ``running`` above the work already in progress, until :meth:`remove`."""

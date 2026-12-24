@@ -131,11 +131,11 @@ def test_measured_progress_uses_one_owner_and_clears_at_next_activity():
     with term.lifecycle('Setup', stream=output) as flow:
         with term.Progress('Real work', 20, stream=output) as progress:
             progress.update(7)
-            work = flow.working.event
+            work = flow.nested[-1].event
             assert (work.label, work.done, work.total) == ('Real work', 7, 20)
-        assert flow.working is None
+        assert flow.nested == ()
         with term.task('Unknown duration', stream=output):
-            assert flow.working.words == ('Unknown duration', '')
+            assert flow.nested[-1].words == ('Unknown duration', '')
 
 
 def test_progress_screen_keeps_footer_at_small_height():

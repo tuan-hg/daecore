@@ -18,13 +18,13 @@ def test_a_new_place_reaches_the_wizard_without_a_count_update(total, tally):
         with term.Progress('Reading', total, tally=tally, stream=stream) as bar:
             bar.update(2)
             bar.set_place('notes')
-            shown = flow.working.event
+            shown = flow.nested[-1].event
             assert shown == seen[-1]
             assert (shown.done, shown.place) == (2, 'notes')
             bar.set_place('notes')
             bar.set_place('')
-            assert flow.working.event == seen[-1]
-            assert flow.working.event.place == ''
+            assert flow.nested[-1].event == seen[-1]
+            assert flow.nested[-1].event.place == ''
     assert [event.place for event in seen] == ['', 'notes', '']
 
 

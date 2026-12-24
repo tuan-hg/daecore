@@ -49,6 +49,8 @@ class InstallWizard:
         self.input, self.output = input, output
         self.transcript = Transcript()
         self.flow = term.lifecycle('Daecore installation', stream=self.transcript)
+        # The runtime that Setup switches to does part of the work in a process of its own.
+        self.transcript.on_progress = self.flow.show_elsewhere
         self.live = None
         self.resume = 0
         self.choices = {}
@@ -83,10 +85,12 @@ class InstallWizard:
         total = len(self.plan.nodes) if self.plan is not None and getattr(self.plan, 'nodes', None) else None
         step = f'step {min(len(self.completed) + 1, total)} of {total}' if total else None
         rows = finished_steps(self.completed, limit=max(1, height - 10), stream=self.stream)
-        return progress_frame([*rows, self.row.draw(self.current, self.flow.working, began=self.started)],
+        return progress_frame([*rows, self.row.draw(self.current, self.flow.nested, began=self.started)],
                               place=' · '.join(filter(None, (step, fmt_clock(time.monotonic() - self.began)))))
 
     def step(self, label, result=None):
+        # A process that ended early cannot take its last row back.
+        self.flow.show_elsewhere(None)
         if result is None:
             self.current, self.started = label, time.monotonic()
         else:

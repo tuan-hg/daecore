@@ -1,36 +1,66 @@
-"""What setup's work writes while the wizard owns the screen, and the problems reported in it."""
+"""What setup's work writes while the wizard owns the screen, the progress and the problems in it."""
 from __future__ import annotations
 
 import io
 import os
 import re
 import threading
+import time
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
+from daecore.term.relay import MARK, decode
 from daecore.term.wizard import literal_transcript_line
+
+_LINE = 4096
+"""The most of one line that is kept."""
 
 
 class Transcript(io.TextIOBase):
     """Bound Python and child output without lending either the terminal screen."""
     encoding = 'utf-8'
+    #: A child that is told so sends its running row here, and ``on_progress`` draws it.
+    draws_progress = True
 
-    def __init__(self):
+    def __init__(self, on_progress=None):
         self.lines = deque(maxlen=160)
         self.pending = ''
+        self.on_progress = on_progress
         self._lock = threading.Lock()
         self._child_fd = None
+        self._fence = ('', threading.Event())
 
     def write(self, value):
         with self._lock:
-            lines = re.split(r'\r\n|\r|\n', self.pending + value)
-            self.lines.extend(literal_transcript_line(line[-4096:]) for line in lines[:-1])
-            self.pending = lines[-1][-4096:]
+            *lines, pending = re.split(r'\r\n|\r|\n', self.pending + value)
+            for line in lines:
+                self._take(line)
+            # Whole progress lines matter, and a long place can make one longer than a kept line.
+            self.pending = pending[-16 * _LINE:]
         return len(value)
+
+    def _take(self, line: str) -> None:
+        text, mark, progress = line.partition(MARK)
+        if text or not mark:
+            self.lines.append(literal_transcript_line(text[-_LINE:]))
+        if progress and progress == self._fence[0]:
+            self._fence[1].set()
+        elif mark and self.on_progress is not None:
+            # A damaged line, or a screen that is gone, never costs the messages after it.
+            with suppress(Exception):
+                self.on_progress(decode(progress))
+
+    def settle(self, timeout: float = 2.0) -> None:
+        """Wait until everything that a finished child wrote is here."""
+        if self._child_fd is not None:
+            token = f'settled {time.monotonic_ns()}'
+            self._fence = (token, threading.Event())
+            os.write(self._child_fd, f'\n{MARK}{token}\n'.encode())
+            self._fence[1].wait(timeout)
 
     def snapshot(self):
         with self._lock:
-            return (*self.lines, *((literal_transcript_line(self.pending),) if self.pending else ()))
+            return (*self.lines, *((literal_transcript_line(self.pending[-_LINE:]),) if self.pending else ()))
 
     def fileno(self):
         if self._child_fd is None:

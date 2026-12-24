@@ -15,13 +15,16 @@ from daecore import file_probe, runtime_use
 from daecore.daemon.update import journal as update_journal
 from daecore.daemon.update import protocol as update_protocol
 from daecore.daemon.update.protocol import PROTOCOL_VERSION
-from daecore.relay_support.environment import child_environment
+from daecore.relay_support.environment import PROGRESS_HANDOFF, child_environment
 
 
 def _child_environment() -> dict[str, str]:
     from daecore.daemon.update.ownership import update_convergence_environment
 
-    env = child_environment(handoff=update_convergence_environment())
+    handoff = update_convergence_environment()
+    if getattr(sys.stdout, 'draws_progress', False):
+        handoff = {**handoff, PROGRESS_HANDOFF: '1'}
+    env = child_environment(handoff=handoff)
     for name in ("PYTHONPATH", "PYTHONHOME"):
         env.pop(name, None)
     return env

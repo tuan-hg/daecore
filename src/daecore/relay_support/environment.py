@@ -8,11 +8,13 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
     'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
-    'DAECORE_LAUNCHER_REMOVES_COMMAND',
+    'DAECORE_LAUNCHER_REMOVES_COMMAND', 'DAECORE_PROGRESS',
 })
 #: Set by a release's install code for the runtime it starts: the install screen's title is
 #: showing, and since when. The runtime's own screen continues under it.
 SCREEN_HANDOFF = 'DAECORE_SCREEN'
+#: Set for a process whose captured errors reach a screen that can draw its progress.
+PROGRESS_HANDOFF = 'DAECORE_PROGRESS'
 
 # A runtime's exit status asking the launcher waiting for it to remove the
 # runtime, and after a purge the emptied home too. The launcher deletes files on

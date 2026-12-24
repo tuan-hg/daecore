@@ -7,11 +7,11 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
-from daecore.relay_support.environment import child_environment
+from daecore.relay_support.environment import PROGRESS_HANDOFF, child_environment
 
 # Loading the large, standalone relay through runpy leaves much less private
 # memory resident on Windows. Keep the path out of the code, preserve script
@@ -71,25 +71,39 @@ def runtime_check_command(script: str, *, python: str | None = None,
     env = child_environment()
     if require_base:
         env.pop('__PYVENV_LAUNCHER__', None)
-    if os.name == 'nt':
-        from daecore.relay_support.runtime_selection import venv_base_python
-        from daecore.windows_processes import RUNTIME_CHECK, worker_image
-
-        executable = Path(command[0])
-        # Setup can be checking a different installation's launcher. Keep
-        # that exact command so a broken redirector still fails the check.
-        if not require_base and executable != Path(sys.executable):
-            return command, env
-        base = venv_base_python(executable.parent.parent)
-        if base is not None:
-            image = worker_image(base, RUNTIME_CHECK)
-            if require_base or (image != base and executable.name.lower() == 'python.exe'
-                                and executable.parent.name.lower() == 'scripts'):
-                env['__PYVENV_LAUNCHER__'] = str(executable)
-                command[0] = str(image)
-        elif require_base and executable.parent.name.casefold() == 'scripts':
-            raise OSError('probe interpreter has no verified venv base')
+    # Setup can be checking a different installation's launcher. Keep
+    # that exact command so a broken redirector still fails the check.
+    if os.name == 'nt' and (require_base or Path(command[0]) == Path(sys.executable)):
+        image = _windows_check_image(Path(command[0]), require_base=require_base)
+        if image is not None:
+            env['__PYVENV_LAUNCHER__'] = str(Path(command[0]))
+            command[0] = str(image)
     return command, env
+
+
+def _windows_check_image(executable: Path, *, require_base: bool) -> Path | None:
+    """The interpreter a check starts in place of a venv's launcher, or ``None`` to keep the launcher."""
+    from daecore.relay_support.runtime_selection import venv_base_python
+    from daecore.windows_processes import RUNTIME_CHECK, worker_image
+
+    in_venv = executable.parent.name.casefold() == 'scripts'
+    base = venv_base_python(executable.parent.parent)
+    if base is None:
+        if require_base and in_venv:
+            raise OSError('probe interpreter has no verified venv base')
+        return None
+    image = worker_image(base, RUNTIME_CHECK)
+    named = image != base and in_venv and executable.name.lower() == 'python.exe'
+    return image if require_base or named else None
+
+
+def _is_linked(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+
+
+def _is_own_file(info: os.stat_result) -> bool:
+    """Whether this is a regular file under one name, which nothing linked or put in its place."""
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not _is_linked(info)
 
 
 @contextmanager
@@ -97,17 +111,10 @@ def _failure_log_guard(directory: Path):
     """Serialize only publication and retention, after the transcript is copied."""
     from daecore.path_lock import serialized_path
 
-    lock = directory / '.failure.lock'
-    for path in (directory, lock):
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            if path == lock:
-                continue
-            raise
-        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-            raise OSError('failure-log storage was replaced or linked')
-        if path == lock and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+    if _is_linked(directory.lstat()):
+        raise OSError('failure-log storage was replaced or linked')
+    with suppress(FileNotFoundError):
+        if not _is_own_file((directory / '.failure.lock').lstat()):
             raise OSError('failure-log lock was replaced')
     with serialized_path(directory / 'failure', timeout_seconds=2.0):
         yield
@@ -125,15 +132,11 @@ def _failure_logs(directory: Path) -> tuple[list[tuple[int, Path]], bool]:
             match = _FAILURE_LOG.fullmatch(child.name)
             if match is None:
                 continue
-            try:
+            with suppress(FileNotFoundError):
                 # Windows DirEntry.stat omits link counts; use the full query
                 # before treating a file as a completed, independently owned log.
-                info = (directory / child.name).lstat()
-            except FileNotFoundError:
-                continue
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400:
-                continue
-            logs.append((int(match[1]), directory / child.name))
+                if _is_own_file((directory / child.name).lstat()):
+                    logs.append((int(match[1]), directory / child.name))
     return sorted(logs, reverse=True), complete
 
 
@@ -148,7 +151,7 @@ def _remove_failure_logs(logs):
             break
         try:
             info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400:
+            if not _is_own_file(info):
                 results.append(WorkResult(path, 'changed', 'diagnostic file was replaced'))
                 continue
             path.unlink()
@@ -235,57 +238,74 @@ def no_window_kwargs() -> dict[str, int]:
     return {}
 
 
-def stop_process_tree(child, failure: BaseException) -> None:
-    """Reap a foreground helper and descendants, preserving a primary failure."""
+def _windows_descendants(child, failure: BaseException) -> set:
+    import psutil
+
+    try:
+        return set(psutil.Process(child.pid).children(recursive=True))
+    except psutil.NoSuchProcess:
+        return set()
+    except psutil.Error as exc:
+        # An unavailable census cannot skip the independent tree
+        # termination attempt or discard children already captured.
+        failure.add_note(f'helper descendant inventory incomplete: {exc}')
+        return set()
+
+
+def _stop_windows_tree(child, failure: BaseException) -> None:
+    import psutil
+
+    # Capture identities while the parent still connects the tree.
+    # taskkill returning success requests termination; it does not
+    # prove that every descendant has finished exiting.
+    descendants = _windows_descendants(child, failure)
+    try:
+        subprocess.run([executable_path('taskkill'), '/PID', str(child.pid), '/T', '/F'],
+                       capture_output=True, timeout=10, check=True, env=child_environment(), **no_window_kwargs())
+    except (OSError, subprocess.SubprocessError):
+        # A missing or failed taskkill must not leave the helper
+        # alive or replace the original interruption/timeout.
+        descendants |= _windows_descendants(child, failure)
+        child.kill()
+        for descendant in descendants:
+            with suppress(psutil.NoSuchProcess):
+                descendant.kill()
+    _, alive = psutil.wait_procs(descendants, timeout=10)
+    if alive:
+        raise RuntimeError(f'helper descendants still running: {[p.pid for p in alive]}') from None
+
+
+def _stop_group(child) -> None:
     import signal
 
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except PermissionError:
+        # macOS refuses to signal a group that holds an exited process not yet reaped, as the
+        # leader is once it exits. Any other refusal is a failed cleanup.
+        if sys.platform != 'darwin' or child.poll() is None:
+            raise
+
+
+def _reap(child, failure: BaseException) -> None:
+    try:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        failure.add_note(f'helper could not be reaped: {exc}')
+
+
+def stop_process_tree(child, failure: BaseException) -> None:
+    """Reap a foreground helper and descendants, preserving a primary failure."""
     # A POSIX group can outlive its leader and still owns descendants.
     if os.name == 'nt' and child.poll() is not None:
         return
     try:
         if os.name == 'nt':
-            import psutil
-
-            # Capture identities while the parent still connects the tree.
-            # taskkill returning success requests termination; it does not
-            # prove that every descendant has finished exiting.
-            descendants = set()
-
-            def remember_descendants():
-                try:
-                    descendants.update(psutil.Process(child.pid).children(recursive=True))
-                except psutil.NoSuchProcess:
-                    pass
-                except psutil.Error as exc:
-                    # An unavailable census cannot skip the independent tree
-                    # termination attempt or discard children already captured.
-                    failure.add_note(f'helper descendant inventory incomplete: {exc}')
-
-            remember_descendants()
-            try:
-                subprocess.run([executable_path('taskkill'), '/PID', str(child.pid), '/T', '/F'],
-                               capture_output=True, timeout=10, check=True, env=child_environment(), **no_window_kwargs())
-            except (OSError, subprocess.SubprocessError):
-                # A missing or failed taskkill must not leave the helper
-                # alive or replace the original interruption/timeout.
-                remember_descendants()
-                child.kill()
-                for descendant in descendants:
-                    try:
-                        descendant.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-            _, alive = psutil.wait_procs(descendants, timeout=10)
-            if alive:
-                raise RuntimeError(f'helper descendants still running: {[p.pid for p in alive]}') from None
+            _stop_windows_tree(child, failure)
         else:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except PermissionError:
-                # macOS refuses to signal a group that holds an exited process not yet reaped, as the
-                # leader is once it exits. Any other refusal is a failed cleanup.
-                if sys.platform != 'darwin' or child.poll() is None:
-                    raise
+            _stop_group(child)
     except ProcessLookupError:
         pass
     except Exception as exc:  # noqa: BLE001 - preserve the primary failure through cleanup
@@ -295,26 +315,23 @@ def stop_process_tree(child, failure: BaseException) -> None:
         failure.add_note(detail)
         logging.getLogger(__name__).warning(detail)
     finally:
-        try:
-            if child.poll() is None:
-                child.kill()
-            child.wait(timeout=10)
-        except (OSError, subprocess.SubprocessError) as exc:
-            failure.add_note(f'helper could not be reaped: {exc}')
+        _reap(child, failure)
 
 
-def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 1024 * 1024):
+def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 1024 * 1024, screen=None):
     """Capture a foreground helper; cancellation also stops its descendants.
 
     Files avoid pipe backpressure and bound the returned transcript. These
     helpers own no detached service; their entire process tree belongs to the
-    calling operation.
+    calling operation. A ``screen`` that draws progress takes the helper's
+    errors in place of the returned transcript, with its running row in them.
     """
     import tempfile
 
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        child = runtime_use.runtime_popen(command, stdout=output, stderr=errors,
-                                 stdin=subprocess.DEVNULL, env=child_environment(env), cwd=cwd,
+        shown = None if screen is None else {PROGRESS_HANDOFF: '1'}
+        child = runtime_use.runtime_popen(command, stdout=output, stderr=errors if screen is None else screen,
+                                 stdin=subprocess.DEVNULL, env=child_environment(env, handoff=shown), cwd=cwd,
                                  **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}))
         try:
             code = child.wait(timeout=timeout)
@@ -330,6 +347,14 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
         return subprocess.CompletedProcess(command, code, *streams)
 
 
+def _has_descriptor(stream) -> bool:
+    try:
+        os.fstat(stream.fileno())
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return True
+
+
 def console_handoff_kwargs() -> dict[str, object]:
     """Preserve the current streams, including a wizard's redirected child output."""
     kwargs: dict[str, object] = {}
@@ -338,16 +363,10 @@ def console_handoff_kwargs() -> dict[str, object]:
 
         console_window = ctypes.windll.kernel32.GetConsoleWindow
         console_window.restype = ctypes.c_void_p
-        kwargs['creationflags'] = 0
-        if not console_window():
-            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+        kwargs['creationflags'] = 0 if console_window() else subprocess.CREATE_NO_WINDOW
     for name in ('stdin', 'stdout', 'stderr'):
         stream = getattr(sys, name, None)
-        try:
-            os.fstat(stream.fileno())
-        except (AttributeError, OSError, TypeError, ValueError):
-            stream = subprocess.DEVNULL
-        kwargs[name] = stream
+        kwargs[name] = stream if _has_descriptor(stream) else subprocess.DEVNULL
     return kwargs
 
 
