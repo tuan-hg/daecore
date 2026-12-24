@@ -27,7 +27,7 @@ def _digest(data: bytes) -> str:
 def _check_interpreter_links(python: Path, stream, inputs: list[Path] | None) -> None:
     """Only enrollment's second name for the same private interpreter is allowed."""
     from _daecore_entry import managed_python_root
-    from daecore.release_install import versioned_python_folder
+    from daecore.managed_pythons import versioned_python_folder
 
     info = os.fstat(stream.fileno())
     if info.st_nlink == 1:

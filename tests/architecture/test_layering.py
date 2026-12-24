@@ -86,12 +86,12 @@ ALLOWED: dict[str, set[str]] = {
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},
-    # The installer runs uv without a console window and reports its output.
-    "(root):package_install": {"subprocesses", "runtime_enrollment"},
+    # The installer runs uv without a console window, and the install screen's file reads which server uv lost.
+    "(root):package_install": {"_handover", "subprocesses", "runtime_enrollment"},
     # A handover builds a runtime through the installer, from a release or a source build,
-    # and draws on the install screen the handover file owns.
-    "(root):release_install": {"__version__", "_handover", "package_build", "package_install", "runtime_enrollment",
-                               "source_build"},
+    # draws on the install screen the handover file owns, and then removes the Pythons that nothing uses.
+    "(root):release_install": {"__version__", "_handover", "managed_pythons", "package_build", "package_install",
+                               "runtime_enrollment", "source_build"},
     # A local update's wheels are built before any runtime exists for that code.
     "(root):source_build": {"_atomic_file", "package_build", "package_install", "subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.

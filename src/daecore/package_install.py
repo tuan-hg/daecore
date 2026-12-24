@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from daecore import file_probe, runtime_enrollment, runtime_use
+from daecore import _handover, file_probe, runtime_enrollment, runtime_use
 from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.diagnostics import stderr_note
@@ -47,7 +47,11 @@ _OWN_BUILD = re.compile(r'daecore(_core)?-[^-]+\.dist-info')
 
 
 class PackageDownloadError(RuntimeError):
-    """The installer could not reach the package source or finish the transfer."""
+    """The installer could not reach the package source or finish the transfer. ``server`` is the one it lost."""
+
+    def __init__(self, message: str, server: str | None = None) -> None:
+        super().__init__(message)
+        self.server = server
 
 
 def runtime_executable(venv_root: Path, name: str) -> Path:
@@ -351,16 +355,13 @@ def _with_output(message: str, transcript) -> str:
     return f'{message}\n{detail}' if detail else message
 
 
-def _download_interrupted(transcript) -> bool:
-    """Use the installer's final cause, excluding earlier warnings and our local diagnostic paths."""
-    end = transcript.seek(0, os.SEEK_END)
-    transcript.seek(max(0, end - 4000))
-    tail = transcript.read().decode('utf-8', errors='replace').strip().casefold()
-    if not tail or 'hash mismatch' in tail:
-        return False
-    cause = tail.splitlines()[-1].lstrip(' ╰─▶')
-    return cause.startswith(('error sending request for url', 'failed to lookup address', 'connection refused',
-                             'connection reset', 'connection timed out', 'network is unreachable', 'operation timed out'))
+def _install_error(returncode: int, transcript) -> RuntimeError:
+    """What to raise for a failed install. uv gives a lost connection and a rejected package the same exit code, and only
+    a lost connection lets an optional trial be skipped."""
+    message = _with_output(f'package installation failed (exit {returncode})', transcript)
+    transcript.seek(0)
+    server = _handover.unreachable_server(transcript.read().decode('utf-8', errors='replace'))
+    return RuntimeError(message) if server is None else PackageDownloadError(f'{server} could not be reached', server)
 
 
 def install_packages(python_executable: str, requirements: tuple[str, ...], *,
@@ -391,10 +392,7 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
             raise PackageDownloadError(
                 _with_output(f'package installation timed out after {timeout:g} seconds', transcript)) from exc
         if result.returncode:
-            # uv uses the same exit code for connection failures and rejected
-            # packages. Only explicit transport errors can skip an optional trial.
-            failure = PackageDownloadError if _download_interrupted(transcript) else RuntimeError
-            raise failure(_with_output(f'package installation failed (exit {result.returncode})', transcript))
+            raise _install_error(result.returncode, transcript)
 
 
 def _cached_files(cache: Path) -> Iterator[tuple[bool, os.stat_result]]:

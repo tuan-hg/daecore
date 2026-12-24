@@ -94,9 +94,9 @@ def test_only_a_positive_current_status_count_proves_publication(defect, predece
 
 
 _RC_EXCLUSION = (
-    'daecore: could not fetch Daecore: Using CPython\n'
-    'error: No solution found when resolving dependencies\n'
-    'hint: Pre-releases are available for `daecore` in the requested range (e.g., 0.3.0rc1), '
+    '  ✗ New version not installed · 3.2s\n      Using CPython\n'
+    '      error: No solution found when resolving dependencies\n'
+    '      hint: Pre-releases are available for `daecore` in the requested range (e.g., 0.3.0rc1), '
     "but pre-releases weren't enabled (try: `--prerelease=allow`)"
 )
 
@@ -109,8 +109,8 @@ def _first_memory_inspection(reference, content):
 
 @pytest.mark.parametrize(('version', 'exit_code', 'stderr', 'changed', 'passes'), [
     ('0.3.0rc1', 1, _RC_EXCLUSION, None, True),
-    ('0.3.0rc1', 1, 'daecore: could not fetch Daecore: error reading the index', None, False),
-    ('0.3.0rc1', 1, _RC_EXCLUSION.split('\nhint:')[0], None, False),
+    ('0.3.0rc1', 1, '  ✗ New version not installed · 3.2s — error reading the index', None, False),
+    ('0.3.0rc1', 1, _RC_EXCLUSION.split('\n      hint:')[0], None, False),
     ('0.3.0rc1', 1, _RC_EXCLUSION.replace('0.3.0rc1', '0.3.0rc2'), None, False),
     ('0.3.0rc1', 1, 'setup failed before resolution', None, False),
     ('0.3.0rc1', 2, _RC_EXCLUSION, None, False),

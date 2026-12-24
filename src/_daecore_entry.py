@@ -22,6 +22,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -2050,17 +2051,67 @@ def _remove_handed_over_runtime(home: Path, staging: Path, *, purge: bool) -> in
     return remove_uninstalled_runtime(home, target, purge=purge)
 
 
-def _staging_problem(uv: str | None, mode: str, artifact: dict, staging: Path) -> str | None:
-    """Why no release could be staged, or ``None`` once one is."""
+_REINSTALL = 'reinstall the Daecore command'
+
+
+def _staging_problem(uv: str | None, mode: str, artifact: dict, staging: Path) -> tuple[str, str | None] | None:
+    """Why no release could be staged, with a fix when running the command again is none, or ``None`` once one is."""
     if uv is None:
-        return 'the uv Daecore installs with is missing; reinstall the Daecore command'
+        return 'uv, which Daecore installs with, is missing', _REINSTALL
     if mode == 'provision' and artifact['version'] is None:
-        return 'could not fetch Daecore: the Daecore command does not know its own version; reinstall it'
+        return 'the Daecore command does not know its own version', _REINSTALL
     try:
         problem = stage_release(uv, artifact['version'], staging)
     except OSError as exc:
         problem = f'uv could not start ({exception_reason(exc)})'
-    return None if problem is None else f'could not fetch Daecore: {problem}'
+    return None if problem is None else (problem, None)
+
+
+# The install screen's words for an install that stopped. ``daecore/_handover.py`` owns them, and
+# tests/term/test_install_screen.py keeps this copy equal, because the launcher never imports the package.
+_SERVER = re.compile(r'https?://(?:[^/\s@]*@)?([^/:\s)`]+)')
+_LOST = re.compile(r'error sending request|(?:dns|tcp connect) error|connection (?:refused|reset|closed|timed out)|'
+                   r'failed to lookup address|network is unreachable|operation timed out|error reading a body from connection')
+
+
+def unreachable_server(output: str) -> str | None:
+    """The server that a lost connection kept uv from, or ``None`` when something else stopped it.
+
+    Only uv's last error counts: an earlier warning can name a server that answered later.
+    """
+    error = re.split(r'(?m)^(?:error: |\s*× )', output)[-1]
+    if not _LOST.search(error.lower()):
+        return None
+    return next(iter(_SERVER.findall(error)), 'the package index')
+
+
+def failure_words(mode: str | None, argv: list[str], reason: str, server: str | None,
+                  fix: str | None = None) -> tuple[str, str, str]:
+    """An install that stopped, in words: what is missing now, why, and what to do about it."""
+    what = 'Daecore' if mode == 'provision' else 'New version'
+    again = ' '.join(['daecore', *(f'"{word}"' if ' ' in word else word for word in argv)])
+    if server is not None:
+        return (f'{what} not downloaded', f'{server} could not be reached',
+                f'check the internet connection, then run `{again}`')
+    return f'{what} not installed', reason, fix or again
+
+
+def staging_failure(mode: str, args: list[str], problem: tuple[str, str | None], *, seconds: float, stream) -> str:
+    """The rows for a release that could not be fetched, laid out as the install screen writes a problem."""
+    reason, fix = problem
+    text, reason, fix = failure_words(mode, args, reason, unreachable_server(reason), fix)
+    mark, dot, dash = ('✗', '·', '—') if _unicode(stream) else ('x', '-', '--')
+    row = f'  {_styled(mark, "31", stream)} {text}' + _styled(f' {dot} {_fmt_secs(seconds)}', '2', stream)
+    reasons = reason.strip().splitlines()
+    if len(reasons) == 1:
+        beside = f'{row} ' + _styled(f'{dash} ', '2', stream) + _styled(reasons[0], '2', stream)
+        if not _isatty(stream) or len(re.sub('\x1b\\[[0-9;]*m', '', beside)) <= _row_width(stream):
+            row, reasons = beside, []
+    lines = [row, *('      ' + line.rstrip() for line in reasons)]
+    if _color(stream):
+        fix = re.sub('`([^`]+)`', lambda command: _styled(command[1], '1', stream), fix) if '`' in fix else (
+            _styled(fix, '1', stream) if fix.startswith('daecore ') else fix)
+    return '\n'.join([*lines, f'    {_styled("fix:", "3", stream)} {fix}']) + '\n'
 
 
 def hand_over(home: Path, args: list[str], mode: str, artifact: dict) -> int:
@@ -2110,7 +2161,8 @@ def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: L
         if problem is not None:
             recovered = _recover_from_kit(home, request, staging, environment)
             if recovered is None:
-                print(f'daecore: {problem}', file=sys.stderr)
+                print(staging_failure(mode, args, problem, seconds=time.time() - loader.started, stream=sys.stderr),
+                      end='', file=sys.stderr)
             return 1 if recovered is None else recovered
         code = _run_handover(staging / 'release' / 'daecore' / '_handover.py', request, staging, environment)
         if waiting and code in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):

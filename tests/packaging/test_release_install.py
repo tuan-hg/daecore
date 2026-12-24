@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import (
+    managed_pythons,
     package_build,
     package_install,
     relay_payload,
@@ -206,7 +207,7 @@ def test_an_incomplete_release_never_replaces_a_verified_connection(tmp_path, mo
     info.mkdir()
     (info / 'RECORD').write_text('daecore/a.py,sha256=one,1\n', encoding='utf-8')
     monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
-    with pytest.raises(release_install.InstallFailed, match='no Rust relay'):
+    with pytest.raises(release_install.InstallFailed, match='the program that connects agents is missing'):
         release_install.published_runtime({})
 
 
@@ -260,7 +261,7 @@ def test_a_failed_package_install_names_its_candidate_folder(tmp_path, monkeypat
         raise RuntimeError('package install interrupted')
 
     with pytest.raises(RuntimeError, match='package install interrupted') as failure:
-        release_install.build_runtime(request, '1.0', '1.0', install=fail)
+        release_install.build_runtime(request, '1.0', install=fail)
     target = tmp_path / 'runtime' / 'daecore-1.0'
     assert target.is_dir() and str(target) in str(failure.value)
 
@@ -274,11 +275,11 @@ def test_a_complete_runtime_is_reused_and_a_partial_one_is_left_alone(tmp_path, 
     monkeypatch.setattr(package_install, 'create_runtime', lambda target, **_kwargs: created.append(target))
     monkeypatch.setattr(package_install, 'runtime_executable', lambda target, _name: target / 'python')
 
-    target = release_install.build_runtime(request, version, version, install=lambda _python: None)
+    target = release_install.build_runtime(request, version, install=lambda _python: None)
     assert target.name == f'daecore-{version}.r1' and created == [target], 'a partial runtime keeps its evidence'
 
     monkeypatch.setattr(release_install, 'reusable', lambda *_a: True)
-    assert release_install.build_runtime(request, version, version, install=lambda _python: None).name == (
+    assert release_install.build_runtime(request, version, install=lambda _python: None).name == (
         f'daecore-{version}'
     )
     assert created == [target]
@@ -308,7 +309,7 @@ class SourceUpdate:
         monkeypatch.setattr(source_build, 'build_wheels', self._wheels)
         monkeypatch.setattr(release_install, 'build_runtime', self._runtime)
 
-    def _runtime(self, _request, name, _version, *, install, expected_relay):
+    def _runtime(self, _request, name, *, install, expected_relay):
         assert self.target.name == f'daecore-{name}'
         assert expected_relay == self.relay
         return self.target
@@ -384,11 +385,11 @@ def test_a_failed_step_prints_why_and_releases_the_lock(handed, monkeypatch, cap
     )
 
     def fail(_request):
-        raise release_install.InstallFailed('the new runtime could not be selected; nothing was changed')
+        raise release_install.InstallFailed('the new version could not be selected')
 
     monkeypatch.setitem(release_install.MODES, 'update', fail)
     assert release_install.run({**handed.request, 'mode': 'update'}) == 1
-    assert 'nothing was changed' in capsys.readouterr().err
+    assert 'the new version could not be selected' in capsys.readouterr().err
     assert released == [True]
 
 
@@ -441,7 +442,7 @@ def test_an_install_removes_only_the_pythons_nothing_uses(tmp_path, pythons):
     (home / 'setup-targets.json').write_text(json.dumps({'targets': [{'path': str(host)}]}), encoding='utf-8')
     _link(folders['3.14.8'], root / 'cpython-3.14-windows-x86_64-none')
 
-    removed = release_install.retire_unused_pythons(home, (str(folders['3.14.11'] / 'python.exe'),))
+    removed = managed_pythons.retire_unused_pythons(home, (str(folders['3.14.11'] / 'python.exe'),))
 
     assert removed == ['cpython-3.14.8-windows-x86_64-none']
     assert sorted(path.name for path in root.iterdir()) == [
@@ -462,7 +463,7 @@ def test_no_python_is_removed_while_what_needs_it_is_unsettled(tmp_path, pythons
     else:
         marker.write_text('version = 3.14.8\n', encoding='utf-8')
 
-    assert release_install.retire_unused_pythons(home, ()) == []
+    assert managed_pythons.retire_unused_pythons(home, ()) == []
     assert all(folder.is_dir() for folder in folders.values())
 
 
@@ -486,7 +487,7 @@ def test_a_python_a_program_still_runs_from_stays(tmp_path, pythons):
     ) as holder:
         try:
             assert holder.stdout.readline().strip() == 'running'
-            removed = release_install.retire_unused_pythons(tmp_path / 'home', ())
+            removed = managed_pythons.retire_unused_pythons(tmp_path / 'home', ())
         finally:
             holder.kill()
 
@@ -643,6 +644,44 @@ def test_a_failed_install_under_its_title_ends_with_a_verdict(handed, from_sourc
     monkeypatch.setattr(source_build, 'build_wheels', fail)
     assert release_install.run({**handed.request, 'mode': 'update'}) == 1
     err = capsys.readouterr().err
-    assert 'Could not install Daecore\n      package installation failed (exit 2)\n' in err
-    assert '\n      error: no route to the index\n' in err
-    assert re.search(r'\n(✗|x) Failed (·|-) ', err), 'the title opened a screen, so a verdict closes it'
+    row, *_reason, verdict, now = [line for line in err.splitlines() if line.strip()]
+    assert re.fullmatch(r'  (✗|x) New version not installed (·|-) [\d.]+s', row)
+    assert '      package installation failed (exit 2)\n      error: no route to the index\n    fix: daecore update' in err
+    assert re.fullmatch(r'(✗|x) Update failed (·|-) [\d.]+s', verdict) and now == '  Nothing changed'
+
+
+@pytest.mark.parametrize(('mode', 'argv', 'rows'), [
+    ('update', ['update'], ['New version not downloaded', '`daecore update`', 'Update failed', 'Nothing changed']),
+    ('provision', ['setup', '--yes'], ['Daecore not downloaded', '`daecore setup --yes`', 'Setup did not finish',
+                                       'Nothing was installed']),
+])
+def test_a_lost_connection_names_the_server_and_what_to_do(handed, monkeypatch, capsys, mode, argv, rows):
+    """The cause can be any number of steps away from the failure that the installer reports."""
+    from daecore import package_install
+
+    _hold_the_install_lock(monkeypatch, handed.request['staging'])
+
+    def lost(request):
+        try:
+            raise package_install.PackageDownloadError('pypi.org could not be reached', 'pypi.org')
+        except RuntimeError as exc:
+            raise release_install.InstallFailed(f'{exc}\nInstallation folder: C:/somewhere') from exc
+
+    monkeypatch.setitem(release_install.MODES, mode, lost)
+    request = {**handed.request, 'mode': mode, 'argv': argv, 'screen': {'titled': True}}
+    assert release_install.run(request) == 1
+    problem, fix, title, now = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert re.match(rf'  (✗|x) {rows[0]} (—|--) pypi\.org could not be reached$', problem)
+    assert fix == f'    fix: check the internet connection, then run {rows[1]}'
+    assert rows[2] in title and now == f'  {rows[3]}'
+
+
+def test_a_failure_with_its_own_fix_shows_that_one(handed, monkeypatch, capsys):
+    _hold_the_install_lock(monkeypatch, handed.request['staging'])
+
+    def damaged(_request):
+        raise release_install.InstallFailed('the files are damaged', 'daecore doctor')
+
+    monkeypatch.setitem(release_install.MODES, 'update', damaged)
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 1
+    assert capsys.readouterr().err.splitlines()[1] == '    fix: daecore doctor'

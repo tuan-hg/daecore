@@ -1,0 +1,1 @@
+Fixed an update that could not reach the internet: it showed raw installer output without a fix, and it stopped at the optional graphics card timing instead of going on without it. It now names the server it could not reach and what to do.

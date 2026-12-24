@@ -57,7 +57,7 @@ def test_a_kit_that_cannot_finish_stops_the_update(handed, lost_candidate, tmp_p
 
 
 def test_a_lost_candidate_with_no_kit_says_so(handed, lost_candidate):
-    with pytest.raises(release_install.InstallFailed, match='no recovery kit'):
+    with pytest.raises(release_install.InstallFailed, match='nothing is left to recover them from'):
         release_install.restore_candidate(handed.request)
 
 
@@ -257,7 +257,7 @@ def test_a_rebuilt_candidate_with_other_files_keeps_its_own_record(tmp_path):
     (kept / 'RECORD').write_text('daecore/__init__.py,sha256=original,1\n', encoding='utf-8')
     info = placed(tmp_path / 'runtime' / 'daecore-1.0.0', 'changed')
 
-    with pytest.raises(release_install.InstallFailed, match='differs from the one the update prepared'):
+    with pytest.raises(release_install.InstallFailed, match='differ from the ones the update prepared'):
         release_install.restore_install_record(tmp_path / 'runtime' / 'daecore-1.0.0', kit)
     assert 'changed' in (info / 'RECORD').read_text(encoding='utf-8')
 

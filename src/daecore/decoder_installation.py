@@ -56,7 +56,7 @@ def _check_storage(path, name):
 
 def _layout(home, runtime):
     from _daecore_entry import managed_python_root
-    from daecore.release_install import versioned_python_folder
+    from daecore.managed_pythons import versioned_python_folder
 
     if runtime.parent != home / 'runtime' or not runtime_use.is_managed_runtime_location(runtime):
         raise OSError('decoder requires an immediate managed runtime')
@@ -114,7 +114,7 @@ class Installation:
 
     def _validate(self, state):
         from _daecore_entry import managed_python_root
-        from daecore.release_install import versioned_python_folder
+        from daecore.managed_pythons import versioned_python_folder
 
         if (not isinstance(state, dict) or Path(state['home']) != self.home
                 or not re.fullmatch(r'[0-9a-f]{32}', state.get('installation', ''))

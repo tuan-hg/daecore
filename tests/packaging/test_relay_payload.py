@@ -117,7 +117,7 @@ def test_ordinary_source_update_cannot_drop_the_active_relay(tmp_path, monkeypat
     (tree / 'src').mkdir(parents=True)
     (tree / 'pyproject.toml').write_text('[project]\nname = "daecore"\n', encoding='utf-8')
     request = {'home': str(tmp_path), 'artifact': {'tree': str(tree)}, 'staging': str(tmp_path)}
-    with pytest.raises(release_install.InstallFailed, match='required Rust relay'):
+    with pytest.raises(release_install.InstallFailed, match='cannot build the program that connects agents'):
         release_install.update_from_source(request)
     assert not (tmp_path / 'wheels').exists()
 

@@ -356,9 +356,8 @@ def test_candidate_and_overlay_distinguish_a_download_interruption_from_a_reject
 
     def installer(command, **options):
         calls.append(command)
-        options['stdout'].write(b'error sending request for url\n')
-        if not interrupted:
-            options['stdout'].write(b'Hash mismatch for distribution\n')
+        lost = b'Failed to fetch: https://pypi.org/simple/x/\n  cause: error sending request for url (https://pypi.org/simple/x/)\n'
+        options['stdout'].write(b'error: ' + lost if interrupted else b'warning: ' + lost + b'error: Hash mismatch for `x`\n')
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(package_install, 'require_uv', lambda _exe: 'uv')

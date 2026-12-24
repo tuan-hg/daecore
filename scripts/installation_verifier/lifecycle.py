@@ -450,7 +450,7 @@ def _exercise_isolated_update(
         excluded = (f"pre-releases are available for `daecore` in the requested range (e.g., {version}), "
                     "but pre-releases weren't enabled")
         stderr = attempted.stderr.casefold()
-        expected = (attempted.returncode == 1 and 'daecore: could not fetch daecore:' in stderr
+        expected = (attempted.returncode == 1 and 'new version not installed' in stderr
                     and 'no solution found when resolving dependencies' in stderr and excluded in stderr)
         decision = 'plain update excluded the indexed prerelease'
     else:

@@ -19,7 +19,6 @@ from _daecore_entry import (
     managed_python_root,
     runtime_target_problem,
     select_runtime,
-    sweep_retired_programs,
     wait_for_child,
 )
 from daecore import (
@@ -34,23 +33,20 @@ from daecore import (
     source_build,
 )
 from daecore.held_lock import acquire_held_lock
+from daecore.managed_pythons import retire_unused_pythons
 from daecore.relay_support.environment import SCREEN_HANDOFF
 
 _CLI = "import sys; sys.argv[0] = 'daecore'; from daecore.cli import main; sys.exit(main())"
 _PLAN_SCHEMA = 1
-# uv keeps each exact Python in its own folder, such as cpython-3.14.10-windows-x86_64-none,
-# beside a link for its minor version, such as cpython-3.14-windows-x86_64-none.
-_PYTHON_FOLDER = re.compile(r'cpython-\d+\.\d+\.\d+[^-]*(?:-[^-]+){3}')
-_PYTHON_ALIAS = re.compile(r'cpython-\d+\.\d+(?:-[^-]+){3}')
-
-
-def versioned_python_folder(path: Path) -> bool:
-    """Whether this is the name of an exact uv Python, as opposed to its minor-version alias."""
-    return bool(_PYTHON_FOLDER.fullmatch(path.name))
+_AGENT_PROGRAM = 'the program that connects agents'
 
 
 class InstallFailed(RuntimeError):
-    """A step failed; its message says what happened and what is unchanged."""
+    """A step failed; its message says what happened. ``fix`` is what to do when running it again would not help."""
+
+    def __init__(self, message: str, fix: str | None = None) -> None:
+        super().__init__(message)
+        self.fix = fix
 
 
 #: The handover's screen, continued here; ``run`` resumes it from the request.
@@ -77,7 +73,10 @@ def reusable(target: Path, root: Path, version: str) -> bool:
         return False
 
 
-def _matches_relay(target: Path, expected: relay_payload.RelayPayload) -> bool:
+def _matches_relay(target: Path, expected: relay_payload.RelayPayload | None) -> bool:
+    """Whether the runtime holds the program that was expected, if any was."""
+    if expected is None:
+        return True
     try:
         evidence = installed_distribution_evidence(target)
         return evidence is not None and relay_payload.installed(*evidence, expected=expected) == expected
@@ -85,29 +84,34 @@ def _matches_relay(target: Path, expected: relay_payload.RelayPayload) -> bool:
         return False
 
 
-def build_runtime(request: dict, name: str, version: str, *, install, expected_relay=None) -> Path:
-    """Reuse this release's runtime, or build one beside anything an earlier attempt left."""
-    root = Path(request['home']) / 'runtime'
-    root.mkdir(parents=True, exist_ok=True)
+def _place(root: Path, name: str, expected_relay) -> tuple[Path, bool]:
+    """This release's runtime when an earlier attempt completed one, and otherwise the first free folder for it."""
     ordinal = 0
     while True:
         target = root / f'daecore-{name}{f".r{ordinal}" if ordinal else ""}'
         if not file_probe.path_exists(target, follow_symlinks=False):
-            break
-        if reusable(target, root, version) and (
-            expected_relay is None or _matches_relay(target, expected_relay)
-        ):
-            return target
+            return target, False
+        if reusable(target, root, __version__) and _matches_relay(target, expected_relay):
+            return target, True
         ordinal += 1
+
+
+def build_runtime(request: dict, name: str, *, install, expected_relay=None) -> Path:
+    """Reuse this release's runtime, or build one beside anything an earlier attempt left."""
+    root = Path(request['home']) / 'runtime'
+    root.mkdir(parents=True, exist_ok=True)
+    target, complete = _place(root, name, expected_relay)
+    if complete:
+        return target
     try:
         package_install.create_runtime(
             target, initialize=runtime_enrollment.enroll_runtime, python=request['python'], uv=request['uv'],
         )
         install(str(package_install.runtime_executable(target, 'python')))
-        if expected_relay is not None and not _matches_relay(target, expected_relay):
-            raise InstallFailed('the installed relay differs from the staged release')
+        if not _matches_relay(target, expected_relay):
+            raise InstallFailed('the installed files differ from the release that was downloaded')
     except (OSError, RuntimeError) as exc:
-        raise InstallFailed(f'{exc}. Installation folder: {target}') from exc
+        raise InstallFailed(f'{exc}\nInstallation folder: {target}') from exc
     return target
 
 
@@ -131,7 +135,7 @@ def enter_runtime(target: Path, argv: list[str]) -> int:
 
 def first_activation(target: Path, *source: str) -> None:
     if _in_runtime(target, '-m', 'daecore.entry', 'activate', *source):
-        raise InstallFailed('the new runtime could not be selected; nothing was changed')
+        raise InstallFailed('the new version could not be selected')
 
 
 def _update(request: dict, target: Path, *, extra: dict | None = None) -> int:
@@ -162,7 +166,7 @@ def _staged_package() -> tuple[str, relay_payload.RelayPayload]:
     record = staged.read_text(encoding='utf-8')
     program = relay_payload.installed(package, __version__, record)
     if program is None:
-        raise InstallFailed('the staged Daecore release has no Rust relay')
+        raise InstallFailed(f'the downloaded release is incomplete: {_AGENT_PROGRAM} is missing')
     return record, program
 
 
@@ -173,7 +177,7 @@ def published_runtime(request: dict) -> Path:
         package_install.install_runtime(runtime_python, requirement=f'daecore=={__version__}', uv=request['uv'])
 
     with _installing(request):
-        target = build_runtime(request, __version__, __version__, install=install, expected_relay=expected)
+        target = build_runtime(request, __version__, install=install, expected_relay=expected)
     evidence = installed_distribution_evidence(target)
     if evidence is None or _package_files(evidence[2]) != _package_files(record):
         raise InstallFailed(f'the package index served different files for Daecore {__version__}')
@@ -221,7 +225,7 @@ def restore_candidate(request: dict) -> None:
         return
     kit = pending['folder'] / 'kit' / 'daecore' / '_handover.py'
     if not file_probe.path_is_file(kit):
-        raise InstallFailed('an interrupted update lost its candidate and has no recovery kit')
+        raise InstallFailed('an interrupted update lost its files, and nothing is left to recover them from', 'daecore doctor')
     staging = Path(request['staging']) / 'recovery'
     staging.mkdir()
     path = staging / 'request.json'
@@ -240,7 +244,7 @@ def recover(request: dict) -> int:
     target = pending['candidate']
     if not file_probe.path_is_file(package_install.runtime_executable(target, 'python')):
         if file_probe.path_exists(target, follow_symlinks=False):
-            raise InstallFailed(f'{target} is incomplete; move it aside and run `daecore update` again')
+            raise InstallFailed(f'{target} is incomplete', 'move that folder away, then run `daecore update`')
         package_install.create_runtime(
             target, initialize=runtime_enrollment.enroll_runtime, python=request['python'], uv=request['uv'],
         )
@@ -264,10 +268,10 @@ def restore_install_record(target: Path, kit: Path) -> None:
     kept = next(iter(file_probe.path_glob(kit, 'daecore-*.dist-info')), None)
     evidence = installed_distribution_evidence(target)
     if kept is None or evidence is None:
-        raise InstallFailed('the rebuilt candidate has no install record to compare')
+        raise InstallFailed('the rebuilt files have no install record to compare with')
     record = (kept / 'RECORD').read_text(encoding='utf-8')
     if _package_files(evidence[2]) != _package_files(record):
-        raise InstallFailed('the rebuilt candidate differs from the one the update prepared')
+        raise InstallFailed('the rebuilt files differ from the ones the update prepared')
     relay_payload.installed(*evidence, expected=relay_payload.from_record(record))
     info = evidence[0].parent / kept.name
     (info / 'RECORD').write_text(record, encoding='utf-8')
@@ -292,25 +296,70 @@ def _finishes_an_uninstall(request: dict) -> bool:
 
 def update(request: dict) -> int:
     """Move to the newest release, repairing a lost runtime, or let the current one say it is current."""
-    home = Path(request['home'])
-    current, version = installed_runtime(home)
+    current, version = installed_runtime(Path(request['home']))
     if current is None:
-        target = published_runtime(request)
-        if _finishes_an_uninstall(request):
-            # The uninstall removes this runtime again when it finishes, so nothing selects it. A
-            # launcher waiting outside removes it, and the managed Python, once both have exited.
-            (Path(request['staging']) / UNINSTALL_RUNTIME_NAME).write_text(str(target), encoding='utf-8')
-            return enter_runtime(target, request['argv'])
-        first_activation(target)
-        return _update(request, target)
-    if version is not None and (version == __version__ or release_numbers(__version__) < release_numbers(version)):
-        # A local build can deliberately differ at the same version.
-        if version == __version__ and '+src' not in current.name:
-            _, expected = _staged_package()
-            if not _matches_relay(current, expected):
-                return _update(request, published_runtime(request), extra={'repair_relay': True})
-        return _update(request, current)
-    return _update(request, published_runtime(request))
+        return _replace_lost_runtime(request)
+    if not _serves_this_release(version):
+        return _update(request, published_runtime(request))
+    if _lacks_its_relay(current, version):
+        return _update(request, published_runtime(request), extra={'repair_relay': True})
+    return _update(request, current)
+
+
+def _replace_lost_runtime(request: dict) -> int:
+    target = published_runtime(request)
+    if _finishes_an_uninstall(request):
+        # The uninstall removes this runtime again when it finishes, so nothing selects it. A
+        # launcher waiting outside removes it, and the managed Python, once both have exited.
+        (Path(request['staging']) / UNINSTALL_RUNTIME_NAME).write_text(str(target), encoding='utf-8')
+        return enter_runtime(target, request['argv'])
+    first_activation(target)
+    return _update(request, target)
+
+
+def _serves_this_release(version: str | None) -> bool:
+    """Whether the installed version is this release or a newer one."""
+    if version is None:
+        return False
+    return version == __version__ or release_numbers(__version__) < release_numbers(version)
+
+
+def _lacks_its_relay(current: Path, version: str | None) -> bool:
+    """Whether this release's runtime lost its own relay. A local build can deliberately differ at the same version."""
+    if version != __version__ or '+src' in current.name:
+        return False
+    return not _matches_relay(current, _staged_package()[1])
+
+
+def _built_before(current: Path | None, name: str, native: str) -> bool:
+    """Whether the installed runtime came from this very tree."""
+    if current is None or not re.fullmatch(rf'daecore-{re.escape(name)}(?:\.r[0-9]+)?', current.name):
+        return False
+    return source_build.reusable_relay(current, native) is not None
+
+
+def _built_from(request: dict, fingerprint: str, native: str, current: Path | None):
+    """The packages of the request's tree, exactly as it was when the update began."""
+    tree, wheel_dir = Path(request['artifact']['tree']), Path(request['staging']) / 'wheels'
+    wheel_dir.mkdir()
+    built = source_build.build_wheels(tree, wheel_dir, uv=request['uv'], python=request['python'], current=current,
+                                      say=lambda _step: None)
+    if package_build.source_tree_hash(str(tree)) != fingerprint:
+        raise InstallFailed('source files changed during the build', 'run it again when nothing changes them')
+    if built.relay is None or built.relay_key != native:
+        raise InstallFailed(f'the build left out {_AGENT_PROGRAM}, or used other source files')
+    return built
+
+
+def _runtime_of(built, name: str, request: dict) -> Path:
+    def install(runtime_python: str) -> None:
+        package_install.install_runtime(runtime_python, wheels=built.wheels, uv=request['uv'])
+        if built.core_identity is not None:
+            package_build.record_core_identity(Path(runtime_python).parent.parent, built.core_identity)
+
+    target = build_runtime(request, name, install=install, expected_relay=built.relay)
+    built.record_relay(target)
+    return target
 
 
 def update_from_source(request: dict) -> int:
@@ -322,28 +371,13 @@ def update_from_source(request: dict) -> int:
     current, _version = installed_runtime(home)
     native = package_build.native_relay_identity(tree)
     if native is None:
-        raise InstallFailed('this source tree cannot build the required Rust relay; use a complete source tree')
-    if current is not None and re.fullmatch(rf'daecore-{re.escape(name)}(?:\.r[0-9]+)?', current.name):
-        if source_build.reusable_relay(current, native) is not None:
-            return _update(request, current)
-    wheel_dir = Path(request['staging']) / 'wheels'
-    wheel_dir.mkdir()
+        raise InstallFailed(f'{tree} cannot build {_AGENT_PROGRAM}', 'use a complete copy of the source')
+    if _built_before(current, name, native):
+        return _update(request, current)
     with _installing(request):
         # Building the wheels is part of installing: one row covers both.
-        built = source_build.build_wheels(tree, wheel_dir, uv=request['uv'], python=request['python'], current=current,
-                                          say=lambda _step: None)
-        if package_build.source_tree_hash(str(tree)) != fingerprint:
-            raise InstallFailed('source files changed during the build; retry from a stable checkout')
-
-        def install(runtime_python: str) -> None:
-            package_install.install_runtime(runtime_python, wheels=built.wheels, uv=request['uv'])
-            if built.core_identity is not None:
-                package_build.record_core_identity(Path(runtime_python).parent.parent, built.core_identity)
-
-        if built.relay is None or built.relay_key != native:
-            raise InstallFailed('the source build omitted the required Rust relay or used different inputs')
-        target = build_runtime(request, name, __version__, install=install, expected_relay=built.relay)
-        built.record_relay(target)
+        built = _built_from(request, fingerprint, native, current)
+        target = _runtime_of(built, name, request)
     if current is None:
         first_activation(target, str(tree), fingerprint)
     return _update(request, target, extra={
@@ -351,107 +385,6 @@ def update_from_source(request: dict) -> int:
         'wheels': list(built.wheels), 'core_identity': built.core_identity, 'core_built': built.core_built,
         'events': list(built.events),
     })
-
-
-def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
-    """Remove each managed Python nothing still uses, and return the names of those removed.
-
-    A Python is in use while this install runs on it, a runtime's ``pyvenv.cfg`` names it, a
-    host configuration or a retained relay names it, or a program started from it is
-    running. Nothing is removed while an update is pending or an old runtime is still being
-    retired, since a rollback can bring that runtime back, or when any of that cannot be read.
-    A folder is moved aside before it is deleted, as a purge does, so a delete that a program
-    interrupts never leaves part of a Python where uv would find it. A folder that cannot be
-    moved, or files a program still holds, stay for a later install to remove.
-    """
-    import time
-
-    root = managed_python_root()
-    if (not file_probe.path_is_dir(root) or file_probe.path_exists(home / 'runtime-update.json')
-            or next(iter(file_probe.path_glob(home / 'work', 'runtime-prune-*')), None) is not None):
-        return []
-    folders = [folder for folder in root.iterdir() if versioned_python_folder(folder)
-               and not file_probe.path_is_symlink(folder) and not file_probe.path_is_junction(folder)]
-    named = _named_interpreters(home, running_on) if folders else None
-    if named is None:
-        return []
-    paths, configurations = named
-    removed = []
-    for folder in folders:
-        spelled = str(folder).replace('\\', '/').casefold() + '/'
-        if (any(_inside(path, folder) for path in paths) or any(spelled in text for text in configurations)
-                or _python_running(folder)):
-            continue
-        try:
-            os.replace(folder, root.with_name(f'{root.name}-removing-{time.time_ns()}'))
-        except OSError:
-            continue
-        removed.append(folder.name)
-    for alias in root.iterdir():
-        if _PYTHON_ALIAS.fullmatch(alias.name) and not file_probe.path_exists(alias) and (
-                file_probe.path_is_junction(alias) or file_probe.path_is_symlink(alias)):
-            with contextlib.suppress(OSError):  # A link left now is harmless; uv replaces it.
-                (os.rmdir if os.name == 'nt' else os.unlink)(alias)
-    sweep_retired_programs(root)
-    return removed
-
-
-def _named_interpreters(home: Path, running_on: tuple[str, ...]) -> tuple[list[Path], list[str]] | None:
-    """The interpreters this install and every runtime run on, and the host configurations Daecore
-    wrote, normalized for search; None when any of them cannot be read."""
-    paths = [Path(path) for path in running_on if path]
-    runtimes = home / 'runtime'
-    try:
-        paths.extend(relay_payload.retained_interpreters(managed_python_root()))
-        for runtime in runtimes.iterdir() if file_probe.path_is_dir(runtimes) else ():
-            config = runtime / 'pyvenv.cfg'
-            if file_probe.path_is_file(config):
-                values = {key.strip().casefold(): value.strip() for key, separator, value in
-                          (line.partition('=') for line in config.read_text(encoding='utf-8').splitlines()) if separator}
-                if not Path(values.get('home', '')).is_absolute():
-                    return None
-                paths.append(Path(values['home']))
-        configurations = []
-        targets = home / 'setup-targets.json'
-        if file_probe.path_exists(targets):
-            for target in json.loads(targets.read_text(encoding='utf-8'))['targets']:
-                if file_probe.path_is_file(target['path']):
-                    text = Path(target['path']).read_text(encoding='utf-8', errors='replace')
-                    configurations.append(text.replace('\\\\', '/').replace('\\', '/').casefold())
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return paths, configurations
-
-
-def _inside(path: Path, folder: Path) -> bool:
-    """Whether ``path`` is ``folder`` or within it, as spelled or through any link."""
-    base = os.path.normcase(os.path.abspath(folder))
-    spellings = {os.path.normcase(os.path.abspath(path))}
-    try:
-        spellings.add(os.path.normcase(str(path.resolve())))
-    except (OSError, RuntimeError):
-        pass
-    return any(spelling == base or spelling.startswith(base + os.sep) for spelling in spellings)
-
-
-def _python_running(folder: Path) -> bool:
-    """Whether a program started from ``folder`` is running.
-
-    Every process the user can read is checked. On Windows an interpreter or its library that
-    a program is running also refuses to open for writing, which no process listing can hide.
-    """
-    import psutil
-
-    for process in psutil.process_iter(['exe']):
-        if process.info['exe'] and _inside(Path(process.info['exe']), folder):
-            return True
-    if os.name == 'nt':
-        for image in (*file_probe.path_glob(folder, 'python*.exe'), *file_probe.path_glob(folder, 'python*.dll')):
-            try:
-                os.close(os.open(image, os.O_WRONLY))
-            except OSError:
-                return True  # Running, or changing under this check: either way it stays.
-    return False
 
 
 MODES = {'provision': provision, 'recover': recover, 'repair': update, 'update': update}
@@ -467,13 +400,22 @@ def run(request: dict) -> int:
     _screen = _handover.Screen.resume(request.get('screen'))
     try:
         return _run(request)
-    except (InstallFailed, OSError, RuntimeError) as exc:
-        _screen.failed('Could not install Daecore', str(exc))
+    except (OSError, RuntimeError) as exc:
+        _screen.failed(request, str(exc), server=_unreached(exc), fix=getattr(exc, 'fix', None))
         return 1
     except KeyboardInterrupt:
         # Interrupted while building, before a runtime had the terminal; a runtime cancels for itself.
         _screen.cancelled('nothing was installed' if request['mode'] == 'provision' else 'nothing changed')
         return 130
+
+
+def _unreached(exc: BaseException | None) -> str | None:
+    """The server that a lost connection kept this install from."""
+    while exc is not None:
+        if isinstance(exc, package_install.PackageDownloadError):
+            return exc.server
+        exc = exc.__cause__
+    return None
 
 
 def _run(request: dict) -> int:

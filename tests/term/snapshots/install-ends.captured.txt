@@ -1,11 +1,20 @@
 Updating to v0.3.1
-  ✗ Could not install Daecore
-      package installation failed (exit 2)
-      error: Failed to fetch: https://pypi.org/simple/onnxruntime/
+  ✗ New version not downloaded · <t> — files.pythonhosted.org could not be reached
+    fix: check the internet connection, then run `daecore update`
 
-✗ Failed · <t>
+✗ Update failed · <t>
+  Nothing changed
+Updating to v0.3.1
+  ✗ New version not installed · <t>
+      package installation failed (exit 2)
+      error: No solution found when resolving dependencies
+    fix: daecore update
+
+✗ Update failed · <t>
+  Nothing changed
 Updating to v0.3.1
 
 ‒ Cancelled · <t> — nothing changed
-  ✗ Daecore has no build for Windows on Arm
-      It installs on Windows on x64, Linux on x64 with glibc, macOS 15 or later on Apple silicon.
+  ✗ New version not downloaded · <t> — pypi.org could not be reached
+    fix: check the internet connection, then run `daecore update`
+  ✗ Daecore has no build for Windows on Arm — It installs on Windows on x64, Linux on x64 with glibc, macOS 15 or later on Apple silicon.

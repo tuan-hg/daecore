@@ -338,9 +338,10 @@ def _install_provider(plan: RuntimeInstallPlan, python_executable: str) -> None:
 
     try:
         install_overlay(python_executable, plan.provider_mode, timeout=900)
+    except PackageDownloadError:
+        raise  # A lost connection says all there is to say.
     except Exception as exc:
-        failure = PackageDownloadError if isinstance(exc, PackageDownloadError) else RuntimeError
-        raise failure(
+        raise RuntimeError(
             f"could not install the fixed {plan.label} runtime: {exc}; "
             f"the active runtime is unchanged. Re-run "
             f"`daecore setup --accelerator {plan.provider_mode}`"

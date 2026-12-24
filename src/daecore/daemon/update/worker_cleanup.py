@@ -16,7 +16,7 @@ _LIBRARIES = {'python314.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_
 
 def _managed_base(runtime):
     from _daecore_entry import managed_python_root
-    from daecore.release_install import versioned_python_folder
+    from daecore.managed_pythons import versioned_python_folder
 
     if runtime is None or runtime.parent != paths.home() / 'runtime':
         return None

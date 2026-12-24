@@ -194,20 +194,27 @@ def first_run():
 
 
 def install_ends():
-    """An install that fails under its title, one stopped with Ctrl-C, and a machine with no build."""
+    """An install that loses its connection, one that fails otherwise, one stopped with Ctrl-C, a launcher that cannot
+    reach the package index, and a machine with no build."""
     from unittest import mock
 
+    import _daecore_entry as launcher
     from daecore import _handover
 
-    failed = _handover.Screen()
-    failed.title('Updating to v0.3.1')
-    failed.work('Installing')
-    failed.failed('Could not install Daecore', 'package installation failed (exit 2)\n'
-                  'error: Failed to fetch: https://pypi.org/simple/onnxruntime/')
+    update = {'mode': 'update', 'argv': ['update']}
+    for reason, server in (('files.pythonhosted.org could not be reached', 'files.pythonhosted.org'),
+                           ('package installation failed (exit 2)\n'
+                            'error: No solution found when resolving dependencies', None)):
+        failed = _handover.Screen()
+        failed.title('Updating to v0.3.1')
+        failed.work('Installing')
+        failed.failed(update, reason, server=server)
     stopped = _handover.Screen()
     stopped.title('Updating to v0.3.1')
     stopped.work('Installing')
     stopped.cancelled('nothing changed')
+    lost = 'error: error sending request for url (https://pypi.org/simple/daecore/)'
+    sys.stderr.write(launcher.staging_failure('update', ['update'], (lost, None), seconds=3.2, stream=sys.stderr))
     with mock.patch.object(_handover, 'this_platform', lambda: ('aarch64-pc-windows-msvc', 'Windows on Arm')):
         _handover.Screen().problem(*_handover.platform_refusal())
 

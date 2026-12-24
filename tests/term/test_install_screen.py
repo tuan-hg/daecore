@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import time
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -88,24 +89,78 @@ def test_the_title_and_a_settled_row_match_the_terminal_package(stream, frozen):
     assert stream.getvalue() == expected.getvalue()
 
 
-def test_a_problem_and_its_verdict_match_the_terminal_package(stream, frozen, monkeypatch):
-    monkeypatch.setenv('COLUMNS', '40')  # too narrow for the reason beside the problem
-    screen = install.Screen(Plain(), errors=stream)
+@pytest.mark.parametrize('columns', [44, 120], ids=['reason-beneath', 'reason-beside'])
+def test_a_problem_and_its_verdict_match_the_terminal_package(stream, frozen, monkeypatch, columns):
+    monkeypatch.setenv('COLUMNS', str(columns))
+    monkeypatch.setattr(install, '_width', lambda _stream: columns - 2)
+    screen = install.Screen(Plain(), errors=stream, titled=True)
+    screen._step = ('Installing', frozen['now'] + 3)
     frozen['now'] += 12.0
-    screen.problem('Could not install v0.3.1', 'no route to the index', fix='daecore update')
-    screen.verdict('failed')
+    screen.failed({'mode': 'update', 'argv': ['update']}, 'error: no route', server='pypi.org')
 
     expected = type(stream)()
-    if isinstance(stream, ColorTTY):
-        term.step('fail', 'Could not install v0.3.1', detail='no route to the index', fix='daecore update',
-                  stream=expected)
-    else:
-        # A captured stream keeps a reason beside its problem; the install screen puts it beneath.
-        mark = capabilities.glyph('✗', expected)
-        expected.write(f'  {mark} Could not install v0.3.1\n      no route to the index\n    fix: daecore update\n')
-    verdict = rendering.verdict_line('failed', 'Failed', expected)
-    expected.write('\n' + _timed(verdict, '12s', expected) + '\n')
+    term.step('fail', 'New version not downloaded', elapsed='9.0s', detail='pypi.org could not be reached',
+              fix='check the internet connection, then run `daecore update`', stream=expected)
+    verdict = _timed(rendering.verdict_line('failed', 'Update failed', expected), '12s', expected)
+    expected.write(f'\n{verdict}\n  {capabilities.style("Nothing changed", "dim", stream=expected)}\n')
     assert stream.getvalue() == expected.getvalue()
+
+
+def test_the_launcher_tells_a_failure_as_the_install_screen_does(stream, frozen):
+    """The launcher never imports the package, so it keeps a copy of the words and of the row."""
+    reasons = ((_REFUSED, None), ('uv is missing', 'reinstall the Daecore command'),
+               ('error: No solution found\nhint: try a pre-release', None))
+    for (mode, argv), (reason, fix) in product((('update', ['update', '--source', 'C:/my tree']), ('provision', ['setup'])),
+                                               reasons):
+        theirs, ours = type(stream)(), type(stream)()
+        screen = install.Screen(Plain(), errors=theirs)
+        screen._step = ('Checking for updates', frozen['now'])
+        frozen['now'] += 3.2
+        screen.failed({'mode': mode, 'argv': argv}, reason, server=install.unreachable_server(reason), fix=fix)
+        ours.write(launcher.staging_failure(mode, argv, (reason, fix), seconds=3.2, stream=ours))
+        assert ours.getvalue() == theirs.getvalue()
+
+
+# What uv 0.13 prints for a closed port, for a name that does not exist and for a Python it cannot download.
+_REFUSED = '''Using Python 3.14.10 environment at: venv
+error: Request failed after 1 retry in 5.3s
+  cause: Failed to fetch: http://127.0.0.1:9/simple/onnxruntime/
+  cause: error sending request for url (http://127.0.0.1:9/simple/onnxruntime/)
+  cause: client error (Connect)
+  cause: tcp connect error
+  cause: No connection could be made because the target machine actively refused it. (os error 10061)
+'''
+_NO_SUCH_NAME = '''error: Request failed after 1 retry in 1.3s
+  cause: Failed to fetch: https://nonexistent.invalid/simple/onnxruntime/
+  cause: error sending request for url (https://nonexistent.invalid/simple/onnxruntime/)
+  cause: client error (Connect)
+  cause: dns error
+  cause: No such host is known. (os error 11001)
+'''
+_NO_PYTHON = '''error: Failed to install cpython-3.13.1-windows-x86_64-none
+  cause: Request failed after 1 retry in 5.1s
+  cause: Failed to download `http://127.0.0.1:9/20250115/cpython-3.13.1.tar.gz`
+  cause: error sending request for url (http://127.0.0.1:9/20250115/cpython-3.13.1.tar.gz)
+'''
+
+
+@pytest.mark.parametrize(('output', 'server'), [
+    (_REFUSED, '127.0.0.1'),
+    (_NO_SUCH_NAME, 'nonexistent.invalid'),
+    (_NO_PYTHON, '127.0.0.1'),
+    # An index address can carry a password, which never reaches the screen.
+    ('error: Failed to fetch: `https://me:secret@index.example/simple/x/`\n  Caused by: operation timed out', 'index.example'),
+    ('  × Failed to download `x`\n  ├─▶ Failed to fetch: `https://files.pythonhosted.org/x.whl`\n  ╰─▶ connection reset',
+     'files.pythonhosted.org'),
+    ('error: operation timed out', 'the package index'),
+    # A server that answered, whatever it answered, was reached.
+    ('error: HTTP status client error (404 Not Found) for url (https://pypi.org/simple/x/)', None),
+    ('error: No solution found when resolving dependencies', None),
+    ('warning: error sending request for url (https://mirror.example/simple/)\nerror: Hash mismatch for `x`', None),
+    ('', None),
+])
+def test_a_lost_connection_is_told_from_what_uv_prints(output, server):
+    assert install.unreachable_server(output) == launcher.unreachable_server(output) == server
 
 
 def test_cancelling_reads_as_every_other_cancelled_command(stream, frozen):
@@ -308,5 +363,5 @@ def test_drawing_never_fails_the_install():
     screen = install.Screen(Broken(), errors=Broken())
     screen.title('Updating to v0.3.1')
     screen.done('Installed')
-    screen.failed('Could not install v0.3.1', 'no route')
+    screen.failed({'mode': 'update', 'argv': ['update']}, 'no route')
     assert screen.titled

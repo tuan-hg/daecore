@@ -62,10 +62,16 @@ _TEXT = ' ' * LABEL_COLUMN
 _FRAMES = ('⠐⠔', '⠐⠅', '⠐⠑', '⠀⠕')
 _ASCII = {'✗': 'x', '‒': '-', '·': '-', '—': '--'}
 _CODES = {'bold': '1', 'dim': '2', 'italic': '3', 'red': '31', 'yellow': '33'}
-# Each ending's mark, the styles of its mark, its words and the styles of its words.
+# Each ending's mark, the styles of its mark and the styles of its words.
 _VERDICTS = {
-    'failed': ('✗', ('bold', 'red'), 'Failed', ('bold', 'red')),
-    'interrupted': ('‒', ('yellow',), 'Cancelled', ('bold',)),
+    'failed': ('✗', ('bold', 'red'), ('bold', 'red')),
+    'interrupted': ('‒', ('yellow',), ('bold',)),
+}
+# How an install that stopped ends, by its mode, and what stands now.
+_STOPPED = {
+    'provision': ('Setup did not finish', 'Nothing was installed'),
+    'recover': ('Update failed', 'The interrupted update can still be finished'),
+    'update': ('Update failed', 'Nothing changed'),
 }
 _ANSI = re.compile('\x1b\\[[0-9;]*m')
 _BACKTICKED = re.compile(r'`([^`\n]+)`')
@@ -130,6 +136,11 @@ def _fix(action: str, stream) -> str:
     if action.startswith('daecore ') and not re.search(r'[,;`]|\. |\.$', action):
         return _style(action, 'bold', stream=stream)
     return _marked(action, stream)
+
+
+def _noted(note: str, stream) -> str:
+    """A reason or a note as it stands beside other words, set back after a dash."""
+    return _style(f'{_glyph("—", stream)} ', 'dim', stream=stream) + _style(note, 'dim', stream=stream)
 
 
 def _width(stream) -> int:
@@ -311,36 +322,74 @@ class Screen:
     # Endings.
 
     def problem(self, text: str, reason: str | None = None, *, fix: str | None = None) -> None:
-        """One problem row: its mark and words, the reason beneath and how to fix it."""
+        """One problem row: its mark and words, how long its work ran, why it stopped and how to fix it. A reason that
+        does not fit beside the words goes beneath them."""
+        since = self._step[1] if self._step is not None else None
         self.clear()
         stream = self.errors
-        lines = [f'  {_style(_glyph("✗", stream), "red", stream=stream)} {text}']
-        lines.extend(_TEXT + '  ' + line.rstrip() for line in (reason or '').strip().splitlines())
+        row = f'  {_style(_glyph("✗", stream), "red", stream=stream)} {text}'
+        if since is not None:
+            row += _style(f' {_glyph("·", stream)} {self._elapsed(since)}', 'dim', stream=stream)
+        reasons = (reason or '').strip().splitlines()
+        beside = f'{row} {_noted(reasons[0], stream)}' if len(reasons) == 1 else ''
+        if beside and (not _isatty(stream) or len(_ANSI.sub('', beside)) <= _width(stream)):
+            row, reasons = beside, []
+        lines = [row, *(_TEXT + '  ' + line.rstrip() for line in reasons)]
         if fix:
             lines.append(_TEXT + _style('fix:', 'italic', stream=stream) + ' ' + _fix(fix, stream))
         self._write(stream, '\n'.join(lines) + '\n')
 
-    def verdict(self, status: str, note: str | None = None) -> None:
-        """Close the screen: ``✗ Failed`` or ``‒ Cancelled``, the command's time, and what survived."""
-        self.clear()
+    def _verdict(self, status: str, words: str) -> str:
         stream = self.errors
-        mark, mark_styles, words, word_styles = _VERDICTS[status]
-        line = (_style(_glyph(mark, stream), *mark_styles, stream=stream) + ' '
+        mark, mark_styles, word_styles = _VERDICTS[status]
+        return (_style(_glyph(mark, stream), *mark_styles, stream=stream) + ' '
                 + _style(words, *word_styles, stream=stream)
                 + _style(f' {_glyph("·", stream)} {self._elapsed()}', 'dim', stream=stream))
-        if note:
-            line += ' ' + _style(f'{_glyph("—", stream)} ', 'dim', stream=stream) + _style(note, 'dim', stream=stream)
-        self._write(stream, '\n' + line + '\n')
 
-    def failed(self, text: str, reason: str | None = None, *, fix: str | None = None) -> None:
-        """A problem that ends the install: its row, then the verdict when a title opened the screen."""
-        self.problem(text, reason, fix=fix)
+    def failed(self, request: dict, reason: str, *, server: str | None = None, fix: str | None = None) -> None:
+        """What ended the install, then, when a title opened the screen, the command's result and what stands now.
+        ``server`` is one that could not be reached."""
+        text, why, what_to_do = failure_words(request.get('mode'), request['argv'], reason, server, fix)
+        self.problem(text, why, fix=what_to_do)
         if self.titled:
-            self.verdict('failed')
+            title, now = _STOPPED.get(request.get('mode'), _STOPPED['update'])
+            now = _style(now, 'dim', stream=self.errors)
+            self._write(self.errors, f'\n{self._verdict("failed", title)}\n  {now}\n')
 
     def cancelled(self, note: str) -> None:
         """Ctrl-C ended the install's own work: one line saying what survived."""
-        self.verdict('interrupted', note)
+        self.clear()
+        self._write(self.errors, f'\n{self._verdict("interrupted", "Cancelled")} {_noted(note, self.errors)}\n')
+
+
+# --- Why an install stopped ------------------------------------------------------------------
+# ``_daecore_entry`` keeps a copy of these two; tests/term/test_install_screen.py keeps them equal.
+
+_SERVER = re.compile(r'https?://(?:[^/\s@]*@)?([^/:\s)`]+)')
+_LOST = re.compile(r'error sending request|(?:dns|tcp connect) error|connection (?:refused|reset|closed|timed out)|'
+                   r'failed to lookup address|network is unreachable|operation timed out|error reading a body from connection')
+
+
+def unreachable_server(output: str) -> str | None:
+    """The server that a lost connection kept uv from, or ``None`` when something else stopped it.
+
+    Only uv's last error counts: an earlier warning can name a server that answered later.
+    """
+    error = re.split(r'(?m)^(?:error: |\s*× )', output)[-1]
+    if not _LOST.search(error.lower()):
+        return None
+    return next(iter(_SERVER.findall(error)), 'the package index')
+
+
+def failure_words(mode: str | None, argv: list[str], reason: str, server: str | None,
+                  fix: str | None = None) -> tuple[str, str, str]:
+    """An install that stopped, in words: what is missing now, why, and what to do about it."""
+    what = 'Daecore' if mode == 'provision' else 'New version'
+    again = ' '.join(['daecore', *(f'"{word}"' if ' ' in word else word for word in argv)])
+    if server is not None:
+        return (f'{what} not downloaded', f'{server} could not be reached',
+                f'check the internet connection, then run `{again}`')
+    return f'{what} not installed', reason, fix or again
 
 
 # --- What to install, and where it can run --------------------------------------------------
@@ -545,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
             python = _managed_python(uv, Path(request['python_root']), folder)
             interpreter = _small_environment(uv, python, staging, folder)
         except (_Failed, OSError) as exc:
-            screen.failed('Could not prepare the install', str(exc))
+            screen.failed(request, str(exc), server=unreachable_server(str(exc)))
             return 1
         except KeyboardInterrupt:
             screen.cancelled('nothing was installed' if request['mode'] == 'provision' else 'nothing changed')

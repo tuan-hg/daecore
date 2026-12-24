@@ -182,7 +182,9 @@ def test_a_staged_release_gets_control(tmp_path, capfd, monkeypatch, launcher):
 def test_staging_that_fails_prints_why_when_no_update_is_interrupted(tmp_path, capsys, monkeypatch, launcher):
     monkeypatch.setattr(entry, 'stage_release', lambda *_a: 'no route to the index')
     assert entry.hand_over(tmp_path, ['update'], 'update', NEWEST) == 1
-    assert 'could not fetch Daecore: no route to the index' in capsys.readouterr().err
+    row, fix = capsys.readouterr().err.splitlines()
+    assert row.startswith('  ✗ New version not installed · ') and row.endswith(' — no route to the index')
+    assert fix == '    fix: daecore update'
 
 
 def _uv_cannot_start(*_arguments):
@@ -209,7 +211,7 @@ def test_an_interrupted_update_finishes_from_its_kit_when_nothing_can_be_staged(
 def test_a_uv_that_cannot_start_is_reported_when_no_update_is_interrupted(tmp_path, capsys, monkeypatch, launcher):
     monkeypatch.setattr(entry, 'stage_release', _uv_cannot_start)
     assert entry.hand_over(tmp_path, ['update'], 'update', NEWEST) == 1
-    assert 'could not fetch Daecore: uv could not start (Access is denied)' in capsys.readouterr().err
+    assert 'New version not installed' in (err := capsys.readouterr().err) and 'uv could not start (Access is denied)' in err
 
 
 @pytest.mark.parametrize('journal', ['not json', '{}', '[]', '{"id": "missing"}'])
@@ -217,7 +219,7 @@ def test_an_unreadable_journal_is_no_kit_to_run(tmp_path, capsys, monkeypatch, l
     monkeypatch.setattr(entry, 'stage_release', lambda *_a: 'no route to the index')
     (tmp_path / 'runtime-update.json').write_text(journal, encoding='utf-8')
     assert entry.hand_over(tmp_path, ['update'], 'update', NEWEST) == 1
-    assert 'could not fetch Daecore' in capsys.readouterr().err
+    assert 'New version not installed' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('verb', ['status', 'doctor'])
