@@ -9,7 +9,6 @@ import io
 import re
 
 from docx import Document
-from docx.text.paragraph import Paragraph
 
 from daecore.document_extraction.readers.office_package import check_package, checked_xml
 from daecore.document_extraction.readers.word_styles import WordStyles
@@ -30,13 +29,13 @@ def read(data: bytes) -> NativeBuilder:
     others = _other_parts(document.part)
     _note_footnotes(builder, others)
     styles = WordStyles(document.styles.element)
-    _PartReader(document, builder, document.part, styles, None).read(document.element.body)
+    _PartReader(builder, document.part, styles, None).read(document.element.body)
     counts: dict[str, int] = {}
     for kind, part in others:
         if kind in {'header', 'footer'}:
             counts[kind] = counts.get(kind, 0) + 1
             label = kind.title() if counts[kind] == 1 else f'{kind.title()} {counts[kind]}'
-            _PartReader(document, builder, part, styles, label).read(part.element)
+            _PartReader(builder, part, styles, label).read(part.element)
     return builder
 
 
@@ -83,9 +82,9 @@ class _PartReader:
     """Reads the blocks of the body, or of one header or footer, which opens with a generated heading once it
     shows words."""
 
-    def __init__(self, document, builder: NativeBuilder, part, styles: WordStyles, label: str | None):
-        self._document = document
+    def __init__(self, builder: NativeBuilder, part, styles: WordStyles, label: str | None):
         self._builder = builder
+        self._styles = styles
         self._name = _shown_part(str(part.partname))
         self._text = WordText(builder, part, styles)
         self._pending_label = label
@@ -117,8 +116,7 @@ class _PartReader:
         pieces = self._text.pieces(block)
         self._show_label(has_words(pieces))
         location = self._text.location
-        style = Paragraph(block, self._document).style
-        name = style.name if style is not None else ''
+        name = self._styles.name_of(block)
         level = _heading_level(name)
         if level is not None and self._builder.heading(pieces, level, location):
             return
