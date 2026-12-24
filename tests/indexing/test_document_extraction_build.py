@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import zipfile
 from contextlib import closing
 
 import pytest
@@ -176,8 +175,7 @@ def test_a_document_over_its_limit_is_left_out_by_a_delta_update(document_worksp
     elif limit == 'html':
         path.write_text('<html><body>' + '<div>' * 300 + 'Text' + '</div>' * 300 + '</body></html>', encoding='utf-8')
     else:
-        with zipfile.ZipFile(path, 'a') as package:
-            package.writestr('deep.xml', '<node>' * 300 + 'Text' + '</node>' * 300)
+        path.write_bytes(fixtures.word_file('<w:p>' * 300 + 'Text' + '</w:p>' * 300))
     apply_file_turn(config, path)
     # The index matches the files: the document's older passages are gone.
     assert _documents(config) == expected

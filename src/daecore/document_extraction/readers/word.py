@@ -22,21 +22,21 @@ from daecore.documents.native.pieces import has_words
 def read(data: bytes) -> NativeBuilder:
     package = OfficePackage(data, '.docx')
     builder = NativeBuilder('docx')
-    for reason in sorted(package.omissions):
-        builder.omit(reason)
     main = package.main
-    for kind, part in package.linked(main.name, {'footnotes', 'endnotes'}):
+    for kind, part in package.linked(main, {'footnotes', 'endnotes'}):
         if written := _written_notes(part, kind):
             builder.omit('Word_footnotes_and_endnotes', extent=written, measure='elements')
     # A document may have no styles; a paragraph that names one all the same is then plain text.
-    sheet = next((part.root for _kind, part in package.linked(main.name, {'styles'})), etree.Element(W + 'styles'))
+    sheet = next((part.root for _kind, part in package.linked(main, {'styles'})), etree.Element(W + 'styles'))
     styles = WordStyles(sheet)
     _PartReader(builder, main, styles, None).read(main.root.find(W + 'body'))
     counts: dict[str, int] = {}
-    for kind, part in package.linked(main.name, {'header', 'footer'}):
+    for kind, part in package.linked(main, {'header', 'footer'}):
         counts[kind] = counts.get(kind, 0) + 1
         label = kind.title() if counts[kind] == 1 else f'{kind.title()} {counts[kind]}'
         _PartReader(builder, part, styles, label).read(part.root)
+    for reason in sorted(package.omissions):
+        builder.omit(reason)
     return builder
 
 

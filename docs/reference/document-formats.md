@@ -47,7 +47,8 @@ identify omissions, and inspected passages carry the original format, provider
 and source locations. A PDF without extractable text reports `no_text_layer`.
 PDFium reports recovery when it rebuilds a PDF's cross-reference table. The
 HTML reader reports markup errors it reads past. A file the decoder cannot
-finish is left out. In a PDF or a web page, a character that text cannot hold, such as a
+finish is left out. In an Office file, only the parts that hold text have to be
+sound: a missing picture or a damaged theme does not matter. In a PDF or a web page, a character that text cannot hold, such as a
 NUL or half of one that a damaged font map gives, becomes the replacement
 character (U+FFFD), and `daecore sources` counts it as a replaced character. In a
 Word or PowerPoint file, common symbols of fonts such as Symbol and Wingdings
@@ -130,7 +131,7 @@ previous published index.
 | Decoder allocation | 512 MiB |
 | Encoded decoder reply | 16 MiB |
 
-Office packages also have limits on entries, relationships and nesting; PDF
+Office packages also have limits on entries and nesting; PDF
 annotations are bounded too. PDFium expands PDF page streams inside the
 decoder's memory limit and request deadline. Each file's reading budget and the workspace
 capture budget still apply after extraction.

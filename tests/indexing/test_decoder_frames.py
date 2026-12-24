@@ -131,9 +131,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         'daecore', 'daecore.document_extraction', 'daecore.document_extraction.frames',
         'daecore.document_extraction.limits', 'daecore.document_extraction.readers',
         *(f'daecore.document_extraction.readers.{name}' for name in (
-            'office_package', 'office_xml', 'page_elements', 'page_encoding', 'page_tables', 'page_walk', 'pdf', 'pdf_links',
-            'powerpoint', 'slide_text', 'symbol_fonts', 'tree_limits', 'web_page', 'word', 'word_styles', 'word_tables',
-            'word_text', 'word_xml')),
+            'office_container', 'office_package', 'office_xml', 'page_elements', 'page_encoding', 'page_tables',
+            'page_walk', 'pdf', 'pdf_links', 'powerpoint', 'slide_text', 'symbol_fonts', 'tree_limits', 'web_page',
+            'word', 'word_styles', 'word_tables', 'word_text', 'word_xml')),
         'daecore.document_extraction.worker', 'daecore.document_formats',
         'daecore.documents', 'daecore.documents.link_targets', 'daecore.documents.native',
         'daecore.documents.native.builder', 'daecore.documents.native.form', 'daecore.documents.native.pieces',

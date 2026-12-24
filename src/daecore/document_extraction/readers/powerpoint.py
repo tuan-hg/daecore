@@ -26,12 +26,13 @@ def read(data: bytes) -> NativeBuilder:
     if len(slides) > PPTX_SLIDES:
         raise ExtractionLimit(f'PowerPoint slide limit exceeded ({PPTX_SLIDES:,} slides)')
     builder = NativeBuilder('pptx')
-    for reason in sorted(package.omissions):
-        builder.omit(reason)
     numbers = {name: number for number, name in enumerate(slides, 1)}
     for number, name in enumerate(slides, 1):
-        notes = next((part for _kind, part in package.linked(name, {'notesSlide'})), None)
-        _SlideReader(builder, Place(number, len(slides), numbers)).read(package.part(name), notes)
+        slide = package.part(name)
+        notes = next((part for _kind, part in package.linked(slide, {'notesSlide'})), None)
+        _SlideReader(builder, Place(number, len(slides), numbers)).read(slide, notes)
+    for reason in sorted(package.omissions):
+        builder.omit(reason)
     return builder
 
 

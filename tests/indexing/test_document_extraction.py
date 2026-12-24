@@ -872,8 +872,8 @@ def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(
 @pytest.mark.parametrize('depth', [70, 300])
 def test_office_xml_depth_is_a_resource_failure(tmp_path, suffix, depth):
     path = getattr(fixtures, suffix)(tmp_path / f'deep.{suffix}')
-    with zipfile.ZipFile(path, 'a') as package:
-        package.writestr('deep.xml', '<node>' * depth + 'Text' + '</node>' * depth)
+    main = {'docx': 'word/document.xml', 'pptx': 'ppt/presentation.xml'}[suffix]
+    _replace_part(path, main, '<node>' * depth + 'Text' + '</node>' * depth)
     outcome = decoded(path)
     assert (outcome.disposition, outcome.result) == ('limit', None)
     assert re.search(r'(?:nesting|XML parser resource) limit exceeded', outcome.reason)
