@@ -20,7 +20,7 @@ from daecore.document_extraction.readers.page_elements import (
 )
 from daecore.document_extraction.readers.page_tables import stray_pieces, table_rows
 from daecore.documents.native.builder import NativeBuilder
-from daecore.documents.native.pieces import Piece
+from daecore.documents.native.pieces import Piece, linked
 
 # What a browser leaves out of a link address: the spaces and control characters around it, and every tab and line
 # break inside it, such as an editor's wrapping of a long address.
@@ -133,14 +133,14 @@ class PageWalk:
             inner.append(child.tail or '')
         target = self._target(element)
         if target is not None:
-            return [*self._names(element), *wrapped(inner, target)]
+            return [*self._names(element), *linked(inner, target)]
         pieces = [*self._names(element), *inner]
         return ['\n', *pieces, '\n'] if tag_of(element) in APART else pieces
 
     def _linked(self, pieces: list[Piece]) -> list[Piece]:
         """A block's pieces inside a link that wraps whole blocks: its words link to that target, and a link of its
         own keeps its own target."""
-        return wrapped(pieces, self._around[-1]) if self._around else pieces
+        return linked(pieces, self._around[-1]) if self._around else pieces
 
     @staticmethod
     def _names(element) -> list[Piece]:
@@ -150,27 +150,3 @@ class PageWalk:
     def _name(self, element) -> None:
         for _kind, name in self._names(element):
             self._builder.anchor(name)
-
-
-def wrapped(pieces: list[Piece], target: str) -> list[Piece]:
-    """Pieces inside a link to ``target``: each run of words between links of their own links to it, a link of its
-    own keeps its words and target, and an anchor never splits a run: one with words after it in its run lands where
-    the run starts, and one with none, such as the name of a link that follows, lands where the run ends."""
-    out: list[Piece] = []
-    run: list[Piece] = []
-    for piece in pieces:
-        if isinstance(piece, str) or piece[0] == 'anchor':
-            run.append(piece)
-        else:
-            out.extend([*_linked_run(run, target), piece])
-            run = []
-    return [*out, *_linked_run(run, target)]
-
-
-def _linked_run(run: list[Piece], target: str) -> list[Piece]:
-    """Words and anchors as the anchors with words after them, one link of all the words, and the other anchors."""
-    last = max((index for index, piece in enumerate(run) if isinstance(piece, str) and piece.strip()), default=-1)
-    words = [piece for piece in run if isinstance(piece, str)]
-    before = [piece for piece in run[:last + 1] if not isinstance(piece, str)]
-    after = [piece for piece in run[last + 1:] if not isinstance(piece, str)]
-    return [*before, *([('link', ''.join(words), target)] if words else []), *after]

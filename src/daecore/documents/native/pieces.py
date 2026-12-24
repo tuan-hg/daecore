@@ -44,6 +44,30 @@ def has_words(pieces: Iterable[Piece]) -> bool:
                for piece in pieces)
 
 
+def linked(pieces: Iterable[Piece], target: str) -> list[Piece]:
+    """Pieces inside a link to ``target``: each run of words between links of their own links to it, a link of its
+    own keeps its words and target, and an anchor never splits a run: one with words after it in its run lands where
+    the run starts, and one with none, such as the name of a link that follows, lands where the run ends."""
+    out: list[Piece] = []
+    run: list[Piece] = []
+    for piece in pieces:
+        if isinstance(piece, str) or piece[0] == 'anchor':
+            run.append(piece)
+        else:
+            out.extend([*_linked_run(run, target), piece])
+            run = []
+    return [*out, *_linked_run(run, target)]
+
+
+def _linked_run(run: list[Piece], target: str) -> list[Piece]:
+    """Words and anchors as the anchors with words after them, one link of all the words, and the other anchors."""
+    last = max((index for index, piece in enumerate(run) if isinstance(piece, str) and piece.strip()), default=-1)
+    words = [piece for piece in run if isinstance(piece, str)]
+    before = [piece for piece in run[:last + 1] if not isinstance(piece, str)]
+    after = [piece for piece in run[last + 1:] if not isinstance(piece, str)]
+    return [*before, *([('link', ''.join(words), target)] if words else []), *after]
+
+
 class PieceWriter:
     """Write pieces as text the document can hold, counting the characters it replaced."""
 

@@ -109,6 +109,48 @@ def pptx(path: Path) -> Path:
     return path
 
 
+_OPEN_XML = 'http://schemas.openxmlformats.org/'
+_LINK_TYPES = _OPEN_XML + 'officeDocument/2006/relationships/'
+_NAMESPACES = ' '.join(f'xmlns:{prefix}="{_OPEN_XML}{name}"' for prefix, name in {
+    'w': 'wordprocessingml/2006/main', 'p': 'presentationml/2006/main', 'a': 'drawingml/2006/main',
+    'r': 'officeDocument/2006/relationships', 'm': 'officeDocument/2006/math',
+    'mc': 'markup-compatibility/2006'}.items())
+
+
+def _links(links) -> str:
+    """The links part of ``(id, type, target)`` links; a target with a colon is an address outside the file."""
+    return f'<Relationships xmlns="{_OPEN_XML}package/2006/relationships">' + ''.join(
+        f'<Relationship Id="{name}" Type="{_LINK_TYPES}{kind}" Target="{target}"'
+        f'{' TargetMode="External"' if ":" in target else ""}/>' for name, kind, target in links) + '</Relationships>'
+
+
+def _office_file(parts: dict[str, str], types: dict[str, str]) -> bytes:
+    """An Office file of these parts, and nothing else its format does not ask for."""
+    import io
+    import zipfile
+
+    saved = io.BytesIO()
+    with zipfile.ZipFile(saved, 'w') as package:
+        package.writestr('[Content_Types].xml', f'<Types xmlns="{_OPEN_XML}package/2006/content-types">'
+                         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                         '<Default Extension="xml" ContentType="application/xml"/>' + ''.join(
+                             f'<Override PartName="/{name}" ContentType="application/vnd.openxmlformats-officedocument.'
+                             f'{type}+xml"/>' for name, type in types.items()) + '</Types>')
+        for name, xml in parts.items():
+            package.writestr(name, xml)
+    return saved.getvalue()
+
+
+def word_file(body: str, *, styles: str = '', links=()) -> bytes:
+    """A Word file that holds this markup, for what python-docx does not write."""
+    return _office_file({
+        '_rels/.rels': _links([('main', 'officeDocument', 'word/document.xml')]),
+        'word/document.xml': f'<w:document {_NAMESPACES}><w:body>{body}</w:body></w:document>',
+        'word/_rels/document.xml.rels': _links([('styles', 'styles', 'styles.xml'), *links]),
+        'word/styles.xml': f'<w:styles {_NAMESPACES}>{styles}</w:styles>',
+    }, {'word/document.xml': 'wordprocessingml.document.main', 'word/styles.xml': 'wordprocessingml.styles'})
+
+
 def html(path: Path) -> Path:
     path.write_text(f'<!doctype html><html><head><title>Release policy</title></head><body>'
                     f'<h1>Release policy</h1><p>{TEXT}</p><ul><li>Keep the rollback package.</li></ul>'

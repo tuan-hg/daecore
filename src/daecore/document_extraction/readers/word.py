@@ -116,7 +116,7 @@ class _PartReader:
         pieces = self._text.pieces(block)
         self._show_label(has_words(pieces))
         location = self._text.location
-        name = self._styles.name_of(block)
+        name = self._styles.of_paragraph(block).name
         level = _heading_level(name)
         if level is not None and self._builder.heading(pieces, level, location):
             return

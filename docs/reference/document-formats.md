@@ -49,13 +49,15 @@ PDFium reports recovery when it rebuilds a PDF's cross-reference table. The
 HTML reader reports markup errors it reads past. A file the decoder cannot
 finish is left out. In a PDF or a web page, a character that text cannot hold, such as a
 NUL or half of one that a damaged font map gives, becomes the replacement
-character (U+FFFD), and `daecore sources` counts it as a replaced character.
+character (U+FFFD), and `daecore sources` counts it as a replaced character. In a
+Word file, common symbols of fonts such as Symbol and Wingdings become normal
+characters. Any other symbol of such a font is replaced and counted the same way.
 
 | Format | Outside the extraction boundary |
 |---|---|
 | PDF | OCR, images, drawings, non-link annotations and visual layout reconstruction. Multi-column reading order and unusual font encodings can be imperfect. |
 | HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. When a page marks a `main` region, or holds a single `article`, the rest of the page, such as navigation and footers, is left out and counted. A page with several articles and no `main` is read whole. |
-| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Where a character style and a paragraph style both set hiding, Word shows the text, but Daecore still leaves it out. Automatic list numbering is not reconstructed; list text remains. |
+| Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Automatic list numbering is not reconstructed; list text remains. |
 | PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
 
 Word extraction includes inserted text and excludes tracked deletions, including

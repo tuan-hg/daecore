@@ -18,11 +18,14 @@ class _GridCell:
 
 
 def table_rows(table, read: Callable[..., list[Piece]]) -> list[list[Cell]]:
-    """A cell that continues a vertical merge is covered by the cell that starts it."""
+    """A cell that continues a vertical merge is covered by the cell that starts it. Without one above, it is a cell
+    like any other."""
     rows = [_row(row, read) for row in final_children(table)
             if row.tag == W + 'tr' and row.find(f'{W}trPr/{W}del') is None]
-    return [[Cell(cell.pieces, _height(rows, number, cell), cell.width) for cell in row if cell.merge != 'continue']
-            for number, row in enumerate(rows)]
+    heights = {(number, cell.column): _height(rows, number, cell) for number, row in enumerate(rows) for cell in row}
+    covered = {(number + below, column) for (number, column), height in heights.items() for below in range(1, height)}
+    return [[Cell(cell.pieces, heights[number, cell.column], cell.width) for cell in row
+             if (number, cell.column) not in covered] for number, row in enumerate(rows)]
 
 
 def _row(row, read: Callable[..., list[Piece]]) -> list[_GridCell]:

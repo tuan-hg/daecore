@@ -2,21 +2,22 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 
-from daecore.document_extraction.readers.word_styles import WordStyles
+from daecore.document_extraction.readers.symbol_fonts import symbol, typed
+from daecore.document_extraction.readers.word_styles import Style, WordStyles
 from daecore.document_extraction.readers.word_xml import W, final_children
 from daecore.documents.native.builder import NativeBuilder
-from daecore.documents.native.pieces import Piece
+from daecore.documents.native.pieces import Piece, has_words, linked
 
 _M = '{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 _R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
-_CHARACTERS = {W + 'tab': '\t', W + 'br': '\n', W + 'cr': '\n'}
+_CHARACTERS = {W + 'tab': '\t', W + 'ptab': '\t', W + 'br': '\n', W + 'cr': '\n', W + 'noBreakHyphen': '-'}
 # Content no unit holds, and the reason its omission is noted under.
 _OMITTED = {**dict.fromkeys((W + 'drawing', W + 'pict', W + 'object'), 'Word_drawings_textboxes_and_objects'),
             **dict.fromkeys((_M + 'oMath', _M + 'oMathPara'), 'Word_equations')}
-# Properties and marks, which hold no text of the document.
-_UNREAD = frozenset(W + name for name in ('del', 'moveFrom', 'commentReference', 'pPr', 'rPr', 'tblPr', 'tcPr', 'trPr',
-                                          'sdtPr'))
+# They hold no text, but a paragraph's tab stops look like tabs.
+_PROPERTIES = frozenset({W + 'pPr', W + 'rPr'})
 
 
 class WordText:
@@ -26,17 +27,19 @@ class WordText:
         self._builder = builder
         self._part = part
         self._styles = styles
-        self._paragraph_style: str | None = None
+        self._paragraph_style = Style()
         # Where the block being read lies, for the notes of what it leaves out.
         self.location: dict = {}
         self._readers = {
-            W + 't': lambda element: [element.text or ''],
+            W + 't': _words,
+            W + 'sym': _symbol,
             W + 'bookmarkStart': lambda element: [('anchor', element.get(W + 'name', ''))],
             W + 'instrText': self._instruction,
             W + 'fldSimple': self._simple_field,
             W + 'p': self._paragraph,
             W + 'r': self._run,
             W + 'hyperlink': self._hyperlink,
+            W + 'ruby': self._ruby,
         }
 
     def pieces(self, element) -> list[Piece]:
@@ -48,19 +51,15 @@ class WordText:
         if tag in _OMITTED:
             self._builder.omit(_OMITTED[tag], self.location, measure='elements')
             return []
-        return [] if tag in _UNREAD else self._children(element)
+        return [] if tag in _PROPERTIES else self._children(element)
 
     def _children(self, element) -> list[Piece]:
         return [piece for child in final_children(element) for piece in self.pieces(child)]
 
     def _paragraph(self, paragraph) -> list[Piece]:
         # A paragraph's style can hide its runs.
-        outer = self._paragraph_style
         self._paragraph_style = self._styles.of_paragraph(paragraph)
-        try:
-            return self._children(paragraph)
-        finally:
-            self._paragraph_style = outer
+        return self._children(paragraph)
 
     def _run(self, run) -> list[Piece]:
         if not self._styles.hides(run, self._paragraph_style):
@@ -69,6 +68,12 @@ class WordText:
         if hidden:
             self._builder.omit('Word_hidden_text', self.location, extent=hidden, measure='characters')
         return []
+
+    def _ruby(self, element) -> list[Piece]:
+        """A word with its reading printed above it: the reading follows the word in parentheses."""
+        word, reading = ([piece for part in element.iterchildren(W + name) for piece in self._children(part)]
+                         for name in ('rubyBase', 'rt'))
+        return [*word, '(', *reading, ')'] if has_words(reading) else word
 
     def _instruction(self, element) -> list[Piece]:
         self._note_field(element.text)
@@ -85,13 +90,30 @@ class WordText:
     def _hyperlink(self, element) -> list[Piece]:
         pieces = self._children(element)
         target = self._target(element)
-        if not target:
-            return pieces
-        words = ''.join(piece for piece in pieces if isinstance(piece, str))
-        return [*(piece for piece in pieces if not isinstance(piece, str)), ('link', words, target)]
+        return linked(pieces, target) if target else pieces
 
     def _target(self, hyperlink) -> str | None:
         relation = self._part.rels.get(hyperlink.get(_R + 'id'))
         anchor = hyperlink.get(W + 'anchor')
         base = relation.target_ref if relation is not None and relation.is_external else ''
         return f'{base}#{anchor}' if anchor else base
+
+
+def _words(element) -> list[Piece]:
+    return [typed(element.text or '', partial(_symbol_font, element))]
+
+
+def _symbol_font(element) -> str | None:
+    """The font of the run some text lies in, as Word takes it for characters of the private area."""
+    run = next(element.iterancestors(W + 'r'), None)
+    fonts = None if run is None else run.find(f'{W}rPr/{W}rFonts')
+    return None if fonts is None else fonts.get(W + 'hAnsi') or fonts.get(W + 'ascii')
+
+
+def _symbol(element) -> list[Piece]:
+    """A character that the file names by its font and code."""
+    try:
+        code = int(element.get(W + 'char', ''), 16)
+    except ValueError:
+        code = 0
+    return [symbol(element.get(W + 'font'), code)]

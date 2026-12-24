@@ -1,0 +1,1 @@
+Fixed Word text that was missing from search without a note: paragraphs that Word stores in two forms for older and newer versions, table cells marked as merged with no merged cell above them, and text that Word shows because a paragraph style and a character style both hide it.
