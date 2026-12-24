@@ -1,1 +1,0 @@
-Improved `daecore setup`: every step shows what it does now and how long it took, including the graphics card's download and its test. The first page says how much will be downloaded, and the finish names the device that searches use.

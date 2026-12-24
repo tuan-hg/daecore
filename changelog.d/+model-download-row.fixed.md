@@ -1,1 +1,0 @@
-Fixed the screen while models download: one bar shows what has arrived, and a lost connection or a busy server is told once, with what to do, instead of filling the screen with the download library's own lines.

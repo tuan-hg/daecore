@@ -19,8 +19,9 @@ with a feature that is still unreleased, update that feature's note instead.
 
 Keep exact commands, option names, settings, JSON fields and exit codes when
 readers need them. Give changes that require scripts or agents to adapt
-their own note. Combine cosmetic command screen changes into one note,
-`+command-screens.improved.md`.
+their own note. Every change to how command screens look, move or are worded
+belongs in one note, `+command-screens.improved.md`. Say there only what the
+screens now have in common, and leave out small visual improvements.
 
 ## Choose the type
 

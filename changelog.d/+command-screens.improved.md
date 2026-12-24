@@ -1,1 +1,1 @@
-Changed how command screens look: a smaller, sharper logo, a running line that keeps its time, bar and numbers in place, a green or red last line, labels in one column without zero counts, whole seconds from ten seconds up, and a `daecore doctor` result that starts with any failed check.
+Improved how every command looks: long work shows each step with its time, results are shorter and line up in columns, and the last line says in green or red how it ended. Windows Terminal also shows the progress on its tab and taskbar button.

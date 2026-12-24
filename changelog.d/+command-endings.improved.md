@@ -1,1 +1,0 @@
-Changed how `daecore restart`, `enable`, `disable` and `refresh` end: the last line names the result, such as `Daecore restarted` or `Index refreshed`, a failure shows its cause and its fix once, and `daecore enable` with a workspace gives only the advice that fits it.
