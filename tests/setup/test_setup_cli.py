@@ -1071,7 +1071,7 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
     assert ('CodexSandboxUsers' in output) is expected
     if expected:
         assert 'Codex sandbox' in output
-        assert 'not as exposure' in output
+        assert 'which is expected' in output
 
 
 @pytest.mark.parametrize('raw', ['1', 'true', '', 'yes', 'flase'])

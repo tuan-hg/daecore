@@ -348,7 +348,7 @@ def run_update_transition(
                     raise RuntimeError('candidate provenance does not match its installed payload')
                 update_dispatch.verify_protocol(candidate)
 
-            notify('stage', 'Installing the updated runtime', 'the current installation stays available')
+            notify('install', 'Installing the updated runtime', 'the current installation stays available')
             staged = resolved.install(
                 target_version=request.target_version, requirement_version=request.requirement_version,
                 runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
@@ -371,7 +371,7 @@ def run_update_transition(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
                 wheels=request.wheels,
             )
-        notify('stage', 'Starting the update', 'progress follows below')
+        notify('switch', 'Starting the update', 'progress follows below')
         outcome = update_dispatch.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing)
     except Exception as exc:  # noqa: BLE001 - every failure becomes the update's reported outcome

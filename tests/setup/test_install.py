@@ -191,10 +191,10 @@ class OrchestratorTests:
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.
         assert [name for name, _args, _kwargs in install_commands["calls"]] == ["models"]
-        for label in ("Workspace indexes", "Full diagnostics"):
+        for label in ("Workspace indexes", "Final check"):
             # '—' on a UTF-8 stream, '--' on the ASCII tier; a skip is no fault, so no warning mark.
             assert re.search(rf"(‒|-) {label} (—|--) skipped$", out, re.MULTILINE), label
-        assert "not checked, because you skipped Workspace indexes and Full diagnostics" in out
+        assert "not started, because you skipped Workspace indexes and Final check" in out
         assert "blocked by prerequisite: doctor" not in out
 
     def test_install_refuses_selected_host_planning_error_before_approval(
@@ -781,7 +781,7 @@ def test_interactive_install_closes_with_one_logo(monkeypatch, install_project):
             exit_code=0, steps=(install_types.StepResult('doctor', 'ok'),),
             readiness=install_types.InstallReadiness('ready', True, 0, 'ready for agent sessions'),
         )
-        close_flow(plan, result, flow, stream=output)
+        close_flow(result, flow, stream=output)
         return result
 
     monkeypatch.setattr(install, "apply_install", apply)

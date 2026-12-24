@@ -97,8 +97,8 @@ def _sandbox_notes(
     return [
         (
             sandbox.label,
-            f'Commands run inside the {sandbox.label} use the local {sandbox.principal} group, which can read '
-            f'the Daecore folder. Health and Doctor report that access as the {sandbox.label}, not as exposure.',
+            f'{sandbox.label.removesuffix(" sandbox")} runs commands under its own Windows group, {sandbox.principal}. '
+            'That group can read the Daecore folder, which is expected.',
         )
         for sandbox in host_sandboxes(selected, platform=platform)
     ]

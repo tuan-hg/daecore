@@ -1,0 +1,22 @@
+Setting up C:\Users\person\.daecore
+    Storage ready · <t>
+    Models ready · <t>
+    Agents connected · <t>
+    Agent memory copied · <t>
+  ▲ Search device · <t>
+      pypi.org could not be reached; searches use the CPU
+    Daecore running · <t>
+    Everything checked · <t>
+
+▲ Set up in part · <t>
+  Daecore works. The command below finishes the rest.
+    fix: daecore setup --accelerator auto
+Setting up C:\Users\person\.daecore
+    Storage ready · <t>
+  ✗ Models · <t> — not enough free memory: needs 432 MiB, 325 MiB free
+  ‒ Not started
+      Agent connections, Agent memory, Daecore service, Final check
+
+✗ Setup did not finish · <t>
+  Finished steps are kept, and the next setup continues from them.
+    fix: close other programs that use memory, then run daecore setup

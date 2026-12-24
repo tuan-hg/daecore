@@ -19,8 +19,11 @@ from pathlib import Path
 
 from daecore import term
 from daecore.setup.bootstrap.types import StepResult
+from daecore.setup.bootstrap.words import step_name
 
 HEALTH_RECORD_WAIT_SECONDS = 30.0
+# What one runtime tells another about its check. The setup that asked times the step itself.
+_ANSWER = {'name': str, 'status': str, 'rc': int, 'note': str}
 
 
 class UnfinishedCheck(RuntimeError):
@@ -116,9 +119,7 @@ def _authority_digest():
 
 def _not_checked(note: str) -> StepResult:
     """A final check that gave no result: Doctor showed nothing for it, so its own row says why."""
-    from daecore.setup.bootstrap.types import STEP_LABELS
-
-    term.step('fail', STEP_LABELS['doctor'], detail=note, persistent=True, stream=sys.stdout)
+    term.step('fail', step_name('doctor'), detail=note, persistent=True, stream=sys.stdout)
     return StepResult('doctor', 'failed', 1, note)
 
 
@@ -131,7 +132,7 @@ def _read_answer(completed) -> tuple[StepResult, str]:
         result, text = StepResult(**payload['step']), payload['text']
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(str(exc)) from exc
-    if len(payload) != 2 or kinds != {'name': str, 'status': str, 'rc': int, 'note': str, 'text': str}:
+    if len(payload) != 2 or kinds != {**_ANSWER, 'text': str}:
         raise ValueError('invalid Doctor completion evidence')
     expected = {'ok': 0, 'advisory': 0, 'failed': 1}.get(result.status)
     if result.name != 'doctor' or not result.rc == expected == completed.returncode:
@@ -170,9 +171,9 @@ def verify(runtime_config):
     from daecore.operations.runtime import yield_operation_admission
     from daecore.paths import home
     from daecore.relay_support.runtime_selection import select_runtime
-    from daecore.setup.bootstrap.planning import _validate_runtime_config_plan
+    from daecore.setup.bootstrap._settings_plan import settings_changed
 
-    stale = _validate_runtime_config_plan(runtime_config)
+    stale = settings_changed(runtime_config)
     if stale:
         return _not_checked(f'the approved settings changed: {stale}')
     target = select_runtime(home()).require_target()
@@ -188,7 +189,7 @@ def verify(runtime_config):
                 return _not_checked(f'the check did not finish in the runtime that serves agents: {exc}')
     # Reacquire bootstrap's admission before accepting the proof. A queued
     # runtime change may complete while that admission is being returned.
-    unchanged = (not _validate_runtime_config_plan(runtime_config)
+    unchanged = (not settings_changed(runtime_config)
                  and (select_runtime(home()).require_target(), _authority_digest()) == (target, digest))
     return result if unchanged else _not_checked('the runtime or settings changed while the check ran')
 
@@ -216,5 +217,6 @@ def report(arguments: list[str]) -> int:
     with redirect_stdout(output), redirect_stderr(output):
         result = _inspect(load_daemon_config(), screen)
     validate()
-    term.emit_line(json.dumps({'step': asdict(result), 'text': output.getvalue()}))
+    step = {name: value for name, value in asdict(result).items() if name in _ANSWER}
+    term.emit_line(json.dumps({'step': step, 'text': output.getvalue()}))
     return result.rc

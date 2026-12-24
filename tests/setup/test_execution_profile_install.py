@@ -27,6 +27,10 @@ def select(monkeypatch, profile_id):
     return selected
 
 
+def _refuse_change(*_args, **_kwargs):
+    raise RuntimeError('the driver is too old')
+
+
 @contextmanager
 def prepared(project, **changes):
     options = replace(
@@ -132,17 +136,17 @@ def test_model_command_exit_keeps_the_unfinished_acceleration_note(
     select(monkeypatch, 'vulkan.r1')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_args, **_kwargs: (False, 'missing provider'))
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
-                        lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', _refuse_change)
     def exit_models(*_args, **_kwargs):
         raise SystemExit(command_exit)
 
     commands = replace(install_commands['commands'], prepare_models=exit_models)
     _, result = apply_install_plan(commands=commands)
 
-    models = next(step for step in result.steps if step.name == 'models')
-    assert models.status == 'unfinished'
-    assert 'acceleration unfinished' in models.note
+    steps = {step.name: step for step in result.steps}
+    assert steps['models'].status == ('advisory' if command_exit else 'ok')
+    assert (steps['acceleration'].status, steps['acceleration'].note) == (
+        'unfinished', 'the driver is too old; searches use the CPU')
     assert result.exit_code == 4
     assert result.readiness.verified
 
@@ -174,7 +178,7 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
     monkeypatch.setattr("daecore.daemon.runtime.current_target", lambda: current[0])
     parent = current_operation_context()
     calls = []
-    def configure(mode, **kwargs):
+    def change(mode, _flow, **kwargs):
         calls.append((mode, kwargs))
         assert not parent.has_admission_lease
         assert current_operation_context().descriptor.operation_type == 'daecore.cli.setup.accelerator'
@@ -184,8 +188,7 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
         record(selected)
         if runtime_changed:
             current[0] = tmp_path / 'runtime' / 'daecore-1.0'
-        return 0
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', change)
     _, result = apply_install_plan()
     assert result.exit_code == 0, result.readiness
     assert calls == [('auto', {'expected_profile': profile_id, 'requested_source': 'auto'})]
@@ -196,7 +199,7 @@ def test_empty_install_prepares_models_only_in_the_selected_runtime(
 
 @pytest.mark.parametrize('kept', ['vulkan.r1', 'cpu.r4'])
 def test_a_gpu_setup_still_has_to_time_finishes_on_whichever_route_the_timing_keeps(
-    apply_install_plan, install_commands, monkeypatch, tmp_path, kept,
+    apply_install_plan, install_commands, monkeypatch, tmp_path, capsys, kept,
 ):
     """The field report's laptop: an untimed GPU route may end on the CPU, which is a finished setup."""
     gpu = profile.get_profile('vulkan.r1')
@@ -210,22 +213,19 @@ def test_a_gpu_setup_still_has_to_time_finishes_on_whichever_route_the_timing_ke
     current = [None]
     monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: current[0])
 
-    def configure(mode, **kwargs):
+    def change(*_args, **_kwargs):
         timed.append(kept)
         record(profile.get_profile(kept))
         current[0] = tmp_path / 'runtime' / 'daecore-1.0'
-        return 0
 
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
-    plan, result = apply_install_plan()
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', change)
+    _, result = apply_install_plan()
     assert result.exit_code == 0, result.readiness
     active = profile.active_profile()
     assert active.profile.profile_id == kept
     assert active.record.acceleration_unfinished is None
-    # The closing line names the route that serves, not the GPU the plan set out to time.
-    from daecore.setup.bootstrap.receipt import completion_verdict
-
-    assert completion_verdict(plan, result)[2].startswith(f'{profile.get_profile(kept).label} verified')
+    # Its row names the device that serves, not the GPU the plan set out to time.
+    assert f"Search uses the {'CPU' if kept == 'cpu.r4' else 'GPU'}" in capsys.readouterr().out
 
 
 def test_a_cpu_record_from_before_an_untimed_gpu_setup_does_not_finish_it(
@@ -240,10 +240,10 @@ def test_a_cpu_record_from_before_an_untimed_gpu_setup_does_not_finish_it(
                         lambda *_a, **_kw: profile.Resolution(gpu, 'release rule matched', needs_timing=True))
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', lambda mode, **kwargs: 1)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', _refuse_change)
     _, result = apply_install_plan()
     assert result.exit_code == 4, result.readiness
-    assert profile.active_profile().record.acceleration_unfinished['reason'] == 'accelerated runtime configuration exited 1'
+    assert profile.active_profile().record.acceleration_unfinished['reason'] == 'the driver is too old'
 
 
 def test_a_gpu_timing_that_stops_matching_before_setup_applies_its_plan_leaves_acceleration_unfinished(
@@ -291,7 +291,7 @@ def test_first_runtime_checkpoint_uses_the_durable_setup_key(
     monkeypatch.setattr(key_material, 'adapter', lambda _provider: adapter)
     checked = []
 
-    def configure(*_args, **_kwargs):
+    def change(*_args, **_kwargs):
         # The production transaction resolves before it seals the predecessor.
         master = key_material.resolve_master(home=home())
         assert bool(master.provider == provider), 'checkpoint must use the provisioned provider'
@@ -303,9 +303,8 @@ def test_first_runtime_checkpoint_uses_the_durable_setup_key(
         authenticate_manifest(manifest, restarted.key)
         checked.append(checkpoint.checkpoint_id)
         record(selected)
-        return 0
 
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', change)
     _, result = apply_install_plan()
     assert result.exit_code == 0
     assert len(checked) == 1
@@ -319,14 +318,14 @@ def test_early_activation_rechecks_the_approved_configuration_after_provisioning
     select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
-    def changed_after_preflight(label, step=None):
-        if label != 'Local storage':
+    def changed_after_preflight(name, step=None):
+        if name != 'filesystem' or step is None:
             return
         path = authority_config_path()
         with path.open('a', encoding='utf-8') as output:
             output.write('\n# changed after approval\n')
     activations = []
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device',
                         lambda *args, **kwargs: activations.append((args, kwargs)))
     _, result = apply_install_plan(on_step=changed_after_preflight)
     assert result.exit_code == 1
@@ -353,9 +352,8 @@ def test_early_activation_does_not_accept_unapproved_host_or_relay_changes(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('Changed outside the approved plan', encoding='utf-8')
         record(selected)
-        return 0
 
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', configure)
     _, result = apply_install_plan()
     assert result.exit_code == 1
     assert any(step.name == 'setup' and step.status == 'failed' for step in result.steps)
@@ -371,8 +369,8 @@ def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
     select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
-    def changed_after_preflight(label, step=None):
-        if label != 'Local storage':
+    def changed_after_preflight(name, step=None):
+        if name != 'filesystem' or step is None:
             return
         if change == 'registered':
             register_workspace(registry.WorkspaceEntry(
@@ -382,7 +380,7 @@ def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
                 raise OSError('registry became unreadable')
             monkeypatch.setattr(registry, 'load_registry', unreadable)
     activations = []
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device',
                         lambda *args, **kwargs: activations.append((args, kwargs)))
     _, result = apply_install_plan(on_step=changed_after_preflight)
     assert result.exit_code == 1
@@ -419,7 +417,7 @@ def test_a_failed_activation_is_recorded_only_once_the_models_pass(
     select(monkeypatch, 'vulkan.r1')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'missing provider'))
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', lambda *_a, **_kw: 1)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', _refuse_change)
     install_commands['models'] = models_rc
     plan, result = apply_install_plan()
     assert plan.accelerator.action == 'activate'
@@ -440,8 +438,8 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     select(monkeypatch, 'vulkan.r1')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'missing provider'))
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
-                        lambda *_a, **_kw: 0 if mode == 'unrecorded-success' else 1)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device',
+                        (lambda *_a, **_kw: None) if mode == 'unrecorded-success' else _refuse_change)
     if mode == 'dead-daemon':
         monkeypatch.setattr('daecore.daemon.trust.daemon_trusted', lambda *_a, **_kw: False)
         monkeypatch.setattr('daecore.relay_support.identity.tcp_alive', lambda *_a: False)
@@ -457,8 +455,8 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     if mode != 'dead-daemon':
         # The repair repeats the request that did not finish, exactly.
         assert result.readiness.retry_command == f'daecore setup --accelerator {plan.accelerator.requested_mode}'
-    # Plain output says once that the faster profile did not finish; nothing else prints it.
-    note = next(step.note for step in result.steps if step.name == 'models')
+    # Plain output says once why searches do not use the GPU; nothing else prints it.
+    note = next(step.note for step in result.steps if step.name == 'acceleration')
     assert note and capsys.readouterr().out.count(note) == 1
 
 
@@ -474,22 +472,23 @@ def test_active_acceleration_with_unfinished_registration_repeats_the_recorded_r
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
 
-    def configure(mode, *, expected_profile, requested_source):
+    def change(mode, _flow, *, requested_source, **_kwargs):
         # The runtime change committed; publishing its health registration failed.
         profile.write_activation(
             requested_mode=mode, requested_source=requested_source, profile=selected,
             runtime_target=None, onnx_runtime_version='test-runtime',
             selection_reason='controlled update owner', verification_detail='controlled provider proof',
         )
-        return 1
+        raise RuntimeError('acceleration is active, but its health registration failed')
 
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', change)
     _, result = apply_install_plan()
     expected = 'daecore setup --accelerator cpu' if explicit else 'daecore setup --accelerator auto'
     assert result.exit_code == 4, result.readiness
     assert result.readiness.verified
     assert result.readiness.retry_command == expected
-    assert f'`{expected}`' in result.readiness.detail
+    assert 'health registration failed; the device changed' in next(
+        step.note for step in result.steps if step.name == 'acceleration')
 
 
 def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
@@ -503,7 +502,7 @@ def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
     assert plan.accelerator.action == "unfinished"
     assert result.exit_code == 4
     assert result.readiness.verified
-    assert "runtime unavailable" in result.readiness.detail
+    assert "runtime unavailable" in next(step.note for step in result.steps if step.name == "acceleration")
     assert profile.active_profile().profile.profile_id == "cpu.r4"
 
 
@@ -527,13 +526,12 @@ def test_a_transition_left_pending_after_update_is_reported_unfinished(
         lambda *_a, **_kw: (False, "missing provider"),
     )
     commands = []
-    def configure(mode, **kwargs):
+    def change(mode, _flow, **kwargs):
         commands.append(mode)
         record(profile.FLOOR_PROFILE)
         profile.record_pending(profile=selected, runtime_target=str(candidate),
                                reason='runtime-transition', served_generation=1)
-        return 0
-    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator', configure)
+    monkeypatch.setattr('daecore.daemon.profile_setup.change_device', change)
     _, result = apply_install_plan()
     assert commands == ["auto"]
     assert result.exit_code == 4, result.readiness

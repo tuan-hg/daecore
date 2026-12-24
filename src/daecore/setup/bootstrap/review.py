@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from daecore import term
+from daecore.setup.bootstrap.words import planned_device, step_name
 
 # How Daecore searches, named where setup says how it will run: the wizard's Device page and the text path's
 # review.
@@ -29,7 +30,7 @@ class SetupReview:
 def setup_review(plan) -> SetupReview:
     """The review of ``plan``: a short summary, everything unusual in full, and every file."""
     from daecore.paths import home
-    from daecore.setup.bootstrap.planning import install_review
+    from daecore.setup.bootstrap._index_plan import index_review
     from daecore.setup.review import connection_review
 
     attention, details = [], []
@@ -54,7 +55,7 @@ def setup_review(plan) -> SetupReview:
         attention.append('Memory discovery unavailable: ' + plan.native_memory.error)
     if plan.refresh is not None:
         details.append('Existing workspace indexes\n' + plan.refresh.detail)
-    if lines := install_review(plan):
+    if lines := index_review(plan):
         attention.append('Document review\n' + '\n'.join(lines))
     if plan.fs.finding is not None:
         attention.append('Filesystem acknowledgement\n' + str(plan.fs.finding))
@@ -63,14 +64,15 @@ def setup_review(plan) -> SetupReview:
                          'Recovery remains pending until the final live verification passes.')
     if plan.options.skip:
         from daecore.setup import STEP_NAMES
-        from daecore.setup.bootstrap.types import STEP_LABELS
         from daecore.setup.review import joined
 
-        skipped = joined(STEP_LABELS[name] for name in STEP_NAMES if name in plan.options.skip)
-        attention.append(f'Skipped\n{skipped}. Setup finishes in part: it does not check Daecore and MCP.')
+        skipped = joined(step_name(name) for name in STEP_NAMES if name in plan.options.skip)
+        attention.append(f'Skipped\n{skipped}. Setup finishes in part: it does not start Daecore.')
+    device, why = planned_device(plan.accelerator)
+    size = plan.downloads
     summary = (
-        ('Search', plan.accelerator.label or 'Skipped', None),
-        ('Models', 'Embedding model and reranker', None),
+        ('Search', device, f'{term.format_bytes(size.gpu)} to download' if size.gpu else why),
+        ('Models', 'Embedding model and reranker', f'{term.format_bytes(size.models)} to download' if size.models else None),
         agents,
         (AGENT_MEMORY, term.count(len(sources), 'folder') if sources else 'None selected',
          term.count(sum(len(getattr(source, 'files', ())) for source in sources), 'file') if sources else None),

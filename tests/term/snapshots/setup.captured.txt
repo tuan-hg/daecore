@@ -1,16 +1,28 @@
 Setting up C:\Users\person\.daecore
+    Storage ready · <t>
+    Models ready · <t>
+    Agents connected · <t>
+    Agent memory copied · <t>
+    Search uses the NVIDIA GPU · <t>
+    Daecore running · <t>
+    Everything checked · <t>
 
   v0.3.0
 
 ✓ Ready on this device · <t>
-  CUDA verified · full diagnostics passed
 
   Next
     Open a new session in your configured AI agent
     Add your first workspace: daecore add <path>
 Setting up C:\Users\person\.daecore
+    Storage ready · <t>
+    Models ready · <t>
+    Agents connected · <t>
+    Agent memory copied · <t>
+    Search uses the NVIDIA GPU · <t>
+    Daecore running · <t>
+    Everything checked · <t>
 
   v0.3.0
 
 ✓ Ready on this device · <t>
-  CUDA verified · full diagnostics passed

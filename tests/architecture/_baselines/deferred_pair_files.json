@@ -146,10 +146,10 @@
  ],
  "setup->workspace": [
   "setup/_application.py",
+  "setup/bootstrap/_index_plan.py",
   "setup/bootstrap/_plan_actions.py",
-  "setup/bootstrap/apply.py",
+  "setup/bootstrap/_settings_plan.py",
   "setup/bootstrap/native_memory.py",
-  "setup/bootstrap/planning.py",
   "setup/bootstrap/readiness.py",
   "setup/refresh_snapshot.py"
  ],

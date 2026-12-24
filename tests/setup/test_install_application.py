@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import replace
 
 import pytest
@@ -457,7 +458,7 @@ def test_success_runs_public_verification_in_order_and_accounts_for_every_node(
 ):
     plan, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 0, result.readiness
-    assert set(plan.nodes) == {step.name for step in result.steps}
+    assert {*plan.nodes, "acceleration"} == {step.name for step in result.steps}
     assert [call[0] for call in install_commands["calls"]] == [
         "models",
         "refresh",
@@ -565,7 +566,7 @@ def test_text_setup_shows_one_review_then_a_no_or_a_missing_terminal_changes_not
     assert sum(row.startswith("Folder ") for row in rows) == 1
     # Access the person never granted is named before they approve.
     sandbox = rows.index("Codex sandbox")
-    assert "CodexSandboxUsers group, which can read the Daecore folder" in rows[sandbox + 1]
+    assert "CodexSandboxUsers. That group can read the Daecore folder" in rows[sandbox + 1]
     assert "Nothing changed" in rows
     if terminal:
         assert code == 1
@@ -588,11 +589,17 @@ def test_text_setup_names_every_step_a_failure_kept_from_starting_in_one_row(
     out = capsys.readouterr().out
     waiting = [line for line in out.splitlines() if "Not started" in line]
     assert len(waiting) == 1, out
-    assert "Agent configuration" in waiting[0] and "Full diagnostics" in waiting[0]
+    assert "Agent connections" in waiting[0] and "Final check" in waiting[0]
     assert "blocked by prerequisite" not in out
 
 
-_STEPS = ["Local storage", "Models", "Agent configuration", "Workspace indexes", "Agent memory", "Daecore and MCP"]
+def _finished_steps(text: str) -> list[str]:
+    """Setup's rows for the steps that succeeded, in order, without their times. A device that needed no change has none."""
+    from daecore.setup.bootstrap.words import STEPS
+
+    rows = [re.fullmatch(r"\W*(.+?)(?: [·-] [\dms. ]+)?", line) for line in text.splitlines()]
+    names = {step.done for step in STEPS.values()} | {"Search uses the CPU"}
+    return [row[1] for row in rows if row and row[1] in names]
 
 
 def test_plain_setup_lists_each_step_once_as_its_receipt_does(corpus, install_commands, capsys, monkeypatch, tmp_path):
@@ -600,13 +607,15 @@ def test_plain_setup_lists_each_step_once_as_its_receipt_does(corpus, install_co
 
     monkeypatch.setenv("NO_COLOR", "1")
     plan, result = apply(corpus, install_commands["commands"])
-    shown = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    shown = capsys.readouterr().out
     receipt = io.StringIO()
     render_completion(plan, result, stream=receipt, home=tmp_path)
-    assert [line for line in shown if line in _STEPS] == _STEPS
-    assert [line.strip() for line in receipt.getvalue().splitlines() if line.strip() in _STEPS] == _STEPS
-    # Every check passed, so the final check adds no area rows; the verdict says so.
-    assert not any(line.startswith(("Installation & settings", "Backups & recovery")) for line in shown)
+    # No agent memory was selected, so nothing says that any was copied.
+    assert _finished_steps(shown) == ["Storage ready", "Models ready", "Search uses the CPU", "Agents connected",
+                                      "Workspaces indexed", "Daecore running", "Everything checked"]
+    assert _finished_steps(receipt.getvalue()) == _finished_steps(shown)
+    # Every check passed, so the final check adds no area rows.
+    assert not any(line.strip().startswith(("Installation & settings", "Backups & recovery")) for line in shown.splitlines())
 
 
 def test_a_failed_model_check_is_told_once_with_one_fix(corpus, install_commands, capsys, monkeypatch):
@@ -630,7 +639,7 @@ def test_a_failed_model_check_is_told_once_with_one_fix(corpus, install_commands
     applied = out[out.index("Approve setup"):] + err
     assert applied.count("the reranker graph did not load") == 1
     assert applied.count("fix:") == 1, applied
-    assert [line.strip() for line in out.splitlines() if line.strip() in _STEPS] == ["Local storage"]
+    assert _finished_steps(out) == ["Storage ready"]
 
 
 def test_the_one_fix_names_what_clears_every_failed_model(corpus, install_commands, capsys, monkeypatch):
@@ -662,7 +671,8 @@ def test_a_step_that_raises_is_named_on_its_own_row(corpus, install_commands, ca
     assert install.run_install(intent(corpus, install_commands["commands"])) == 1
     out, err = capsys.readouterr()
     rows = [" ".join(line.split()) for line in (out + err).splitlines()]
-    assert "✗ Agent configuration — the agent configuration folder disappeared" in rows, out + err
+    assert any(re.fullmatch(r"✗ Agent connections · [\d.]+s — the agent configuration folder disappeared", row)
+               for row in rows), out + err
     assert not any("raised" in row for row in rows)
 
 
@@ -753,14 +763,14 @@ def test_a_requested_skip_is_told_by_the_review_and_quiet_rows(corpus, install_c
     assert install.run_install(intent(corpus, install_commands["commands"], skip=frozenset(skip))) == 4
     out, err = capsys.readouterr()
     rows = [" ".join(line.split()) for line in (out + err).splitlines()]
-    labels = {"refresh": "Workspace indexes", "doctor": "Full diagnostics"}
+    labels = {"refresh": "Workspace indexes", "doctor": "Final check"}
     named = " and ".join(labels[name] for name in ("refresh", "doctor") if name in skip)
-    assert rows[rows.index("Skipped") + 1] == f"{named}. Setup finishes in part: it does not check Daecore and MCP."
+    assert rows[rows.index("Skipped") + 1] == f"{named}. Setup finishes in part: it does not start Daecore."
     # A skip a person asked for is no fault: each step that did not run has a quiet row, and the verdict says
     # what comes next instead of repeating the skip.
     for name in skip:
         assert f"‒ {labels[name]} — skipped" in rows, out
-    assert f"‒ Daecore and MCP — not checked, because you skipped {named}" in rows, out
+    assert f"‒ Daecore service — not started, because you skipped {named}" in rows, out
     verdict = next(index for index, row in enumerate(rows) if row.startswith("▲ Set up in part"))
     assert rows[verdict + 1] == "Finished steps are kept, and setup without --skip runs the rest.", out
     assert "you skipped doctor" not in out and "skipped with --skip" not in out
@@ -829,9 +839,9 @@ def test_receipt_puts_the_final_checks_problems_and_fixes_beneath_its_row(tmp_pa
     note = "26 passed, 1 failed\nBackups and restore: There is no verified automatic backup.\nfix: Run daecore status -v."
     result = InstallResult(1, steps=(StepResult("models", "ok"), StepResult("doctor", "failed", 1, note)))
     stream = io.StringIO()
-    render_completion(SimpleNamespace(), result, stream=stream, home=tmp_path)
+    render_completion(SimpleNamespace(shown_steps=('models', 'doctor')), result, stream=stream, home=tmp_path)
     lines = stream.getvalue().splitlines()
-    row = next(index for index, line in enumerate(lines) if "Full diagnostics" in line)
+    row = next(index for index, line in enumerate(lines) if "Final check" in line)
     assert "26 passed, 1 failed" in lines[row]
     assert lines[row + 1] == "    Backups and restore: There is no verified automatic backup."
     assert lines[row + 2].startswith("    ") and lines[row + 2].split() == ["fix:", "Run", "daecore", "status", "-v."]
@@ -845,7 +855,8 @@ def test_required_command_failure_is_never_reported_as_ready(corpus, install_com
     assert result.exit_code == 1
     assert result.readiness.status == "failed"
     assert steps[failed].status == "failed"
-    assert set(plan.nodes) == set(steps)
+    # The device is chosen after the models, so nothing says how searches run when those failed.
+    assert set(steps) == ({*plan.nodes} if failed == "models" else {*plan.nodes, "acceleration"})
     calls = [call[0] for call in install_commands["calls"]]
     if failed == "models":
         assert "refresh" not in calls
@@ -933,7 +944,7 @@ def test_an_approved_corpus_without_a_populated_index_cannot_claim_memory_readin
     assert "doctor" not in [call[0] for call in install_commands["calls"]]
     # No check's row told it, so plain output says it on the step's own row.
     rows = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
-    assert sum(row.startswith("✗ Daecore and MCP — an applicable workspace corpus") for row in rows) == 1, rows
+    assert sum(row.startswith("✗ Daecore service — an applicable workspace corpus") for row in rows) == 1, rows
 
 
 def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readiness(
@@ -1098,8 +1109,8 @@ def test_steps_waiting_on_a_failure_share_a_row_and_a_step_held_back_otherwise_k
     stream = io.StringIO()
     render_completion(SimpleNamespace(), result, stream=stream, home=tmp_path)
     rows = [' '.join(line.split()) for line in stream.getvalue().splitlines()]
-    assert '- Not started -- Agent configuration, Full diagnostics' in rows
-    assert '- Daecore and MCP -- blocked by uninstall recovery' in rows
+    assert '- Not started -- Agent connections, Final check' in rows
+    assert '- Daecore service -- blocked by uninstall recovery' in rows
 
 
 def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):
@@ -1108,10 +1119,10 @@ def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):
     plan, result = apply(corpus, install_commands['commands'])
     buffer = io.BytesIO()
     with io.TextIOWrapper(buffer, encoding='ascii', errors='strict') as stream:
-        render_completion(plan, result, stream=stream)
+        render_completion(plan, result, stream=stream, home='home')
         stream.flush()
         text = buffer.getvalue().decode('ascii')
-    assert 'verified - full diagnostics passed' in text
+    assert re.search(r'Everything checked - [\d.]+s', text) and 'Search uses the CPU' in text
     assert text.count('Ready on this device') == 1
     assert 'Open a new session in your configured AI agent' in text
     assert '\x1b' not in text

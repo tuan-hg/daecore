@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import contextmanager
-from dataclasses import asdict, replace
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +12,7 @@ import pytest
 from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
 from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
 from daecore.setup.bootstrap import doctor
-from daecore.setup.bootstrap.types import RuntimeConfigPlan, StepResult
+from daecore.setup.bootstrap.types import RuntimeConfigPlan
 from tests._helpers.doctor import doctor_result
 
 
@@ -47,7 +47,7 @@ def test_active_interpreter_receipt_and_staleness_are_enforced(switched, monkeyp
     calls = []
     def run(command, **kwargs):
         calls.append(command)
-        result = asdict(StepResult('doctor', 'ok', 0, 'All checks completed'))
+        result = {'name': 'doctor', 'status': 'ok', 'rc': 0, 'note': 'All checks completed'}
         if fault == 'disagreement':
             result['status'] = 'failed'
         if fault == 'stale':
@@ -157,7 +157,7 @@ def test_in_process_proof_revalidates_the_same_identity(switched, monkeypatch, c
     if change != 'none':
         # Doctor's rows show no problem, so the final check's own row says why it gave no result.
         assert result.note == 'the runtime or settings changed while the check ran'
-        assert 'Full diagnostics — the runtime or settings changed while the check ran' in capsys.readouterr().out
+        assert 'Final check — the runtime or settings changed while the check ran' in capsys.readouterr().out
 
 
 def _authority_attempts(monkeypatch, states):

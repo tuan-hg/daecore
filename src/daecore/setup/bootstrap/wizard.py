@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from daecore import term
 from daecore.setup.bootstrap.transcript import Transcript, reported_problems
 from daecore.setup.bootstrap.types import InstallBack
+from daecore.setup.bootstrap.words import STEPS as STEP_WORDS
+from daecore.setup.bootstrap.words import finished, planned_device, step_name
 
 STEPS = ('Device', 'Agents', 'Memory', 'Review')
 
@@ -52,6 +54,8 @@ class InstallWizard:
         # The runtime that Setup switches to does part of the work in a process of its own.
         self.transcript.on_progress = self.flow.show_elsewhere
         self.live = None
+        # The one screen that every page and the progress draw on, while it is open.
+        self.screen = self.stream
         self.resume = 0
         self.choices = {}
         self.visited = []
@@ -64,15 +68,16 @@ class InstallWizard:
 
     @contextmanager
     def display(self):
-        from daecore.term.wizard import progress_screen
+        from daecore.term.wizard import OwnScreen, progress_screen
 
-        self.live = progress_screen(self.stream, self._progress)
-        try:
-            with self.transcript.process_output(), redirect_stdout(self.transcript), redirect_stderr(self.transcript), self.flow:
-                with self.live:
+        with OwnScreen(self.stream) as self.screen:
+            self.live = progress_screen(self.screen, self._progress)
+            try:
+                with (self.transcript.process_output(), redirect_stdout(self.transcript),
+                      redirect_stderr(self.transcript), self.flow, self.live):
                     yield self.flow
-        finally:
-            self.live = None
+            finally:
+                self.live, self.screen = None, self.stream
 
     def _progress(self):
         from daecore.term.capabilities import term_width
@@ -82,20 +87,21 @@ class InstallWizard:
         if self.live is not None:
             self.live.console.width = max(1, term_width(self.stream) - 1)
         height = self.live.console.height if self.live else 24
-        total = len(self.plan.nodes) if self.plan is not None and getattr(self.plan, 'nodes', None) else None
+        total = len(self.plan.shown_steps) if self.plan is not None else 0
         step = f'step {min(len(self.completed) + 1, total)} of {total}' if total else None
         rows = finished_steps(self.completed, limit=max(1, height - 10), stream=self.stream)
         return progress_frame([*rows, self.row.draw(self.current, self.flow.nested, began=self.started)],
                               place=' · '.join(filter(None, (step, fmt_clock(time.monotonic() - self.began)))))
 
-    def step(self, label, result=None):
+    def step(self, name, result=None):
+        """Show which step of the plan runs, or how one ended."""
         # A process that ended early cannot take its last row back.
         self.flow.show_elsewhere(None)
+        self.started = time.monotonic()
         if result is None:
-            self.current, self.started = label, time.monotonic()
+            self.current = STEP_WORDS[name].running
         else:
-            self.completed.append((label, result, time.monotonic() - self.started))
-            self.started = time.monotonic()
+            self.completed.append((finished(name) if result.status == 'ok' else step_name(name), result, result.seconds))
 
     def page(self, number, title, content, choices=(), *, install=False, remeasure=None):
         """Show one page and return its selected choices. ``content`` is a
@@ -114,7 +120,7 @@ class InstallWizard:
             self.live.stop()
         try:
             view.run(lambda columns: step_line(STEPS, number, columns),
-                     stream=self.stream, input=self.input, output=self.output)
+                     stream=self.screen, input=self.input, output=self.output)
             self.resume = number + 1
         except InstallBack:
             self.resume = self.visited[-2] if len(self.visited) > 1 else 0
@@ -125,7 +131,7 @@ class InstallWizard:
                 self.live.start()
         return view.selected
 
-    def system(self, acceleration, memory_notice, model_memory=None, remeasure=None):
+    def system(self, acceleration, memory_notice, model_memory=None, remeasure=None, downloads=None):
         """The first page: what setup found on this device and how Daecore
         will run on it. ``remeasure`` reads the models' memory need again."""
         from daecore.inference.system import system_details
@@ -136,12 +142,12 @@ class InstallWizard:
             return
         facts = tuple((label, value, None) for label, _colon, value in
                       (row.partition(': ') for row in system_details(acceleration.hardware)))
-        run = (('Search', acceleration.label or 'Not selected', acceleration.selection_reason or None),
-               ('Folder', str(home()), None),
-               (*LANGUAGE, None))
+        size = downloads.row() if downloads is not None else None
+        run = (('Search', *planned_device(acceleration)), ('Folder', str(home()), None),
+               *((('Download', *size),) if size else ()), (*LANGUAGE, None))
 
         def device(memory):
-            return Page(lead='Setup applies to your user account and adds no workspace.',
+            return Page(lead='Daecore will run here, for your user account only. You add your folders later.',
                         sections=((None, facts), ('How Daecore will run', run)),
                         warning=_low_memory(memory), notes=(memory_notice,) if memory_notice else ())
 
@@ -154,7 +160,7 @@ class InstallWizard:
 
         selected = self.page(1, 'Connect your agents', Page(
             lead='Daecore prepares the connection and instructions for each agent you select.',
-            notes=('An agent with no settings found gets its configuration prepared; the agent itself is not installed.',
+            notes=('For an agent without settings, Daecore prepares them. It does not install the agent.',
                    'Any other MCP agent can connect later: daecore setup --guide')),
             # Agents whose settings were found come first; the rest keep their order.
             [(host.key, host.title, signals[host.key].note, signals[host.key].detected)
@@ -168,7 +174,7 @@ class InstallWizard:
         groups = source_groups(sources)
         selected = self.page(2, 'Share existing agent memory', Page(
             lead='Daecore copies the memory you select and keeps it in sync. Your files stay in place.',
-            notes=('These sources are separate from agent connections. Existing consent stays in effect.',)),
+            notes=('Only new sources are listed. Choices you made before stay the same.',)),
             [(group[0].consent_key, provider_for_kind(group[0].kind).display_name,
               f"{term.count(sum(len(source.files) for source in group), 'file')} · {term.count(len(group), 'folder')}",
               True, tuple(str(source.path) for source in group)) for group in groups])
@@ -183,6 +189,8 @@ class InstallWizard:
         review = setup_review(plan)
         self.page(3, 'Review', Page(lead='Nothing changes until you press enter.', sections=((None, review.summary),),
                                     paragraphs=review.attention, details=review.details), install=True)
+        # The time a person spends reading is not the time that Setup takes.
+        self.began = self.started = time.monotonic()
 
     def failure_details(self):
         """Everything setup captured, for a crash: nothing else explains one."""

@@ -20,13 +20,9 @@ from daecore.setup.bootstrap.types import InstallPlan as InstallPlan
 
 def run_from_args(args, *, commands: InstallCommands) -> int:
     """Consume the single setup parser's approved mode and flags."""
-    interactive_host_selection = (
-        sys.stdin.isatty()
-        and not args.yes
-        and not args.host
-        and args.plan is None
-    )
-    if not args.host and args.plan is None and not interactive_host_selection:
+    named = bool(args.host) or args.plan is not None
+    asks = sys.stdin.isatty() and not args.yes
+    if not named and not asks:
         term.step(
             'fail',
             'No agents chosen',
@@ -46,7 +42,7 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
         force_virtualized_fs=bool(args.force_virtualized_fs),
         confirm_detected=bool(args.confirm_detected),
         plan_file=args.plan,
-        interactive_host_selection=interactive_host_selection,
+        interactive_host_selection=asks and not named,
     )
     return run_install(opts)
 
@@ -89,12 +85,12 @@ def offer_private_control(*, assume_yes: bool) -> int | None:
         folders = dict.fromkeys((lifecycle_state_dir(), lifecycle_control_dir()))
     except LifecycleGateError:
         return None
-    for folder in folders:
-        refusal = control_refusal(folder) if file_probe.path_is_dir(folder) else None
-        if refusal is not None and refusal.kind == 'write':
-            refused = _offer_private_folder(refusal, "Daecore's control folder", assume_yes=assume_yes)
-            if refused is not None:
-                return refused
+    # One at a time: making the first folder private can settle the one inside it.
+    refusals = (control_refusal(folder) for folder in folders if file_probe.path_is_dir(folder))
+    for refusal in (found for found in refusals if found is not None and found.kind == 'write'):
+        refused = _offer_private_folder(refusal, "Daecore's control folder", assume_yes=assume_yes)
+        if refused is not None:
+            return refused
     return None
 
 
@@ -133,38 +129,42 @@ def _offer_private_folder(refusal, area: str, *, assume_yes: bool) -> int | None
 
 def run_install(opts: InstallOptions) -> int:
     """Use one interactive wizard or the ordinary captured-text workflow."""
+    from daecore.paths import home
     from daecore.setup.bootstrap import wizard as ui
 
     refused = offer_private_home(assume_yes=opts.yes)
     if refused is not None:
         return refused
     if ui.available(opts):
-        wizard = ui.InstallWizard()
-        try:
-            with wizard.display() as flow:
-                rc = _run_install(opts, flow=flow, wizard=wizard)
-                _close(flow, rc)
-        except KeyboardInterrupt:
-            term.cancelled('completed work is kept; run `daecore setup` again to continue', stream=sys.stderr)
-            return 130
-        except BaseException:
-            wizard.failure_details()
-            raise
-        from daecore.setup.bootstrap.receipt import names_its_cause, render_completion
-
-        # The receipt names a failed step's cause itself. Anything else that
-        # stopped setup, such as a refusal before the plan, is shown as the
-        # problems setup reported, never as its whole captured output.
-        if rc != 0 and (wizard.result is None or not names_its_cause(wizard.result)):
-            wizard.failure_problems(verdict=wizard.result is None)
-        if wizard.result is not None:
-            render_completion(wizard.plan, wizard.result, started=wizard.began)
-        return rc
-    from daecore.paths import home
-
+        return _run_in_wizard(opts, ui.InstallWizard())
     with term.lifecycle(f'Setting up {home()}', stream=sys.stdout) as flow:
         rc = _run_install(opts, flow=flow)
         _close(flow, rc)
+    return rc
+
+
+def _run_in_wizard(opts: InstallOptions, wizard) -> int:
+    from daecore.paths import home
+    from daecore.setup.bootstrap.receipt import names_its_cause, render_completion
+
+    try:
+        with wizard.display() as flow:
+            rc = _run_install(opts, flow=flow, wizard=wizard)
+            _close(flow, rc)
+    except KeyboardInterrupt:
+        term.cancelled('completed work is kept; run `daecore setup` again to continue', stream=sys.stderr)
+        return 130
+    except BaseException:
+        wizard.failure_details()
+        raise
+    # The receipt names a failed step's cause itself. Anything else that
+    # stopped setup, such as a refusal before the plan, is shown as the
+    # problems setup reported, never as its whole captured output.
+    result = wizard.result
+    if rc != 0 and (result is None or not names_its_cause(result)):
+        wizard.failure_problems(verdict=result is None)
+    if result is not None:
+        render_completion(wizard.plan, result, home=home(), started=wizard.began)
     return rc
 
 
@@ -176,44 +176,14 @@ def _close(flow, rc: int) -> None:
 
 def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
     """Recover prior work, then prepare, approve and apply a new intent."""
-    from daecore.daemon.uninstall_transaction import (
-        RecoveryStatus,
-        recover_uninstall_transaction,
-    )
-    from daecore.operations.runtime import yield_operation_admission
-
-    # Recovery needs exclusive admission. The new install owns no applied
-    # state yet and must release its shared lease before the earlier owner
-    # resumes, then pass the normal barriers again before preparing new work.
-    with yield_operation_admission():
-        recovery = recover_uninstall_transaction()
-    if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-        flow.stage('preflight', 'Verifying prior uninstall recovery', detail='refused')
-        term.step('fail', UNFINISHED_UNINSTALL, detail=recovery.reason, stream=sys.stderr)
+    if not _earlier_uninstall_settled(flow):
         # Recovery itself may have changed files, so the verdict does not claim that nothing changed.
         flow.finish('failed', title=UNFINISHED)
         return 1
-    if (
-        recovery.applied
-        and recovery.status is RecoveryStatus.ROLLED_BACK
-    ):
-        flow.stage(
-            'preflight',
-            'Verifying prior uninstall recovery',
-            detail=recovery.reason,
-        )
-        term.step(
-            'ok',
-            'Prior uninstall recovery applied',
-            detail=recovery.reason,
-            persistent=True,
-            stream=sys.stdout,
-        )
-
     while True:
         plan = None
         try:
-            plan = prepare_install(opts, flow=flow, **({'wizard': wizard} if wizard is not None else {}))
+            plan = prepare_install(opts, flow=flow, wizard=wizard)
             return _approve_and_apply(plan, flow=flow, wizard=wizard)
         except InstallBack:
             if wizard is None:
@@ -228,6 +198,28 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
         finally:
             if plan is not None:
                 plan.close()
+
+
+def _earlier_uninstall_settled(flow) -> bool:
+    """Finish or undo an uninstall that stopped, and say what was undone, or why setup cannot go on."""
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        recover_uninstall_transaction,
+    )
+    from daecore.operations.runtime import yield_operation_admission
+
+    flow.stage('preflight', 'Checking for an earlier uninstall')
+    # Recovery needs exclusive admission. The new install owns no applied
+    # state yet and must release its shared lease before the earlier owner
+    # resumes, then pass the normal barriers again before preparing new work.
+    with yield_operation_admission():
+        recovery = recover_uninstall_transaction()
+    if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
+        term.step('fail', UNFINISHED_UNINSTALL, detail=recovery.reason, stream=sys.stderr)
+        return False
+    if recovery.applied and recovery.status is RecoveryStatus.ROLLED_BACK:
+        term.step('ok', 'Prior uninstall recovery applied', detail=recovery.reason, persistent=True, stream=sys.stdout)
+    return True
 
 
 def _approve_and_apply(plan, *, flow, wizard):
@@ -267,10 +259,11 @@ def _approve_and_apply(plan, *, flow, wizard):
         # Nothing is written before approval: a no cancels, and no terminal to ask on does not finish.
         close_unapproved(flow, decision, title=UNFINISHED, unchanged='nothing changed')
         return 2 if decision.status is ApprovalStatus.REFUSED else 1
-    result = apply_install(plan, flow=flow, **({'on_step': wizard.step} if wizard is not None else {}))
     if wizard is not None:
-        wizard.result = result
-    else:
-        from daecore.setup.bootstrap.receipt import render_completion
-        render_completion(plan, result, outcome_shown=True)
+        wizard.result = apply_install(plan, flow=flow, on_step=wizard.step)
+        return wizard.result.exit_code
+    from daecore.setup.bootstrap.receipt import show_what_next
+
+    result = apply_install(plan, flow=flow)
+    show_what_next(plan, result)
     return result.exit_code

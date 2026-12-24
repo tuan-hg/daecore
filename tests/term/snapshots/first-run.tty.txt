@@ -1,5 +1,12 @@
 Setting up C:\Users\person\.daecore
     Runtime installed · <t>
+    Storage ready · <t>
+    Models ready · <t>
+    Agents connected · <t>
+    Agent memory copied · <t>
+    Search uses the NVIDIA GPU · <t>
+    Daecore running · <t>
+    Everything checked · <t>
 
   ⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀
   ⠀⠠⠾⠿⠋⠙⢿⣷⣄⠀

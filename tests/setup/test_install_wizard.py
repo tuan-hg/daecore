@@ -11,9 +11,15 @@ from prompt_toolkit.input.defaults import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from daecore import term
+from daecore.setup.bootstrap.review import SetupReview
 from daecore.setup.bootstrap.transcript import Transcript
-from daecore.setup.bootstrap.types import InstallBack, StepResult
-from daecore.setup.bootstrap.wizard import InstallWizard
+from daecore.setup.bootstrap.types import AcceleratorInstallPlan, InstallBack, StepResult
+from daecore.setup.bootstrap.wizard import InstallWizard, Page
+from daecore.setup.bootstrap.wizard_page import PageView
+from daecore.setup.bootstrap.words import Downloads
+from daecore.term.events import ProgressEvent
+from daecore.term.relay import encode
+from tests.term.shape import terminal_screen
 
 
 class TerminalBuffer(io.StringIO):
@@ -148,6 +154,102 @@ def test_progress_screen_keeps_footer_at_small_height():
     rendered = wizard.stream.getvalue()
     assert 'stops setup' in rendered
     assert 'earlier steps completed' in rendered
+
+
+def _rows(wizard) -> list[str]:
+    """The progress screen as it stands now."""
+    from daecore.term._console import console_for
+
+    screen = TerminalBuffer()
+    console_for(screen, width=100, height=20).print(wizard._progress())
+    return [row.rstrip() for row in terminal_screen(screen.getvalue(), blank_rows=True)]
+
+
+def test_the_clock_and_the_steps_count_only_what_was_approved(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr('time.monotonic', lambda: now[0])
+    monkeypatch.setattr('daecore.setup.bootstrap.review.setup_review', lambda _plan: SetupReview((), (), ()))
+    wizard = InstallWizard(stream=TerminalBuffer())
+
+    def read_the_review(*_args, **_kwargs):
+        now[0] += 300
+
+    monkeypatch.setattr(wizard, 'page', read_the_review)
+    wizard.approve(SimpleNamespace(shown_steps=('filesystem', 'models', 'doctor')))
+    wizard.step('filesystem')
+    now[0] += 2
+    wizard.step('filesystem', StepResult('filesystem', 'ok', seconds=2.0))
+    wizard.step('models')
+    now[0] += 3
+    head, _blank, done, running, *_ = _rows(wizard)
+    assert head == '  Daecore setup   step 2 of 3 · 5s'
+    assert done == '    Storage ready · 2.0s'
+    assert running.endswith(' Checking the models... · 3s')
+
+
+def test_the_work_of_a_second_process_shows_inside_setups_own_step():
+    wizard = InstallWizard(stream=TerminalBuffer())
+    with wizard.flow:
+        wizard.step('acceleration')
+        with term.lifecycle(None, stream=wizard.transcript) as device:
+            device.stage('apply', 'Switching to the GPU')
+            wizard.transcript.write(encode(ProgressEvent('Saving a recovery copy')))
+            switching, inside = [row.strip() for row in _rows(wizard) if row.strip()][1:3]
+            assert switching.endswith('Switching to the GPU... · 0s') and inside == 'Saving a recovery copy'
+            wizard.transcript.write(encode(ProgressEvent('Indexing memories', 12, 40)))
+            assert re.search(r'Indexing memories\.\.\. · 0s +▮+▯+ +12/40', '\n'.join(_rows(wizard)))
+            device.hand_over()
+        # The process ended without taking its last count back.
+        wizard.step('acceleration', StepResult('acceleration', 'ok', seconds=9.0))
+        assert wizard.flow.nested == ()
+
+
+def test_one_still_screen_carries_every_page_and_the_progress(monkeypatch):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    raw, size = TerminalBuffer(), Size(rows=20, columns=90)
+    with create_pipe_input() as pipe:
+        wizard = InstallWizard(stream=raw, input=pipe)
+        with wizard.display():
+            wizard.output = Vt100_Output(wizard.screen, lambda: size)
+            for number in range(3):
+                pipe.send_text('\r')
+                wizard.page(number, f'Page {number}', ['Text'])
+            wizard.step('filesystem', StepResult('filesystem', 'ok', seconds=1.0))
+    # The shell behind the screen shows through each time that it closes, and a cursor would blink between pages.
+    assert re.findall(r'\x1b\[\?(1049[hl]|25[hl])', raw.getvalue()) == ['1049h', '25l', '25h', '1049l']
+    assert sum('Page' in page for page in raw.getvalue().split('\x1b[H')) == 3
+    assert _scrolled(raw.getvalue(), size.rows) == 0
+
+
+def _scrolled(drawn: str, rows: int) -> int:
+    """How many rows ``drawn`` pushes off the top of a screen, which a person sees as a jump."""
+    row = pushed = 0
+    for code in re.findall(r'\x1b\[H|\x1b\[\d*A|\n', drawn):
+        if code == '\n':
+            pushed += row == rows - 1
+            row = min(row + 1, rows - 1)
+        else:
+            row = 0 if code.endswith('H') else max(0, row - int(code[2:-1] or 1))
+    return pushed
+
+
+@pytest.mark.parametrize('columns', [40, 72, 100])
+def test_a_page_breaks_its_lines_between_words(columns):
+    words = 'Commands run inside the Codex sandbox and Health reports that access'.split()
+    text = ' '.join(words)
+    view = PageView('Review', Page(sections=((None, (('Search', text, text),)),), paragraphs=(text,)))
+    raw = TerminalBuffer()
+    drawn = []
+    with create_pipe_input() as pipe:
+        def header(_columns):
+            pipe.send_text('\r')
+            return [('', 'Header')]
+
+        view.run(header, stream=raw, input=pipe, output=Vt100_Output(raw, lambda: Size(rows=40, columns=columns)))
+        width = columns - 3
+        drawn = ''.join(part for _style, part in view._text()).splitlines()
+    assert all(len(line) <= width for line in drawn)
+    assert [word for line in drawn for word in line.split() if word in words] == words * 3
 
 
 def test_transcript_is_bounded_and_handles_partial_lines():
@@ -363,7 +465,8 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         for name, payload in [('owned.md', None), ('shared.md', 'Keep user content')]]
     plan = SimpleNamespace(
         options=SimpleNamespace(refresh_templates=False, skip=()),
-        accelerator=SimpleNamespace(label='CPU', notice=None),
+        accelerator=AcceleratorInstallPlan('record', 'cpu', 'explicit', mode='cpu'),
+        downloads=Downloads(),
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='embedding', reranker_model='reranker')),
         setup=SimpleNamespace(advisories=(), host_plans=[SimpleNamespace(
             host='shared', enabled=True, planning_error=None, items=items)]),

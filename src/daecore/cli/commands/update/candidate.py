@@ -34,13 +34,14 @@ def prepare_candidate(needs: UpdateNeeds, flow, resources: ExitStack) -> Candida
 
 def _same_packages(needs: UpdateNeeds, flow, resources: ExitStack, *, restart: bool) -> UpdateActivationRequest:
     """Only the device changes: copy the installed packages and their receipt beside the new provider."""
-    from daecore.daemon.profile_setup import same_release_request
+    from daecore.daemon.profile_setup import DeviceChoice, same_release_request
 
-    execution, current = needs.execution, needs.installed.runtime
+    execution = needs.execution
+    device = DeviceChoice(execution.accelerator_mode, execution.requested_mode, execution.requested_source)
     try:
         return resources.enter_context(same_release_request(
-            current, current, execution.accelerator_mode, execution.requested_mode, execution.requested_source,
-            execution.timing, flow, restart_daemon=restart,
+            needs.installed.runtime, device, restart_daemon=restart,
+            before_journal=execution.timing.candidate_check(flow) if execution.timing else None,
         ))
     except (OSError, ValueError, RuntimeError) as exc:
         stop('Verifying the installed package', term.reason(exc))

@@ -5,8 +5,9 @@ import argparse
 import sys
 from typing import Any
 
-import daecore.setup.bootstrap.planning as planning
 from daecore import term
+from daecore.setup.bootstrap._index_plan import currentness, workspaces_changed
+from daecore.setup.bootstrap._settings_plan import settings_changed
 from daecore.setup.bootstrap.types import (
     InstallCommands,
     InstallOptions,
@@ -14,14 +15,17 @@ from daecore.setup.bootstrap.types import (
     RuntimeConfigPlan,
 )
 
+SETTINGS_CHANGED = "Daecore's settings changed after the review"
+WORKSPACES_CHANGED = 'Registered workspaces changed after the review'
+
 
 def apply_models(plan: RuntimeConfigPlan, commands: InstallCommands, *, memory_wait, on_failure) -> int:
     """Prepare the exact approved model ids without reloading configuration.
     ``memory_wait`` is how long a check refused for memory may wait, and
     ``on_failure`` receives each model's failure with its cause and fix."""
-    stale = planning._validate_runtime_config_plan(plan)
+    stale = settings_changed(plan)
     if stale:
-        term.step('fail', 'Runtime config is stale', detail=stale, stream=sys.stderr)
+        term.step('fail', SETTINGS_CHANGED, detail=stale, stream=sys.stderr)
         return 1
     return _safe_call(
         lambda args: commands.prepare_models(
@@ -105,21 +109,12 @@ def apply_refresh(
     """Refresh approved inputs; the enclosing install owns their lifetime."""
     if plan is None:
         return 0
-    config_stale = planning._validate_runtime_config_plan(plan.runtime_config)
+    config_stale = settings_changed(plan.runtime_config)
     if config_stale:
-        term.step(
-            'fail', 'Runtime config is stale', detail=config_stale, stream=sys.stderr,
-        )
+        term.step('fail', SETTINGS_CHANGED, detail=config_stale, stream=sys.stderr)
         return 1
-    from daecore.workspace.registry import load_registry
-    registry = load_registry()
-    if plan.registry is not None and registry != plan.registry:
-        term.step(
-            'fail',
-            'Workspace registry changed after install approval',
-            detail='rerun install to resolve a new refresh plan',
-            stream=sys.stderr,
-        )
+    if workspaces_changed(plan):
+        term.step('fail', WORKSPACES_CHANGED, detail='run daecore setup again', stream=sys.stderr)
         return 1
     if plan.action == 'unavailable':
         term.step('fail', 'Workspace repair unavailable', detail=plan.detail, stream=sys.stderr)
@@ -130,22 +125,14 @@ def apply_refresh(
         try:
             plan.frozen_inputs.validate()
         except Exception as exc:  # noqa: BLE001 - uncertain approval inputs fail closed
-            term.step(
-                'fail',
-                'Refresh inputs could not be verified against install approval',
-                detail=f'{term.reason(exc)}; rerun install',
-                stream=sys.stderr,
-            )
+            term.step('fail', 'The reviewed files could not be checked again',
+                      detail=f'{term.reason(exc)}; run daecore setup again', stream=sys.stderr)
             return 1
     if plan.action == 'skip-current':
-        current_now, detail, _indexable = planning._refresh_install_plan_currentness(plan)
+        current_now, detail, _indexable = currentness(plan)
         if not current_now:
-            term.step(
-                'fail',
-                'Workspace index changed after install approval',
-                detail=f'{detail}; rerun install to approve the refresh',
-                stream=sys.stderr,
-            )
+            term.step('fail', 'A workspace changed after the review', detail=f'{detail}; run daecore setup again',
+                      stream=sys.stderr)
             return 1
         return 0
 

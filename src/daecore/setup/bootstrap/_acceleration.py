@@ -11,6 +11,8 @@ def after_runtime_switch(plan):
     """Allow an accelerator to move the app only if the reviewed connection stays identical."""
     from daecore.daemon import runtime
 
+    if plan is None or plan.relay is None:
+        return plan
     selected = runtime.selected_native_relay()
     if selected is not None and replace(plan.relay, runtime=selected.runtime) == selected:
         return replace(plan, relay=selected)
@@ -70,11 +72,10 @@ def _record(plan, profile, *, reason: str, unfinished: dict | None = None) -> st
     return None
 
 
-def _unfinished_note(plan, reason: str) -> str:
-    return (
-        f'acceleration unfinished: {reason}; the installation kept its '
-        f'safe active profile. Repair: `{_repair(plan)}`'
-    )
+def _unfinished_note(reason: str) -> str:
+    from daecore.setup.bootstrap.words import serving_device
+
+    return f'{reason}; searches use the {serving_device()}'
 
 
 def record_unfinished(plan, reason: str) -> str | None:
@@ -101,18 +102,18 @@ def record_unfinished(plan, reason: str) -> str | None:
             'recorded_at': utc_now().isoformat(),
         },
     )
-    note = _unfinished_note(plan, reason)
+    note = _unfinished_note(reason)
     return note if record_error is None else f'{note}; {record_error}'
 
 
 def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None:
     """Establish the resolved execution profile; ``None`` on success.
 
-    A non-``None`` return is the acceleration-unfinished note: the core
-    installation continues on the CPU floor, the profile record carries the
-    resolved-but-unfinished target with its one exact repair command, and the
-    install verdict reports partial rather than ready. Never raises and never
-    fails the install.
+    A non-``None`` return says why the device did not change and what searches
+    use instead: the core installation continues on the CPU floor, the profile
+    record carries the resolved-but-unfinished target with its one exact repair
+    command, and the install verdict reports partial rather than ready. Never
+    raises and never fails the install.
 
     A setup reads any profile record as models that passed their check. A
     caller that still has to check the models on the safe profile therefore
@@ -121,7 +122,6 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
     :func:`record_unfinished` once the models pass.
     """
     from daecore.inference import profile as execution_profile
-    from daecore.operations.runtime import yield_operation_admission
 
     if plan.action not in ('record', 'activate', 'unfinished'):
         return None
@@ -130,7 +130,7 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
         if defer_unfinished is None:
             return record_unfinished(plan, reason)
         defer_unfinished.append(reason)
-        return _unfinished_note(plan, reason)
+        return _unfinished_note(reason)
 
     if plan.action == 'record':
         profile = execution_profile.get_profile(plan.profile_id)
@@ -149,26 +149,32 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
     if plan.action == 'unfinished':
         return _unfinished(plan.notice or 'execution-profile resolution failed')
 
-    from daecore.daemon.profile_setup import configure_accelerator
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
+    problem = _change_device(plan)
+    if problem is None:
+        return None if plan_settled(plan) else _unfinished('the chosen device did not become active')
+    if plan_settled(plan):
+        return f'{problem}; the device changed, but its setup did not finish'
+    return _unfinished(problem)
 
-    # The shared transaction stages and verifies the same installed package.
-    # Its lifecycle owns output; a second live task would obscure its progress.
+
+def _change_device(plan) -> str | None:
+    """Change to the device the plan resolved, showing each step on Setup's screen. Returns why that stopped."""
+    from daecore import term
+    from daecore.daemon.profile_setup import change_device
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope, yield_operation_admission
+
     try:
-        with yield_operation_admission():
-            with operation_scope('daecore.cli.setup.accelerator', initiator=Initiator.CLI):
-                rc = configure_accelerator(plan.requested_mode, expected_profile=plan.profile_id,
-                                           requested_source=plan.requested_source)
+        with (yield_operation_admission(), operation_scope('daecore.cli.setup.accelerator', initiator=Initiator.CLI),
+              term.lifecycle(None, stream=sys.stdout) as flow):
+            try:
+                change_device(plan.requested_mode, flow, expected_profile=plan.profile_id,
+                              requested_source=plan.requested_source)
+            finally:
+                # Setup's own row says how it ended.
+                flow.hand_over()
     except (OSError, RuntimeError, ValueError) as exc:
-        return _unfinished(f'runtime configuration could not finish ({exc})')
-    if rc != 0:
-        if plan_settled(plan):
-            return ('acceleration is active, but verification or cleanup is unfinished. '
-                    f'Repair: `daecore setup --accelerator {plan.requested_mode}`')
-        return _unfinished(f'accelerated runtime configuration exited {rc}')
-    if not plan_settled(plan):
-        return _unfinished('accelerated profile did not become active')
+        return term.reason(exc)
     return None
 
 

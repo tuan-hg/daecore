@@ -40,8 +40,8 @@ def test_preparation_reports_store_presence_without_opening_or_provisioning_it(
         store.write_bytes(b"existing encrypted bytes are only inventoried here")
     prepare(install_project)
     output = capsys.readouterr().out.lower()
-    assert ("existing encrypted memory store detected" in output) is present
-    assert ("no existing memory store" in output) is not present
+    assert ("found your saved memories" in output) is present
+    assert ("no saved memories found" in output) is not present
     if present:
         assert store.read_bytes() == b"existing encrypted bytes are only inventoried here"
     else:

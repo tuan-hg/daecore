@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import NamedTuple
 
 from daecore import term
 from daecore.daemon import activation, runtime, runtime_change, runtime_install
@@ -18,118 +19,170 @@ from daecore.daemon.update import state as update_state
 from daecore.runtime_contracts import ACCELERATOR_RECHECK_COMMAND
 
 
-def configure_accelerator(mode: str, *, expected_profile: str | None = None,
-                          requested_source: str = 'explicit') -> int:
-    """Keep installed package bytes while changing the supported execution profile."""
-    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
-    if lock is None:
-        term.step('fail', 'Another runtime change is running', stream=sys.stderr)
-        return 1
+def configure_accelerator(mode: str) -> int:
+    """``daecore setup --accelerator``: a change of device on a screen of its own."""
     from daecore.inference.accelerator import runtime_install_plan
 
     try:
         title = f'Switching acceleration to {runtime_install_plan(mode).label}'
     except ValueError:
         title = 'Choosing acceleration for this device'
+    with term.lifecycle(title, stream=sys.stdout) as flow:
+        try:
+            done, detail = change_device(mode, flow)
+        except (OSError, ValueError, RuntimeError) as exc:
+            # The cause is told once, on its row. It can follow a committed switch, so the verdict claims nothing
+            # about what stayed unless the change itself says so.
+            term.step('fail', 'Acceleration change stopped', detail=term.reason(exc), fix=getattr(exc, 'fix', None),
+                      stream=sys.stderr)
+            flow.finish('failed', title='Acceleration change did not finish', detail=getattr(exc, 'remains', None))
+            return 1
+        flow.finish('complete', title=done, detail=detail)
+        return 0
+
+
+class DeviceChangeFailed(RuntimeError):
+    """The switch to another device did not commit. ``remains`` says what the installation is left with."""
+
+    def __init__(self, problem: str, *, remains: str, fix: str) -> None:
+        super().__init__(problem)
+        self.remains, self.fix = remains, fix
+
+
+def change_device(mode: str, flow, *, expected_profile: str | None = None,
+                  requested_source: str = 'explicit') -> tuple[str, str]:
+    """Keep installed package bytes while changing the supported execution profile, and return what was done, in a
+    few words and in a sentence. ``flow`` shows each step. A change that does not finish raises its cause."""
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
+    if lock is None:
+        raise RuntimeError('another change of this installation is running')
     try:
-        with term.lifecycle(title, stream=sys.stdout, verdicts={'failed': 'Acceleration change did not finish'}) as flow:
-            try:
-                return _configure(mode, lock, flow, expected_profile=expected_profile,
-                                  requested_source=requested_source)
-            except (OSError, ValueError, RuntimeError) as exc:
-                # The cause is told once, on its row; it can follow a committed switch, so the verdict claims
-                # nothing about what stayed.
-                term.step('fail', 'Acceleration change stopped', detail=str(exc), stream=sys.stderr)
-                flow.finish('failed')
-                return 1
+        return _DeviceChange(mode, lock, flow, requested_source).run(expected_profile=expected_profile)
     finally:
         lock.release()
 
 
-def _configure(mode, lock, flow, *, expected_profile=None, requested_source='explicit', declined=None):
-    """Change the runtime to ``mode``'s profile; ``declined`` is the GPU timing that sent ``auto`` to the CPU."""
-    from daecore.enablement import sentinel_state
-    from daecore.inference import profile
-    from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
-    from daecore.package_install import runtime_executable
+class _DeviceChange:
+    """One change of the device that runs the models: what to switch to, whether that is needed, and the switch."""
 
-    blocked = update_dispatch.unresolved_recovery(lock)
-    if blocked is not None:
-        raise RuntimeError(f'earlier runtime change still requires recovery: {blocked}')
-    hardware = profile.probe_hardware()
-    if mode == 'auto' and requested_source == 'explicit' and declined is None:
-        # `daecore setup --accelerator auto` times the GPU again, apart from one its driver refused: only a
-        # new adapter, driver or runtime tries that again.
-        check = profile.load_speed_check()
-        timed_profile = None if check is None else profile.get_profile(check.profile)
-        if (check is not None and check.outcome == 'refused' and not check.stale and timed_profile is not None
-                and check.describes(timed_profile, hardware)):
-            term.step('warn', 'Kept the CPU', detail=f'{check.reason}; update the GPU driver to try it again',
-                      stream=sys.stdout)
-        else:
-            profile.mark_speed_check_stale()
-    resolution = profile.resolve_requested(mode, hardware)
-    if declined is not None and resolution.profile.mode != 'cpu':
-        raise RuntimeError(f'the GPU timing result could not be read back; run `{ACCELERATOR_RECHECK_COMMAND}`')
-    if expected_profile is not None and resolution.profile.profile_id != expected_profile:
-        raise RuntimeError('the available profile changed after approval; review installation again')
-    current = runtime.current_target()
-    predecessor = current or Path(sys.prefix)
-    pre_python = str(runtime_executable(predecessor, 'python'))
-    timing = None
-    if resolution.needs_timing:
-        gpu = resolution.profile
-        timing = GpuTiming(gpu, hardware)
-        if current is not None and verify_runtime_provider(runtime_install_plan(gpu.mode), python_executable=pre_python)[0]:
+    def __init__(self, mode, lock, flow, requested_source) -> None:
+        self.mode, self.lock, self.flow = mode, lock, flow
+        self.requested_source = requested_source
+
+    def run(self, *, expected_profile=None, declined=None) -> tuple[str, str]:
+        """Change the runtime to the mode's profile. ``declined`` is the GPU timing that sent ``auto`` to the CPU."""
+        from daecore.inference import profile
+        from daecore.package_install import runtime_executable
+
+        blocked = update_dispatch.unresolved_recovery(self.lock)
+        if blocked is not None:
+            raise RuntimeError(f'earlier runtime change still requires recovery: {blocked}')
+        hardware = profile.probe_hardware()
+        if (self.mode, self.requested_source, declined) == ('auto', 'explicit', None):
+            _time_the_gpu_again(hardware)
+        resolution = self._resolve(hardware, expected_profile, declined)
+        current = runtime.current_target()
+        timing = GpuTiming(resolution.profile, hardware) if resolution.needs_timing else None
+        if current is None:
+            return self._switch(resolution, current, timing)
+        python = str(runtime_executable(current, 'python'))
+        if timing is not None and _provides(timing.gpu.mode, python):
             # The GPU runtime is installed where Daecore runs: time it there.
-            check = timing.measure(pre_python, flow)
+            check = timing.measure(python, self.flow)
             if check.kept == 'cpu':
-                return _configure(mode, lock, flow, expected_profile=profile.FLOOR_PROFILE.profile_id,
-                                  requested_source=requested_source, declined=check)
-            resolution = profile.resolve_requested(mode, hardware)
-            timing = None
-    state = profile.load_state_strict()
-    if (current is not None and state is not None and state.active_profile == resolution.profile.profile_id
-            and not resolution.needs_timing
-            and state.requested_mode == mode and state.requested_source == requested_source
-            and state.pending is None
-            and state.acceleration_unfinished is None
-            and state.verification.get('result') == 'pass'
-            and profile.active_profile().suspect is None
-            and verify_runtime_provider(runtime_install_plan(resolution.profile.mode), python_executable=pre_python)[0]):
+                return self._keep_the_cpu(check)
+            resolution, timing = profile.resolve_requested(self.mode, hardware), None
+        if self._serves_already(resolution, python):
+            return self._confirm(resolution, current)
+        return self._switch(resolution, current, timing)
+
+    def _resolve(self, hardware, expected_profile, declined):
+        from daecore.inference import profile
+
+        resolution = profile.resolve_requested(self.mode, hardware)
+        if declined is not None and resolution.profile.mode != 'cpu':
+            raise RuntimeError(f'the GPU timing result could not be read back; run `{ACCELERATOR_RECHECK_COMMAND}`')
+        if expected_profile not in (None, resolution.profile.profile_id):
+            raise RuntimeError('the available profile changed after approval; review installation again')
+        return resolution
+
+    def _keep_the_cpu(self, check) -> tuple[str, str]:
+        from daecore.inference import profile
+
+        return self.run(expected_profile=profile.FLOOR_PROFILE.profile_id, declined=check)
+
+    def _serves_already(self, resolution, python: str) -> bool:
+        from daecore.inference import profile
+
+        state = profile.load_state_strict()
+        if state is None or resolution.needs_timing:
+            return False
+        recorded = (state.active_profile, state.requested_mode, state.requested_source, state.pending,
+                    state.acceleration_unfinished, state.verification.get('result'))
+        if recorded != (resolution.profile.profile_id, self.mode, self.requested_source, None, None, 'pass'):
+            return False
+        return profile.active_profile().suspect is None and _provides(resolution.profile.mode, python)
+
+    def _confirm(self, resolution, current) -> tuple[str, str]:
         runtime.publish_seed_launcher(current)
-        intent_error = runtime_change.reconcile_assurance_intents(source='setup')
-        if intent_error is not None:
-            raise RuntimeError(f'acceleration health registration failed: {intent_error}')
-        flow.finish('complete', title='No change needed',
-                    detail=f'{resolution.profile.label} is already configured and verified')
-        return 0
+        _register_health('acceleration health registration failed')
+        return 'No change needed', f'{resolution.profile.label} is already configured and verified'
 
-    flow.stage('preflight', 'Verifying the installed package', detail='the Daecore release will stay the same')
-    with same_release_request(
-        predecessor, current, resolution.profile.mode, mode, requested_source, timing, flow,
-        restart_daemon=sentinel_state(scope='user') == 'enabled',
-    ) as request:
-        flow.stage('apply', f'Preparing {resolution.profile.label}', detail=f'keeping Daecore {request.candidate_version}')
+    def _switch(self, resolution, current, timing) -> tuple[str, str]:
+        from daecore.enablement import sentinel_state
 
-        def notify(kind, label, detail=None):
-            if kind == 'stage':
-                flow.stage('apply', label, detail=detail)
+        device = 'the CPU' if resolution.profile.mode == 'cpu' else 'the GPU'
+        steps = {'install': f'Preparing Daecore for {device}', 'switch': f'Switching to {device}'}
+
+        def notify(kind, label, detail=None) -> None:
+            if kind in steps:
+                self.flow.stage('apply', steps[kind])
             else:
-                term.step('warn' if kind == 'warn' else 'info', label, detail=detail, stream=sys.stdout)
+                term.step(kind, label, detail=detail, stream=sys.stdout)
 
-        outcome = activation.run_update_transition(request, update_lock=lock, notify=notify)
-    if outcome.status == 'declined':
-        # Its runtime is gone and no update began; the CPU's runtime is next.
-        return _configure(mode, lock, flow, expected_profile=profile.FLOOR_PROFILE.profile_id,
-                          requested_source=requested_source, declined=timing.result)
-    if outcome.status != 'committed':
-        term.step('fail', 'The runtime change failed', detail=outcome.detail, stream=sys.stderr)
-        term.fix_hint(f'daecore setup --accelerator {mode}', stream=sys.stderr)
-        flow.finish('failed', detail='previous runtime restored' if outcome.status == 'failed-restored'
-                    else 'the recovery result above describes what remains')
-        return 1
-    next_state = update_state.update_state_from_payload(request.new_update_state)
+        self.flow.stage('preflight', 'Checking the installed package')
+        with same_release_request(
+            current, DeviceChoice(resolution.profile.mode, self.mode, self.requested_source),
+            restart_daemon=sentinel_state(scope='user') == 'enabled',
+            before_journal=timing.candidate_check(self.flow) if timing else None,
+        ) as request:
+            outcome = activation.run_update_transition(request, update_lock=self.lock, notify=notify)
+        if outcome.status == 'declined':
+            # Its runtime is gone and no update began; the CPU's runtime is next.
+            return self._keep_the_cpu(timing.result)
+        if outcome.status != 'committed':
+            raise DeviceChangeFailed(outcome.detail, fix=f'daecore setup --accelerator {self.mode}',
+                                     remains='the previous runtime is back' if outcome.status == 'failed-restored'
+                                     else 'the recovery result above describes what remains')
+        _verify_selected(outcome, update_state.update_state_from_payload(request.new_update_state))
+        runtime.publish_seed_launcher(outcome.target_dir)
+        _register_health('acceleration is active, but its health registration failed')
+        return 'Acceleration changed', f'{resolution.profile.label} configured; Daecore {request.candidate_version} kept'
+
+
+def _provides(mode: str, python: str) -> bool:
+    """Whether the runtime of ``python`` already holds what ``mode`` runs on."""
+    from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
+
+    return verify_runtime_provider(runtime_install_plan(mode), python_executable=python)[0]
+
+
+def _time_the_gpu_again(hardware) -> None:
+    """`daecore setup --accelerator auto` times the GPU again, apart from one its driver refused: only a
+    new adapter, driver or runtime tries that again."""
+    from daecore.inference import profile
+
+    check = profile.load_speed_check()
+    timed = None if check is None else profile.get_profile(check.profile)
+    refused = timed is not None and (check.outcome, check.stale) == ('refused', False)
+    if refused and check.describes(timed, hardware):
+        term.step('warn', 'Kept the CPU', detail=f'{check.reason}; update the GPU driver to try it again',
+                  stream=sys.stdout)
+    else:
+        profile.mark_speed_check_stale()
+
+
+def _verify_selected(outcome, next_state) -> None:
     selected = (
         'runtime' if outcome.target_dir is None
         else runtime_change.RuntimeSelection(runtime=outcome.target_dir, receipt=next_state).mismatch()
@@ -138,43 +191,54 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
         raise RuntimeError('the configured runtime did not become current')
     if selected == 'receipt':
         raise RuntimeError('the configured runtime receipt did not verify')
-    runtime.publish_seed_launcher(outcome.target_dir)
-    intent_error = runtime_change.reconcile_assurance_intents(source='setup')
-    if intent_error is not None:
-        raise RuntimeError(f'acceleration is active, but its health registration failed: {intent_error}')
-    flow.finish('complete', title='Acceleration changed',
-                detail=f'{resolution.profile.label} configured; Daecore {request.candidate_version} kept')
-    return 0
+
+
+def _register_health(problem: str) -> None:
+    error = runtime_change.reconcile_assurance_intents(source='setup')
+    if error is not None:
+        raise RuntimeError(f'{problem}: {error}')
+
+
+class DeviceChoice(NamedTuple):
+    """The device a runtime is built for, and the request that led to it."""
+
+    mode: str
+    requested_mode: str
+    requested_source: str
+
+
+def _installed_receipt(predecessor: Path, snapshot):
+    """Where the installed package came from: its receipt, or what the package itself says without one."""
+    prior = update_state.read_update_state()
+    if prior is None:
+        origin = snapshot.origins['daecore']
+        return update_state.UpdateState(
+            source_kind='artifact' if origin is not None else 'published',
+            source_path=json.loads(origin)['url'] if origin is not None else None,
+            source_hash=hashlib.sha256(origin).hexdigest() if origin is not None else None,
+            installed_version=snapshot.version,
+            runtime_target=str(predecessor),
+        )
+    if (Path(prior.runtime_target).resolve(), prior.installed_version) != (predecessor.resolve(), snapshot.version):
+        raise RuntimeError('the installed package and runtime receipt disagree; run daecore doctor')
+    return prior
 
 
 @contextmanager
-def same_release_request(predecessor, current, target_mode, mode, requested_source, timing, flow, *, restart_daemon):
+def same_release_request(current: Path | None, device: DeviceChoice, *, restart_daemon: bool, before_journal):
     """Keep this installation's exact packages and source receipt for a change of provider alone."""
     from daecore import package_build
     from daecore.operation_files import WorkArea
     from daecore.package_install import install_runtime, runtime_executable
     from daecore.paths import home
 
+    predecessor = current or Path(sys.prefix)
     with WorkArea(home()).allocate('profile-packages', reason='acceleration configuration finished') as work:
         work.payload.mkdir(mode=0o700)
         snapshot = capture_packages(predecessor, work.payload)
-        prior = update_state.read_update_state()
-        if prior is not None and (Path(prior.runtime_target).resolve() != predecessor.resolve()
-                                  or prior.installed_version != snapshot.version):
-            raise RuntimeError('the installed package and runtime receipt disagree; run daecore doctor')
-        if prior is None:
-            origin = snapshot.origins['daecore']
-            prior = update_state.UpdateState(
-                source_kind='artifact' if origin is not None else 'published',
-                source_path=json.loads(origin)['url'] if origin is not None else None,
-                source_hash=hashlib.sha256(origin).hexdigest() if origin is not None else None,
-                installed_version=snapshot.version,
-                runtime_target=str(predecessor),
-            )
+        prior = _installed_receipt(predecessor, snapshot)
         root = runtime_install.default_runtime_root()
-        name, _notes = runtime_change.flavored_candidate(
-            snapshot.version, target_mode, current_runtime=current,
-        )
+        name, _notes = runtime_change.flavored_candidate(snapshot.version, device.mode, current_runtime=current)
         core_identity = package_build.installed_core_identity(predecessor)
 
         def install(candidate, _version):
@@ -186,12 +250,12 @@ def same_release_request(predecessor, current, target_mode, mode, requested_sour
         next_state = replace(prior, runtime_target=str(root / f'daecore-{name}'), checked_at=time.time())
         yield activation.UpdateActivationRequest(
             target_version=name, candidate_version=snapshot.version, requirement_version=snapshot.version,
-            runtime_root=root, requested_mode=mode, requested_source=requested_source,
+            runtime_root=root, requested_mode=device.requested_mode, requested_source=device.requested_source,
             restart_daemon=restart_daemon,
             predecessor_exe=str(runtime_executable(predecessor, 'daecore')),
             new_update_state=update_state.update_state_payload(next_state),
             pip_install=install, explicit_accelerator=True, wheels=snapshot.wheels,
-            before_journal=timing.candidate_check(flow) if timing else None,
+            before_journal=before_journal,
         )
 
 
@@ -207,13 +271,19 @@ class GpuTiming:
         self.cached = cached
         self.result = None
         self.selected_mode = None
-        serving = profile.load_state_strict()
-        self.retained_mode = 'cpu'
-        if serving is not None and serving.active_profile == gpu.profile_id:
-            self.retained_mode = gpu.mode
-        elif optional and serving is not None and serving.mode in profile.supported_modes(hardware):
-            # A different GPU backend can still work on the replacement adapter.
-            self.retained_mode = serving.mode
+        self.retained_mode = self._retained(profile.load_state_strict())
+
+    def _retained(self, serving) -> str:
+        """The mode that goes on serving when the comparison decides nothing."""
+        from daecore.inference import profile
+
+        if serving is None:
+            return 'cpu'
+        if serving.active_profile == self.gpu.profile_id:
+            return self.gpu.mode
+        # A different GPU backend can still work on the replacement adapter.
+        still_works = self.optional and serving.mode in profile.supported_modes(self.hardware)
+        return serving.mode if still_works else 'cpu'
 
     def candidate_check(self, flow):
         """A CPU result retires only the trial runtime, before the first update record."""
@@ -280,16 +350,21 @@ def _time_gpu(trial, python: str, flow, *, install: bool):
         ensure_runtime_provider,
         runtime_install_plan,
     )
+    from daecore.inference.model_progress import show_download
+    from daecore.package_install import overlay_download_bytes
 
     gpu, hardware = trial.gpu, trial.hardware
     if install:
+        size = overlay_download_bytes(gpu.mode)
+        flow.stage('apply', 'Downloading the GPU files', detail=f'about {term.format_bytes(size)}' if size else None)
         try:
             ensure_runtime_provider(runtime_install_plan(gpu.mode), python_executable=python)
         except ProviderRefused as refused:
             return speed_check.refused(gpu, hardware, refused.cause)
     if trial.cached is not None:
         return trial.cached
-    flow.stage('apply', 'Timing the GPU against the CPU', detail='searches decide; at most a few minutes')
+    speed_check.stage_models(show_download)
+    flow.stage('apply', 'Timing the GPU against the CPU', detail='a few minutes at most')
     return speed_check.time_device(gpu, hardware, python=python, unstable_keeps=trial.unstable_keeps)
 
 

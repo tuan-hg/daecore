@@ -33,6 +33,17 @@ def _processor() -> str:
     return platform.processor() or 'Unavailable'
 
 
+def plain_name(processor: str) -> str:
+    """A processor's name without its marks, its generation and what the core count beside it says."""
+    name = re.sub(r'\((R|TM|C)\)', '', processor, flags=re.IGNORECASE)
+    name = re.sub(r'^\d+th Gen |\s+CPU\b|\s+@ .*$|\s+\d+-Core Processor$|\s+Processor$', '', name)
+    return ' '.join(name.split()) or processor
+
+
+_SYSTEMS = {'Darwin': 'macOS'}
+_MACHINES = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'ARM64', 'aarch64': 'ARM64'}
+
+
 def _gpu(detail: str | None) -> str:
     if not detail:
         return 'No supported GPU detected'
@@ -47,10 +58,10 @@ def _gpu(detail: str | None) -> str:
             )
             total = float(result.stdout.strip())
             if result.returncode == 0 and total > 0:
-                return f'{name} · {total / 1024:g} GiB dedicated memory'
+                return f'{name} · {total / 1024:g} GiB'
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-        return name + ' · dedicated memory unavailable'
+        return name
     return detail
 
 
@@ -58,15 +69,16 @@ def system_details(hardware) -> tuple[str, ...]:
     """Match GPU capacity by device UUID; never borrow a different adapter's RAM."""
     import psutil
 
-    processor = _processor()
+    processor = plain_name(_processor())
     cores = psutil.cpu_count(logical=False)
     if cores:
         processor += f' · {cores} cores'
     try:
         memory = psutil.virtual_memory()
-        ram = f'{memory.total / 1024**3:.1f} GiB installed · {memory.available / 1024**3:.1f} GiB available'
+        ram = f'{memory.total / 1024**3:.1f} GiB · {memory.available / 1024**3:.1f} GiB free'
     except (OSError, RuntimeError):
         ram = 'Unavailable'
-    return (f'System: {platform.system()} · {platform.machine()}',
+    system, machine = platform.system(), platform.machine()
+    return (f'System: {_SYSTEMS.get(system, system)} · {_MACHINES.get(machine.lower(), machine)}',
             f'Processor: {processor}', f'Memory: {ram}',
             f'GPU: {_gpu(hardware.gpu_detail) if hardware is not None else "Detection unavailable"}')

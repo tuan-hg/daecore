@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import io
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from daecore import term
 from daecore.daemon import profile_setup as setup
 from daecore.daemon import release_notices, runtime_change, runtime_retirement
 from daecore.daemon.update import dispatch as update_dispatch
@@ -128,9 +130,10 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
     if outcome == 'committed':
         assert len(verdict) == 1 and verdict[0].startswith('Acceleration changed — ')
     else:
-        assert '✗ The runtime change failed — transaction evidence' in captured.err
+        assert '✗ Acceleration change stopped — transaction evidence' in captured.err
+        assert captured.err.count('fix: daecore setup --accelerator cpu') == 1
         assert verdict == ['Acceleration change did not finish — ' + (
-            'Previous runtime restored' if outcome == 'failed-restored'
+            'The previous runtime is back' if outcome == 'failed-restored'
             else 'The recovery result above describes what remains')]
 
 
@@ -216,8 +219,13 @@ def gpu_laptop(environment, monkeypatch):
     hardware = profile.HardwareSnapshot('win32', 'AMD64', True, IRIS, 'intel', '32.0.101.7095')
     monkeypatch.setattr(profile, 'probe_hardware', lambda: hardware)
     monkeypatch.setattr(profile, 'resolve_requested', RESOLVE_REQUESTED)
-    lab = SimpleNamespace(outcome='cpu', timed=[], installed=[], transitions=[], gpu_current=False,
+    lab = SimpleNamespace(outcome='cpu', staged=[], timed=[], installed=[], transitions=[], gpu_current=False,
                           refused=None, transient=None, hardware=hardware, current=current)
+
+    def stage_models(showing):
+        lab.staged.append(len(lab.timed))
+        with showing('embedder'):
+            """Its files are here."""
 
     def time_device(gpu, hardware, *, python, unstable_keeps):
         lab.timed.append(python)
@@ -249,12 +257,28 @@ def gpu_laptop(environment, monkeypatch):
         current[0], receipt[0] = target, selected
         return SimpleNamespace(status='committed', target_dir=target, detail='verified')
 
+    monkeypatch.setattr(speed_check, 'stage_models', stage_models)
     monkeypatch.setattr(speed_check, 'time_device', time_device)
     monkeypatch.setattr(accelerator, 'ensure_runtime_provider', ensure)
     monkeypatch.setattr(accelerator, 'verify_runtime_provider', verify)
     monkeypatch.setattr(setup.activation, 'run_update_transition', transition)
     lab.record = profile.load_speed_check
     return lab
+
+
+def change(mode, source='auto'):
+    """Setup's step, which shows its work in Setup's flow. Returns the exit code its command form gives."""
+    if source == 'explicit':
+        return setup.configure_accelerator(mode)
+    with term.lifecycle(None) as flow:
+        try:
+            setup.change_device(mode, flow, requested_source=source)
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        finally:
+            flow.hand_over()
+    return 0
 
 
 def _flavors(lab):
@@ -266,7 +290,7 @@ def _flavors(lab):
 @pytest.mark.parametrize('source', ['auto', 'explicit'], ids=['setup', 'setup-accelerator-auto'])
 def test_auto_keeps_a_gpu_that_searches_clearly_faster(gpu_laptop, capsys, source):
     gpu_laptop.outcome = 'gpu'
-    assert setup.configure_accelerator('auto', requested_source=source) == 0
+    assert change('auto', source) == 0
     assert _flavors(gpu_laptop) == ['vulkan']
     # Timed once, in the staged candidate after its GPU runtime was installed.
     assert gpu_laptop.timed == gpu_laptop.installed and len(gpu_laptop.timed) == 1
@@ -275,7 +299,7 @@ def test_auto_keeps_a_gpu_that_searches_clearly_faster(gpu_laptop, capsys, sourc
 
 
 def test_auto_on_a_gpu_no_faster_than_the_cpu_drops_its_runtime_and_finishes_on_the_cpu(gpu_laptop, capsys):
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     # The GPU candidate was declined before any update began; the CPU's runtime replaced the old one.
     assert _flavors(gpu_laptop) == ['vulkan', 'cpu']
     assert gpu_laptop.transitions[1].before_journal is None
@@ -287,7 +311,7 @@ def test_auto_on_a_gpu_no_faster_than_the_cpu_drops_its_runtime_and_finishes_on_
 
 def test_a_gpu_its_driver_refuses_finishes_setup_on_the_cpu_and_names_the_fix(gpu_laptop, capsys):
     gpu_laptop.refused = 'Failed to get a WebGPU adapter: No supported adapters'
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     assert gpu_laptop.timed == [] and _flavors(gpu_laptop) == ['vulkan', 'cpu']
     check = gpu_laptop.record()
     assert (check.outcome, check.kept) == ('refused', 'cpu')
@@ -296,13 +320,13 @@ def test_a_gpu_its_driver_refuses_finishes_setup_on_the_cpu_and_names_the_fix(gp
     assert 'fix: daecore setup --accelerator auto' in out
     # The same driver is not tried again until a re-check: the next setup goes straight to the CPU.
     gpu_laptop.transitions.clear()
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     assert _flavors(gpu_laptop) == ['cpu'] and gpu_laptop.timed == []
 
 
 def test_a_gpu_runtime_that_could_not_install_leaves_acceleration_unfinished(gpu_laptop, capsys):
     gpu_laptop.transient = 'the download timed out'
-    assert setup.configure_accelerator('auto', requested_source='auto') == 1
+    assert change('auto') == 1
     assert _flavors(gpu_laptop) == ['vulkan'] and gpu_laptop.record() is None
     assert 'the download timed out' in capsys.readouterr().err
 
@@ -310,7 +334,7 @@ def test_a_gpu_runtime_that_could_not_install_leaves_acceleration_unfinished(gpu
 @pytest.mark.parametrize('outcome', ['gpu', 'cpu'])
 def test_a_gpu_runtime_already_installed_is_timed_where_it_runs(gpu_laptop, outcome, capsys):
     gpu_laptop.gpu_current, gpu_laptop.outcome = True, outcome
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     # No GPU runtime is staged or installed just to time it.
     assert gpu_laptop.installed == [] and len(gpu_laptop.timed) == 1
     assert all(request.before_journal is None for request in gpu_laptop.transitions)
@@ -328,15 +352,15 @@ def test_timings_too_noisy_to_compare_keep_the_route_the_record_says_serves(gpu_
         monkeypatch.setattr(profile, 'load_state_strict', lambda: SimpleNamespace(
             active_profile=serving, requested_mode='auto', requested_source='auto', pending=None,
             acceleration_unfinished=None, verification={'result': 'pass'}))
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     assert gpu_laptop.record().kept == ('gpu' if serving else 'cpu')
     assert _flavors(gpu_laptop) == (['vulkan'] if serving else ['cpu'])
 
 
 def test_a_stored_timing_is_reused_until_setup_accelerator_auto_asks_again(gpu_laptop):
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     assert len(gpu_laptop.timed) == 1
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     assert len(gpu_laptop.timed) == 1
     assert setup.configure_accelerator('auto') == 0
     assert len(gpu_laptop.timed) == 2
@@ -344,7 +368,7 @@ def test_a_stored_timing_is_reused_until_setup_accelerator_auto_asks_again(gpu_l
 
 def test_setup_accelerator_auto_tries_a_refused_gpu_again_only_on_a_new_driver(gpu_laptop, monkeypatch, capsys):
     gpu_laptop.refused = 'Failed to get a WebGPU adapter: No supported adapters'
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     gpu_laptop.installed.clear()
     gpu_laptop.refused = None
     assert setup.configure_accelerator('auto') == 0
@@ -361,7 +385,7 @@ def test_naming_the_gpu_route_tries_a_gpu_its_driver_refused_without_a_new_drive
     """Daecore cannot see every driver update, such as a new Linux graphics stack, so naming the route is how a
     GPU it refused is tried again sooner."""
     gpu_laptop.refused = 'Failed to get a WebGPU adapter: No supported adapters'
-    assert setup.configure_accelerator('auto', requested_source='auto') == 0
+    assert change('auto') == 0
     assert gpu_laptop.record().outcome == 'refused' and _flavors(gpu_laptop)[-1] == 'cpu'
     gpu_laptop.refused = None
 
@@ -378,7 +402,7 @@ def test_an_explicit_gpu_mode_is_never_timed(gpu_laptop):
 
 def test_a_timing_result_that_cannot_be_saved_stops_instead_of_timing_again(gpu_laptop, monkeypatch, capsys):
     monkeypatch.setattr(profile, 'write_speed_check', lambda check, home=None: None)
-    assert setup.configure_accelerator('auto', requested_source='auto') == 1
+    assert change('auto') == 1
     assert len(gpu_laptop.timed) == 1 and _flavors(gpu_laptop) == ['vulkan']
     assert 'could not be read back' in capsys.readouterr().err
 

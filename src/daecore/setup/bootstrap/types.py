@@ -8,17 +8,20 @@ from typing import Any
 
 from daecore.health_readiness import HealthReadiness
 from daecore.setup import SKIPPABLE_STEPS
-
-STEP_LABELS = {
-    'filesystem': 'Local storage', 'models': 'Models', 'setup': 'Agent configuration',
-    'refresh': 'Workspace indexes', 'native-memory': 'Agent memory',
-    'acceleration': 'Acceleration', 'daemon+mcp': 'Daecore and MCP', 'doctor': 'Full diagnostics',
-}
+from daecore.setup.bootstrap.words import Downloads
 
 # How a blocked step's note begins when an earlier step did not finish. The
 # receipt shows such steps on one row; any other blocked step keeps its reason.
 BLOCKED_BY_PREREQUISITE = 'blocked by prerequisite'
 BLOCKED_BY_READINESS = 'blocked by live readiness'
+
+
+class SetupRefused(RuntimeError):
+    """Why setup cannot plan this installation, as its one row says it: the problem, its cause and what clears it."""
+
+    def __init__(self, problem: str, cause: str | None = None, *, fix: str | None = None, exit_code: int = 1):
+        super().__init__(problem)
+        self.problem, self.cause, self.fix, self.exit_code = problem, cause, fix, exit_code
 
 
 class InstallPreparationError(RuntimeError):
@@ -67,12 +70,13 @@ class InstallOptions:
 
 @dataclass
 class StepResult:
-    """One node outcome: required state or a non-blocking ``advisory``."""
+    """One node outcome: required state or a non-blocking ``advisory``. ``seconds`` is how long its work took."""
 
     name: str
     status: str
     rc: int = 0
     note: str = ''
+    seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -236,6 +240,8 @@ class AcceleratorInstallPlan:
     hardware: Any | None = None
     # The CPU floor, when ``profile_id`` is a GPU route setup still has to time: it may keep the CPU instead.
     alternate_profile_id: str | None = None
+    # The runtime that serves now already holds this device's packages.
+    installed: bool = False
 
 
 @dataclass(frozen=True)
@@ -290,6 +296,18 @@ class InstallPlan:
     models_proven: bool = False
     # What the models need in memory beside what this device has; None when unknown or not applicable.
     model_memory: Any | None = None
+    downloads: Downloads = Downloads()
+
+    @property
+    def shown_steps(self) -> tuple[str, ...]:
+        """The steps a person sees. One that has nothing to do here is left out."""
+        idle = {
+            'setup': not self.setup_hosts,
+            'refresh': self.refresh is not None and self.refresh.action == 'no-work',
+            'native-memory': not self.native_memory.selected,
+        }
+        nodes = [node for node in self.nodes if not idle.get(node)]
+        return (*nodes, 'acceleration')
 
     def close(self) -> None:
         """Release source copies after cancellation, failure, or consumption."""

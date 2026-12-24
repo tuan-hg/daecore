@@ -98,13 +98,15 @@ def laptop(tmp_path, monkeypatch):
         if lab.outcome == 'overlay-install':
             ensure_provider(plan, python_executable=python_executable)
 
-    time_device = speed_check.time_device
+    stage_models = speed_check.stage_models
+
+    def stage_the_models(showing):
+        if lab.outcome == 'bad-model':
+            stage_models(showing)
 
     def measure(gpu, hardware, *, python, unstable_keeps):
         assert not journal.active_path().exists()
         lab.timed.append(Path(python).parent.parent)
-        if lab.outcome == 'bad-model':
-            return time_device(gpu, hardware, python=python, unstable_keeps=unstable_keeps)
         if lab.outcome == 'incomplete':
             raise ConnectionError('model download interrupted')
         if lab.outcome == 'timeout':
@@ -156,6 +158,7 @@ def laptop(tmp_path, monkeypatch):
     simulate_timing_device(monkeypatch, lambda: lab.device)
     monkeypatch.setattr(accelerator, 'verify_runtime_provider', verify)
     monkeypatch.setattr(accelerator, 'ensure_runtime_provider', install)
+    monkeypatch.setattr(speed_check, 'stage_models', stage_the_models)
     monkeypatch.setattr(speed_check, 'time_device', measure)
     monkeypatch.setattr(decoder_activation, 'enroll_reader', lambda _target: nullcontext())
     lab.serve = serve
@@ -256,7 +259,7 @@ def test_a_rejected_model_cannot_pass_as_an_inconclusive_gpu_timing(laptop, monk
     assert runtime.current_target() == laptop.old and not journal.active_path().exists()
     assert not laptop.choices and all(not path.exists() for path in laptop.installed)
     laptop.outcome = 'cpu'
-    assert laptop.run() == 0 and len(laptop.timed) == 2
+    assert laptop.run() == 0 and len(laptop.timed) == 1
 
 
 def test_a_new_release_times_its_own_runtime_even_if_the_predecessor_already_serves_on_gpu(laptop):

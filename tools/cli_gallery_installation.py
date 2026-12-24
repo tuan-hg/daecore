@@ -115,31 +115,69 @@ def capacity():
                                 rerun='daecore update --models', stream=sys.stdout)
 
 
-def _setup_receipt(*, existing):
+def passed_steps():
+    """The results of a first setup with an NVIDIA card, in order."""
+    from daecore.setup.bootstrap.types import StepResult
+
+    return [StepResult(name, 'ok', seconds=seconds) for name, seconds in (
+        ('filesystem', 0.8), ('models', 48.0), ('setup', 1.2), ('native-memory', 1.6), ('acceleration', 171.0),
+        ('daemon+mcp', 4.6), ('doctor', 22.0))]
+
+
+def setup_receipt(steps=None, readiness=None, *, existing=False, started=None):
+    """Setup's receipt for these results, or for a setup whose every step passed. Its real owner writes it."""
     from unittest.mock import patch
 
     from daecore.inference import profile
     from daecore.setup.bootstrap.receipt import render_completion
-    from daecore.setup.bootstrap.types import InstallReadiness, InstallResult, StepResult
+    from daecore.setup.bootstrap.types import InstallReadiness, InstallResult
 
-    result = InstallResult(0, steps=(StepResult('doctor', 'ok'),),
-                           readiness=InstallReadiness('memory-ready', True, 0, 'Memory tools verified'))
-    plan = SimpleNamespace(existing_setup=existing, setup_hosts=('example',), refresh=None)
+    steps = steps or passed_steps()
+    readiness = readiness or InstallReadiness('memory-ready', True, 0, 'Memory tools verified')
+    plan = SimpleNamespace(existing_setup=existing, setup_hosts=('example',), refresh=None,
+                           shown_steps=[step.name for step in steps])
+    card = profile.HardwareSnapshot('win32', 'AMD64', True, 'NVIDIA GeForce RTX 3060 Ti', 'nvidia', None)
     active = SimpleNamespace(profile=profile.profile_for_mode('cuda'))
-    with patch.object(profile, 'active_profile', return_value=active):
-        render_completion(plan, result, home=r'C:\Users\person\.daecore')
+    with patch.object(profile, 'active_profile', return_value=active), \
+            patch.object(profile, 'probe_hardware', return_value=card):
+        render_completion(plan, InstallResult(readiness.exit_code, tuple(steps), readiness),
+                          home=r'C:\Users\person\.daecore', started=started)
 
 
 def setup():
     for existing in (False, True):
-        _setup_receipt(existing=existing)
+        setup_receipt(existing=existing)
+
+
+def short_of_memory():
+    """The results and the readiness of a setup whose model check never got its memory."""
+    from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, InstallReadiness, StepResult
+
+    failed = StepResult('models', 'failed', 1, 'not enough free memory: needs 432 MiB, 325 MiB free', seconds=9.0)
+    waiting = [StepResult(name, 'blocked', 1, f'{BLOCKED_BY_PREREQUISITE}: models')
+               for name in ('setup', 'native-memory', 'daemon+mcp', 'doctor')]
+    return [passed_steps()[0], failed, *waiting], InstallReadiness(
+        'failed', False, 1, 'steps requiring attention: models',
+        'close other programs that use memory, then run daecore setup')
+
+
+def setup_ends():
+    """A setup whose graphics card could not be set up, then one whose model check failed: each cause once, on its
+    own row, and one fix."""
+    from daecore.setup.bootstrap.readiness import WORKS_IN_PART
+    from daecore.setup.bootstrap.types import InstallReadiness, StepResult
+
+    card = StepResult('acceleration', 'unfinished', seconds=64.0, note='pypi.org could not be reached; searches use the CPU')
+    setup_receipt([card if step.name == card.name else step for step in passed_steps()],
+                  InstallReadiness('partial', True, 4, WORKS_IN_PART, 'daecore setup --accelerator auto'))
+    setup_receipt(*short_of_memory())
 
 
 def first_run():
     """`daecore setup` on a new machine: the install under setup's title, then setup's receipt
     once its full-screen pages close."""
     _installed(r'Setting up C:\Users\person\.daecore')
-    _setup_receipt(existing=False)
+    setup_receipt()
 
 
 def install_ends():

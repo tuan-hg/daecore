@@ -15,6 +15,8 @@ import re
 import statistics
 import subprocess
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 
 from daecore.inference.profile import SpeedCheck, gpu_runtime_identity
 from daecore.storage.index.model_policy import EMBED_MODEL, RERANKER_MODEL
@@ -243,13 +245,12 @@ def incomplete(profile, hardware, kept: str, cause: str) -> SpeedCheck:
 def time_device(profile, hardware, *, python: str, unstable_keeps: str) -> SpeedCheck:
     """Time ``profile``'s GPU route against the CPU in ``python``'s runtime, on this release's models.
 
-    The models are downloaded first, outside the time limits. A device the timing cannot compare
+    :func:`stage_models` comes first, outside the time limits. A device the timing cannot compare
     keeps ``unstable_keeps``, the route already serving.
     """
     from daecore.inference.failures import AcceleratorError
     from daecore.inference.probe import run_python_probe
 
-    stage_models()
     label = adapter_name(hardware.gpu_detail) or profile.label
     script = (
         'from daecore.inference.speed_check import measure\n'
@@ -286,13 +287,15 @@ def time_device(profile, hardware, *, python: str, unstable_keeps: str) -> Speed
                   reranker=_summary(reranker), embedder=_summary(result.get('embedder')))
 
 
-def stage_models() -> None:
-    """Download and verify the models the timing loads, without loading them."""
+def stage_models(showing: Callable[[str], AbstractContextManager]) -> None:
+    """Download and verify the models the timing loads, without loading them. ``showing`` surrounds each one's part."""
     from daecore.inference.model.registry import register_embed_model
     from daecore.inference.roles.reranker_files import stage_reranker
 
-    register_embed_model(EMBED_MODEL)
-    stage_reranker(RERANKER_MODEL)
+    with showing('embedder'):
+        register_embed_model(EMBED_MODEL)
+    with showing('reranker'):
+        stage_reranker(RERANKER_MODEL)
 
 
 __all__ = [

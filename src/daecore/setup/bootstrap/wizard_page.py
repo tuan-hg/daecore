@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from prompt_toolkit import application
-from prompt_toolkit.data_structures import Point
+from prompt_toolkit.data_structures import Point, Size
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
@@ -50,6 +50,21 @@ class _QuietScrollbar(ScrollbarMargin):
 
     def create_margin(self, window_render_info, width, height):
         return super().create_margin(window_render_info, width, height) if self._needed() else []
+
+
+class _KeepsLastRow:
+    """A terminal without its last row. A page that ends moves past the last row it has, and that would scroll the
+    screen before the next page draws."""
+
+    def __init__(self, output) -> None:
+        self._output = output
+
+    def get_size(self) -> Size:
+        size = self._output.get_size()
+        return Size(rows=max(1, size.rows - 1), columns=size.columns)
+
+    def __getattr__(self, name: str):
+        return getattr(self._output, name)
 
 
 def _row_starts(line: str, width: int) -> list[int]:
@@ -97,7 +112,7 @@ class PageView:
         out = [('class:title', self.title + '\n')]
         if page.lead:
             out.append(('class:dim', self._prose(page.lead) + '\n'))
-        out += [('', '\n'), *self._facts(), *(('', paragraph + '\n\n') for paragraph in page.paragraphs),
+        out += [('', '\n'), *self._facts(), *(('', self._prose(paragraph) + '\n\n') for paragraph in page.paragraphs),
                 *self._warning()]
         out += self._choice_rows(sum(text.count('\n') for _style, text in out))
         out += [('class:dim', self._prose(note) + '\n') for note in page.notes]
@@ -111,9 +126,25 @@ class PageView:
             if heading:
                 out.append(('class:title', heading + '\n\n'))
             for label, value, aside in rows:
-                out += [('class:dim', '  ' + label.ljust(width)), ('', str(value)),
-                        ('class:dim', f' · {aside}' if aside else ''), ('', '\n')]
+                out += [('class:dim', '  ' + label.ljust(width)), *self._value(str(value), aside, 2 + width), ('', '\n')]
             out.append(('', '\n'))
+        return out
+
+    def _value(self, value: str, aside: str | None, column: int) -> list[tuple[str, str]]:
+        """A row's value and what stands beside it, broken between words and continued in the value's column."""
+        words = [('', word) for word in value.split(' ')]
+        words += [('class:dim', word) for word in ('·', *aside.split(' '))] if aside else []
+        room, used, out = max(20, self._columns() - _GUTTER - column), 0, []
+        for style, word in words:
+            size = get_cwidth(word)
+            if used and used + 1 + size > room:
+                out.append(('', '\n' + ' ' * column))
+                used = 0
+            elif out:
+                out.append(('', ' '))
+                used += 1
+            out.append((style, word))
+            used += size
         return out
 
     def _warning(self) -> list[tuple[str, str]]:
@@ -246,5 +277,5 @@ class PageView:
         self._app = application.Application(
             layout=Layout(layout, control), key_bindings=self._bindings(), full_screen=True,
             style=Style.from_dict(_STYLES if term.use_color(stream) else {}),
-            input=input, output=output or create_output(stdout=stream))
+            input=input, output=_KeepsLastRow(output or create_output(stdout=stream)))
         self._app.run()

@@ -214,7 +214,10 @@ def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_c
     )
     monkeypatch.setattr("daecore.inference.accelerator.verify_runtime_provider",
                         lambda *_a, **_kw: (False, "missing provider"))
-    monkeypatch.setattr("daecore.daemon.profile_setup.configure_accelerator", lambda *_a, **_kw: 1)
+    def refuse_change(*_args, **_kwargs):
+        raise RuntimeError("the driver is too old")
+
+    monkeypatch.setattr("daecore.daemon.profile_setup.change_device", refuse_change)
     record = staged_uninstall()
     commit_uninstall_transaction(record)
     complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")

@@ -204,16 +204,12 @@ class _Probe:
 
 
 def _time(monkeypatch, laptop, fake, *, keeps='cpu'):
-    staged = []
-    monkeypatch.setattr(speed_check, 'stage_models', lambda: staged.append('models'))
     monkeypatch.setattr(probe, 'run_python_probe', fake)
-    check = speed_check.time_device(profile_for_mode('vulkan'), laptop, python='candidate-python',
-                                    unstable_keeps=keeps)
-    assert staged == ['models']
-    return check
+    return speed_check.time_device(profile_for_mode('vulkan'), laptop, python='candidate-python',
+                                   unstable_keeps=keeps)
 
 
-def test_a_timing_runs_in_the_candidates_runtime_after_its_models_download(laptop, monkeypatch):
+def test_a_timing_runs_in_the_candidates_runtime_on_the_releases_own_models(laptop, monkeypatch):
     measured = {'reranker': {'gpu': [0.5, 0.5, 0.52], 'cpu': [0.3, 0.3, 0.31], 'gpu_pace': 1.4, 'cpu_pace': 0.9},
                 'embedder': {'gpu': [0.2] * 3, 'cpu': [0.1] * 3}}
     fake = _Probe(stdout='model note\n' + json.dumps(measured) + '\n')

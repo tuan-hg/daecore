@@ -4,10 +4,12 @@ from __future__ import annotations
 import sys
 
 from daecore import term
-from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS, STEP_LABELS
+from daecore.setup.bootstrap.types import BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS
+from daecore.setup.bootstrap.words import finished, step_name
 
-_PROBLEMS = {'advisory', 'unfinished', 'failed', 'blocked', 'skipped'}
 UNFINISHED = 'Setup did not finish'
+# A step a person skipped, or one held back, did not run: neither is a fault.
+_MARKS = {'failed': 'fail', 'blocked': 'skip', 'skipped': 'skip'}
 
 
 def close_unchanged(flow) -> None:
@@ -20,24 +22,22 @@ def waits_on_another(step) -> bool:
     return step.status == 'blocked' and step.note.startswith((BLOCKED_BY_PREREQUISITE, BLOCKED_BY_READINESS))
 
 
-def step_row(step) -> tuple[str, str, str | None, tuple[str, ...]] | None:
-    """How setup shows one step's result: ``(status, label, detail, beneath)``, or None for a clean diagnosis
-    and for a step that joins the ``Not started`` row. A step held back for another reason keeps its own row.
-    A note of several lines, such as the final check's problems, keeps its first line beside the label and the
-    rest beneath it."""
-    problem = step.status in _PROBLEMS
-    if (step.name == 'doctor' and not problem) or waits_on_another(step):
-        return None
-    # A step a person skipped, or one held back, did not run: neither is a fault.
-    mark = 'skip' if step.status in {'blocked', 'skipped'} else 'warn' if problem else 'ok'
-    detail, *beneath = (step.note or 'did not complete').split('\n') if problem else (None,)
-    return 'fail' if step.status == 'failed' else mark, STEP_LABELS.get(step.name, step.name), detail, tuple(beneath)
+def show_step(plan, step, *, stream=None) -> None:
+    """Show one step's result: a quiet row when it passed, and otherwise its problem, which Setup's other rows call by
+    the same name. A step that never started shares the ``Not started`` row, and one with nothing to do has none."""
+    elapsed = term.fmt_secs(step.seconds) if step.seconds is not None else None
+    if step.status != 'ok':
+        if not waits_on_another(step):
+            _show_problem(step, elapsed, stream)
+    elif step.name in plan.shown_steps:
+        term.step('ok', finished(step.name), elapsed=elapsed, persistent=True, stream=stream)
 
 
-def show_step_row(row, *, stream=None) -> None:
-    """Write one :func:`step_row`: the row, then each line beneath it, a fix on its own ``fix:`` line."""
-    status, label, detail, beneath = row
-    term.step(status, label, detail=detail, persistent=True, stream=stream)
+def _show_problem(step, elapsed: str | None, stream) -> None:
+    detail, *beneath = (step.note or 'did not complete').split('\n')
+    term.step(_MARKS.get(step.status, 'warn'), step_name(step.name), detail=detail, elapsed=elapsed, persistent=True,
+              stream=stream)
+    # A note of several lines, such as the final check's problems, keeps the rest beneath its row.
     for line in beneath:
         if line.startswith('fix: '):
             term.fix_hint(line.removeprefix('fix: '), stream=stream)
@@ -47,7 +47,7 @@ def show_step_row(row, *, stream=None) -> None:
 
 def show_not_started(steps, *, stream=None) -> None:
     """Write the one row that names every step that never started because an earlier one did not finish."""
-    if waiting := ', '.join(STEP_LABELS.get(step.name, step.name) for step in steps if waits_on_another(step)):
+    if waiting := ', '.join(step_name(step.name) for step in steps if waits_on_another(step)):
         term.step('skip', 'Not started', detail=waiting, persistent=True, stream=stream)
 
 
@@ -62,7 +62,7 @@ def names_its_cause(result) -> bool:
     return any(step.status == 'failed' and step.note for step in result.steps)
 
 
-def completion_verdict(plan, result, *, stream=None) -> tuple[str, str, str | None]:
+def completion_verdict(result) -> tuple[str, str, str | None]:
     """The closing state, title and detail of a setup: ready, set up in part
     (a requested skip or unfinished acceleration), or not finished."""
     readiness = result.readiness
@@ -75,30 +75,17 @@ def completion_verdict(plan, result, *, stream=None) -> tuple[str, str, str | No
             # The failed row already says why; the verdict says what happens to the rest.
             detail = 'Finished steps are kept, and the next setup continues from them.'
         return status, UNFINISHED, detail
-    doctor = next(step for step in result.steps if step.name == 'doctor')
-    diagnosis = 'full diagnostics passed' if doctor.status == 'ok' else 'diagnostics completed with findings'
-    return status, 'Ready on this device', f'{_settled_profile()} verified {term.glyph("·", stream)} {diagnosis}'
+    # The rows above already say what searches use, and what the final check found.
+    return status, 'Ready on this device', None
 
 
-def _settled_profile() -> str:
-    """The profile setup left serving, which a GPU timing can make the CPU whatever the plan named."""
-    from daecore.inference import profile as execution_profile
-
-    try:
-        return execution_profile.active_profile().profile.label or 'Execution profile'
-    except (OSError, ValueError):
-        return 'Execution profile'
-
-
-def close_flow(plan, result, flow, *, stream=None) -> None:
-    """Close setup's flow on every path: a ready setup shows the installed
-    version, then one verdict. Under the logo the verdict stands alone;
-    captured output keeps the diagnosis beneath the verdict."""
+def close_flow(result, flow, *, stream=None) -> None:
+    """Close setup's flow on every path: a ready setup shows the installed version, then one verdict."""
     from daecore import __version__
 
-    status, title, detail = completion_verdict(plan, result, stream=stream)
-    if _ready(result) and term.brand_panel(term.version(__version__), stream=stream):
-        detail = None
+    status, title, detail = completion_verdict(result)
+    if _ready(result):
+        term.brand_panel(term.version(__version__), stream=stream)
     flow.finish(status, title=title, detail=detail)
 
 
@@ -114,34 +101,22 @@ def _next_steps(plan) -> list:
     return steps
 
 
-def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None, home=None):
-    """Close setup like every long command: result rows in the flow, the
-    version beside the logo, one verdict, then a Next block when a next step
-    remains.
-
-    The captured path already closed its flow with the same verdict. The
-    wizard's progress screen leaves no flow behind, so its receipt replays the
-    step results in one, timed from ``started``. Steps that never started
-    because an earlier one failed share one row; a step held back for another
-    reason, such as uninstall recovery, keeps its own. ``home`` names the installed
-    home in the flow's header; it defaults to the active Daecore home.
-    """
+def render_completion(plan, result, *, home, started=None, stream=None) -> None:
+    """Replay a setup that its own screen showed, which leaves nothing behind: the steps in a flow for ``home``, timed
+    from ``started``, then the version beside the logo, one verdict and what comes next."""
     stream = stream or sys.stdout
-    if not outcome_shown:
-        if home is None:
-            from daecore.paths import home as active_home
+    with term.lifecycle(f'Setting up {home}', stream=stream, started=started) as flow:
+        for step in result.steps:
+            show_step(plan, step, stream=stream)
+        show_not_started(result.steps, stream=stream)
+        close_flow(result, flow, stream=stream)
+    show_what_next(plan, result, stream=stream)
 
-            home = active_home()
-        with term.lifecycle(f'Setting up {home}', stream=stream, started=started) as flow:
-            for step in result.steps:
-                if row := step_row(step):
-                    show_step_row(row, stream=stream)
-            show_not_started(result.steps, stream=stream)
-            close_flow(plan, result, flow, stream=stream)
+
+def show_what_next(plan, result, *, stream=None) -> None:
+    """Beneath the verdict: the steps a person takes next, or the command that repairs or finishes the setup."""
     if not _ready(result):
         if result.readiness and result.readiness.retry_command:
-            term.fix_hint(result.readiness.retry_command, stream=stream)
-        return
-    steps = _next_steps(plan)
-    if steps:
-        term.next_steps(steps, stream=stream)
+            term.fix_hint(result.readiness.retry_command, stream=stream or sys.stdout)
+    elif steps := _next_steps(plan):
+        term.next_steps(steps, stream=stream or sys.stdout)

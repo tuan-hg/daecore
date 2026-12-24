@@ -1,6 +1,7 @@
 """Full-screen progress rendering, kept behind the terminal facade."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from daecore.term._console import console_for
@@ -57,6 +58,39 @@ def step_line(steps, current, width):
     if gap >= 2:
         return [('class:brand', '  ' + name), ('', ' ' * gap), *trail, ('', '\n')]
     return [('class:brand', '  ' + name), ('', '\n  '), *trail, ('', '\n')]
+
+
+# Open or leave the terminal's second screen, and show or hide its cursor.
+_SCREEN_CODES = re.compile(r'\x1b\[\?(?:1049|25)[hl]')
+
+
+class OwnScreen:
+    """The terminal's second screen, held open while a command draws on it with more than one library.
+
+    Each library opens and leaves that screen by itself, and in between the shell behind it would show through. Here
+    their codes for it go nowhere: it opens once, without a cursor, and leaves once."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def __enter__(self) -> OwnScreen:
+        self._stream.write('\x1b[?1049h\x1b[H\x1b[?25l')
+        self._stream.flush()
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self._stream.write('\x1b[?25h\x1b[?1049l')
+        self._stream.flush()
+
+    def write(self, text: str) -> int:
+        self._stream.write(_SCREEN_CODES.sub('', text))
+        return len(text)
+
+    def __getattr__(self, name: str):
+        if name == 'buffer':
+            # A library that finds the bytes beneath the text writes there, past this screen.
+            raise AttributeError(name)
+        return getattr(self._stream, name)
 
 
 def progress_screen(stream, render):

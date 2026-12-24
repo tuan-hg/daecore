@@ -27,12 +27,9 @@ def _detect_and_report_memory_store(*, quiet: bool = False) -> str:
     if presence == 'error':
         raise OSError(detail or 'its folder could not be read')
     notice = (
-        'Existing encrypted memory store detected. Its contents will be preserved and verified.'
+        'Found your saved memories. Setup keeps them and checks them.'
         if presence == 'present'
-        else (
-            'No existing memory store. An encrypted store '
-            'will be created on first write.'
-        )
+        else 'No saved memories found. New ones will be stored encrypted on this device.'
     )
     if not quiet:
         term.step(

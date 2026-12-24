@@ -108,8 +108,9 @@ class _ModelRow:
     Every change and the end take one lock, because the download reports from a thread of its own: a late report must
     not repaint a row that has ended."""
 
-    def __init__(self, task, role: str, fix) -> None:
+    def __init__(self, task, role: str, fix=None, *, next_work: str = 'Testing') -> None:
         self._task, self._role, self._name, self._fix = task, role, _NAMES[role], fix
+        self._next_work = next_work
         self._outcome = None
         self._transfer: TransferState | None = None
         self._told_wait = self._ended = False
@@ -133,7 +134,7 @@ class _ModelRow:
                 return
             self._transfer = state
             if state.done >= state.total:
-                self._task.become(f'Testing {self._name}')
+                self._task.become(f'{self._next_work} {self._name}')
             elif state.waiting and not state.fetched:
                 self._task.become(f'Downloading {self._name}', state.waiting)
             else:
@@ -141,6 +142,14 @@ class _ModelRow:
                 # Beside a bar there is room for the cause only.
                 cause = state.waiting.partition(',')[0]
                 self._task.measure(state.done, state.total, unit='bytes', note=cause, remote=state.steady)
+
+    def leave(self) -> None:
+        """End the row with the bytes that arrived, if any did."""
+        with self._lock:
+            self._ended, state = True, self._transfer
+            complete = state is not None and state.fetched and state.done >= state.total
+            self._task.stop(label=f'{model_name(self._role)} downloaded', lasting=bool(complete),
+                            detail=format_bytes(state.fetched) if complete else None)
 
     def end(self, failure: BaseException | None) -> None:
         with self._lock:
@@ -164,6 +173,18 @@ class _ModelRow:
             problem = 'not used' if outcome.state == PREPARE_DEGRADED else 'not downloaded' if missing else 'not ready'
             self._task.stop('warn' if outcome.state == PREPARE_DEGRADED else 'fail', label=f'{name} {problem}',
                             detail=outcome.detail, path=outcome.path, fix=self._fix(outcome))
+
+
+@contextlib.contextmanager
+def show_download(role: str):
+    """Show a model's download where its files are fetched ahead of its test. A failure is the caller's to tell."""
+    with term.task(f'Checking {_NAMES[role]}', stream=sys.stdout) as task:
+        row = _ModelRow(task, role, next_work='Checking')
+        try:
+            with observe_transfers(row.transfer):
+                yield
+        finally:
+            row.leave()
 
 
 def model_preparation_observer(*, rerun: str, fixes: bool = True):
