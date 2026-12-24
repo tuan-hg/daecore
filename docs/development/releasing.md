@@ -52,8 +52,8 @@ for Daecore and `core-v<version>` for the core, over one build:
 2. **Converting the pre-release into a release** publishes. It builds nothing,
    and refuses anything but a plain X.Y.Z tag and any release without a
    receipt. It publishes exactly the rehearsed files to PyPI and reads every
-   file back. Daecore's publication also waits until PyPI serves every core
-   wheel its `core.lock` names.
+   file back. Daecore's publication also refuses to start until PyPI serves every
+   core wheel its `core.lock` names.
 
 The conversion is the approval; there is no other step. GitHub releases carry
 the release notes and no files. `.github/workflows/publish.yml` and

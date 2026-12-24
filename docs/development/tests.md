@@ -122,7 +122,7 @@ still belong together. The following conditions fail the check:
 - two tests share a name or a body;
 - a test package is empty.
 
-Three ratchets sit beside it in `tests/architecture/`, with their baselines in
+Four ratchets sit beside it in `tests/architecture/`, with their baselines in
 `tests/architecture/_baselines/`. A ratchet is a recorded baseline that may
 shrink but never grow.
 
@@ -151,6 +151,9 @@ shrink but never grow.
 
   A new occurrence fails. Remove one, then regenerate the baseline with
   `python -m tests.architecture.test_timing_patterns --write`.
+- **`test_broad_catches.py`** records each broad catch, such as
+  `except Exception`, whose suppression gives no reason. The record is empty, so
+  a new broad catch must state one: `# noqa: BLE001 - <reason>`.
 
 > [!NOTE]
 > These are drift guards, not coverage quotas. A name left in the private-reach
@@ -304,7 +307,7 @@ Keep the current app pin while [preparing a Core release](releasing.md#2-rehears
 - Linux lint, workflow validation, the secret scan and the dependency-constraint
   tests.
 - Resolution of third-party runtime and development dependencies on Linux, for
-  each supported Python.
+  Python 3.12, 3.13 and 3.14.
 
 No core build or platform job runs before these merge; the merge push to `main`
 runs the full per-push tier. [The coverage policy](../../scripts/ci_policy.py)
@@ -318,14 +321,16 @@ verification before merge:
 - workflow changes, mixed changes and unknown packages;
 - a change whose evidence is missing or ambiguous.
 
-**A GitHub pre-release** requires a passing `ci-gate` for its commit. The
-workflow builds the tagged files once and keeps them for 90 days.
+**A GitHub pre-release** requires a passing `ci-gate` for its commit, and its
+workflow keeps the tagged files for 90 days.
 
-- A Daecore tag (`v<version>`) runs the wheel install matrix. Before upload,
-  the rehearsal compares its wheel, source archive and all three core wheels
-  with the passing verifier receipts from the same commit's CI run.
-- A core tag (`core-v<version>`) checks its three platform wheels and source
-  archive, then installs and exercises the tagged Linux wheel.
+- A Daecore tag (`v<version>`) builds nothing. It takes the three platform wheels
+  and the source archive that passed in that CI run, then runs the wheel install
+  matrix. Before upload, the rehearsal compares them and all three core wheels
+  with the run's passing verifier receipts.
+- A core tag (`core-v<version>`) builds its three platform wheels and source
+  archive once and checks them, then installs and exercises the tagged Linux
+  wheel.
 
 Both workflows upload the checked files to TestPyPI and read them back by
 digest. For a stable version, converting the pre-release into a release
@@ -333,8 +338,7 @@ publishes those same files to PyPI and verifies them there. Publish the core
 before the Daecore version that requires it. [Releasing](releasing.md) has the steps.
 
 **A test that fails in a hosted run** is run once more, alone, in its own
-process, by the entry point every hosted pytest job uses
-(`scripts/ci_pytest.py`):
+process, by `scripts/ci_pytest.py`:
 
 - One that fails again fails the job.
 - One that passes alone is flaky: it does not fail the job. It shows as a
@@ -342,6 +346,7 @@ process, by the entry point every hosted pytest job uses
   its first failure.
 - Nothing is run again when pytest was interrupted, when a module could not be
   imported, when a worker process crashed, or when more than ten tests failed.
+  The relay job calls pytest directly, so it runs nothing again either.
 
 A green run can therefore carry warnings: read them after every push. A flaky
 test is still a defect, so fix it rather than leaving it to repeat; some earlier

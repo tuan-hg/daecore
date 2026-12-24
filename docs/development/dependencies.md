@@ -41,7 +41,7 @@ Unknown and mixed changes get full per-push verification.
 
 A routine Dependabot change to a Python pin or range needs lint, the
 dependency-constraint tests and resolution of third-party dependencies on Linux
-for each supported Python. The merge push then runs the verification on all
+for Python 3.12, 3.13 and 3.14. The merge push then runs the verification on all
 three platforms. Only packages listed in the
 [coverage policy](../../scripts/ci_policy.py) qualify.
 

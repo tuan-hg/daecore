@@ -81,8 +81,8 @@ under `installed_document_sandbox`.
 
 The verifier refuses an option the chosen profile does not take.
 `python scripts/verify_installation.py --help` lists the rest: the interpreter
-that owns pipx, the tooling folder, the source tree an update promotes and the
-number of samples per measurement.
+that owns pipx, the tooling folder, the source tree an update promotes, the
+passages an update is expected to add and the number of samples per measurement.
 
 ## Fresh installation
 
@@ -91,9 +91,9 @@ tool environment, then:
 
 1. prepares the required models and connects an isolated Codex host;
 2. reads recent context on the first MCP call;
-3. writes a synthetic memory and reads back its exact body by the returned ID;
-4. checks that every protected route of the local service refuses a request
+3. checks that every protected route of the local service refuses a request
    without credentials, while its public health check answers;
+4. writes a synthetic memory and reads back its exact body by the returned ID;
 5. checks the installed document sandbox and reads the sample documents;
 6. waits for the daemon's health record and verifies model inference in a
    bounded Doctor run;
@@ -455,8 +455,8 @@ that cannot be listed, fails the check, and the receipt lists every remaining
 entry.
 
 A run whose exercise failed skips the removal, so a sandbox kept with
-`--keep-sandbox` still holds the failed installation. The `quick` and `update`
-profiles copy model files out of the home before removal and publish the
+`--keep-sandbox` still holds the failed installation. Every profile except
+`release` copies model files out of the home before removal and publishes the
 verified bytes to the warm cache after shutdown.
 
 ## Isolation and cleanup
