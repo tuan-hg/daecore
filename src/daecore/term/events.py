@@ -36,6 +36,11 @@ class ProgressEvent:
         """How far its bar is, in units of its total."""
         return (self.done or 0) if self.filled is None else self.filled
 
+    @property
+    def tenth(self) -> int | None:
+        """How many tenths of its total are done, or ``None`` without a total."""
+        return int(self.reach * 10 // self.total) if self.total else None
+
 
 _OUTPUT: ContextVar = ContextVar('daecore_progress_output', default=None)
 

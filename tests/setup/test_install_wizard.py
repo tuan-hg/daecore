@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
@@ -185,6 +186,24 @@ def test_the_clock_and_the_steps_count_only_what_was_approved(monkeypatch):
     assert head == '  Daecore setup   step 2 of 3 · 5s'
     assert done == '    Storage ready · 2.0s'
     assert running.endswith(' Checking the models... · 3s')
+
+
+def test_setups_progress_moves_every_second_and_no_clock_goes_back(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr('time.monotonic', lambda: now[0])
+    wizard = InstallWizard(stream=TerminalBuffer())
+    frames = []
+    with wizard.flow:
+        wizard.step('models')
+        for second in range(80):
+            if second % 13 == 0:  # News comes now and then, here from a second process.
+                wizard.transcript.write(encode(ProgressEvent('Indexing memories', second, 90)))
+            frames.append('\n'.join(_rows(wizard)))
+            now[0] += 1
+        wizard.transcript.write(encode(None))
+    assert not [frame for frame, a_second_later in pairwise(frames) if frame == a_second_later]
+    clocks = [[int(m or 0) * 60 + int(s) for m, s in re.findall(r'\b(?:(\d+)m )?(\d+)s\b', frame)] for frame in frames]
+    assert clocks == [[second, second] for second in range(80)]  # the total and the step
 
 
 def test_the_work_of_a_second_process_shows_inside_setups_own_step():

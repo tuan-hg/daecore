@@ -7,7 +7,7 @@ from contextlib import contextmanager, nullcontext
 from daecore.term.capabilities import _resolve
 from daecore.term.flow import Flow
 from daecore.term.live_region import _active_lifecycle_flow
-from daecore.term.live_row import Shown, unmeasured
+from daecore.term.live_row import Shown, start_of, unmeasured
 
 
 class ChildFlow(Flow):
@@ -33,7 +33,8 @@ class ChildFlow(Flow):
     def stage(self, kind: str, label: str, *, detail: str | None = None, settled: str | None = None) -> None:
         if self._finished:
             return
-        before, following = self._running, unmeasured(label, detail)
+        before = self._running
+        following = unmeasured(label, detail, began=start_of(before, label))
         if before is not None and following.words == before.words:
             following = before  # The row already says this; its time keeps running.
         self._running = following

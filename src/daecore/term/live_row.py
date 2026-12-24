@@ -64,16 +64,19 @@ class _Lines:
         running = self._running
         if running is None or not running.is_measured:
             return
-        if running.told is None:
-            if self._hold is None or self._hold.written:
-                self._tell_at(running.began)
-        elif running.event.total and (running.event.done == running.event.total or self._frame(running) != running.told):
+        if running.told is not None:
+            self._tell_progress(running)
+        elif self._hold is None or self._hold.written:
+            self._tell_at(running.began)
+
+    def _tell_progress(self, running: Running) -> None:
+        event = running.event
+        if event.total and (event.done == event.total or self._frame(running) != running.told):
             self._s.write(self._line())
             self._s.flush()
 
     def _frame(self, running: Running) -> tuple:
-        event = running.event
-        return event.reach * 100 // event.total // 10 if event.total else 0, self._width.read()
+        return running.event.tenth or 0, self._width.read()
 
     def _tell_at(self, since: float) -> None:
         self._hold = Hold(self._s, self._line, at=appear_at(since))
@@ -128,8 +131,7 @@ class _Animated:
         running = self._running
         if running is None:
             return ()
-        event = running.event
-        return *running.words, event.reach * 100 // event.total // 10 if event.total else event.done
+        return *running.words, running.event.tenth if running.event.total else running.event.done
 
     def _clear(self) -> None:
         live, self.live = self.live, None
@@ -279,7 +281,7 @@ class Shown:
     def become(self, label: str, detail: str | None = None, *, began: float | None = None) -> None:
         """Move on to the next step in the same row, timed from ``began`` when it belongs to the step before it. The
         same step again changes nothing, so its time keeps running."""
-        following = unmeasured(label, detail, began=began)
+        following = unmeasured(label, detail, began=began or start_of(self.running, label))
         if following.words != self.running.words:
             before, self.running = self.running, following
             self._row.swap(before, following)
@@ -291,3 +293,9 @@ class Shown:
 def unmeasured(label: str, detail: str | None = None, *, step: str = '', **options) -> Running:
     """Work that is not measured, as the row shows it."""
     return Running(ProgressEvent(safe_text(label), note=safe_text(detail or ''), step=step), **options)
+
+
+def start_of(before: Running | None, label: str) -> float | None:
+    """When the step that ``before`` shows began, if ``label`` is still that step with something new to say. Its time
+    then goes on."""
+    return before.began if before is not None and before.event.label == safe_text(label) else None

@@ -16,7 +16,7 @@ from daecore.exception_text import reason
 from daecore.term.capabilities import style
 from daecore.term.flow import Flow
 from daecore.term.formatting import fmt_secs
-from daecore.term.live_row import unmeasured
+from daecore.term.live_row import start_of, unmeasured
 from daecore.term.output import emit_text
 from daecore.term.rendering import step
 from daecore.term.safety import safe_text
@@ -116,7 +116,8 @@ class LifecycleFlow(Flow):
             self.complete_stage()
         elif self._approving:
             self._persist_approval()
-        before, self._running = self._running, unmeasured(label, detail, step=numbered, began=began)
+        before = self._running
+        self._running = unmeasured(label, detail, step=numbered, began=began or start_of(before, label))
         self._approving, self._settled = kind == 'approval', safe_text(settled) if settled else None
         self._use.row.swap(before, self._running)
 
