@@ -6,7 +6,7 @@ before asking. Approval covers the changes shown. In a shared agent settings
 file, setup and uninstall preserve edits the agent saves to other entries
 after the review. A conflicting edit to Daecore's entry requires a fresh review.
 
-**On this page:** [Setup](#setup-and-unattended-runs) · [Edited host files](#edited-host-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
+**On this page:** [Setup](#setup-and-unattended-runs) · [Edited host files](#edited-host-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Corrections and moves](#corrections-and-moves) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
 
 `--yes` answers a yes/no approval prompt. It does not:
 
@@ -188,6 +188,15 @@ daecore sync disconnect SOURCE --yes --json
 
 `--json` selects output format, not approval. Disconnection removes Daecore's
 mirror without changing original files. See [agent memory consent](../usage.md#agent-memory-sync).
+
+## Corrections and moves
+
+- **`daecore memory correct`** shows the current text and asks before it applies
+  the correction. Unattended use needs `--yes`, also with `--json`.
+- **`daecore relocate PATH`** asks before it [moves Daecore's folder](../moving.md#moving-daecores-folder-on-the-same-device).
+  It supports `--dry-run`, and unattended use needs `--yes`.
+- **`daecore memory export`** and **`daecore memory import`** always ask in an
+  interactive terminal, so they have no `--yes`. See [moving memories](../moving.md).
 
 ## Uninstall and purge
 
