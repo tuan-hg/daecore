@@ -1,0 +1,48 @@
+name: public install
+
+# What a new person gets: the public one-line installer fetches Daecore from
+# PyPI, and first setup finishes in the account's own home with the system's own
+# key storage. The installed verifier cannot show this, because it installs
+# unpublished files in a sandbox. publish.yml calls this once PyPI serves a
+# release, and nightly.yml calls it every night.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version PyPI must serve as its newest; empty takes the newest it serves
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  first-setup:
+    name: first setup (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install the desktop keyring
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+      - name: Install the published Daecore and finish its first setup
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          check=(python scripts/check_public_install.py --version "$VERSION")
+          if [[ "$RUNNER_OS" == Linux ]]; then check=(dbus-run-session -- "${check[@]}"); fi
+          "${check[@]}"

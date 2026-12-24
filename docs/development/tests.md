@@ -334,8 +334,10 @@ workflow keeps the tagged files for 90 days.
 
 Both workflows upload the checked files to TestPyPI and read them back by
 digest. For a stable version, converting the pre-release into a release
-publishes those same files to PyPI and verifies them there. Publish the core
-before the Daecore version that requires it. [Releasing](releasing.md) has the steps.
+publishes those same files to PyPI and verifies them there. Windows, macOS and
+Linux then each install the new Daecore from PyPI with the one-line installer and
+finish its first setup. Publish the core before the Daecore version that requires
+it. [Releasing](releasing.md) has the steps.
 
 **Every night and on request,** the [`nightly`](../../.github/workflows/nightly.yml)
 workflow builds the newest `main` and runs installed checks on all three systems:
@@ -344,7 +346,9 @@ workflow builds the newest `main` and runs installed checks on all three systems
   uv, which the one-line installers use. Every push runs it with pipx;
 - a [published update](installed-verification.md#published-update) to this build,
   from the oldest release that updates start from and from the newest release
-  before its version.
+  before its version;
+- the one-line installer and first setup of the newest Daecore on PyPI, in the
+  account's own home with the system's own key storage.
 
 These checks do not count toward `ci-gate`. A new check starts here and moves to
 the `tests` workflow after it has passed on all three systems twice in a row.

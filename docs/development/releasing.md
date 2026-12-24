@@ -53,7 +53,8 @@ for Daecore and `core-v<version>` for the core, over one build:
    and refuses anything but a plain X.Y.Z tag and any release without a
    receipt. It publishes exactly the rehearsed files to PyPI and reads every
    file back. Daecore's publication also refuses to start until PyPI serves every
-   core wheel its `core.lock` names.
+   core wheel its `core.lock` names. Afterwards Windows, macOS and Linux each
+   install the release from PyPI as a new person does and finish first setup.
 
 The conversion is the approval; there is no other step. GitHub releases carry
 the release notes and no files. `.github/workflows/publish.yml` and
@@ -239,6 +240,10 @@ expired, run full CI on the release commit again before rehearsing.
   checked against the rehearsed build and skipped, and the rest are uploaded.
 - **The rehearsed build expired.** A release must follow its rehearsal within 90
   days; after that, rehearse a new version.
+- **The `public install` job failed after publication.** PyPI already serves the
+  release. Read the job's log, and re-run the job for a temporary download
+  failure. If new people cannot install it or finish setup, treat the version as
+  broken.
 - **A published version is broken.** Nothing published is deleted: yank the
   version on PyPI and fix forward with the next number. Yank first: every push
   runs the one-line installers, which install the newest Daecore on PyPI, so a

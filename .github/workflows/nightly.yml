@@ -66,3 +66,7 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/published-update.yml
+
+  public-install:
+    name: public install
+    uses: ./.github/workflows/public-install.yml

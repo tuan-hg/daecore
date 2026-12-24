@@ -15,7 +15,8 @@ name: publish
 #     refuses anything but a plain X.Y.Z tag, fetches the build that this
 #     release's rehearsal proved, refuses while PyPI does not yet serve the
 #     compiled core, publishes exactly those files to PyPI under the `pypi`
-#     environment and reads every file back. A release never rehearsed, or
+#     environment and reads every file back. Then each system installs the
+#     release from PyPI as a new person does. A release never rehearsed, or
 #     published straight to final, has no receipt and publishes nothing.
 #
 # The conversion is the approval: docs/development/releasing.md has the steps.
@@ -254,6 +255,8 @@ jobs:
     if: >-
       ${{ startsWith(github.event.release.tag_name, 'v')
           && github.event.action == 'released' && !github.event.release.prerelease }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -308,3 +311,12 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: python scripts/release_run.py readback --index pypi --project daecore --version "$VERSION" --dist dist/packages
+
+  public-install:
+    name: public install
+    # The files are public now, so a failure here cannot stop them: yank the
+    # release if new installations are broken, then release a fix.
+    needs: publish
+    uses: ./.github/workflows/public-install.yml
+    with:
+      version: ${{ needs.publish.outputs.version }}
