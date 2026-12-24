@@ -110,6 +110,7 @@ class TtyTests(unittest.TestCase):
         out = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             p = Progress('embedding', 100, stream=out)
+            self.addCleanup(p.close)
             for _ in range(10):
                 p.update(1)
         self.assertEqual(out.getvalue().count('1/100'), 1)

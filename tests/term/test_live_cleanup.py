@@ -17,9 +17,12 @@ def terminal(monkeypatch):
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('COLUMNS', '80')
-    stream = ColorTTY()
-    yield stream
-    # Isolate a failing regression; assertions run before this cleanup.
+    _forget_displays()  # Another test in this process may have left one open.
+    yield ColorTTY()
+    _forget_displays()
+
+
+def _forget_displays():
     for renderer in list(live_region._LIVE_RENDERERS.values()):
         renderer.stop()
     for registry in (live_region._LIVE_RENDERERS, live_region._ACTIVE_LIFECYCLE_FLOWS, live_region._ROWS):
