@@ -155,9 +155,8 @@ class ActivationOutcome:
       rendered as one.
     - ``refused-downgrade`` — the candidate is older than the running daemon;
       nothing was stopped or moved.
-    - ``refused-busy`` / ``refused-maintenance`` / ``refused-state`` — the
-      transition could not begin (concurrent transition, lifecycle
-      maintenance, or invalid current state); nothing changed.
+    - ``refused-maintenance`` / ``refused-state`` — the transition could not
+      begin (lifecycle maintenance, or invalid current state); nothing changed.
     - ``declined`` — the caller's check of the staged candidate chose not to
       activate it: the candidate was removed and no update began.
     - ``trial-unavailable`` — the installer could not build a trial environment.
@@ -167,7 +166,6 @@ class ActivationOutcome:
     status: str
     detail: str
     target_dir: Path | None = None
-    reused_existing: bool = False
     daemon_restarted: bool = False
     maintenance_payload: dict | None = None
     notes: tuple[str, ...] = ()

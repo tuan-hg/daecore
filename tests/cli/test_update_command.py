@@ -140,7 +140,7 @@ class CmdUpdateFlowTests:
                   current_runtime_name=None, occupied_target_name=None, occupied_target_tracked=False,
                   latest_version='9.9.9', active_version='9.9.8', relay_repair=False,
                   served_compat_contract='__active__', profile_record=True,
-                  status='committed', notes=(), reused_existing=False, repair=False,
+                  status='committed', notes=(), repair=False,
                   maintenance_payload='__default__'):
         """Drive the adapter with its transaction owner mocked wholesale.
 
@@ -201,8 +201,6 @@ class CmdUpdateFlowTests:
                 extra = {}
                 if status == 'committed':
                     extra['target_dir'] = transition_target
-                    extra['reused_existing'] = reused_existing
-                if status == 'committed':
                     extra['daemon_restarted'] = request.restart_daemon
                 if status == 'refused-maintenance':
                     extra['maintenance_payload'] = (
@@ -544,18 +542,17 @@ class CmdUpdateFlowTests:
         # every retry. The selected runtime's own record decides, so an adopted
         # or recovered runtime counts exactly when it carries this core.
         identity = 'f' * 64
-        for status, recorded, reused, published in (
-            ('committed', identity, False, True),
-            ('committed-incomplete', identity, False, True),
-            ('committed', identity, True, True),
-            ('committed', 'e' * 64, False, False),
-            ('committed', None, False, False),
-            ('failed', identity, False, False),
+        for status, recorded, published in (
+            ('committed', identity, True),
+            ('committed-incomplete', identity, True),
+            ('committed', 'e' * 64, False),
+            ('committed', None, False),
+            ('failed', identity, False),
         ):
-            with subtests.test(status=status, recorded=recorded, reused=reused):
-                self._assert_core_publication(status, recorded=recorded, reused=reused, published=published)
+            with subtests.test(status=status, recorded=recorded):
+                self._assert_core_publication(status, recorded=recorded, published=published)
 
-    def _assert_core_publication(self, status, *, recorded, reused, published):
+    def _assert_core_publication(self, status, *, recorded, published):
         work = Path('C:/fake/staging/wheels')
         wheel = work / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
         built = {
@@ -573,7 +570,7 @@ class CmdUpdateFlowTests:
             if recorded is not None:
                 package_build.record_core_identity(promoted[0], recorded)
             update_state.write_update_state(state)
-            return _outcome(status, target_dir=promoted[0], reused_existing=reused)
+            return _outcome(status, target_dir=promoted[0])
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
@@ -662,16 +659,6 @@ class CmdUpdateFlowTests:
         assert self._marker_writes == 1
         assert 'Updated' in output.getvalue()
         assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
-
-    def test_update_that_adopts_a_prepared_runtime_reads_as_an_ordinary_update(self):
-        # Reusing a runtime an earlier attempt prepared is internal; the screen says only that it updated.
-        output = io.StringIO()
-        with mock.patch('sys.stdout', output):
-            rc, _calls = self._run_full(reused_existing=True)
-
-        assert rc == 0
-        assert 'Updated' in output.getvalue()
-        assert 'reused' not in output.getvalue().lower()
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
         from daecore import exit_codes

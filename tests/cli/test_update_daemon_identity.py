@@ -19,6 +19,7 @@ import pytest
 from daecore import paths
 from daecore.daemon import activation, runtime_switch
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
+from daecore.daemon.update import ownership as update_ownership
 from daecore.daemon.update import state as update_state
 from daecore.relay_support import processes
 from tests._helpers.runtime_targets import entry_python
@@ -255,7 +256,11 @@ def test_offline_transition_refuses_an_older_candidate_before_staging(
         )),
     )
 
-    outcome = activation.run_update_transition(request, seams=seams)
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
+    try:
+        outcome = activation.run_update_transition(request, seams=seams, update_lock=lock)
+    finally:
+        lock.release()
 
     assert outcome.status == 'refused-downgrade'
     assert 'active runtime is 2.0.0' in outcome.detail

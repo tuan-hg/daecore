@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -127,8 +128,19 @@ def _request(
     )
 
 
-def _run(request, seams: _Seams, **kwargs) -> runtime_switch.ActivationOutcome:
-    return activation.run_update_transition(request, seams=seams.build(), **kwargs)
+def _run(request, seams: activation.ActivationSeams, **kwargs) -> runtime_switch.ActivationOutcome:
+    with _held_update_lock() as lock:
+        return activation.run_update_transition(request, seams=seams, update_lock=lock, **kwargs)
+
+
+@contextmanager
+def _held_update_lock():
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
+    assert lock is not None
+    try:
+        yield lock
+    finally:
+        lock.release()
 
 
 class TestCandidateStaging:
@@ -159,9 +171,9 @@ class TestCandidateStaging:
         monkeypatch.setattr(update_dispatch, 'dispatch', dispatch)
         if reused:
             _make_runtime_dir('daecore-9.9.9')
-        outcome = _run(_request(), _Seams())
-        assert outcome.reused_existing is reused
-        assert outcome.status == 'committed'
+        seams = _Seams()
+        assert _run(_request(), seams.build()).status == 'committed'
+        assert ('install', '9.9.9', reused) in seams.calls
         assert calls == ['protocol', 'prepare', 'dispatch']
         assert runtime.current_target() == old
 
@@ -200,7 +212,8 @@ class TestCandidateStaging:
             raise activation.CandidateDeclined('the GPU was not clearly faster than the CPU')
 
         notices = []
-        outcome = _run(replace(_request(), before_journal=decline), seams, notify=lambda *notice: notices.append(notice))
+        outcome = _run(replace(_request(), before_journal=decline), seams.build(),
+                       notify=lambda *notice: notices.append(notice))
         assert (outcome.status, outcome.detail) == ('declined', 'the GPU was not clearly faster than the CPU')
         assert checked == [staged]
         assert staged.exists() is (candidate == 'current')
@@ -222,7 +235,7 @@ class TestCandidateStaging:
             raise activation.CandidateDeclined('the GPU was not clearly faster than the CPU')
 
         notices = []
-        outcome = _run(replace(_request(), before_journal=decline), _Seams(),
+        outcome = _run(replace(_request(), before_journal=decline), _Seams().build(),
                        notify=lambda *notice: notices.append(notice))
         assert outcome.status == 'declined'
         assert ('warn', 'The timed runtime could not be removed yet',
@@ -247,45 +260,33 @@ class TestCandidateStaging:
                 raise RuntimeError('candidate protocol is unsupported')
         monkeypatch.setattr(update_dispatch, 'verify_protocol', protocol)
         monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **kw: pytest.fail('invalid candidate was authorized'))
-        result = activation.run_update_transition(request, seams=seam)
+        result = _run(request, seam)
         assert result.status == 'failed'
         assert runtime.current_target() == old
         assert not update_journal.active_path().exists()
 
-    def test_real_update_lock_refuses_competing_owner(self):
-        held = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
-        assert held is not None
-        try:
-            assert _run(_request(), _Seams()).status == 'refused-busy'
-        finally:
-            held.release()
+    def test_only_the_held_update_lock_lets_a_transition_begin(self):
+        seams = _Seams()
+        with _held_update_lock() as lock:
+            pass
+        outcome = activation.run_update_transition(_request(), update_lock=lock, seams=seams.build())
+        assert (outcome.status, outcome.detail) == ('refused-state', 'the supplied update lock is not held')
+        assert seams.calls == []
 
     def test_downgrade_refuses_before_install(self):
         old = _make_runtime_dir('daecore-10.0.0')
         _write_pointer_for_test(old)
         _write_cpu_record(old)
         seams = _Seams()
-        outcome = _run(_request(), seams)
+        outcome = _run(_request(), seams.build())
         assert outcome.status == 'refused-downgrade'
         assert not any(call[0] == 'install' for call in seams.calls)
 
     def test_foreign_runtime_root_is_never_staged(self, tmp_path):
         seams = _Seams()
-        result = _run(replace(_request(), runtime_root=tmp_path / 'foreign'), seams)
+        result = _run(replace(_request(), runtime_root=tmp_path / 'foreign'), seams.build())
         assert result.status == 'refused-state'
         assert not any(call[0] == 'install' for call in seams.calls)
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _write_pointer_for_test(target: Path) -> None:
@@ -320,7 +321,7 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
     monkeypatch.setattr(update_dispatch, 'dispatch', lambda **k:
                         runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
-    result = _run(_request(), seams)
+    result = _run(_request(), seams.build())
     if state in ('current', 'missing'):
         assert result.status == 'committed'
         assert any(call[0] == 'install' for call in seams.calls)
@@ -344,5 +345,5 @@ def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monke
     monkeypatch.setattr(update_dispatch, 'dispatch', lambda **k:
                         runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
-    assert _run(_request(), seams).status == 'committed'
+    assert _run(_request(), seams.build()).status == 'committed'
     assert any(call[0] == 'install' for call in seams.calls)

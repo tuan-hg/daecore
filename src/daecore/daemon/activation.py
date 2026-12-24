@@ -6,9 +6,8 @@ fence, canonical checkpoint, data convergence, decision, and reopening.
 """
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe, paths
@@ -26,17 +25,12 @@ TRANSITION_AUTHORITY_CLAIMS: tuple[tuple[Authority, Effect], ...] = (
 )
 
 
-def _transition_authority():
-    """Require the caller's operation to permit every transition claim.
-
-    Only the update command moves the runtime/index pair, and its operation
-    permits every claim in :data:`TRANSITION_AUTHORITY_CLAIMS`.
-    """
+def _require_transition_authority() -> None:
+    """Require the caller's operation to permit every transition claim. Only the update command's does."""
     from daecore.operations.context import require_operation_authority
 
     for authority, effect in TRANSITION_AUTHORITY_CLAIMS:
         require_operation_authority(authority, effect)
-    return contextlib.nullcontext()
 
 
 def _paths_match(candidate: str | None, target: Path | None) -> bool:
@@ -59,99 +53,110 @@ def request_daemon_stop() -> bool:
     promotion-handoff pidfile shapes therefore have to agree with a live
     Daecore health response, including the PID, before a signal is sent.
     """
-    from daecore.daemon import replacement, trust
     from daecore.daemon.pidfile import read_pidfile, remove_pidfile
     from daecore.relay_support import identity
 
     pidfile = paths.home() / "daemon.pid"
     record = read_pidfile(pidfile)
-    if (
-        record is None
-        or record.kind != "current"
-        or record.pid is None
-        or record.pid <= 0
-    ):
-        # Missing metadata is harmless only when the managed endpoint is also
-        # absent. A live listener that cannot be tied to a process must refuse
-        # the stop; status intentionally hides untrusted listeners, so the
-        # caller's later `alive` check cannot make this distinction here.
-        try:
-            _url, host, port, explicit = trust.resolve_endpoint()
-        except (TypeError, ValueError, OSError):
-            return False
-        if not explicit and identity.tcp_alive(host, port):
-            # No verb of this runtime terminates a process it cannot tie to
-            # the pidfile, so the remedy is the runtime that started it.
-            raise RuntimeError(
-                f"{host}:{port} is live but Daecore ownership cannot be proven "
-                "from the installation pidfile; stop that process with the "
-                "runtime that started it, then try again"
-            )
+    if not _names_a_process(record):
+        _refuse_unowned_listener()
         return False
-    try:
-        host = str(record.fields["host"])
-        raw_port = record.fields["port"]
-        if isinstance(raw_port, bool):
-            raise ValueError("boolean port")
-        port = int(raw_port)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError(
-            "the Daecore pidfile does not carry a valid endpoint; run "
-            "`daecore restart` and try again"
-        ) from exc
-    if not host or not (0 < port <= 65535):
-        raise RuntimeError(
-            "the Daecore pidfile does not carry a valid endpoint; run "
-            "`daecore restart` and try again"
-        )
+    host, port = _recorded_endpoint(record)
     if not identity.tcp_alive(host, port):
-        if processes.pid_is_alive(record.pid):
-            raise RuntimeError(
-                f"Daecore pid {record.pid} is still alive without its listener; "
-                "stop it and try again"
-            )
-        if not remove_pidfile(pidfile, expected_pid=record.pid):
-            raise RuntimeError(
-                "a stale Daecore pidfile changed ownership during cleanup; "
-                "run `daecore restart` and try again"
-            )
+        _clear_dead_record(pidfile, record.pid)
         return False
-    health = trust.proof_health(host, port)
-    if not identity.health_identifies_daecore(health):
-        raise RuntimeError(
-            f"{host}:{port} is live but does not prove Daecore identity; no "
-            "process was stopped"
-        )
-    try:
-        raw_health_pid = health["pid"]
-        if isinstance(raw_health_pid, bool) or int(raw_health_pid) != record.pid:
-            raise ValueError("pid mismatch")
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError(
-            "Daecore health and its pidfile identify different processes; no "
-            "process was stopped"
-        ) from exc
-    start = trust.published_start_token(record.pid)
-    drain = replacement.request_replacement(host, port, expected_pid=record.pid)
-    if drain == "unproven":
-        raise RuntimeError(
-            "Daecore identity could not be authenticated; no process was "
-            "stopped"
-        )
-    if drain == "refused":
-        raise RuntimeError(
-            "the running Daecore refused replacement; no process was stopped"
-        )
-    if not replacement.stop_drained_daemon(host, port, record.pid, start):
-        raise RuntimeError(f"Daecore pid {record.pid} did not exit")
-    if not replacement.wait_for_endpoint_down(host, port):
-        raise RuntimeError(f"{host}:{port} remained live after Daecore shut down")
+    _prove_daemon(host, port, record.pid)
+    _drain_daemon(host, port, record.pid)
     # A forced process exit cannot run the daemon's own finally block. Remove
     # only the record still owned by that stopped PID; a concurrent successor
     # must never lose its publication.
     if not remove_pidfile(pidfile, expected_pid=record.pid):
         raise RuntimeError("the Daecore pidfile changed ownership during shutdown")
     return True
+
+
+def _names_a_process(record) -> bool:
+    return record is not None and record.kind == "current" and (record.pid or 0) > 0
+
+
+def _refuse_unowned_listener() -> None:
+    """Refuse to go on while something listens at the managed endpoint that no pidfile ties to a process. Status hides
+    untrusted listeners, so the caller's later check whether Daecore runs cannot tell them apart."""
+    from daecore.daemon import trust
+    from daecore.relay_support import identity
+
+    try:
+        _url, host, port, explicit = trust.resolve_endpoint()
+    except (TypeError, ValueError, OSError):
+        return
+    if not explicit and identity.tcp_alive(host, port):
+        # No verb of this runtime terminates a process it cannot tie to
+        # the pidfile, so the remedy is the runtime that started it.
+        raise RuntimeError(
+            f"{host}:{port} is live but Daecore ownership cannot be proven "
+            "from the installation pidfile; stop that process with the "
+            "runtime that started it, then try again"
+        )
+
+
+def _recorded_endpoint(record) -> tuple[str, int]:
+    invalid = "the Daecore pidfile does not carry a valid endpoint; run `daecore restart` and try again"
+    try:
+        host, port = str(record.fields["host"]), record.fields["port"]
+        port = 0 if isinstance(port, bool) else int(port)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(invalid) from exc
+    if not host or not 0 < port <= 65535:
+        raise RuntimeError(invalid)
+    return host, port
+
+
+def _clear_dead_record(pidfile: Path, pid: int) -> None:
+    """Remove the record of a daemon that is gone. A process without its listener is not gone."""
+    from daecore.daemon.pidfile import remove_pidfile
+
+    if processes.pid_is_alive(pid):
+        raise RuntimeError(f"Daecore pid {pid} is still alive without its listener; stop it and try again")
+    if not remove_pidfile(pidfile, expected_pid=pid):
+        raise RuntimeError(
+            "a stale Daecore pidfile changed ownership during cleanup; run `daecore restart` and try again")
+
+
+def _prove_daemon(host: str, port: int, pid: int) -> None:
+    """Prove that the listener is Daecore and the process that the pidfile names."""
+    from daecore.daemon import trust
+    from daecore.relay_support import identity
+
+    health = trust.proof_health(host, port)
+    if not identity.health_identifies_daecore(health):
+        raise RuntimeError(f"{host}:{port} is live but does not prove Daecore identity; no process was stopped")
+    try:
+        claimed = health["pid"]
+        if isinstance(claimed, bool) or int(claimed) != pid:
+            raise ValueError("pid mismatch")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "Daecore health and its pidfile identify different processes; no process was stopped") from exc
+
+
+_NOT_DRAINED = {
+    "unproven": "Daecore identity could not be authenticated; no process was stopped",
+    "refused": "the running Daecore refused replacement; no process was stopped",
+}
+
+
+def _drain_daemon(host: str, port: int, pid: int) -> None:
+    """Ask the proven daemon to finish its work and end, and wait until it has."""
+    from daecore.daemon import replacement, trust
+
+    start = trust.published_start_token(pid)
+    drain = replacement.request_replacement(host, port, expected_pid=pid)
+    if drain in _NOT_DRAINED:
+        raise RuntimeError(_NOT_DRAINED[drain])
+    if not replacement.stop_drained_daemon(host, port, pid, start):
+        raise RuntimeError(f"Daecore pid {pid} did not exit")
+    if not replacement.wait_for_endpoint_down(host, port):
+        raise RuntimeError(f"{host}:{port} remained live after Daecore shut down")
 
 
 def _current_runtime_version(seams: ActivationSeams, target: Path) -> str | None:
@@ -201,6 +206,24 @@ class CandidateDeclined(Exception):
     """The staged candidate should not be activated; its runtime is removed and no update begins."""
 
 
+def _install(**options):
+    from daecore.daemon import runtime_install
+
+    return runtime_install.install_side_by_side(**options)
+
+
+def _check_candidate(candidate: Path) -> None:
+    from daecore.daemon import candidate_checks
+
+    candidate_checks.validate_runtime_candidate(candidate)
+
+
+def _installed_version(runtime: Path) -> str | None:
+    from daecore.daemon.identity import runtime_version_for_install
+
+    return runtime_version_for_install(runtime)
+
+
 @dataclass(frozen=True)
 class ActivationSeams:
     """Injection points for staging's process boundaries.
@@ -209,9 +232,12 @@ class ActivationSeams:
     to drive every failure class without a live system.
     """
 
-    install: Callable | None = None
-    validate_candidate: Callable | None = None
-    runtime_version: Callable | None = None
+    install: Callable = _install
+    validate_candidate: Callable = _check_candidate
+    runtime_version: Callable = _installed_version
+
+
+_PRODUCTION = ActivationSeams()
 
 
 def _noop_notify(kind: str, label: str, detail: str | None = None) -> None:
@@ -233,20 +259,6 @@ def _guarded_notify(notify):
             return None
 
     return _notify
-
-
-def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
-    from daecore.daemon import candidate_checks, runtime_install
-    from daecore.daemon.identity import runtime_version_for_install
-
-    seams = seams or ActivationSeams()
-    return ActivationSeams(
-        install=seams.install or runtime_install.install_side_by_side,
-        validate_candidate=(
-            seams.validate_candidate or candidate_checks.validate_runtime_candidate
-        ),
-        runtime_version=seams.runtime_version or runtime_version_for_install,
-    )
 
 
 def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | None]:
@@ -297,83 +309,45 @@ def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | No
     return target, None
 
 
+class _Ended(Exception):
+    """The transition ends before its update began."""
+
+    def __init__(self, status: str, detail: str) -> None:
+        super().__init__(detail)
+        self.outcome = runtime_switch.ActivationOutcome(status, detail)
+
+
 def run_update_transition(
     request: UpdateActivationRequest,
     *,
-    notify: Callable[[str, str, str | None], None] | None = None,
-    seams: ActivationSeams | None = None,
-    update_lock=None,
+    update_lock,
+    notify: Callable[[str, str, str | None], None] = _noop_notify,
+    seams: ActivationSeams = _PRODUCTION,
 ) -> runtime_switch.ActivationOutcome:
-    """Stage only, then let the exact candidate own fenced activation and data."""
+    """Stage only, then let the exact candidate own fenced activation and data. The caller holds ``update_lock``."""
     from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import ownership as update_ownership
-    from daecore.daemon.update import state as update_state
-    from daecore.daemon.version_policy import is_downgrade, same_public_version
 
-    notify = _guarded_notify(notify or _noop_notify)
-    resolved = _resolved_seams(seams)
-    owns_lock = update_lock is None
-    lock = update_lock or update_ownership.acquire_update_lock(update_ownership.update_lock_path())
-    if lock is None:
-        return runtime_switch.ActivationOutcome('refused-busy', 'another update holds update.lock')
+    notify = _guarded_notify(notify)
     try:
-        if not lock.is_held or not _paths_match(str(lock.path), update_ownership.update_lock_path()):
-            return runtime_switch.ActivationOutcome('refused-state', 'the supplied update lock is not held')
+        if not update_lock.is_held or not _paths_match(str(update_lock.path), update_ownership.update_lock_path()):
+            raise _Ended('refused-state', 'the supplied update lock is not held')
         if file_probe.path_exists(update_journal.active_path()):
-            return update_dispatch.recover_pending(update_lock=lock)
-        with _transition_authority():
-            from daecore.inference.profile import load_state_strict
-
-            load_state_strict()
-            if request.runtime_root.resolve() != (paths.home() / 'runtime').resolve():
-                return runtime_switch.ActivationOutcome('refused-state', 'candidate runtime root is outside this installation')
-            current, refusal = _classify_current_pointer(request.runtime_root)
-            if refusal:
-                return runtime_switch.ActivationOutcome('refused-state', refusal)
-            if current is not None and file_probe.path_exists(current):
-                version = _current_runtime_version(resolved, current)
-                if version is None:
-                    return runtime_switch.ActivationOutcome('refused-state', 'active package identity is unreadable')
-                if is_downgrade(request.candidate_version, version):
-                    return runtime_switch.ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
-
-            def validate(candidate):
-                resolved.validate_candidate(candidate)
-                version = resolved.runtime_version(candidate)
-                if version is None or not same_public_version(version, request.candidate_version):
-                    raise RuntimeError('candidate package version does not match the selected artifact')
-                provenance = update_state.update_state_from_payload(request.new_update_state)
-                if not _paths_match(provenance.runtime_target, candidate) or not same_public_version(provenance.installed_version, version):
-                    raise RuntimeError('candidate provenance does not match its installed payload')
-                update_dispatch.verify_protocol(candidate)
-
-            notify('install', 'Installing the updated runtime', 'the current installation stays available')
-            staged = resolved.install(
-                target_version=request.target_version, requirement_version=request.requirement_version,
-                runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
-            )
-            if staged.status == 'error' or staged.target_dir is None:
-                if staged.status == 'error' and request.before_journal is not None and not staged.blocked:
-                    return runtime_switch.ActivationOutcome('trial-unavailable', staged.detail)
-                return runtime_switch.ActivationOutcome('failed', staged.detail)
-            if request.before_journal is not None:
-                try:
-                    request.before_journal(staged.target_dir)
-                except Exception as exc:
-                    declined = isinstance(exc, CandidateDeclined)
-                    if (declined or not staged.reused_existing) and not _remove_declined(staged, request.runtime_root):
-                        notify('warn', 'The timed runtime could not be removed yet', str(staged.target_dir))
-                    if declined:
-                        return runtime_switch.ActivationOutcome('declined', str(exc))
-                    raise
-            journal_id = update_journal.prepare_request(
-                request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
-                wheels=request.wheels,
-            )
+            return update_dispatch.recover_pending(update_lock=update_lock)
+        _require_transition_authority()
+        _require_replaceable(request, seams)
+        notify('install', 'Installing the updated runtime', 'the current installation stays available')
+        staged = _stage(request, seams)
+        if request.before_journal is not None:
+            _try_candidate(request, staged, notify)
+        journal_id = update_journal.prepare_request(
+            request, staged.target_dir, explicit_accelerator=request.explicit_accelerator, wheels=request.wheels,
+        )
         notify('switch', 'Starting the update', 'progress follows below')
-        outcome = update_dispatch.dispatch(update_lock=lock, journal_id=journal_id)
-        return replace(outcome, reused_existing=staged.reused_existing)
+        return update_dispatch.dispatch(update_lock=update_lock, journal_id=journal_id)
+    except _Ended as ended:
+        return ended.outcome
     except Exception as exc:  # noqa: BLE001 - every failure becomes the update's reported outcome
         from daecore.term import reason
 
@@ -381,9 +355,75 @@ def run_update_transition(
             'restoration-failed' if file_probe.path_exists(update_journal.active_path()) else 'failed',
             reason(exc),
         )
-    finally:
-        if owns_lock:
-            lock.release()
+
+
+def _require_replaceable(request: UpdateActivationRequest, seams: ActivationSeams) -> None:
+    """End a transition that leaves this installation, or whose current runtime is newer or cannot be read."""
+    from daecore.inference.profile import load_state_strict
+
+    load_state_strict()
+    if request.runtime_root.resolve() != (paths.home() / 'runtime').resolve():
+        raise _Ended('refused-state', 'candidate runtime root is outside this installation')
+    current, refusal = _classify_current_pointer(request.runtime_root)
+    if refusal:
+        raise _Ended('refused-state', refusal)
+    if current is not None and file_probe.path_exists(current):
+        _refuse_older(request.candidate_version, _current_runtime_version(seams, current))
+
+
+def _refuse_older(candidate: str, current: str | None) -> None:
+    from daecore.daemon.version_policy import is_downgrade
+
+    if current is None:
+        raise _Ended('refused-state', 'active package identity is unreadable')
+    if is_downgrade(candidate, current):
+        raise _Ended('refused-downgrade', f'the active runtime is {current}; candidate {candidate} is older')
+
+
+def _stage(request: UpdateActivationRequest, seams: ActivationSeams):
+    """Install the candidate beside the current runtime and check it. Nothing uses it yet."""
+    staged = seams.install(
+        target_version=request.target_version, requirement_version=request.requirement_version,
+        runtime_root=request.runtime_root, pip_install=request.pip_install,
+        validate=lambda candidate: _validate_candidate(request, seams, candidate),
+    )
+    if staged.status != 'error' and staged.target_dir is not None:
+        return staged
+    trial = staged.status == 'error' and request.before_journal is not None and not staged.blocked
+    raise _Ended('trial-unavailable' if trial else 'failed', staged.detail)
+
+
+def _validate_candidate(request: UpdateActivationRequest, seams: ActivationSeams, candidate: Path) -> None:
+    from daecore.daemon.update import dispatch as update_dispatch
+    from daecore.daemon.update import state as update_state
+    from daecore.daemon.version_policy import same_public_version
+
+    seams.validate_candidate(candidate)
+    version = seams.runtime_version(candidate)
+    if version is None or not same_public_version(version, request.candidate_version):
+        raise RuntimeError('candidate package version does not match the selected artifact')
+    provenance = update_state.update_state_from_payload(request.new_update_state)
+    if not _paths_match(provenance.runtime_target, candidate) or not same_public_version(provenance.installed_version, version):
+        raise RuntimeError('candidate provenance does not match its installed payload')
+    update_dispatch.verify_protocol(candidate)
+
+
+def _try_candidate(request: UpdateActivationRequest, staged, notify) -> None:
+    """Let the caller check the staged candidate before an update record exists. A declined one is removed, and so is
+    a fresh one whose check failed."""
+    def remove() -> None:
+        if not _remove_declined(staged, request.runtime_root):
+            notify('warn', 'The timed runtime could not be removed yet', str(staged.target_dir))
+
+    try:
+        request.before_journal(staged.target_dir)
+    except CandidateDeclined as declined:
+        remove()
+        raise _Ended('declined', str(declined)) from declined
+    except Exception:
+        if not staged.reused_existing:
+            remove()
+        raise
 
 
 def _remove_declined(staged, runtime_root: Path) -> bool:
