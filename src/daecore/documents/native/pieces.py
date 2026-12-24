@@ -33,8 +33,14 @@ class Written:
     anchors: list[tuple[int, str]]
 
 
+def visible(text: str) -> str:
+    """Text without soft hyphens, which show only where a line breaks and would split a word in the search index, and
+    without U+FFFE, PDFium's mark where it rejoins a word broken at a line end."""
+    return text.replace('\u00ad', '').replace('\ufffe', '')
+
+
 def has_words(pieces: Iterable[Piece]) -> bool:
-    return any((piece if isinstance(piece, str) else piece[1] if piece[0] == 'link' else '').strip()
+    return any(visible(piece if isinstance(piece, str) else piece[1] if piece[0] == 'link' else '').strip()
                for piece in pieces)
 
 
@@ -77,8 +83,8 @@ class PieceWriter:
         return text.replace(self._stand_in, '\x00') if self._stand_in and text else text
 
     def _clean(self, text: str, single_line: bool) -> str:
-        """Normalized line ends, and U+FFFD, counted, for each character the text cannot hold."""
-        text = self._restored(text)
+        """The visible text with normalized line ends, and U+FFFD, counted, for each character it cannot hold."""
+        text = visible(self._restored(text))
         text, replaced = _UNWRITABLE.subn('\ufffd', text.replace('\r\n', '\n').replace('\r', '\n'))
         self.replaced += replaced
         return re.sub(r'\s+', ' ', text) if single_line else text

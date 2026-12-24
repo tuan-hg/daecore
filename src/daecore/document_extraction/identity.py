@@ -7,7 +7,7 @@ from importlib.metadata import PackageNotFoundError, version
 from daecore.document_formats import READER_PACKAGES
 
 # Raised when a format's reader returns something else for the same bytes: only that format's files are read again.
-_CONTRACTS = {'pdf': 2, 'html': 2, 'docx': 2, 'pptx': 2}
+_CONTRACTS = {'pdf': 2, 'html': 3, 'docx': 3, 'pptx': 3}
 
 
 @cache

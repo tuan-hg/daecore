@@ -830,6 +830,30 @@ def test_a_table_opening_with_an_empty_row_and_an_empty_merged_cell_is_read(tmp_
     assert _cells(outcome) == [('', 0, 0, 2, 1, False), ('Words', 1, 1, 1, 1, False)]
 
 
+@pytest.mark.parametrize('suffix', ['pdf', 'html', 'docx', 'pptx'])
+def test_a_soft_hyphen_never_splits_a_word(tmp_path, suffix):
+    path = tmp_path / f'hyphenated.{suffix}'
+    words = 'Char\u00adac\u00adter\u00adis\u00adtic words.'
+    if suffix == 'pdf':
+        fixtures.pdf(path, (words.replace('\u00ad', 'X'),), mappings=((ord('X'), 0x00AD),))
+    elif suffix == 'html':
+        path.write_text(f'<p>{words.replace(chr(0xAD), "&shy;")}</p>', encoding='utf-8')
+    elif suffix == 'docx':
+        from docx import Document
+
+        document = Document()
+        document.add_paragraph(words)
+        document.save(path)
+    else:
+        from pptx import Presentation
+
+        document = Presentation()
+        slide = document.slides.add_slide(document.slide_layouts[6])
+        slide.shapes.add_textbox(0, 0, 1000, 1000).text_frame.text = words
+        document.save(path)
+    assert decoded(path).text.endswith('Characteristic words.')
+
+
 def test_document_literal_syntax_cannot_create_false_headings_or_hide_locations(tmp_path):
     path = tmp_path / 'literal.html'
     path.write_text('<html><body><h1>Cost *limit* &lt;value&gt; {#authored} ###</h1>'

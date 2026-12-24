@@ -12,6 +12,7 @@ from functools import cache
 from daecore.document_extraction.limits import PDF_PAGES, ExtractionLimit, ExtractionRefused
 from daecore.document_extraction.readers.pdf_links import PdfLinks
 from daecore.documents.native.builder import NativeBuilder
+from daecore.documents.native.pieces import visible
 
 
 @cache
@@ -85,7 +86,7 @@ def _read_page(document, number: int, links: PdfLinks, builder: NativeBuilder) -
         targets = links.on(page, location)
         with closing(page.get_textpage()) as textpage:
             # Let NativeBuilder count and replace any broken UTF-16 code units in a font map.
-            text = _joined(textpage.get_text_range(errors='surrogatepass')).replace('\r\n', '\n').replace('\r', '\n')
+            text = visible(textpage.get_text_range(errors='surrogatepass')).replace('\r\n', '\n').replace('\r', '\n')
     has_text = bool(text.strip())
     if not has_text:
         builder.omit('pages_without_text', location, extent=1, measure='pages')
@@ -98,13 +99,8 @@ def _read_page(document, number: int, links: PdfLinks, builder: NativeBuilder) -
     return has_text
 
 
-def _joined(text: str) -> str:
-    """The text without soft hyphens or U+FFFE, PDFium's mark where it rejoins a word broken at a line end."""
-    return text.replace('\u00ad', '').replace('\ufffe', '')
-
-
 def _links_line(targets: list[str]) -> list:
     pieces: list = ['Links: ']
     for target in targets:
-        pieces.extend([('link', _joined(target), target), ' · '])
+        pieces.extend([('link', target, target), ' · '])
     return pieces[:-1]

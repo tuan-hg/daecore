@@ -290,6 +290,21 @@ def test_a_link_target_or_anchor_name_holding_a_control_character_is_dropped_and
     assert [anchor.name for anchor in result.anchors] == ['kept']
 
 
+def test_a_word_written_with_soft_hyphens_is_stored_whole():
+    """The search index would split a word at each soft hyphen, though a reader sees it whole."""
+    builder = NativeBuilder('html')
+    builder.heading('Char\u00adac\u00adter', 1, {'block': 1})
+    builder.block('paragraph', ['co\u00ad', ('link', 'op\u00ader\u00adate', 'a\u00adb.html'), ('anchor', 'na\u00adme'), '.'],
+                  {'block': 2})
+    builder.table([[Cell(['one\u00adtwo'])]], {'block': 3})
+    assert not builder.block('paragraph', ['\u00ad ', '\u00ad'], {'block': 4})
+    result = _read(builder.finish(), format='html')
+    assert result.document.text == 'Character\n\ncooperate.\n\nonetwo'
+    # An address and a name are matched as written, so they keep theirs.
+    assert [(link.target, link.span.end - link.span.start) for link in result.links] == [('a\u00adb.html', len('operate'))]
+    assert [anchor.name for anchor in result.anchors] == ['na\u00adme']
+
+
 def test_the_decoder_replaces_characters_text_cannot_hold_and_counts_them():
     """Half a character, such as a damaged PDF font map gives, or a NUL becomes U+FFFD, counted in one recovered
     note; a link target or anchor name holding one is dropped, and its words stay."""
