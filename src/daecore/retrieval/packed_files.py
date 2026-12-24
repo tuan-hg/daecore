@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from daecore.chunk_identity import passage_content_hash
 from daecore.chunking.packer import PackedFile, pack_text
 from daecore.chunking.record_packer import pack_records
+from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES, document_format
 from daecore.documents import source_maps as maps
 from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.model import ReaderResult, SourceLocation
@@ -159,7 +160,6 @@ def _decoded(extracted, *, sha256: str, source_path: str, options) -> ReaderResu
     decoder that cannot start raises from the decoder's session.
     """
     from daecore.document_extraction import refused_reply
-    from daecore.document_extraction.providers import document_format
     from daecore.documents.native.check import NativeResultRefused, read_native
 
     path = PurePosixPath(source_path)
@@ -340,8 +340,6 @@ def _extraction(result: ReaderResult, source_path: str) -> dict | None:
     """A native document's decoder, the place in the file of each of its headings, and what it left out: each reason,
     and each note with its measure, extent and place. None for a file no decoder reads."""
     from daecore.document_extraction.level import decoder_identity
-    from daecore.document_extraction.providers import document_format
-    from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 
     suffix = PurePosixPath(source_path).suffix.lower()
     if suffix not in DOCUMENT_EXTRACTION_SUFFIXES:

@@ -94,10 +94,10 @@ def install(frame, event, _arg):
     if (event == 'call' and frame.f_code.co_name == 'main'
             and frame.f_globals.get('__name__') == 'daecore.document_extraction.worker'):
         sys.setprofile(None)
-        from daecore.document_extraction import providers
+        from daecore.document_extraction.readers import web_page
 
-        original = providers.html
-        providers.html = lambda data: probe_reader(original, data)
+        original = web_page.read
+        web_page.read = lambda data: probe_reader(original, data)
 
 
 if __name__ == '__main__':

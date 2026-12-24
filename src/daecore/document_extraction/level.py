@@ -43,7 +43,7 @@ def reading_paused():
 
 
 def decoder_identity(format):
-    from daecore.document_extraction.providers import decoder_identity as package_identity
+    from daecore.document_extraction.identity import package_identity
 
     facts = package_identity(format)
     return {**facts, 'level': _LEVELS.get(sys.platform, 'unavailable'), 'policy_revision': POLICY_REVISION}

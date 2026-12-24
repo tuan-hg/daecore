@@ -24,29 +24,17 @@ _MEMORY_REPLY = json.dumps({'document': None, 'disposition': 'limit', 'cause': '
 
 def extract(data: bytes, suffix: str) -> bytes:
     # Damaged compressed data and an unknown compression method are malformed input, not decoder faults.
-    decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile,
-                      zlib.error, NotImplementedError)
+    damage = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile, zlib.error,
+              NotImplementedError)
     # Typed outcomes and coverage notes carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
     payload = {'document': None, 'disposition': 'malformed', 'reason': 'malformed_document'}
     try:
         # A reader that cannot be imported is answered below, never left to end the process.
-        from daecore.document_extraction.providers import html, pdf, pdfium_reader
-
-        if suffix == '.pdf':
-            decoder_errors += (pdfium_reader().PdfiumError,)
-            builder = pdf(data)
-        else:
-            from lxml.etree import XMLSyntaxError
-
-            decoder_errors += (XMLSyntaxError,)
-            if suffix in {'.html', '.htm'}:
-                builder = html(data)
-            else:
-                from daecore.document_extraction.office import office
-
-                builder = office(data, suffix)
+        read, library_errors = _reader(suffix)
+        damage += library_errors
+        builder = read(data)
         document = builder.finish()
         omitted = any(note['kind'] == 'omission' for note in document['notes'])
         payload.update(document=document, disposition='parsed' if builder.has_text else 'empty',
@@ -61,12 +49,29 @@ def extract(data: bytes, suffix: str) -> bytes:
     except ImportError:
         # An installation fault, never a malformed document: the decoder cannot read this format at all.
         payload.update(disposition='unavailable', reason='document decoder unavailable')
-    except decoder_errors:
+    except damage:
         payload.update(disposition='malformed', reason='malformed_document')
     try:
         return _encode(payload)
     except MemoryError:
         return _MEMORY_REPLY
+
+
+def _reader(suffix: str):
+    """The format's reader and what its library raises for damaged input. Only that format's library is loaded."""
+    if suffix == '.pdf':
+        from daecore.document_extraction.readers import pdf
+
+        return pdf.read, (pdf.pdfium().PdfiumError,)
+    from lxml.etree import XMLSyntaxError
+
+    if suffix == '.docx':
+        from daecore.document_extraction.readers.word import read
+    elif suffix == '.pptx':
+        from daecore.document_extraction.readers.powerpoint import read
+    else:
+        from daecore.document_extraction.readers.web_page import read
+    return read, (XMLSyntaxError,)
 
 
 def _encode(payload):
@@ -83,12 +88,12 @@ def main(*, before_ready=None) -> None:
     from contextlib import redirect_stdout
     from io import DEFAULT_BUFFER_SIZE
 
-    from daecore.document_extraction.providers import pdfium_reader
+    from daecore.document_extraction.readers.pdf import pdfium
 
     source, replies = sys.stdin.buffer, sys.stdout.buffer
     discard = bytearray(DEFAULT_BUFFER_SIZE)
     try:
-        pdfium_reader()
+        pdfium()
     except ImportError:
         pass  # extract reports an unavailable PDF reader. Other formats can still answer.
     if before_ready is not None:

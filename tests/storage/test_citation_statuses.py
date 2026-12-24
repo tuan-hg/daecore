@@ -434,7 +434,7 @@ def _write_deck(conn, line, path='docs/deck.pptx', *, generated=None):
     """A one-slide deck stored as a build stores it, whose last line is a text box its author wrote or, for a shape
     linked to the guide, the line its decoder writes: the two read the same. ``generated`` is a list of decoder
     lines the caller's record claims, which the writer does not take."""
-    from daecore.document_extraction.providers import decoder_identity
+    from daecore.document_extraction.identity import package_identity
     from daecore.documents.native.builder import NativeBuilder
     from daecore.documents.native.check import read_native
     from daecore.documents.outline import explicit_text_outline
@@ -452,7 +452,7 @@ def _write_deck(conn, line, path='docs/deck.pptx', *, generated=None):
     write_document(conn, IndexedDocument(
         workspace_id='ws-a', source_path=path, corpus_state='live', input_sha256=digest.hex(),
         outline=outline, extraction={
-            'format': 'pptx', **decoder_identity('pptx'), 'sections': [], 'omissions': [], 'omission_notes': [],
+            'format': 'pptx', **package_identity('pptx'), 'sections': [], 'omissions': [], 'omission_notes': [],
             **claimed},
     ))
     conn.commit()

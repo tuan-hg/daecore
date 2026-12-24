@@ -702,7 +702,7 @@ def test_a_file_stores_its_passage_texts_in_batches_however_many_it_has(tmp_path
 
 @pytest.mark.usefixtures('held_decoder')
 def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_path, monkeypatch):
-    from daecore.document_extraction import providers
+    from daecore.document_extraction import identity
     from daecore.server.lifecycle import ServingContext
 
     root = tmp_path / 'ws-a'
@@ -741,9 +741,9 @@ def test_two_fresh_decoder_crashes_on_the_same_bytes_leave_a_document_out(tmp_pa
         assert (held.verdict, held.reason, held.verdict_reader, held.verdict_fingerprint, held.pending) == (
             'left_out', 'decoder_crash', left_out.verdict_reader, left_out.verdict_fingerprint, None)
 
-        reader = providers.decoder_identity('pdf')
+        reader = identity.package_identity('pdf')
         changed_reader = {**reader, 'contract': reader['contract'] + 1}
-        monkeypatch.setattr(providers, 'decoder_identity', lambda format: changed_reader)
+        monkeypatch.setattr(identity, 'package_identity', lambda format: changed_reader)
         assert serving.file_turns.observe(config, key, embed=_embed) == 'indexed'
     assert calls.read_text().splitlines() == [*modes, 'ok']
     after = _stored(root, 'guide.pdf')

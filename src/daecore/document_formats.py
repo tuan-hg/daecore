@@ -66,6 +66,11 @@ CONVENTION_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
 )
 
 
+def document_format(suffix: str) -> str:
+    """The decoder format of a native document's file suffix."""
+    return 'html' if suffix.lower() == '.htm' else suffix.lower().removeprefix('.')
+
+
 def is_text_document(path: str) -> bool:
     """Whether a path has the format of a document the index keeps as text."""
     return PurePosixPath(path).suffix.lower() in TEXT_DOCUMENT_SUFFIXES
@@ -81,6 +86,7 @@ __all__ = [
     "RECORDS_DOCUMENT_SUFFIXES",
     "TEXT_DOCUMENT_SUFFIXES",
     "TEXT_HEAD_BYTES",
+    "document_format",
     "is_text_document",
     "text_format_refusal",
 ]

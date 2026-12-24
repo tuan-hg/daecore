@@ -33,14 +33,14 @@ def _load_reader_modules():
     import pkgutil
     from importlib import import_module
 
-    from daecore.document_extraction.providers import pdfium_reader
+    from daecore.document_extraction.readers.pdf import pdfium
 
     # lxml's reader surface is etree and its element-path helper. Walking all of lxml would also
     # execute unrelated programs, including usedoctest, which rewrites its caller's test runner.
     for name in ('lxml.etree', 'lxml._elementpath', 'xml.dom.expatbuilder', 'xml.parsers.expat'):
         import_module(name)
     # Importing the binding loads its native library and the text, page and document helpers.
-    pdfium_reader()
+    pdfium()
     for name in ('docx', 'pptx'):
         package = import_module(name)
         for module in pkgutil.walk_packages(package.__path__, name + '.'):

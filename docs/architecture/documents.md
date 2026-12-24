@@ -171,7 +171,7 @@ an object is counted rather than dropped silently. Empty, unreadable, malformed
 and parsed files are told apart, and some of these are returned outcomes rather
 than errors, so zero passages alone cannot prove that reading succeeded.
 
-The [decoder](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_extraction/providers.py)
+The [decoder](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_extraction/worker.py)
 returns the same kind of document for PDF, Word, PowerPoint and HTML: literal
 text in units, the outline, the written links and what it left out.
 

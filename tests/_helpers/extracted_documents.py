@@ -129,7 +129,7 @@ def decoded(path: Path):
     from types import SimpleNamespace
 
     from daecore.document_extraction import extract_document
-    from daecore.document_extraction.providers import document_format
+    from daecore.document_formats import document_format
     from daecore.documents.native.check import read_native
     from daecore.input_budget import DocumentLimitExceeded
 

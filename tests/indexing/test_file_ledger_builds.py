@@ -199,11 +199,11 @@ def test_a_native_documents_reader_names_its_decoder_whether_or_not_the_read_suc
 
 def test_a_decoder_package_that_is_not_installed_has_no_version(monkeypatch):
     """Installing the package then changes the decoder's identity, so its documents are read again."""
-    from daecore.document_extraction import providers
+    from daecore.document_extraction import identity
 
-    providers.decoder_identity.cache_clear()
-    monkeypatch.setattr(providers, 'version', mock.Mock(side_effect=providers.PackageNotFoundError))
+    identity.package_identity.cache_clear()
+    monkeypatch.setattr(identity, 'version', mock.Mock(side_effect=identity.PackageNotFoundError))
     try:
-        assert providers.decoder_identity('docx')['provider'] == {'python-docx': None, 'lxml': None}
+        assert identity.package_identity('docx')['provider'] == {'python-docx': None, 'lxml': None}
     finally:
-        providers.decoder_identity.cache_clear()
+        identity.package_identity.cache_clear()

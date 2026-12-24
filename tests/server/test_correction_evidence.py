@@ -666,7 +666,7 @@ def test_no_quote_of_a_native_file_or_heading_binds_to_a_line_its_decoder_wrote(
     quoted, and the author's own 'Page 1' is the one place those words bind."""
     import hashlib
 
-    from daecore.document_extraction.providers import decoder_identity
+    from daecore.document_extraction.identity import package_identity
     from daecore.documents.identity import document_id, heading_id
     from daecore.documents.native.builder import NativeBuilder
     from daecore.documents.native.check import read_native
@@ -689,7 +689,7 @@ def test_no_quote_of_a_native_file_or_heading_binds_to_a_line_its_decoder_wrote(
         write_document(conn, IndexedDocument(
             workspace_id='ws-test', source_path='docs/report.pdf', corpus_state='live', input_sha256=digest.hex(),
             outline=outline, extraction={
-                'format': 'pdf', **decoder_identity('pdf'), 'sections': [], 'omissions': [], 'omission_notes': []},
+                'format': 'pdf', **package_identity('pdf'), 'sections': [], 'omissions': [], 'omission_notes': []},
         ))
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):

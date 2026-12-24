@@ -135,10 +135,10 @@ def run(entry, mode, secret):
                 raw.FPDF_SetSystemFontInfo = set_font_info
                 raw.FPDF_LoadMemDocument64 = load_pdf
                 return
-            from daecore.document_extraction import providers
+            from daecore.document_extraction.readers import web_page
 
-            original = providers.html
-            providers.html = lambda data: probe(original, data)
+            original = web_page.read
+            web_page.read = lambda data: probe(original, data)
 
     sys.setprofile(install)
     if sys.argv[1:2] == ['--probe-control']:

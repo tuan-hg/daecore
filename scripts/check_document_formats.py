@@ -62,7 +62,8 @@ def main() -> None:
         import hashlib
 
         from daecore.document_extraction import extract_document
-        from daecore.document_extraction.providers import decoder_identity, document_format
+        from daecore.document_extraction.identity import package_identity
+        from daecore.document_formats import document_format
         from daecore.documents.native.check import read_native
 
         with reader['held_program'](workspace):
@@ -80,7 +81,7 @@ def main() -> None:
                 if not result.units or not all(located):
                     raise RuntimeError(f'{suffix}: source locations are missing')
                 results[suffix] = {'units': len(result.units),
-                                   'provider': decoder_identity(document_format(path.suffix))['provider']}
+                                   'provider': package_identity(document_format(path.suffix))['provider']}
     packages = ('pypdfium2', 'lxml', 'python-docx', 'python-pptx', 'Pillow', 'XlsxWriter', 'typing_extensions')
     print(json.dumps({'python': sys.version.split()[0], 'package_root': str(package), 'formats': results,
                       'dependencies': {name: {'version': metadata.version(name),

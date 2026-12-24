@@ -166,7 +166,7 @@ def test_served_drain_reaps_worker_when_interrupted_after_a_turn(tmp_path, decod
 
 
 def test_one_verified_reply_per_run_keyed_by_bytes_format_and_reader(tmp_path, decoders, monkeypatch):
-    from daecore.document_extraction import providers
+    from daecore.document_extraction import identity
     from daecore.documents.native import check
 
     work = _Workspace(tmp_path, {'docs/seed.md': _NOTE})
@@ -183,8 +183,8 @@ def test_one_verified_reply_per_run_keyed_by_bytes_format_and_reader(tmp_path, d
 
     monkeypatch.setattr(check, 'read_native', checked)
     # Hold the reader's identity equal across formats to exercise the separate format check.
-    identity = providers.decoder_identity('html')
-    monkeypatch.setattr(providers, 'decoder_identity', lambda _format: identity)
+    shared = identity.package_identity('html')
+    monkeypatch.setattr(identity, 'package_identity', lambda _format: shared)
     with file_ingest.FileRun('ws-b') as wrong_run:
         path = work.write('docs/first.html', original)
         with pytest.raises(ValueError, match='different workspace'):

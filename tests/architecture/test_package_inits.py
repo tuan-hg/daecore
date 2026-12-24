@@ -29,6 +29,7 @@ PURPOSE_ONLY = (
     'daemon/maintenance',
     'daemon/relocation',
     'daemon_process',
+    'document_extraction/readers',
     'documents',
     'documents/native',
     'doctor',

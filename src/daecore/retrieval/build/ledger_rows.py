@@ -70,7 +70,7 @@ def reader_identity(source, source_path: str, *, operator_included=False) -> str
     file left out under some options is read again when they change.
     """
     from daecore.document_extraction.level import decoder_identity
-    from daecore.document_extraction.providers import document_format
+    from daecore.document_formats import document_format
     from daecore.documents.hygiene import UNREADABLE_RULE
     from daecore.documents.readers import READER_CONTRACT_VERSION
     from daecore.retrieval.packed_files import discovered_text, reader_for

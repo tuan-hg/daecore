@@ -316,6 +316,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='semantic-identity', compatibility='golden-vector', disposition='current',
+        test_owner='tests/indexing/test_document_extraction.py', rows={
+            'src/daecore/document_extraction/identity.py:_CONTRACTS': 'retrieval.decoder-contracts',
+        },
+    ),
+    **_group(
+        kind='semantic-identity', compatibility='golden-vector', disposition='current',
         test_owner='tests/indexing/build/test_contract.py', rows={
             'src/daecore/inference/model/registry.py:EMBEDDING_CONTRACT_VERSION':
                 'retrieval.embedding-contract',

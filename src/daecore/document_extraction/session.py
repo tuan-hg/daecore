@@ -20,6 +20,7 @@ from daecore.document_extraction.result import (
     ExtractedDocument,
     read_result,
 )
+from daecore.document_formats import document_format
 from daecore.file_read import FileChangedError, ReadFailed, open_checked_regular
 from daecore.input_budget import (
     DocumentLimitExceeded,
@@ -303,8 +304,6 @@ class ExtractionSession:
     def _reply_key(suffix, digest, reader_identity, validate):
         if validate is None or reader_identity is None:
             return None
-        from daecore.document_extraction.providers import document_format
-
         return digest, document_format(suffix), hashlib.sha256(reader_identity.encode()).digest()
 
     def _read(self, path, suffix, digest, key):
