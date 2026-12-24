@@ -194,10 +194,12 @@ def platform_payload(source: dict[str, str], platform: str = sys.platform) -> di
     """Project only the expected side. Never discard unexpected files from an actual wheel."""
     # Verify independently of the builder and without build dependencies.
     expected = source.copy()
-    for name, supported in [('scorer.dll', ('win32',)), ('scorer.so', ('linux',)),
-                            ('ettin.onnx', ('win32', 'linux')), ('ettin-vulkan.onnx', ('win32', 'linux'))]:
+    for name, supported in [('_scoring/scorer.dll', ('win32',)), ('_scoring/scorer.so', ('linux',)),
+                            ('_scoring/ettin.onnx', ('win32', 'linux')), ('_scoring/ettin-vulkan.onnx', ('win32', 'linux')),
+                            ('_cuda/cufft64_11.dll', ('win32',)), ('_cuda/libcufft.so', ('linux',)),
+                            ('_cuda/libcurand.so', ('linux',))]:
         if platform not in supported:
-            expected.pop(f'daecore/inference/_scoring/{name}', None)
+            expected.pop(f'daecore/inference/{name}', None)
     return expected
 
 

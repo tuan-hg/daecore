@@ -86,7 +86,7 @@ tests stop a bump that skips this:
 
 ### NVIDIA's CUDA packages
 
-Daecore loads only some files from four of NVIDIA's packages, so an install
+Daecore loads only some files from five of NVIDIA's packages, so an install
 fetches only those files from inside the packages. `unused_package_files` in
 `src/daecore/runtime_contracts.py` lists what it leaves out.
 `src/daecore/_release/overlay-cuda.records` pins the digest of each package's
@@ -99,6 +99,13 @@ lists again. This needs the package index:
 ```text
 python scripts/lock_runtime.py
 ```
+
+The CUDA provider cannot load without cuFFT and, on Linux, cuRAND, although no
+model calls them. Small libraries of Daecore's own take their place, in
+`src/daecore/inference/_cuda`. A new ONNX Runtime can call more functions than
+they have, so run both models with them on Windows and on Linux before it
+lands. [The build script](../../scripts/build_cuda_stand_ins.py) holds their
+source and builds them again.
 
 ### Rust crates
 

@@ -15,13 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize('platform', ['win32', 'linux', 'darwin'])
 def test_gpu_inventory_includes_the_graphs_and_only_the_target_library(platform):
-    paths = [f'daecore/inference/_scoring/{name}' for name in ('scorer.dll', 'scorer.so', 'ettin.onnx',
-                                                                   'ettin-vulkan.onnx')]
+    libraries = {'win32': ['_scoring/scorer.dll', '_cuda/cufft64_11.dll'],
+                 'linux': ['_scoring/scorer.so', '_cuda/libcufft.so', '_cuda/libcurand.so'], 'darwin': []}
+    graphs = ['_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx']
+    paths = [f'daecore/inference/{name}' for name in (*libraries['win32'], *libraries['linux'], *graphs)]
     info = 'daecore-1.0.dist-info'
     original = {**dict.fromkeys(paths, 'pinned'), f'{info}/WHEEL': 'old', f'{info}/RECORD': 'old'}
     expected = {f'{info}/WHEEL': 'new', f'{info}/RECORD': 'new'}
-    if platform in {'win32', 'linux'}:
-        expected |= dict.fromkeys((paths[0 if platform == 'win32' else 1], *paths[2:]), 'pinned')
+    if libraries[platform]:
+        expected |= {f'daecore/inference/{name}': 'pinned' for name in (*libraries[platform], *graphs)}
     relay_wheel.compare_members(original, expected, '1.0', {}, platform=platform)
     for path in paths:
         with pytest.raises(ValueError, match='differences'):

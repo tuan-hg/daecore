@@ -39,17 +39,25 @@ def _cases(root):
             for name in result.stdout.splitlines() if name.startswith(('tests/relay/contract/', 'tests/filesystem/')) and '::' in name}
 
 
+# Every GPU file in the source archive, and the platforms whose wheels keep it.
+GPU_FILES = {
+    '_scoring/scorer.dll': {'win32'}, '_cuda/cufft64_11.dll': {'win32'},
+    '_scoring/scorer.so': {'linux'}, '_cuda/libcufft.so': {'linux'}, '_cuda/libcurand.so': {'linux'},
+    '_scoring/ettin.onnx': {'win32', 'linux'}, '_scoring/ettin-vulkan.onnx': {'win32', 'linux'},
+}
+
+
+def _without_other_gpu_files(files, target):
+    foreign = {f'daecore/inference/{name}' for name, platforms in GPU_FILES.items() if target not in platforms}
+    assert foreign <= set(files)
+    return {name: data for name, data in files.items() if name not in foreign}
+
+
 def _platform_wheel(path, control, version, target):
     """Write real wheel metadata and hashes around inert target headers."""
     with zipfile.ZipFile(control) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
-    if target != 'win32':
-        del files['daecore/inference/_scoring/scorer.dll']
-    if target != 'linux':
-        del files['daecore/inference/_scoring/scorer.so']
-    if target == 'darwin':
-        del files['daecore/inference/_scoring/ettin.onnx']
-        del files['daecore/inference/_scoring/ettin-vulkan.onnx']
+    files = _without_other_gpu_files(files, target)
     info = f'daecore-{version}.dist-info'
     files.pop(f'{info}/RECORD')
     files[f'{info}/WHEEL'] = (
@@ -176,14 +184,7 @@ def test_installer_checks_the_complete_bundle_and_selects_its_platform(trial, tm
     assert matrix.archive_identity(wheel)[1] == evidence['wheel_sha256']
     assert matrix.archive_identity(sdist)[1] == evidence['sdist_sha256']
     expected = relay_install.RelayWheel.from_bundle(wheel, manifest)
-    shared = equivalence.manifest_payload(manifest, 'sdist')
-    if sys.platform != 'win32':
-        del shared['daecore/inference/_scoring/scorer.dll']
-    if sys.platform != 'linux':
-        del shared['daecore/inference/_scoring/scorer.so']
-    if sys.platform == 'darwin':
-        del shared['daecore/inference/_scoring/ettin.onnx']
-        del shared['daecore/inference/_scoring/ettin-vulkan.onnx']
+    shared = _without_other_gpu_files(equivalence.manifest_payload(manifest, 'sdist'), sys.platform)
     assert equivalence.common_payload(manifest, expected.members) == shared
     tools = tmp_path / 'update'
     assert expected.build_settings(tools).is_file()

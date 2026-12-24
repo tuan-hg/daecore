@@ -215,6 +215,8 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
         'src/daecore/inference/_scoring/scorer.so': 'Library',
         'src/daecore/inference/_scoring/ettin.onnx': 'Graph',
         'src/daecore/inference/_scoring/ettin-vulkan.onnx': 'Graph',
+        'src/daecore/inference/_cuda/libcufft.so': 'Library',
+        'src/daecore/inference/_cuda/libcurand.so': 'Library',
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
         'eval/__init__.py': '',
         'eval/memory.py': 'SCORE = 1\n',
@@ -256,17 +258,17 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
                 if name.startswith(('eval/', 'docs/development/'))]
 
 
-def test_gpu_wheels_carry_the_graphs_and_only_their_own_library(tmp_path, relay_bundle):
+def test_gpu_wheels_carry_the_graphs_and_only_their_own_libraries(tmp_path, relay_bundle):
     _copy_relay_build_inputs(tmp_path, relay_bundle)
     for name in ('pyproject.toml', 'LICENSE', 'NOTICE', 'README.md', 'src/daecore/_version.py',
                  'src/daecore/__init__.py'):
         (tmp_path / name).write_bytes((ROOT / name).read_bytes())
-    package = 'daecore/inference/_scoring'
-    folder = tmp_path / 'src' / package
-    folder.mkdir(parents=True)
-    files = {f'{package}/scorer.dll': b'windows', f'{package}/scorer.so': b'linux', f'{package}/ettin.onnx': b'graph',
-             f'{package}/ettin-vulkan.onnx': b'vulkan graph'}
+    package = 'daecore/inference'
+    files = {f'{package}/{name}': name.encode() for name in (
+        '_scoring/scorer.dll', '_scoring/scorer.so', '_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx',
+        '_cuda/cufft64_11.dll', '_cuda/libcufft.so', '_cuda/libcurand.so')}
     for path, data in files.items():
+        (tmp_path / 'src' / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / 'src' / path).write_bytes(data)
 
     def build(tag):
@@ -283,16 +285,14 @@ def test_gpu_wheels_carry_the_graphs_and_only_their_own_library(tmp_path, relay_
         }
         with zipfile.ZipFile(build(tag)) as wheel:
             assert {k: wheel.read(k) for k in wheel.namelist() if k.startswith(package)} == wanted
-    (folder / 'ettin-vulkan.onnx').unlink()
-    with pytest.raises(ValueError, match='ettin-vulkan.onnx'):
-        build('linux_x86_64')
-    (folder / 'ettin-vulkan.onnx').write_bytes(b'vulkan graph')
-    (folder / 'scorer.dll').unlink()
-    with pytest.raises(ValueError, match='scorer.dll'):
-        build('win_amd64')
-    (folder / 'scorer.so').unlink()
-    with pytest.raises(ValueError, match='scorer.so'):
-        build('manylinux_2_28_x86_64')
+    for name, tag in (('_scoring/ettin-vulkan.onnx', 'linux_x86_64'), ('_scoring/scorer.dll', 'win_amd64'),
+                      ('_cuda/cufft64_11.dll', 'win_amd64'), ('_scoring/scorer.so', 'manylinux_2_28_x86_64'),
+                      ('_cuda/libcurand.so', 'manylinux_2_28_x86_64')):
+        path = tmp_path / 'src' / package / name
+        path.unlink()
+        with pytest.raises(ValueError, match=f"'{name}'"):
+            build(tag)
+        path.write_bytes(name.encode())
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:

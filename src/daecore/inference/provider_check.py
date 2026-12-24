@@ -68,18 +68,6 @@ def _session_arguments(provider, mode):
     return arguments
 
 
-def _load_cuda():
-    import contextlib
-
-    import onnxruntime as ort
-
-    from daecore.inference import providers
-
-    if callable(preload := getattr(ort, 'preload_dlls', None)):
-        with getattr(providers, 'cuda_preload_output', lambda: contextlib.redirect_stdout(sys.stderr))():
-            preload(directory='')
-
-
 def _run_graph(provider, memory, new_session):
     """Build a session and run it once. It is gone when this returns."""
     import numpy as np
@@ -105,6 +93,7 @@ def main(provider, mode, runtime_version, distributions, refused_exit):
     import onnxruntime as ort
     from onnxruntime.datasets import get_example
 
+    from daecore.inference import providers
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.memory_budget import ModelMemory
 
@@ -113,7 +102,7 @@ def main(provider, mode, runtime_version, distributions, refused_exit):
     options = ort.SessionOptions()
     # `session_arguments` turns the CPU fallback off for a WebGPU route itself. ONNX Runtime warns when a key is set twice.
     if provider == 'CUDAExecutionProvider':
-        _load_cuda()
+        providers.ensure_cuda_ready([provider])
         options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')
     session_kwargs = arguments([provider], options=options)
     graph = get_example('sigmoid.onnx')

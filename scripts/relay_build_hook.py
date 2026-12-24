@@ -11,6 +11,14 @@ from hatchling.build import get_requires_for_build_editable as get_requires_for_
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 from hatchling.builders.wheel import WheelBuilder
 
+# The compiled GPU libraries in `daecore/inference` that each platform's wheel carries.
+_LINUX_LIBRARIES = ('_scoring/scorer.so', '_cuda/libcufft.so', '_cuda/libcurand.so')
+_LIBRARIES = {
+    'win_amd64': ('_scoring/scorer.dll', '_cuda/cufft64_11.dll'),
+    'linux_x86_64': _LINUX_LIBRARIES,
+    'manylinux_2_28_x86_64': _LINUX_LIBRARIES,
+}
+
 
 class RelayFreshness(BuildHookInterface):
     def initialize(self, version: str, build_data: dict) -> None:
@@ -34,23 +42,19 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
                     'pure_python': False, 'force_include': additions}
 
         def recurse_included_files(self):
-            # The source archive and private reference carry all inputs.
-            # A Windows or Linux wheel gets the CUDA and Vulkan graphs and its own CUDA library.
-            libraries = {'win_amd64': 'scorer.dll', 'linux_x86_64': 'scorer.so',
-                         'manylinux_2_28_x86_64': 'scorer.so'}
-            library = libraries.get(tag.rsplit('-', 1)[-1])
-            missing = {library, 'ettin.onnx', 'ettin-vulkan.onnx'} if library else set()
-            prefix = 'daecore/inference/_scoring/'
+            # The source archive and private reference carry all inputs. A Windows or Linux wheel gets both reranker
+            # graphs and its own libraries, a Mac's none of them.
+            libraries = _LIBRARIES.get(tag.rsplit('-', 1)[-1], ())
+            missing = {*libraries, '_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx'} if libraries else set()
             for member in super().recurse_included_files():
-                name = member.distribution_path.replace('\\', '/')
-                if name.startswith(prefix):
-                    file = name.removeprefix(prefix)
+                file = member.distribution_path.replace('\\', '/').removeprefix('daecore/inference/')
+                if file.startswith(('_scoring/', '_cuda/')):
                     if file not in missing:
                         continue
                     missing.remove(file)
                 yield member
             if missing:
-                raise ValueError(f'reranker files missing from {tag}: {sorted(missing)}')
+                raise ValueError(f'GPU files missing from {tag}: {sorted(missing)}')
 
     import relay_artifact
 

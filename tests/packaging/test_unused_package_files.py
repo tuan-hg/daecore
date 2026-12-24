@@ -208,7 +208,8 @@ def test_the_list_is_checked_again_when_a_package_or_model_changes():
     """Run every served model without the listed files before updating these versions.
 
     Compare its output with a full install on an NVIDIA GPU, on Windows and on Linux, and look for a
-    newly loaded library. A file the new versions need leaves the list.
+    newly loaded library. A file the new versions need leaves the list. The provider may also call more functions
+    than Daecore's stand-ins for cuFFT and cuRAND have (scripts/build_cuda_stand_ins.py).
     """
     from daecore import model_ids
 
@@ -261,9 +262,7 @@ def test_a_model_runs_without_the_packages_left_out_of_every_platform(tmp_path):
 def test_every_platform_names_only_its_own_files():
     everywhere = {'sympy', 'mpmath'}
     windows, linux, mac = (unused_package_files(platform=name) for name in ('win32', 'linux', 'darwin'))
-    assert set(mac) == everywhere < set(linux) < set(windows)
-    # The Linux CUDA provider does not load at all without cuRAND.
-    assert set(windows) - set(linux) == {'nvidia-curand-cu12'}
+    assert set(mac) == everywhere < set(linux) == set(windows)
     for names, suffix in ((windows, '.dll'), (linux, '.so')):
         files = [Path(name).name for rows in names.values() for name in rows if not name.endswith('/')]
         assert files and all(suffix in name for name in files)

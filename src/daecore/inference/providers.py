@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import sys
 import threading
 from pathlib import Path
 
@@ -18,13 +19,20 @@ from daecore.runtime_contracts import unused_package_files
 _cuda_dlls_preloaded = False
 _cuda_preload_lock = threading.Lock()
 
+# Each NVIDIA library that the CUDA provider needs to load at all but no model calls, and Daecore's own small library
+# that takes its place (scripts/build_cuda_stand_ins.py).
+_STAND_INS = {
+    'win32': {'nvidia/cufft/bin/cufft64_11.dll': 'cufft64_11.dll'},
+    'linux': {'nvidia/cufft/lib/libcufft.so.11': 'libcufft.so', 'nvidia/curand/lib/libcurand.so.10': 'libcurand.so'},
+}
+
 
 @contextlib.contextmanager
-def cuda_preload_output():
+def _cuda_preload_output():
     """Pass on to stderr what ONNX Runtime prints while it loads the NVIDIA libraries: stdout may carry MCP or a result.
 
-    It reports each cuDNN library that this release leaves out as a failed load and advises installing CUDA. Those lines
-    are dropped. Any other library it could not load still shows, with the advice.
+    It reports each library that this release leaves out as a failed load and advises installing CUDA. Those lines are
+    dropped. Any other library it could not load still shows, with the advice.
     """
     output = io.StringIO()
     try:
@@ -41,12 +49,24 @@ def cuda_preload_output():
             stderr_note(line)
 
 
+def _load_stand_ins(site: Path) -> None:
+    """Load Daecore's own library for each one missing from the NVIDIA packages in ``site``.
+
+    The provider then finds it by name among the loaded libraries, so the process must load it first.
+    """
+    import ctypes
+
+    for library, own in _STAND_INS.get(sys.platform, {}).items():
+        if not (site / library).is_file():
+            ctypes.CDLL(str(Path(__file__).with_name('_cuda') / own))
+
+
 def ensure_cuda_ready(providers: list[str]) -> None:
     """Load the libraries of the NVIDIA packages once, before this process builds a CUDA session.
 
-    Without this the session fails on Windows although every package is installed. Only the GPU worker and the placement
-    probe call it, because the libraries cost a process about half a gigabyte of committed memory. A failure stays silent
-    here: building the session reports it.
+    Without this the session fails on Windows although every package is installed. Only a process about to build one
+    calls this, because the libraries cost it a quarter of a gigabyte or more of committed memory. A failure stays silent here:
+    building the session reports it.
     """
     global _cuda_dlls_preloaded
     if 'CUDAExecutionProvider' not in providers or _cuda_dlls_preloaded:
@@ -59,8 +79,9 @@ def ensure_cuda_ready(providers: list[str]) -> None:
 
             preload = getattr(ort, 'preload_dlls', None)
             if callable(preload):
-                with cuda_preload_output():
+                with _cuda_preload_output():
                     preload(directory='')
+                _load_stand_ins(Path(ort.__file__).parents[1])
         except Exception:  # noqa: BLE001 - session creation reports the error
             return
         _cuda_dlls_preloaded = True

@@ -64,16 +64,20 @@ def unused_package_files(*, platform: str | None = None) -> dict[str, tuple[str,
     # ONNX Runtime requires both for a command-line tool; nothing imports them to run a model.
     unused = {'sympy': ('sympy/',), 'mpmath': ('mpmath/',)}
     platform = platform or sys.platform
+    # Daecore's own small libraries take the place of cuFFT and, on Linux, cuRAND. The CUDA provider needs both to load
+    # at all, but no model calls them (`inference.providers`).
     if platform == 'win32':
         unused |= {
+            'nvidia-cufft-cu12': ('nvidia/cufft/bin/cufft64_11.dll', 'nvidia/cufft/bin/cufftw64_11.dll'),
             'nvidia-cudnn-cu12': tuple(f'nvidia/cudnn/bin/cudnn_{part}64_9.dll' for part in _UNUSED_CUDNN),
             'nvidia-cuda-nvrtc-cu12': ('nvidia/cuda_nvrtc/bin/nvrtc64_120_0.alt.dll',),
             'nvidia-nvjitlink-cu12': ('nvidia/nvjitlink/',),
             'nvidia-curand-cu12': ('nvidia/curand/',),
         }
     elif platform == 'linux':
-        # cuRAND stays: the Linux CUDA provider names it as a library it needs to load at all.
         unused |= {
+            'nvidia-cufft-cu12': ('nvidia/cufft/lib/libcufft.so.11', 'nvidia/cufft/lib/libcufftw.so.11'),
+            'nvidia-curand-cu12': ('nvidia/curand/lib/libcurand.so.10',),
             'nvidia-cudnn-cu12': tuple(f'nvidia/cudnn/lib/libcudnn_{part}.so.9' for part in _UNUSED_CUDNN),
             'nvidia-cuda-nvrtc-cu12': ('nvidia/cuda_nvrtc/lib/libnvrtc.alt.so.12',
                                        'nvidia/cuda_nvrtc/lib/libnvrtc-builtins.alt.so.12.9'),

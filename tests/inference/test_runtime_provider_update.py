@@ -189,7 +189,6 @@ def _verifier_runtime(monkeypatch, mode, *, exports=HELPERS, offered=(), build_e
     runtime.__version__ = hardware.ONNX_RUNTIME_VERSION
     runtime.SessionOptions = lambda: state.options
     runtime.InferenceSession = construct
-    runtime.preload_dlls = lambda **kwargs: state.preloaded.append(kwargs)
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.WEBGPU_PLUGIN_VERSION
@@ -207,6 +206,7 @@ def _verifier_runtime(monkeypatch, mode, *, exports=HELPERS, offered=(), build_e
     }
     for name, export in zip(('accelerator', 'providers'), HELPERS, strict=True):
         module = ModuleType(f'daecore.inference.{name}')
+        module.ensure_cuda_ready = state.preloaded.append
         if export in exports:
             setattr(module, export, helpers[export])
         monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -234,7 +234,7 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
         # CUDA loads the NVIDIA wheels' libraries first; an accelerated session may not fall back to CPU.
         # The option is set exactly once: ONNX Runtime warns when a key is set twice, and that warning
         # once filled the whole failure detail.
-        assert state.preloaded == ([{'directory': ''}] if mode == 'cuda' else [])
+        assert state.preloaded == ([['CUDAExecutionProvider']] if mode == 'cuda' else [])
         assert state.config == ([] if mode == 'cpu' else [('session.disable_cpu_ep_fallback', '1')])
 
 

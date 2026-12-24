@@ -1,41 +1,41 @@
-"""Building a CUDA session must load the NVIDIA wheel libraries first.
+"""A process loads the NVIDIA libraries once, before it builds a CUDA session.
 
-``onnxruntime-gpu`` resolves cuBLAS/cuDNN from the ``nvidia-*`` pip packages
-only after ``onnxruntime.preload_dlls()`` adds their directories to the DLL
-search path. A CUDA session built without that preload fails on Windows with a
-missing ``cublasLt64_12.dll``, even though every wheel is installed. The
-GPU worker and the placement probe call this preload just before they
-build a session; choosing providers loads nothing.
+Without them the session fails on Windows with a missing ``cublasLt64_12.dll``, although every package is installed.
 """
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.inference import providers
+from daecore.runtime_contracts import unused_package_files
+from tests._helpers.simulated_host import simulate_host
 
 CUDA_CHAIN = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
 
-@pytest.fixture()
-def preload_recorder(monkeypatch):
-    """A fake ``onnxruntime`` whose ``preload_dlls`` records its calls."""
+@pytest.fixture
+def runtime(monkeypatch, tmp_path):
+    """Give the process a fake ``onnxruntime``, in an empty folder of packages, that loads the libraries with ``preload``."""
+    def install(preload):
+        module = SimpleNamespace(preload_dlls=preload, __file__=str(tmp_path / 'onnxruntime/__init__.py'))
+        monkeypatch.setitem(sys.modules, 'onnxruntime', module)
+        monkeypatch.setattr(providers, '_cuda_dlls_preloaded', False)
+
+    return install
+
+
+@pytest.fixture
+def preload_recorder(runtime):
     calls: list[dict] = []
-
-    def _preload(directory=None):
-        calls.append({"directory": directory})
-
-    monkeypatch.setitem(
-        sys.modules,
-        "onnxruntime",
-        SimpleNamespace(preload_dlls=_preload),
-    )
-    monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
+    runtime(lambda directory=None: calls.append({"directory": directory}))
     return calls
 
 
@@ -46,7 +46,7 @@ def test_the_cuda_preload_runs_once_per_process(preload_recorder):
     assert preload_recorder == [{"directory": ""}], "preload must run once per process"
 
 
-def test_failed_cuda_preload_is_retried(monkeypatch):
+def test_failed_cuda_preload_is_retried(runtime):
     attempts = 0
 
     def _preload(directory=None):
@@ -55,13 +55,7 @@ def test_failed_cuda_preload_is_retried(monkeypatch):
         if attempts == 1:
             raise OSError("DLL search path unavailable")
 
-    monkeypatch.setitem(
-        sys.modules,
-        "onnxruntime",
-        SimpleNamespace(preload_dlls=_preload),
-    )
-    monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
-
+    runtime(_preload)
     providers.ensure_cuda_ready(CUDA_CHAIN)
     providers.ensure_cuda_ready(CUDA_CHAIN)
 
@@ -70,7 +64,7 @@ def test_failed_cuda_preload_is_retried(monkeypatch):
     assert attempts == 2  # Success suppresses a third library preload.
 
 
-def test_concurrent_cuda_preloads_run_once(monkeypatch):
+def test_concurrent_cuda_preloads_run_once(runtime):
     entered = threading.Event()
     release = threading.Event()
     calls = 0
@@ -81,13 +75,7 @@ def test_concurrent_cuda_preloads_run_once(monkeypatch):
         entered.set()
         assert release.wait(timeout=2)
 
-    monkeypatch.setitem(
-        sys.modules,
-        "onnxruntime",
-        SimpleNamespace(preload_dlls=_preload),
-    )
-    monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
-
+    runtime(_preload)
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(providers.ensure_cuda_ready, CUDA_CHAIN) for _ in range(4)]
         assert entered.wait(timeout=2)
@@ -114,7 +102,7 @@ def test_a_runtime_without_the_hook_degrades_silently(monkeypatch):
 
 
 @pytest.mark.parametrize('other', [False, True])
-def test_a_library_this_release_leaves_out_is_not_reported_as_a_failed_load(monkeypatch, capsys, other):
+def test_a_library_this_release_leaves_out_is_not_reported_as_a_failed_load(monkeypatch, runtime, capsys, other):
     # ONNX Runtime asks for each cuDNN library by name, then advises installing CUDA if any is absent.
     monkeypatch.setattr(providers, 'unused_package_files', lambda: {
         'nvidia-cudnn-cu12': ('nvidia/cudnn/bin/cudnn_adv64_9.dll',), 'nvidia-curand-cu12': ('nvidia/curand/',)})
@@ -126,8 +114,7 @@ def test_a_library_this_release_leaves_out_is_not_reported_as_a_failed_load(monk
             print(f"Failed to load {name}: Could not find module '{name}'")
         print('Please follow https://onnxruntime.ai/docs/install/#cuda-and-cudnn to install CUDA and CuDNN.')
 
-    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(preload_dlls=_preload))
-    monkeypatch.setattr(providers, '_cuda_dlls_preloaded', False)
+    runtime(_preload)
     providers.ensure_cuda_ready(CUDA_CHAIN)
 
     captured = capsys.readouterr()
@@ -136,17 +123,34 @@ def test_a_library_this_release_leaves_out_is_not_reported_as_a_failed_load(monk
     assert ('cublas64_12.dll' in captured.err, 'Please follow' in captured.err) == (other, other)
 
 
-def test_preload_discovery_lines_go_to_stderr_never_stdout(monkeypatch, capsys):
+def test_preload_discovery_lines_go_to_stderr_never_stdout(runtime, capsys):
     # Stdout can be an MCP stdio channel, or the probe's one-line JSON result.
-    monkeypatch.setitem(
-        sys.modules,
-        "onnxruntime",
-        SimpleNamespace(preload_dlls=lambda directory=None: print("preload diagnostic")),
-    )
-    monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
+    runtime(lambda directory=None: print("preload diagnostic"))
 
     providers.ensure_cuda_ready(CUDA_CHAIN)
 
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "preload diagnostic" in captured.err
+
+
+@pytest.mark.parametrize(('platform', 'own'), [
+    ('win32', ['cufft64_11.dll']), ('linux', ['libcufft.so', 'libcurand.so']), ('darwin', []),
+])
+def test_daecores_own_library_is_loaded_only_where_the_real_one_was_left_out(
+        monkeypatch, tmp_path, runtime, platform, own):
+    simulate_host(monkeypatch, platform, modules=(providers,))
+    loaded: list[Path] = []
+    monkeypatch.setattr(ctypes, 'CDLL', lambda path: loaded.append(Path(path)))
+    runtime(lambda directory=None: None)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+    assert [path.name for path in loaded] == own and all(path.is_file() for path in loaded)
+
+    # A device that needed the left-out files has them back.
+    for name in (name for names in unused_package_files().values() for name in names if not name.endswith('/')):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    loaded.clear()
+    runtime(lambda directory=None: None)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+    assert loaded == []
