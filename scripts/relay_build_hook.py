@@ -18,6 +18,8 @@ _LIBRARIES = {
     'linux_x86_64': _LINUX_LIBRARIES,
     'manylinux_2_28_x86_64': _LINUX_LIBRARIES,
 }
+# The model graphs that a wheel with GPU libraries carries.
+_GRAPHS = ('_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx', '_cuda/search.onnx')
 
 
 class RelayFreshness(BuildHookInterface):
@@ -42,10 +44,10 @@ def platform_wheel(source: Path, files: dict[str, bytes], output: Path, *, tag: 
                     'pure_python': False, 'force_include': additions}
 
         def recurse_included_files(self):
-            # The source archive and private reference carry all inputs. A Windows or Linux wheel gets both reranker
+            # The source archive and private reference carry all inputs. A Windows or Linux wheel gets all model
             # graphs and its own libraries, a Mac's none of them.
             libraries = _LIBRARIES.get(tag.rsplit('-', 1)[-1], ())
-            missing = {*libraries, '_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx'} if libraries else set()
+            missing = {*libraries, *_GRAPHS} if libraries else set()
             for member in super().recurse_included_files():
                 file = member.distribution_path.replace('\\', '/').removeprefix('daecore/inference/')
                 if file.startswith(('_scoring/', '_cuda/')):

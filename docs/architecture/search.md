@@ -203,7 +203,10 @@ reranker failing during a request, and the reply says which one happened.
 
 On a GPU, the embedding model leaves its largest table, which holds the first
 vector of every token, in the model file. It reads only the rows a text needs,
-and the vectors are the same as with the whole table in GPU memory.
+and the vectors are the same as with the whole table in GPU memory. With CUDA it
+also runs a version of its graph that combines operations, which makes indexing
+faster. The vectors then differ from the original graph's only by rounding. If
+that version's file is missing or damaged, the original graph runs instead.
 
 Each model also has its own boundary during a request:
 

@@ -128,7 +128,7 @@ LAYERS = {
             'daecore.inference.sequence_budget',
         ),
         'providers': ('daecore.inference.accelerator', 'daecore.inference.provider_check', 'daecore.inference.providers',
-                      'daecore.inference.cuda_scorer', 'daecore.inference.vulkan_scorer'),
+                      'daecore.inference.cuda_scorer', 'daecore.inference.search_graph', 'daecore.inference.vulkan_scorer'),
         'model': ('daecore.inference.model', 'daecore.inference.model_fallback'),
         'sessions': ('daecore.inference.sessions',),
         'residency': ('daecore.inference.residency',),

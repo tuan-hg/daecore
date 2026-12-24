@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_gpu_inventory_includes_the_graphs_and_only_the_target_library(platform):
     libraries = {'win32': ['_scoring/scorer.dll', '_cuda/cufft64_11.dll'],
                  'linux': ['_scoring/scorer.so', '_cuda/libcufft.so', '_cuda/libcurand.so'], 'darwin': []}
-    graphs = ['_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx']
+    graphs = ['_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx', '_cuda/search.onnx']
     paths = [f'daecore/inference/{name}' for name in (*libraries['win32'], *libraries['linux'], *graphs)]
     info = 'daecore-1.0.dist-info'
     original = {**dict.fromkeys(paths, 'pinned'), f'{info}/WHEEL': 'old', f'{info}/RECORD': 'old'}

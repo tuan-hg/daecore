@@ -11,7 +11,7 @@ import sys
 import threading
 from pathlib import Path
 
-from daecore.inference import word_table
+from daecore.inference import search_graph, word_table
 from daecore.inference.profile import ModelRole, placement
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import unused_package_files
@@ -230,18 +230,24 @@ def create_session(ort, path: Path, providers: list[str], make_options, memory_l
     if selected is not None:
         return selected
     if word_table.stays_in_file(path, lead):
-        return _divided_session(ort, path, arguments()), None
+        return _divided_session(ort, path, lead, arguments()), None
     return ort.InferenceSession(str(path), **arguments()), None
 
 
-def _divided_session(ort, path: Path, gpu: dict):
-    """The search model with its word table left in the file: the lookup on the CPU, all other steps on the GPU."""
+def _divided_session(ort, path: Path, lead: str, gpu: dict):
+    """The search model with its word table left in the file: the lookup on the CPU, all other steps on the GPU.
+
+    CUDA runs those combined into fewer.
+    """
     # On the CPU, ONNX Runtime maps the table and keeps no file open, so a damaged file can still be replaced.
     reader = resident_session_options(intra_op_threads=word_table.READERS)
     reader.enable_cpu_mem_arena = False
     for options in (reader, gpu['sess_options']):
         options.add_session_config_entry('session.model_external_initializers_file_folder_path', str(path.parent))
-    first, rest = word_table.divided(path.read_bytes())
+    model = path.read_bytes()
+    first, rest = word_table.divided(model)
+    if lead == 'CUDAExecutionProvider':
+        rest = search_graph.combined(model) or rest
     lookup = ort.InferenceSession(first, reader, providers=['CPUExecutionProvider'])
     return word_table.DividedSession(lookup, ort.InferenceSession(rest, **gpu))
 

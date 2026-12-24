@@ -44,6 +44,7 @@ GPU_FILES = {
     '_scoring/scorer.dll': {'win32'}, '_cuda/cufft64_11.dll': {'win32'},
     '_scoring/scorer.so': {'linux'}, '_cuda/libcufft.so': {'linux'}, '_cuda/libcurand.so': {'linux'},
     '_scoring/ettin.onnx': {'win32', 'linux'}, '_scoring/ettin-vulkan.onnx': {'win32', 'linux'},
+    '_cuda/search.onnx': {'win32', 'linux'},
 }
 
 

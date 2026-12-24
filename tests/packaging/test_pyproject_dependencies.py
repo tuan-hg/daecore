@@ -217,6 +217,7 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
         'src/daecore/inference/_scoring/ettin-vulkan.onnx': 'Graph',
         'src/daecore/inference/_cuda/libcufft.so': 'Library',
         'src/daecore/inference/_cuda/libcurand.so': 'Library',
+        'src/daecore/inference/_cuda/search.onnx': 'Graph',
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
         'eval/__init__.py': '',
         'eval/memory.py': 'SCORE = 1\n',
@@ -266,7 +267,7 @@ def test_gpu_wheels_carry_the_graphs_and_only_their_own_libraries(tmp_path, rela
     package = 'daecore/inference'
     files = {f'{package}/{name}': name.encode() for name in (
         '_scoring/scorer.dll', '_scoring/scorer.so', '_scoring/ettin.onnx', '_scoring/ettin-vulkan.onnx',
-        '_cuda/cufft64_11.dll', '_cuda/libcufft.so', '_cuda/libcurand.so')}
+        '_cuda/cufft64_11.dll', '_cuda/libcufft.so', '_cuda/libcurand.so', '_cuda/search.onnx')}
     for path, data in files.items():
         (tmp_path / 'src' / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / 'src' / path).write_bytes(data)
@@ -287,7 +288,7 @@ def test_gpu_wheels_carry_the_graphs_and_only_their_own_libraries(tmp_path, rela
             assert {k: wheel.read(k) for k in wheel.namelist() if k.startswith(package)} == wanted
     for name, tag in (('_scoring/ettin-vulkan.onnx', 'linux_x86_64'), ('_scoring/scorer.dll', 'win_amd64'),
                       ('_cuda/cufft64_11.dll', 'win_amd64'), ('_scoring/scorer.so', 'manylinux_2_28_x86_64'),
-                      ('_cuda/libcurand.so', 'manylinux_2_28_x86_64')):
+                      ('_cuda/libcurand.so', 'manylinux_2_28_x86_64'), ('_cuda/search.onnx', 'win_amd64')):
         path = tmp_path / 'src' / package / name
         path.unlink()
         with pytest.raises(ValueError, match=f"'{name}'"):

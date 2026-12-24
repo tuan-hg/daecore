@@ -12,7 +12,7 @@ import onnxruntime
 import pytest
 from onnx import TensorProto, helper, numpy_helper
 
-from daecore.inference import providers, word_table
+from daecore.inference import providers, search_graph, word_table
 from daecore.inference.memory_budget import MEMORY_BUDGET, artifact_bytes
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
 from daecore.inference.placement import inspect_placement
@@ -134,10 +134,54 @@ def test_every_other_route_opens_the_file_it_was_given(model, case):
     assert _open(model, chain, opened) == str(model)
 
 
+@pytest.mark.parametrize('case', ['cuda', 'vulkan', 'missing', 'changed', 'another export'])
+def test_only_cuda_takes_the_packaged_steps_and_only_for_their_export(model, tmp_path, monkeypatch, case):
+    lookup, steps = word_table.divided(model.read_bytes())
+    combined = onnx.load_from_string(steps)
+    product = next(node for node in combined.graph.node if node.op_type == 'MatMul')
+    product.op_type, product.domain = 'FusedMatMul', 'com.microsoft'
+    combined.opset_import.append(helper.make_opsetid('com.microsoft', 1))
+    graph, packaged = combined.SerializeToString(), tmp_path / 'search.onnx'
+    if case != 'missing':
+        packaged.write_bytes(graph + b'\0' if case == 'changed' else graph)
+    source = b'another export' if case == 'another export' else model.read_bytes()
+    for name, value in {'GRAPH': packaged, 'GRAPH_SHA256': hashlib.sha256(graph).hexdigest(),
+                        'SOURCE_SHA256': hashlib.sha256(source).hexdigest()}.items():
+        monkeypatch.setattr(search_graph, name, value)
+    opened = []
+
+    def open_session(part, *arguments, **options):
+        opened.append(part)
+        return onnxruntime.InferenceSession(part, *arguments, **options)
+
+    session = _open(model, WEBGPU if case == 'vulkan' else CUDA, SimpleNamespace(InferenceSession=open_session))
+    assert opened == [lookup, graph if case == 'cuda' else steps]
+    feeds = {'input_ids': np.arange(40).reshape(2, 20), 'attention_mask': np.ones((2, 20), 'i8')}
+    expected = onnxruntime.InferenceSession(str(model), providers=[CPU]).run(None, feeds)[0]
+    np.testing.assert_allclose(session.run(None, feeds)[0], expected, rtol=1e-5)
+
+
 def test_the_checked_export_is_the_registered_one():
     files = {item.local_path: item for item in EMBED_MODEL_SPECS[EMBEDDER_MODEL_ID].artifacts}
     model = files[word_table.MODEL]
     assert (model.source_sha256, model.local_bytes) == (word_table.MODEL_SHA256, word_table.MODEL_SIZE)
+    assert model.source_sha256 == search_graph.SOURCE_SHA256
+
+
+def test_the_packaged_steps_hold_no_learned_weights():
+    data = search_graph.GRAPH.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == search_graph.GRAPH_SHA256
+    assert b'pkg.torch.onnx.stack_trace' not in data
+    graph = onnx.load_from_string(data).graph
+    assert [item.name for item in (*graph.input, *graph.output)] == [word_table.ROWS, 'attention_mask', 'embeddings']
+    weights = next(item for item in EMBED_MODEL_SPECS[EMBEDDER_MODEL_ID].artifacts if item.local_path == WEIGHTS)
+    for tensor in graph.initializer:
+        if tensor.data_location != TensorProto.EXTERNAL:
+            assert np.prod(tensor.dims) <= 3, tensor.name
+            continue
+        place = {entry.key: entry.value for entry in tensor.external_data}
+        assert place['location'] == WEIGHTS
+        assert int(place['offset']) + int(place['length']) <= weights.local_bytes
 
 
 @pytest.mark.parametrize('caller', ['model process', 'setup check'])
@@ -177,6 +221,7 @@ def test_the_registered_model_keeps_its_vectors_on_a_gpu(tmp_path, monkeypatch, 
             monkeypatch.setenv(key, value)
         failure = inspect_placement(model, chain, scratch_root=tmp_path)
         assert not failure, failure
+        assert chain is WEBGPU or search_graph.combined(model.read_bytes())
         random = np.random.default_rng(1223)
         with device_serialization(chain):
             full, session = _open(model, [CPU]), _open(model, chain)

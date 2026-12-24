@@ -111,12 +111,13 @@ Third-party model artifacts
 
 Daecore downloads the model weights at runtime from the public repositories
 below and verifies the pinned files by checksum. The Windows and Linux wheels
-and source archive include two modified Ettin graphs. One
-(inference/_scoring/ettin.onnx) combines position, attention and activation
+and source archive include three modified model graphs, two of them for Ettin.
+One (inference/_scoring/ettin.onnx) combines position, attention and activation
 operations for CUDA. The other (inference/_scoring/ettin-vulkan.onnx) computes
-the attention masks and attention differently for Vulkan. Both reference the
-original external weights. The model weights and the other model graphs remain
-separate downloads.
+the attention masks and attention differently for Vulkan. The third
+(inference/_cuda/search.onnx) combines the embedding model's operations for
+CUDA. All three reference the original external weights. The model weights and
+the other model graphs remain separate downloads.
 
 - Daecore/embeddinggemma-300m-memory-ft-v2 (Gemma Terms of Use), the embedding
   model, fine-tuned from google/embeddinggemma-300m and exported to ONNX.

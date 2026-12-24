@@ -158,6 +158,7 @@ PUBLIC_MODULES = {
         'daecore.inference.roles.lora_reranker',
         'daecore.inference.roles.reranker_bundle',
         'daecore.inference.roles.reranker_files',
+        'daecore.inference.search_graph',
         'daecore.inference.sequence_budget',
         'daecore.inference.placement',
         'daecore.inference.probe',

@@ -13,59 +13,13 @@ import argparse
 import hashlib
 from pathlib import Path
 
+from graph_rewrite import Rewrite, keep_live
+
 LAYERS, HEADS, HEAD_WIDTH = 22, 12, 64
 MICROSOFT = 'com.microsoft'
 
 
-class _Rewrite:
-    """The source graph's values by name, with the replacements made so far."""
-
-    def __init__(self, graph):
-        self.nodes = list(graph.node)
-        self.producer = {name: node for node in self.nodes for name in node.output}
-        self.readers: dict[str, list] = {}
-        for node in self.nodes:
-            for name in node.input:
-                self.readers.setdefault(name, []).append(node)
-        self.count = 0
-
-    def add(self, operation, inputs, outputs, *, domain='', **attributes):
-        from onnx import helper
-
-        node = helper.make_node(operation, inputs, outputs, name=f'daecore_{self.count}', domain=domain, **attributes)
-        self.count += 1
-        for name in outputs:
-            self.producer[name] = node
-        return outputs[0]
-
-    def up(self, name, *operations):
-        """Follow a value back through one expected chain of operators."""
-        for operation in operations:
-            node = self.producer[name]
-            if node.op_type != operation:
-                raise ValueError(f'Unexpected graph layout: {node.op_type} where {operation} was expected')
-            name = node.input[0]
-        return name
-
-    def reaches(self, name, ancestor):
-        pending, seen = [name], set()
-        while pending:
-            name = pending.pop()
-            if name == ancestor:
-                return True
-            if name in self.producer and name not in seen:
-                seen.add(name)
-                pending.extend(self.producer[name].input)
-        return False
-
-    def reader(self, name, operation):
-        node, = self.readers[name]
-        if node.op_type != operation:
-            raise ValueError(f'Unexpected graph layout: {node.op_type} where {operation} was expected')
-        return node
-
-
-def _masks(rewrite: _Rewrite, distance: str) -> None:
+def _masks(rewrite: Rewrite, distance: str) -> None:
     """Every value is 0 for a visible position or -65504 for a hidden one, as in the source graph."""
     add = rewrite.add
     add('Cast', ['attention_mask'], ['daecore_real'], to=1)
@@ -81,7 +35,7 @@ def _masks(rewrite: _Rewrite, distance: str) -> None:
     add('Mul', ['daecore_global', 'daecore_hidden'], ['daecore_global_mask'])
 
 
-def _attention(rewrite: _Rewrite, softmax, layer: int, masks: dict[str, str]) -> None:
+def _attention(rewrite: Rewrite, softmax, layer: int, masks: dict[str, str]) -> None:
     add, producer = rewrite.add, rewrite.producer
     biased = producer[softmax.input[0]]
     product = producer[rewrite.up(softmax.input[0], 'Add', 'Mul')]
@@ -116,32 +70,6 @@ def _attention(rewrite: _Rewrite, softmax, layer: int, masks: dict[str, str]) ->
         [result.output[0]], domain=MICROSOFT, num_heads=HEADS, scale=HEAD_WIDTH ** -0.5)
 
 
-def _live(graph, producer) -> None:
-    """Keep what the score reads, in order, with the recorded shapes that let the runtime reuse buffers."""
-    used, emitted, ordered = set(), set(), []
-    pending = [(result.name, False) for result in graph.output]
-    while pending:
-        name, ready = pending.pop()
-        node = producer.get(name)
-        if ready:
-            if node.output[0] not in emitted:
-                emitted.update(node.output)
-                ordered.append(node)
-        elif name and name not in used:
-            used.add(name)
-            if node is not None:
-                pending.append((name, True))
-                pending.extend((item, False) for item in reversed(node.input))
-    for field, kept in ((graph.node, ordered),
-                        (graph.value_info, [v for v in graph.value_info if v.name in emitted]),
-                        (graph.initializer, [v for v in graph.initializer if v.name in used])):
-        del field[:]
-        field.extend(kept)
-    # The exporter attaches training-machine paths and stack traces to every node.
-    for node in graph.node:
-        node.ClearField('metadata_props')
-
-
 def corrected_graph(source: bytes) -> bytes:
     """The packaged graph, derived only from the registered export."""
     import numpy as np
@@ -154,7 +82,7 @@ def corrected_graph(source: bytes) -> bytes:
         raise ValueError('Not the registered Vulkan graph. Requalify the scorer before building for another one.')
     model = onnx.load_model_from_string(source)
     graph = model.graph
-    rewrite = _Rewrite(graph)
+    rewrite = Rewrite(graph)
 
     # |row - column| in FP32, just before the source graph casts it back to integers for a comparison.
     distance, = [node.output[0] for node in rewrite.nodes if node.op_type == 'Abs']
@@ -180,7 +108,7 @@ def corrected_graph(source: bytes) -> bytes:
                         'daecore_heads': np.array([0, 0, HEADS, HEAD_WIDTH], np.int64),
                         'daecore_joined': np.array([0, 0, HEADS * HEAD_WIDTH], np.int64)}.items():
         graph.initializer.append(numpy_helper.from_array(np.asarray(value), name))
-    _live(graph, rewrite.producer)
+    keep_live(graph, rewrite.producer)
     if any(node.op_type in {'Softmax', 'Where', 'And', 'GatherND'} for node in graph.node):
         raise ValueError('The source masks are still in use')
     model.opset_import.append(helper.make_opsetid(MICROSOFT, 1))
