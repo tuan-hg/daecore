@@ -19,7 +19,7 @@ from daecore.time_utils import utc_now
 def searchable(monkeypatch, tmp_path):
     """An installation where nothing stands in the way of a real search."""
     monkeypatch.setattr('daecore.enablement.sentinel_state', lambda **_kw: 'enabled')
-    monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: True)
+    monkeypatch.setattr('daecore.storage.index.pointer.index_exists', lambda _path: True)
     monkeypatch.setattr('daecore.memory.forget.unresolved_forget_requests', lambda _config: [])
     monkeypatch.setattr('daecore.assurance.integrity.breach.BreachWatcher.assert_recall_allowed', lambda _self: None)
     return SimpleNamespace(index_path=tmp_path / 'index.db')
@@ -50,7 +50,7 @@ def test_a_turned_off_installation_runs_no_search(searchable, monkeypatch):
 
 
 def test_an_installation_with_nothing_indexed_runs_no_search(searchable, monkeypatch):
-    monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: False)
+    monkeypatch.setattr('daecore.storage.index.pointer.index_exists', lambda _path: False)
     assert update_proof.no_search_reason(searchable) == 'nothing is indexed yet'
 
 

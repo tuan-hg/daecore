@@ -28,7 +28,8 @@ class MemoryProjection:
         record itself is already durable and the next full reindex reconciles.
         """
         from daecore.memory import index_projection
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
+        from daecore.storage.index.generations import lease
 
         cfg = self.config()
         db_path = str(cfg.index_path)
@@ -38,8 +39,8 @@ class MemoryProjection:
         # exists yet, leave the obligation pending: a first build may already have
         # passed its memory snapshot, so acknowledging here could lose the record
         # when that build publishes.
-        with gens.memory_projection_lease(cfg.index_path):
-            if not gens.index_exists(cfg.index_path):
+        with lease.memory_projection_lease(cfg.index_path):
+            if not pointer.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
         # index_exists resolves the pointer: the generational layout retires the
         # bare index.db, so a raw Path(db_path).exists() gate would always be False
@@ -68,8 +69,8 @@ class MemoryProjection:
             vec = next(iter(embedding))
         vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
         roots = self._citation_roots(record)
-        with gens.memory_projection_lease(cfg.index_path) as window:
-            if not gens.index_exists(cfg.index_path):
+        with lease.memory_projection_lease(cfg.index_path) as window:
+            if not pointer.index_exists(cfg.index_path):
                 raise ProjectionDeferred('serving index disappeared before projection')
             conn = connections.open_db(db_path)
             try:
@@ -92,12 +93,13 @@ class MemoryProjection:
         short write connection under the publication lease, like an upsert's."""
         from daecore.memory import index_projection
         from daecore.memory.projection_outbox import ProjectionDeferred
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
+        from daecore.storage.index.generations import lease
 
         cfg = self.config()
         roots = self._citation_roots(record)
-        with gens.memory_projection_lease(cfg.index_path) as window:
-            if not gens.index_exists(cfg.index_path):
+        with lease.memory_projection_lease(cfg.index_path) as window:
+            if not pointer.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
             conn = connections.open_db(str(cfg.index_path))
             try:
@@ -113,15 +115,16 @@ class MemoryProjection:
         This opens a short write connection. A later full reindex can retry a failed removal from the store.
         """
         from daecore.memory import index_projection
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
+        from daecore.storage.index.generations import lease
 
         self._embedding_handoff.discard_record(memory_id)
         cfg = self.config()
         db_path = str(cfg.index_path)
         from daecore.memory.projection_outbox import ProjectionDeferred
 
-        with gens.memory_projection_lease(cfg.index_path) as window:
-            if not gens.index_exists(cfg.index_path):
+        with lease.memory_projection_lease(cfg.index_path) as window:
+            if not pointer.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
             conn = connections.open_db(db_path)
             try:

@@ -7,7 +7,7 @@ import pytest
 
 from daecore.retrieval import rebuild
 from daecore.storage.index import connections, pointer
-from daecore.storage.index import generations as gens
+from daecore.storage.index.generations import publication
 from daecore.workspace.registry import load_registry
 from tests.indexing.test_ledger_candidate import _note, _Workspaces
 
@@ -21,24 +21,24 @@ def _flip_then_fail_commit(monkeypatch):
     durable rename — and the injected failure then reports exactly what a
     post-replacement readback error reports: ``committed=True``.
     """
-    real_commit = gens.commit_generation
+    real_commit = publication.commit_generation
 
     def _commit(base, built, **kwargs):
         real_commit(base, built, **kwargs)
-        raise gens.PointerDurabilityError(
+        raise publication.PointerDurabilityError(
             'injected readback failure after the replacement', committed=True,
         )
 
-    monkeypatch.setattr(gens, 'commit_generation', _commit)
+    monkeypatch.setattr(publication, 'commit_generation', _commit)
 
 
 def _fail_before_commit(monkeypatch):
     """A commit that fails before the replacement is ever attempted."""
 
     def _commit(base, built, **kwargs):
-        raise gens.IndexIntegrityError('injected pre-commit verification failure')
+        raise publication.IndexIntegrityError('injected pre-commit verification failure')
 
-    monkeypatch.setattr(gens, 'commit_generation', _commit)
+    monkeypatch.setattr(publication, 'commit_generation', _commit)
 
 
 # ---------------------------------------------------------------------------
@@ -53,10 +53,10 @@ def test_a_scoped_refresh_keeps_the_generation_each_side_of_the_switch(tmp_path,
     work.write('ws-a', 'guide.md', _note('After'))
     if switched:
         _flip_then_fail_commit(monkeypatch)
-        error = gens.PointerDurabilityError
+        error = publication.PointerDurabilityError
     else:
         _fail_before_commit(monkeypatch)
-        error = gens.IndexIntegrityError
+        error = publication.IndexIntegrityError
 
     with pytest.raises(error):
         rebuild.rebuild_index(work.config, load_registry(), workspace_id='ws-a')

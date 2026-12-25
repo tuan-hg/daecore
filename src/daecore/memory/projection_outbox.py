@@ -198,10 +198,9 @@ class IndexQueryWithdrawalJournal:
 
         :meth:`apply` takes the lease and checks each one again, so a row read during a switch is safe to act on.
         """
-        from daecore.storage.index import connections
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import connections, pointer
 
-        if not gens.index_exists(self.index_path):
+        if not pointer.index_exists(self.index_path):
             return []
         conn = connections.open_db_readonly(self.index_path, allow_wal=True, metadata_only=True)
         try:
@@ -238,11 +237,11 @@ class IndexQueryWithdrawalJournal:
         deletion remains independently idempotent; the index acknowledgement
         commits only after it returns.
         """
-        from daecore.storage.index import connections
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import connections, pointer
+        from daecore.storage.index.generations import lease
 
-        with gens.generation_lease(self.index_path):
-            if not gens.index_exists(self.index_path):
+        with lease.generation_lease(self.index_path):
+            if not pointer.index_exists(self.index_path):
                 return False
             conn = connections.open_db(self.index_path)
             try:
@@ -486,7 +485,7 @@ class OutboxDrainer:
         from daecore.memory.canonical.access_lock import StoreAccessBusyError
         from daecore.memory.canonical.errors import MemoryStoreLockTimeout
         from daecore.security.key_material import KeyMaterialUnavailableError
-        from daecore.storage.index.generations import GenerationLeaseHeldError
+        from daecore.storage.index.generations.lease import GenerationLeaseHeldError
         from daecore.storage.index.key import IndexKeyUnavailable
 
         # Expected resource ownership waits already have their own
@@ -516,7 +515,7 @@ class OutboxDrainer:
         return False
 
     def _drain_query_withdrawals(self, *, limit: int) -> int:
-        from daecore.storage.index.generations import GenerationLeaseHeldError
+        from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
         journal = self.withdrawal_journal
         consumer = self.withdraw_results

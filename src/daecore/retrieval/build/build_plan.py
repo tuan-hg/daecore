@@ -50,10 +50,10 @@ def current_settings(config, registry, *, approved: bool):
 def select_refresh(config, registry, refresh: RefreshRequest, *, workspace_id, approved: bool):
     """Return the workspace a refresh takes, whether it builds cold, and whether the settings need a whole new index."""
     from daecore.config import hard_refresh_required
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates
 
     hard_refresh = not approved and hard_refresh_required(config)
-    waiting = generations.next_generation_candidate(Path(config.index_path)) if hard_refresh else None
+    waiting = candidates.next_generation_candidate(Path(config.index_path)) if hard_refresh else None
     if refresh.root is not None:
         workspace_id = _workspace_at(config, registry, refresh.root, workspace_id, hard_refresh=hard_refresh, waiting=waiting)
     # A missing or incompatible predecessor can still have a compatible unfinished first build.
@@ -64,13 +64,13 @@ def select_refresh(config, registry, refresh: RefreshRequest, *, workspace_id, a
 def _workspace_at(config, registry, path, expected, *, hard_refresh: bool, waiting) -> str | None:
     """The workspace registered at ``path``. Only a refresh the settings require may go on without one, and not while
     an unfinished candidate waits."""
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates
     from daecore.workspace.scope import workspace_owning_path
 
     selected = workspace_owning_path(registry, path)
     if selected is None:
         if waiting:
-            generations.refuse_next_generation_candidate(Path(config.index_path))
+            candidates.refuse_next_generation_candidate(Path(config.index_path))
         if expected is None and hard_refresh:
             return None
     elif expected is None or expected == selected.workspace_id:

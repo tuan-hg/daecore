@@ -14,7 +14,8 @@ from unittest import mock
 import pytest
 
 from daecore.server.lifecycle import ServingContext
-from daecore.storage.index import connections, file_ledger, generations
+from daecore.storage.index import connections, file_ledger, pointer
+from daecore.storage.index.generations import lease, retention
 from daecore.workspace.registry import load_registry
 from tests._helpers.workspace_registry import save_registry
 from tests.indexing.test_sweep import (
@@ -459,7 +460,7 @@ def test_an_index_fault_precedes_each_served_document_write(tmp_path, monkeypatc
     cfg = workspace.config
     before = _stored_files(workspace), workspace.workspace()
     with ServingContext(cfg) as serving:
-        serving.readiness.record_index_fault(generations.generation_token(cfg.index_path), 'damaged index')
+        serving.readiness.record_index_fault(pointer.generation_token(cfg.index_path), 'damaged index')
         assert serving.file_turns.foreground(cfg, keys[0], embed=_embed) is None
         assert serving.file_turns.drain_pass(cfg, embed=_embed).end == 'index-fault'
         assert serving.file_turns.observe(cfg, keys[1], embed=_embed) == 'index-fault'
@@ -523,7 +524,7 @@ def test_edit_marked_before_publication_takes_its_turn_on_the_new_generation(tmp
         assert new != old and _texts(new, key) and not _texts(old, key)
         if collect:
             # The idle dispatcher last opened A. Its payload root and descriptor must be reclaimable now.
-            generations.prune_generations(cfg.index_path, keep=1)
+            retention.prune_generations(cfg.index_path, keep=1)
             assert not old.exists()
 
         revised = _NOTE + b'\nThe replacement generation owns this edit.\n'
@@ -539,7 +540,7 @@ def test_edit_marked_before_publication_takes_its_turn_on_the_new_generation(tmp
         # Shutdown releases the last generation that actually applied a turn as well.
         rebuild_index(load_config(repo_root=workspace.root), load_registry(), cold=True)
         assert resolve_index_path(cfg.index_path) != new
-        generations.prune_generations(cfg.index_path, keep=1)
+        retention.prune_generations(cfg.index_path, keep=1)
         assert not new.exists()
 
 
@@ -584,7 +585,7 @@ def test_an_edit_is_durable_before_the_watchers_quiet_window_ends(tmp_path, monk
 
 
 def _hold_generation(base, channel):
-    with channel, generations.generation_lease(base):
+    with channel, lease.generation_lease(base):
         channel.send('held')
         assert channel.recv() == 'release'
 
@@ -814,9 +815,9 @@ def test_turning_discovery_off_holds_a_whole_workspace_loss_until_sync(tmp_path,
         held = serving.file_turns.check_workspace(workspace.config, trigger='policy')
         assert held.end == 'held'
         assert set(_stored_files(workspace)) == set(files)
-        before = generations.generation_token(workspace.config.index_path)
+        before = pointer.generation_token(workspace.config.index_path)
         assert cmd_sync(Namespace(sync_mode='manual')) == 0
-        assert generations.generation_token(workspace.config.index_path) == before
+        assert pointer.generation_token(workspace.config.index_path) == before
         assert not _stored_files(workspace)
 
 
@@ -872,7 +873,7 @@ def test_a_settings_save_updates_membership_in_the_served_generation(tmp_path, m
     from tests.indexing.test_sweep import _Embedder
 
     workspace = _Workspace(tmp_path, {'keep.md': _NOTE, 'hide.md': _NOTE}, stanza='')
-    initial = generations.generation_token(workspace.config.index_path)
+    initial = pointer.generation_token(workspace.config.index_path)
     with ServingContext(workspace.config) as serving:
         monkeypatch.setattr(ServingContext, 'delta_embedder', _Embedder())
         observer = ConfigObserver(serving=serving, baseline_doc=load_authority_document(),
@@ -890,7 +891,7 @@ def test_a_settings_save_updates_membership_in_the_served_generation(tmp_path, m
         events = [json.loads(line) for line in (settings.parent / 'reindex_events.jsonl').read_text().splitlines()]
         assert any(row['kind'] == 'config_rebuild_queued' and row['scope'] == 'ws-a' for row in events)
         assert events[-1]['kind'] == 'config_noop'
-        assert generations.generation_token(workspace.config.index_path) == initial
+        assert pointer.generation_token(workspace.config.index_path) == initial
 
 
 @pytest.mark.parametrize('change', ['settings', 'ignore'])
@@ -924,7 +925,7 @@ def test_file_turns_wait_while_another_writer_holds_the_generation(tmp_path):
     before = _stored_files(workspace)
 
     with ServingContext(config) as serving:
-        with generations.generation_lease(config.index_path):
+        with lease.generation_lease(config.index_path):
             assert serving.file_turns.foreground(config, second, embed=_embed, now=_T0) is None
             assert serving.file_turns.drain(config, embed=_embed, now=_T0) == {}
             assert _stored_files(workspace) == before
@@ -943,7 +944,7 @@ def test_a_drain_reports_what_it_finished_before_another_writer_took_the_generat
         with ExitStack() as other_writer:
             def take_lease(key, action):
                 assert (key, action) == (first, 'indexed')
-                other_writer.enter_context(generations.generation_lease(config.index_path))
+                other_writer.enter_context(lease.generation_lease(config.index_path))
 
             assert serving.file_turns.drain(config, embed=_embed, now=_T0, on_turn=take_lease) == {'indexed': 1}
             assert workspace.row(second) == waiting
@@ -1065,7 +1066,7 @@ def test_a_waiting_foreground_key_gets_the_writer_after_the_current_background_f
 
     def embed(chunks):
         assert thread_state.writing
-        with pytest.raises(generations.GenerationLeaseHeldError), generations.generation_lease(workspace.config.index_path):
+        with pytest.raises(lease.GenerationLeaseHeldError), lease.generation_lease(workspace.config.index_path):
             pytest.fail('a second writer acquired the generation inside a file turn')
         if get_ident() != foreground_thread and not first_read.is_set():
             first_read.set()
@@ -1077,7 +1078,7 @@ def test_a_waiting_foreground_key_gets_the_writer_after_the_current_background_f
         background.append(key)
         if key == keys[0]:
             assert not thread_state.writing
-            with generations.generation_lease(workspace.config.index_path), workspace.connect() as conn:
+            with lease.generation_lease(workspace.config.index_path), workspace.connect() as conn:
                 rows = file_ledger.read_files(conn, 'ws-a')
                 assert rows[key].pending is None
                 assert {k for k, row in rows.items() if row.pending} == set(keys[1:])

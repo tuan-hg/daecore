@@ -94,7 +94,7 @@ def _file_entry(item):
 def _decisions(rows, *, source_path, include_all, review, daemon_alive):
     from daecore.retrieval.workspace_resolution import serving_workspace_ids
     from daecore.storage.index import connections, file_ledger
-    from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
+    from daecore.storage.index.pointer import capture_generation_snapshot, observed_index_base
 
     corpus = [row for row in rows if row['kind'] == 'corpus']
     selection = None

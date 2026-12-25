@@ -8,7 +8,8 @@ from pathlib import Path
 from daecore.retrieval.build import candidate, ledger_publication, state
 from daecore.retrieval.build.build_plan import Plan
 from daecore.schema_versions import INDEX_SCHEMA_VERSION
-from daecore.storage.index import connections, generations, metadata
+from daecore.storage.index import connections, metadata
+from daecore.storage.index.generations import candidates
 
 
 class AdoptionProbe:
@@ -42,13 +43,13 @@ class AdoptionProbe:
         with closing(connections.open_db_readonly(path, encryption_key=self._request.target_encryption_key,
                                                   metadata_only=True, allow_wal=True)) as stopped:
             if metadata.get_meta(stopped, 'schema_version') != str(INDEX_SCHEMA_VERSION):
-                generations.refuse_next_generation_candidate(self._base)
+                candidates.refuse_next_generation_candidate(self._base)
             handoff = state.read_ledger_handoff(stopped)
             if handoff is None:
-                generations.refuse_next_generation_candidate(self._base)
+                candidates.refuse_next_generation_candidate(self._base)
             basis = handoff.basis_json or state.read_ledger_build_record(stopped).basis_json
             if json.loads(basis)['requested_workspace'] != self._request.requested_workspace:
-                generations.refuse_next_generation_candidate(self._base)
+                candidates.refuse_next_generation_candidate(self._base)
 
 
 __all__ = ['AdoptionProbe']

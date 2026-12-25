@@ -50,14 +50,14 @@ from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
 from daecore.storage.index import file_ledger
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 from daecore.storage.index.file_ledger import LedgerFile
-from daecore.storage.index.generations import (
-    BuildPriorityFenceError,
-    GenerationLeaseHeldError,
-    GenerationSnapshotChangedError,
+from daecore.storage.index.generations.build_priority import BuildPriorityFenceError
+from daecore.storage.index.generations.lease import GenerationLeaseHeldError
+from daecore.storage.index.generations.publication import (
     IndexIntegrityError,
     PointerDurabilityError,
 )
 from daecore.storage.index.key import IndexKeyUnavailable
+from daecore.storage.index.pointer import GenerationSnapshotChangedError
 from daecore.time_utils import utc_now
 
 

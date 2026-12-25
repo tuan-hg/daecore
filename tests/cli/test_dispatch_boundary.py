@@ -380,7 +380,7 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
 def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     crash_home, monkeypatch, capsys,
 ):
-    from daecore.storage.index.generations import refuse_next_generation_candidate
+    from daecore.storage.index.generations.candidates import refuse_next_generation_candidate
     from daecore.storage.index.pointer import generation_path
 
     base = crash_home / 'index.db'
@@ -416,7 +416,7 @@ def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
     error_name,
     heading,
 ):
-    from daecore.storage.index.generations import BuildPriorityFenceError
+    from daecore.storage.index.generations.build_priority import BuildPriorityFenceError
     from daecore.storage.index.pointer import GenerationSchemaError
 
     error = (

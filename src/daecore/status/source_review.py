@@ -40,7 +40,7 @@ def _snapshot(config):
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.memory.support_reads import upkeep_snapshot
     from daecore.storage.index import connections
-    from daecore.storage.index.generations import capture_generation_snapshot
+    from daecore.storage.index.pointer import capture_generation_snapshot
 
     path = capture_generation_snapshot(config.index_path).path
     with ExitStack() as stack:

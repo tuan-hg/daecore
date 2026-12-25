@@ -20,7 +20,8 @@ from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, Outbox
 from daecore.memory.projection_readback import read_projection_rows, require_projection_profile
 from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.index import connections, model_policy
-from daecore.storage.index.generations import generation_lease, index_exists
+from daecore.storage.index.generations.lease import generation_lease
+from daecore.storage.index.pointer import index_exists
 
 # How many imported files share one index save. Opening and closing the index costs far more than checking a file.
 _FILES_PER_SAVE = 100

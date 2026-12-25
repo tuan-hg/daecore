@@ -15,8 +15,9 @@ from daecore.config import load_config
 from daecore.retrieval.rebuild import rebuild_index
 from daecore.security.key_material import derive_index_key, derive_project_key
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.index import diagnostics, generations
+from daecore.storage.index import diagnostics
 from daecore.storage.index.connections import open_db_readonly, snapshot_index_copy
+from daecore.storage.index.generations import candidates, lease, publication, retention
 from daecore.storage.index.payloads import read_text_payloads, reference_batches, verify_payloads
 from daecore.storage.index.pointer import generation_activation_marker, pointer_path
 from daecore.storage.index.shared_generations import collect_shared_storage
@@ -87,7 +88,7 @@ def observed(homes):
                       descriptors={}, catalogs={},
                       root_controls={directory.name: {p.name: p.read_bytes() for p in directory.iterdir()}
                                      for directory in base.parent.glob(base.name + '.objects-*.enc.roots')})
-        for generation in [*(p for _, p in generations.numeric_generations(base)), base]:
+        for generation in [*(p for _, p in retention.numeric_generations(base)), base]:
             if generation.is_file():
                 with closing(open_db_readonly(generation, allow_wal=True)) as db:
                     result['descriptors'][generation.name] = database_state(db)
@@ -127,7 +128,7 @@ def drain_and_read(base, key):
                 break
         else:
             pytest.fail(f'shared retrieval cleanup did not drain within 30 seconds: {results!r}')
-    for _, path in generations.numeric_generations(base):
+    for _, path in retention.numeric_generations(base):
         with closing(open_db_readonly(path, allow_wal=True)) as reader:
             verify_payloads(reader)
 
@@ -184,11 +185,11 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
         if topology == 'retained':
             with offline_store_operation(PUBLICATION_OPERATION_TYPE):
                 rebuild_index(config, load_registry(), cold=True, persist_workspace_availability=False)
-                old, = [path for _, path in generations.numeric_generations(base)]
-                with generations.generation_lease(base):
-                    current = generations.begin_generation(base)
+                old, = [path for _, path in retention.numeric_generations(base)]
+                with lease.generation_lease(base):
+                    current = candidates.begin_generation(base)
                     snapshot_index_copy(old, current)
-                    generations.commit_generation(base, current)
+                    publication.commit_generation(base, current)
             drain_and_read(base, key)
             with closing(open_db_readonly(current, allow_wal=True)) as serving:
                 assert serving.execute('SELECT scope FROM citation_statuses WHERE memory_id=?', (holder,)).fetchone()[0] == 'ws-original'

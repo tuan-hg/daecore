@@ -15,8 +15,8 @@ from daecore.inference.model import registry
 from daecore.inference.roles import embedding
 from daecore.memory import index_projection
 from daecore.server import lifecycle, model_residency
-from daecore.storage.index import connections
-from daecore.storage.index import generations as gens
+from daecore.storage.index import connections, pointer
+from daecore.storage.index.generations import lease
 from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.records import commit_test_records, make_record
@@ -150,7 +150,7 @@ def test_projection_commits_before_releasing_the_generation_lease(serving, monke
     base = serving.config().index_path
     publish_index(base)
     record = make_record('one leased projection')
-    original_lease, original_project = gens.generation_lease, index_projection.project_record
+    original_lease, original_project = lease.generation_lease, index_projection.project_record
     local = threading.local()
     verified = threading.Event()
 
@@ -172,7 +172,7 @@ def test_projection_commits_before_releasing_the_generation_lease(serving, monke
         original_project(*args, **kwargs)
         local.projected = True
 
-    monkeypatch.setattr(gens, 'generation_lease', observed_lease)
+    monkeypatch.setattr(lease, 'generation_lease', observed_lease)
     monkeypatch.setattr(index_projection, 'project_record', project)
     store = serving.memory_store()
     persist(store, record)
@@ -204,7 +204,7 @@ def test_absent_index_keeps_the_obligation_until_a_valid_generation_exists(servi
     pending = store.database.pending_projection()
     assert len(pending) == 1 and pending[0].record_id == record.id
     assert pending[0].attempts == 0
-    assert not gens.index_exists(base)
+    assert not pointer.index_exists(base)
     publish_index(base)
     serving.notify_projection()
     wait_for_projection(store)

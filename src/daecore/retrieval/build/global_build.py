@@ -107,8 +107,7 @@ def existing_index_is_populated(db_path: str) -> bool:
     class over FULL.
     """
     p = Path(db_path)
-    from daecore.storage.index.generations import index_exists
-    from daecore.storage.index.pointer import GenerationActivationError
+    from daecore.storage.index.pointer import GenerationActivationError, index_exists
     try:
         if not index_exists(p):
             return False

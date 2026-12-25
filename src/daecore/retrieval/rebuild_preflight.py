@@ -23,11 +23,12 @@ def stopped_build(config) -> StoppedBuild | None:
     One that cannot be read is no reason to stop: the refresh checks everything
     that it reuses.
     """
-    from daecore.storage.index import connections, generations, pointer
+    from daecore.storage.index import connections, pointer
+    from daecore.storage.index.generations import candidates
 
     base = Path(config.index_path)
     try:
-        candidate, served = generations.next_generation_candidate(base), pointer.resolve_index_path(base)
+        candidate, served = candidates.next_generation_candidate(base), pointer.resolve_index_path(base)
         if candidate is None:
             return None
         with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:

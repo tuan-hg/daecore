@@ -145,11 +145,8 @@ def _pinned_sources(store, *, wait_for_lease=True):
     """
     from daecore.storage.index.connections import open_db_readonly
     from daecore.storage.index.document_reads import retained_document_texts
-    from daecore.storage.index.generations import (
-        GenerationLeaseHeldError,
-        generation_lease,
-        index_exists,
-    )
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
+    from daecore.storage.index.pointer import index_exists
 
     deadline = _proof_deadline(current_operation_context())
     wait = 0.0

@@ -11,7 +11,7 @@ from daecore.retrieval import rebuild
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.file_turns import Walked
 from daecore.server.lifecycle import ServingContext
-from daecore.storage.index.generations import GenerationLeaseHeldError
+from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 from tests._helpers.two_workspaces import change_entry, receipts, two_workspace_service
 
 

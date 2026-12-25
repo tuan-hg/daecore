@@ -42,28 +42,30 @@ def window(canonical_store_authority, request, monkeypatch):
     scenario = getattr(request, 'param', None)
     owner_config = world.serving.config()
     if scenario == 'index-location':
-        from daecore.storage.index import connections, generations
+        from daecore.storage.index import connections
+        from daecore.storage.index.generations import candidates, publication
 
         owner_config = replace(owner_config, index_path=owner_config.index_path.with_name('requested-index.db'))
         with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-            target = generations.begin_generation(owner_config.index_path)
+            target = candidates.begin_generation(owner_config.index_path)
             with closing(connections.open_db(world.serving.config().index_path)) as source:
                 with closing(connections.open_db(target)) as destination:
                     source.backup(destination)
-            generations.commit_generation(owner_config.index_path, target)
+            publication.commit_generation(owner_config.index_path, target)
     elif scenario == 'signature':
         owner_config = replace(owner_config, registry_signature='c' * 16)
     if scenario == 'generation':
-        from daecore.storage.index import connections, generations
+        from daecore.storage.index import connections
+        from daecore.storage.index.generations import candidates, publication
 
         with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-            target = generations.begin_generation(world.serving.config().index_path)
+            target = candidates.begin_generation(world.serving.config().index_path)
             with closing(connections.open_db(world.serving.config().index_path)) as source:
                 with closing(connections.open_db(target)) as destination:
                     source.backup(destination)
                     destination.execute("UPDATE chunks SET corpus_date='2026-01-02' WHERE id=?", (world.chunk_id,))
                     destination.commit()
-            generations.commit_generation(world.serving.config().index_path, target)
+            publication.commit_generation(world.serving.config().index_path, target)
     monkeypatch.setattr(update_window, 'utc_now', lambda: world.clock[0])
     monkeypatch.setattr(maintenance_identity, 'utc_now', lambda: world.clock[0])
     monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348',

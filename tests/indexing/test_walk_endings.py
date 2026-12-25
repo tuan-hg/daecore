@@ -19,7 +19,8 @@ from daecore.eligibility import survey_walk
 from daecore.retrieval import sweep
 from daecore.retrieval.file_turns import MarkedEdit, Walked
 from daecore.server.lifecycle import ServingContext
-from daecore.storage.index import file_ledger, generations
+from daecore.storage.index import file_ledger
+from daecore.storage.index.generations import lease
 from daecore.workspace.registry import load_registry
 from tests._helpers.workspace_registry import save_registry
 from tests.indexing.test_settled_timer import _publish_next_generation
@@ -67,7 +68,7 @@ def test_a_refused_walk_leaves_the_last_comparison_standing(tmp_path):
     with ServingContext(workspace.config) as serving:
         turns = serving.file_turns
         assert turns.check_workspace(workspace.config, trigger='timer').kind is Walked.COMPLETE
-        with generations.generation_lease(workspace.config.index_path):  # As `daecore refresh` holds it.
+        with lease.generation_lease(workspace.config.index_path):  # As `daecore refresh` holds it.
             assert turns.check_workspace(workspace.config, trigger='policy').kind is Walked.DEFERRED
         assert _tick(turns, workspace.config) is Walked.CURRENT
 
@@ -78,12 +79,12 @@ def test_an_index_taken_while_a_walk_lists_defers_the_walk_or_tells_a_caller_tha
     workspace.write('docs/new.md', _NOTE)
     taken = ExitStack()
     listings = _listing_then(monkeypatch, lambda: len(listings) == 1 and taken.enter_context(
-        generations.generation_lease(workspace.config.index_path)))
+        lease.generation_lease(workspace.config.index_path)))
     with ServingContext(workspace.config) as serving:
         turns = serving.file_turns
         with taken:
             if can_wait:
-                with pytest.raises(generations.GenerationLeaseHeldError):
+                with pytest.raises(lease.GenerationLeaseHeldError):
                     turns.check_workspace(workspace.config, trigger='sync', wait_turn=True)
             else:
                 assert turns.check_workspace(workspace.config, trigger='timer').kind is Walked.DEFERRED

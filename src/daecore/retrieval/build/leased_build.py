@@ -24,7 +24,8 @@ from daecore.retrieval.build.adoption import AdoptionProbe
 from daecore.retrieval.build.after_publication import finish_publication
 from daecore.retrieval.build.build_plan import Plan
 from daecore.retrieval.build.workspaces import ApprovalStale
-from daecore.storage.index import connections, generations, metadata
+from daecore.storage.index import connections, metadata
+from daecore.storage.index.generations import candidates
 from daecore.time_utils import utc_now
 
 
@@ -57,7 +58,7 @@ class LeasedBuild:
 
         ``serving`` is the index served now. ``renew`` embeds everything again unless a stopped candidate continues."""
         adoption = AdoptionProbe(Path(self._config.index_path), self._plan)
-        acquired = generations.adopt_or_begin_generation(Path(self._config.index_path), adopt_probe=adoption)
+        acquired = candidates.adopt_or_begin_generation(Path(self._config.index_path), adopt_probe=adoption)
         if acquired.quarantined:
             term.step('warn', 'Previous candidate kept aside', detail=', '.join(map(str, acquired.quarantined)),
                       stream=sys.stderr)

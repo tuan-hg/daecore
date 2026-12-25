@@ -9,7 +9,7 @@ from mcp.shared.exceptions import MCPError
 
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import content_access, lifecycle, readiness
-from daecore.storage.index import connections, generations, metadata
+from daecore.storage.index import connections, metadata, pointer
 from daecore.storage.index.errors import SchemaMismatchError
 from tests._helpers.serving_index import config_for_index, publish_index
 from tests.server.test_first_build_async import _prepared_models
@@ -126,7 +126,7 @@ def test_a_fault_recorded_before_warm_up_neither_settles_it_nor_outlives_a_repai
         run_background=lambda _name, driver: drivers.append(driver) or True,
     )
     coordinator = readiness.ReadinessCoordinator(serving)
-    faulty = generations.generation_token(base)
+    faulty = pointer.generation_token(base)
     coordinator.record_index_fault(faulty, 'Index has chunks but no vec_chunks table.')
     assert coordinator.snapshot().index_faulted
     coordinator.begin()
@@ -144,5 +144,5 @@ def test_an_index_fault_never_hides_an_earlier_failure_of_another_kind(tmp_path)
     publish_index(base)
     coordinator = readiness.ReadinessCoordinator(SimpleNamespace(config=lambda: config_for_index(base)))
     coordinator.begin(locked_reason='the keychain is locked')
-    coordinator.record_index_fault(generations.generation_token(base), 'Index has chunks but no vec_chunks table.')
+    coordinator.record_index_fault(pointer.generation_token(base), 'Index has chunks but no vec_chunks table.')
     assert coordinator.snapshot().failure_class == readiness.FAILURE_LOCKED

@@ -23,7 +23,7 @@ from daecore.retrieval import embedders, freshness, ingest_governor, rebuild
 from daecore.retrieval.build import global_build
 from daecore.retrieval.build.loss_checks import EmptyRebuildError
 from daecore.storage.index import connections, metadata
-from daecore.storage.index.generations import GenerationCandidateExistsError
+from daecore.storage.index.generations.candidates import GenerationCandidateExistsError
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -119,13 +119,14 @@ def test_build_callers_enter_once_under_the_generation_lease(tmp_path, monkeypat
     from daecore.inference.residency import ResidencyMode
     from daecore.retrieval import rebuild, resource_posture
     from daecore.server.lifecycle import ServingContext
-    from daecore.storage.index import file_ledger, generations
+    from daecore.storage.index import file_ledger
+    from daecore.storage.index.generations import lease
 
     config = _single_workspace(tmp_path, {'a.md': '# A\n\nA decision and its reasons.\n'})
     base = config.index_path
     _build_global(config, load_registry())
     served = read_pointer(base)
-    real_lease = generations.generation_lease
+    real_lease = lease.generation_lease
     with real_lease(base), closing(connections.open_db(served.path)) as conn:
         file_ledger.mark(conn, 'ws-a', {'docs/a.md': 'read'}, '2026-11-25T12:00:00Z')
         conn.commit()
@@ -133,12 +134,12 @@ def test_build_callers_enter_once_under_the_generation_lease(tmp_path, monkeypat
         assert pending.pending == 'read'
 
     acquire = mock.Mock(wraps=real_lease)
-    monkeypatch.setattr(generations, 'generation_lease', acquire)
+    monkeypatch.setattr(lease, 'generation_lease', acquire)
     leased_build = rebuild.rebuild_index_leased
     scopes = []
 
     def build_under_lease(*args, workspace_id=None, **options):
-        with pytest.raises(generations.GenerationLeaseHeldError), real_lease(base):
+        with pytest.raises(lease.GenerationLeaseHeldError), real_lease(base):
             pytest.fail('the caller entered the build without its lease')
         scopes.append(workspace_id)
         return leased_build(*args, workspace_id=workspace_id, **options)
@@ -162,7 +163,7 @@ def test_build_callers_enter_once_under_the_generation_lease(tmp_path, monkeypat
         if caller == 'daemon':
             assert run() is False
         else:
-            with pytest.raises(generations.GenerationLeaseHeldError):
+            with pytest.raises(lease.GenerationLeaseHeldError):
                 run()
         acquire.assert_called_once_with(base)
         assert scopes == []
@@ -748,7 +749,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
 # Build-core contracts re-homed from the deleted single-repo `_build_index_core`.
 # These pinned snapshot/restore + empty-guard on the old in-place core; the
 # SOLE core (`build_global_index`) now uses the generational
-# build-then-pointer-flip install (`daecore.storage.index.generations`),
+# build-then-pointer-flip install (`daecore.storage.index.generations.publication`),
 # strictly safer than a temp-build + rename-swap, so the same contracts —
 # "a failed or empty rebuild never destroys a working index" — are re-pinned
 # here on the global path.
@@ -759,7 +760,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     # Atomicity: a mid-build failure (embedder raises) must NOT touch the
     # serving generation. The global core builds into a fresh GENERATION file
     # (index.db.gen-NNNN) and only installs it via an atomic pointer flip on
-    # success (daecore.storage.index.generations); a failure discards the
+    # success (daecore.storage.index.generations.publication); a failure discards the
     # generation and never writes the serving file at all, so the serving
     # generation is byte-identical and the pointer still names it.
     a = tmp_path / "repo-a"
@@ -864,10 +865,10 @@ def test_source_preparation_cancel_stops_at_durable_boundary_and_resumes(
 def test_only_a_build_that_opted_in_steps_aside_for_a_manual_refresh(tmp_path, monkeypatch):
     """One operator command must never cancel another, while automatic work gives way to it."""
     from daecore.retrieval.build.vectors import BuildCancelled
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
     cfg = _single_workspace(tmp_path, {"a.md": "# A\n\nWords for an index.\n"})
-    monkeypatch.setattr(generations, "manual_build_priority_requested_by_other", lambda: True)
+    monkeypatch.setattr(build_priority, "manual_build_priority_requested_by_other", lambda: True)
 
     with pytest.raises(BuildCancelled, match="manual priority"):
         _build_global(cfg, load_registry(), yield_to_manual_priority=True)

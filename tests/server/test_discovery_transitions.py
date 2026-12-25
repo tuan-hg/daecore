@@ -79,7 +79,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
     from daecore.daemon import sync_policy
     from daecore.retrieval import embedders, rebuild
     from daecore.server.lifecycle import ServingContext, close_serving, get_context
-    from daecore.storage.index import connections, file_ledger, generations
+    from daecore.storage.index import connections, file_ledger, pointer
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import CorpusHarness
     from tests._server_test_helpers import configured_server
@@ -220,7 +220,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
         assert _subset(filled, _TAKEN) == _TAKEN and filled['passages'] >= 1
         cfg = load_config(repo_root=root)
         service = harness.serving
-        token = generations.generation_token(cfg.index_path)
+        token = pointer.generation_token(cfg.index_path)
         service.readiness.record_index_fault(token, 'fault in the served generation')
 
         def evidence():
@@ -246,7 +246,7 @@ def test_a_discovered_file_is_followed_from_its_first_event_to_its_deletion(monk
 def test_a_policy_rebuild_leaves_an_unusable_index_to_the_operator(watched_corpus, monkeypatch, operation):
     """A fault belongs to the whole generation whichever policy event discovered it."""
     from daecore.retrieval import rebuild
-    from daecore.storage.index.generations import generation_token
+    from daecore.storage.index.pointer import generation_token
 
     harness = watched_corpus
     monkeypatch.setattr(rebuild, 'rebuild_index', lambda *_a, **_kw: pytest.fail('a background rebuild ran'))
@@ -326,7 +326,7 @@ def _hold_the_index(release):
     import threading
 
     from daecore.config import load_config
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations.lease import generation_lease
 
     taken = threading.Event()
 
@@ -376,7 +376,7 @@ def _contend_during_sync(monkeypatch, phase, release):
 def test_sync_asks_daecore_to_pause_then_checks_once_the_index_is_free(monkeypatch, phase):
     import threading
 
-    from daecore.storage.index.generations import build_priority_path
+    from daecore.storage.index.generations.build_priority import build_priority_path
     from daecore.sync.catchup import catch_up_all
 
     with _served_repository(monkeypatch) as (_, root):

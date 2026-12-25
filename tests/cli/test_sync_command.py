@@ -450,7 +450,7 @@ def test_a_workspace_whose_index_stayed_busy_says_so_and_names_sync(tmp_path, mo
     from contextlib import nullcontext
     from dataclasses import dataclass
 
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
     @dataclass(frozen=True)
     class Config:

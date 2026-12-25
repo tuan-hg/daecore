@@ -293,7 +293,7 @@ def remove_owned(
     """Select once per owner lease; manual approvals retain exact byte checks."""
     from daecore._exclusive_lock import LockHeldError
     from daecore.private_files import control_directory
-    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
 
     groups = {}
     results = {}
@@ -364,7 +364,7 @@ class _FamilyRemoval:
 
     def _remove(self):
         from daecore.storage.index.diagnostics import finish_removal, record_for_primary
-        from daecore.storage.index.generations import remove_generation_family
+        from daecore.storage.index.generations.retention import remove_generation_family
 
         for result in remove_generation_family(self.base, self.primary, authorize=self.authorized, deadline=self.deadline):
             if result.status == 'removed':
@@ -405,7 +405,7 @@ def plan_maintained(home, index_paths):
     """Advance and inspect the same bounded page, before exact execution checks."""
     from daecore.private_files import control_directory
     from daecore.storage.index.diagnostics import maintenance_page
-    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
 
     plan = PrunePlan()
     bases = tuple(Path(path).absolute() for path in index_paths) or (home / 'index.db',)

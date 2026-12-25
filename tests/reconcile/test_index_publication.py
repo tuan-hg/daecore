@@ -8,7 +8,9 @@ import pytest
 
 from daecore import reconcile
 from daecore.storage.index import connections, metadata
-from daecore.storage.index.generations import begin_generation, commit_generation, generation_lease
+from daecore.storage.index.generations.candidates import begin_generation
+from daecore.storage.index.generations.lease import generation_lease
+from daecore.storage.index.generations.publication import commit_generation
 from daecore.storage.index.pointer import GenerationActivationError, pointer_path, read_pointer
 from tests._helpers.serving_index import config_for_index, create_index
 

@@ -9,16 +9,16 @@ import pytest
 
 from daecore.server import lifecycle, model_residency
 from daecore.storage.index import connections, pointer
-from daecore.storage.index import generations as gens
+from daecore.storage.index.generations import candidates, publication
 from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
 def publish(base):
-    staged = gens.begin_generation(base)
+    staged = candidates.begin_generation(base)
     create_index(staged)
-    gens.commit_generation(base, staged)
+    publication.commit_generation(base, staged)
     return json.loads(pointer.pointer_path(base).read_text(encoding='utf-8'))
 
 

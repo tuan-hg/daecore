@@ -501,14 +501,14 @@ def test_a_file_that_keeps_failing_to_read_does_not_hold_back_the_others(folder,
 
 
 def test_a_file_publishes_the_bytes_it_holds_when_the_index_is_written(folder, monkeypatch):
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import lease as index_lease
 
     accepted = '## A\n\nAlpha.\n'
     folder.write('MEMORY.md', accepted)
     folder.sync()
     folder.drain(files=False)
     folder.write('MEMORY.md', '## A\n\nAlpha, edited.\n')
-    lease = generations.generation_lease
+    lease = index_lease.generation_lease
 
     @contextmanager
     def lease_after_the_file_returns(path, *args, **kwargs):
@@ -517,7 +517,7 @@ def test_a_file_publishes_the_bytes_it_holds_when_the_index_is_written(folder, m
         with lease(path, *args, **kwargs):
             yield
 
-    monkeypatch.setattr(generations, 'generation_lease', lease_after_the_file_returns)
+    monkeypatch.setattr(index_lease, 'generation_lease', lease_after_the_file_returns)
     folder.drain()
 
     assert list(_documents(folder.index)) == ['MEMORY.md']

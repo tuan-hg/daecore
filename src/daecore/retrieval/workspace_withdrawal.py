@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from daecore.storage.index import connections, file_ledger, generations, metadata, pointer
+from daecore.storage.index import connections, file_ledger, metadata, pointer
 from daecore.storage.index.document_writers import replace_workspace_documents
+from daecore.storage.index.generations import candidates, lease, publication, retention
 from daecore.storage.index.name_inventory import remove_workspace_inventory
 
 
@@ -42,7 +43,7 @@ def _inventory(connection, workspace_id: str) -> RemovalInventory:
 def removal_inventory(config, workspace_id: str) -> RemovalInventory:
     from daecore.sqlite_identity import read_snapshot
 
-    if not generations.index_exists(config.index_path):
+    if not pointer.index_exists(config.index_path):
         return RemovalInventory(0, (), hashlib.sha256().hexdigest())
     deadline = time.monotonic() + 5.0
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)) as connection:
@@ -72,7 +73,7 @@ class PreparedWithdrawal:
 
     def commit(self) -> None:
         if self.target is not None:
-            generations.commit_generation(self.base, self.target)
+            publication.commit_generation(self.base, self.target)
         self.published = True
 
 
@@ -84,15 +85,15 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
     from daecore.retrieval.build.global_build import discard_generation
 
     base = Path(config.index_path)
-    with generations.generation_lease(base):
-        if not generations.index_exists(base):
+    with lease.generation_lease(base):
+        if not pointer.index_exists(base):
             if expected_inventory is not None and expected_inventory != removal_inventory(config, workspace_id):
                 raise ValueError('indexed files changed after removal approval; review a new plan')
             yield PreparedWithdrawal(base, None)
             return
         serving = pointer.resolve_index_path(base)
-        generations.refuse_next_generation_candidate(base)
-        target = generations.begin_generation(base)
+        candidates.refuse_next_generation_candidate(base)
+        target = candidates.begin_generation(base)
         prepared = PreparedWithdrawal(base, target)
         referenced = False
         try:
@@ -126,13 +127,13 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 conn.close()
             yield prepared
         except BaseException as exc:
-            referenced = generations.generation_may_be_referenced(exc)
+            referenced = publication.generation_may_be_referenced(exc)
             raise
         finally:
             if not prepared.published and not referenced:
                 discard_generation(target)
         if prepared.published:
-            generations.prune_generations(base)
+            retention.prune_generations(base)
 
 
 def plan_removal(entry) -> RemovalPlan:
@@ -262,7 +263,7 @@ def _indexed_leftovers(config, registry) -> set[str]:
     """The workspaces the served index holds and the list does not name."""
     from daecore.retrieval.build.served_evidence import served_workspaces
 
-    if not generations.index_exists(config.index_path):
+    if not pointer.index_exists(config.index_path):
         return set()
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as serving:
         return served_workspaces(serving) - {entry.workspace_id for entry in registry.workspaces}
@@ -328,7 +329,7 @@ def finish_leftover_removal(plan: LeftoverPlan, *, approve: Callable[[int], bool
     key = plan.entry.workspace_id
     if not approve(plan.inventory.chunk_count):
         return {'workspace_id': key, 'cancelled': True}
-    generations.refuse_next_generation_candidate(plan.config.index_path)
+    candidates.refuse_next_generation_candidate(plan.config.index_path)
     if removal_inventory(plan.config, key) != plan.inventory:
         raise ValueError('indexed files changed after removal approval; review a new plan')
     _release_links(plan)

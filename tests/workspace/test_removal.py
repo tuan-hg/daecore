@@ -229,7 +229,7 @@ def test_explicit_removal_takes_over_an_automatic_pending_intent(installation):
 
 def test_declined_removal_leaves_registration_and_corpus_intact(installation):
     first, _second, base, _memory = installation
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations.lease import generation_lease
 
     def decline(count):
         assert count == 1

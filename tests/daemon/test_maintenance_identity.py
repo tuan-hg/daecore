@@ -14,7 +14,7 @@ from daecore.daemon.maintenance.identity import (
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
 from daecore.storage.index import chunk_projection, connections, metadata, schema
-from daecore.storage.index.generations import commit_generation
+from daecore.storage.index.generations.publication import commit_generation
 from tests._helpers.crypto import TEST_KEY
 from tests._helpers.memory_store import store_config
 

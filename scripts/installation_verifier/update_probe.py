@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 
 # Update-state fields that name what is installed; notice timing is left out.
 _PROVENANCE = (
@@ -49,21 +48,6 @@ def _provenance(state):
 
 
 def snapshot(*, verify_vectors=True, expected_additions=None):
-    from daecore.storage.index.generations import GenerationLeaseHeldError
-
-    # Update starts the daemon before returning. Its initial maintenance can
-    # briefly own the generation lease; retry that contention, not other faults.
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            return _snapshot(verify_vectors=verify_vectors, expected_additions=expected_additions)
-        except GenerationLeaseHeldError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.2)
-
-
-def _snapshot(*, verify_vectors, expected_additions=None):
     from daecore.config import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.daemon.update.state import read_pending_update_state, read_update_state
@@ -75,8 +59,7 @@ def _snapshot(*, verify_vectors, expected_additions=None):
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.index import connections, metadata, model_policy
     from daecore.storage.index.citation_reading import read_citation_status_keys
-    from daecore.storage.index.generations import index_exists
-    from daecore.storage.index.pointer import read_pointer
+    from daecore.storage.index.pointer import read_pointer, resolve_index_path
     from daecore.workspace.registry import load_registry_cached
 
     # The predecessor supplies content and identity evidence. Only the candidate
@@ -123,7 +106,7 @@ def _snapshot(*, verify_vectors, expected_additions=None):
         memory_links = {}
         memory_statuses = {}
         embedding = {}
-        if index_exists(config.index_path):
+        if resolve_index_path(config.index_path).exists():
             conn = connections.open_db_readonly(config.index_path, allow_wal=True)
             try:
                 for name in (

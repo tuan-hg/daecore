@@ -157,7 +157,7 @@ def test_n1_add_then_refresh_tags_chunks(tmp_path):
     gidx = home() / "index.db"
     # Generational layout: the build lands in index.db.gen-NNNN + pointer,
     # never the bare logical filename — check through the pointer.
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
     assert index_exists(gidx), "add must build the shared global index"
 
     # Now refresh (the second operator step) -- must succeed in global mode.

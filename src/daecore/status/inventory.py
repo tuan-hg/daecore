@@ -105,7 +105,7 @@ class InventoryReader:
 def read_corpus_inventory(*, serving=None, offline_review=False) -> dict:
     """Group corpus rows once; no payloads, vectors, source walks or writes."""
     from daecore.storage.index import connections
-    from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
+    from daecore.storage.index.pointer import capture_generation_snapshot, observed_index_base
 
     snapshot = capture_generation_snapshot(observed_index_base())
     if not file_probe.path_exists(snapshot.path):

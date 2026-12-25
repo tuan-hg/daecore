@@ -108,7 +108,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.package_build import collect_core_wheels
     from daecore.package_install import PACKAGE_CACHE_NAME
     from daecore.paths import models_home
-    from daecore.storage.index.generations import collect_generation_artifacts
+    from daecore.storage.index.generations.retention import collect_generation_artifacts
     from daecore.subprocesses import collect_failure_logs
 
     return (

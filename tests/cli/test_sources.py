@@ -307,7 +307,7 @@ def test_review_health_reports_a_failed_generation_lookup(source_home, monkeypat
     from types import SimpleNamespace
 
     from daecore.server import review_health
-    from daecore.storage.index.generations import GenerationSnapshotChangedError
+    from daecore.storage.index.pointer import GenerationSnapshotChangedError
 
     def fail(_path):
         raise (GenerationSnapshotChangedError if changing else ValueError)('test lookup')
@@ -1389,7 +1389,7 @@ def test_missing_index_preserves_connections_and_unknown_counts(source_home):
     # capture seam; the connection failure remains real.
     from unittest.mock import patch
 
-    with patch('daecore.storage.index.generations.observed_index_base', return_value=home / 'absent.db'):
+    with patch('daecore.storage.index.pointer.observed_index_base', return_value=home / 'absent.db'):
         result = build_sources_snapshot()
     assert not result['complete']
     assert result['sources'][0]['source_ref']

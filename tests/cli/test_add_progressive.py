@@ -10,7 +10,8 @@ from daecore.cli.commands.add import cmd_add
 from daecore.config import load_config
 from daecore.retrieval import embedders
 from daecore.retrieval.build.residency import INGEST_PERF_META
-from daecore.storage.index import connections, file_ledger, generations, metadata
+from daecore.storage.index import connections, file_ledger, metadata
+from daecore.storage.index.generations import publication
 from daecore.storage.index.pointer import read_pointer
 from daecore.testing import crashpoints
 from daecore.workspace.registry import load_registry
@@ -60,7 +61,7 @@ def test_first_search_precedes_completion_with_the_same_approval(tmp_path, monke
             paragraph = f'The {name} step reads the configuration and records which files it used.\n\n'.encode()
             (root / f'{name}.md').write_bytes(paragraph * (512 * 1024 // len(paragraph) + 1))
     approved = {p.name for p in root.iterdir()}
-    publish = generations.commit_generation
+    publish = publication.commit_generation
     views = []
 
     def observe(*args, **kwargs):
@@ -70,7 +71,7 @@ def test_first_search_precedes_completion_with_the_same_approval(tmp_path, monke
             (root / 'unapproved.md').write_bytes(b'# Later\n\nThis file arrived after approval.')
         return result
 
-    monkeypatch.setattr(generations, 'commit_generation', observe)
+    monkeypatch.setattr(publication, 'commit_generation', observe)
     assert _add(root) == exit_codes.OK
     reply = json.loads(capsys.readouterr().out)
     early, = views
@@ -169,7 +170,7 @@ def test_a_small_add_skips_an_empty_readme_and_serves_the_first_useful_file(tmp_
     (root / 'README.md').write_bytes(b'   \n')
     (root / 'a.md').write_bytes(b'# Start\n\nThe first available document.')
     (root / 'b.md').write_bytes(b'# Later\n\nThe second available document.')
-    publish = generations.commit_generation
+    publish = publication.commit_generation
     views = []
 
     def observe(*args, **kwargs):
@@ -177,7 +178,7 @@ def test_a_small_add_skips_an_empty_readme_and_serves_the_first_useful_file(tmp_
         views.append(_published())
         return result
 
-    monkeypatch.setattr(generations, 'commit_generation', observe)
+    monkeypatch.setattr(publication, 'commit_generation', observe)
     assert _add(root) == exit_codes.OK
     assert views == [({'a.md'}, {'b.md'})]
     assert _published() == ({'a.md', 'b.md'}, set())
@@ -204,7 +205,7 @@ def test_early_search_preserves_an_existing_workspace_and_skips_duplicate_embedd
     assert _add(other) == exit_codes.OK
     _new_workspace(new)
     (new / 'same.md').write_bytes((new / 'README.md').read_bytes())
-    publish = generations.commit_generation
+    publish = publication.commit_generation
     previous = []
     embedded = []
     embed = embedders.embed_passages
@@ -219,7 +220,7 @@ def test_early_search_preserves_an_existing_workspace_and_skips_duplicate_embedd
             previous.append(reader.execute("SELECT id FROM chunks WHERE source_path='existing.md'").fetchone())
         return result
 
-    monkeypatch.setattr(generations, 'commit_generation', observe)
+    monkeypatch.setattr(publication, 'commit_generation', observe)
     monkeypatch.setattr(embedders, 'embed_passages', record)
     assert _add(new) == exit_codes.OK
     with closing(connections.open_db_readonly(load_config().index_path, allow_wal=True)) as reader:
@@ -287,7 +288,7 @@ def test_add_does_not_reclaim_the_model_while_the_first_search_starts(tmp_path, 
     root.mkdir()
     (root / 'README.md').write_bytes(b'# Start here\n\nMigration instructions.')
     (root / 'schedule.md').write_bytes(b'# Later\n\nThe migration schedule.')
-    publish = generations.commit_generation
+    publish = publication.commit_generation
     with model_free_release_stack():
         stage = passage_geometry.stage_embedder_bundle
         ready = passage_geometry.resolve_staged_embedder_bundle
@@ -299,7 +300,7 @@ def test_add_does_not_reclaim_the_model_while_the_first_search_starts(tmp_path, 
             ready.reset_mock()
             return result
 
-        monkeypatch.setattr(generations, 'commit_generation', observe)
+        monkeypatch.setattr(publication, 'commit_generation', observe)
         assert cmd_add(SimpleNamespace(path=str(root), yes=True, json=True)) == exit_codes.OK
         assert ready.called
         stage.assert_not_called()
@@ -354,7 +355,7 @@ def test_an_ignore_exception_removed_during_embedding_withholds_the_file(tmp_pat
 def test_add_refuses_changed_ignore_rules_after_first_publication(tmp_path, monkeypatch, capsys):
     root = tmp_path / 'project'
     _new_workspace(root)
-    publish = generations.commit_generation
+    publish = publication.commit_generation
 
     def change_rules(*args, **kwargs):
         result = publish(*args, **kwargs)
@@ -363,7 +364,7 @@ def test_add_refuses_changed_ignore_rules_after_first_publication(tmp_path, monk
 
     run_git(root, 'init', '-q')
     (root / '.gitignore').write_bytes(b'# initial\n')
-    monkeypatch.setattr(generations, 'commit_generation', change_rules)
+    monkeypatch.setattr(publication, 'commit_generation', change_rules)
     assert _add(root) == exit_codes.PARTIAL
     packet = json.loads(capsys.readouterr().out)
     assert not packet['publication_complete'] and 'ignore' in packet['reason']
@@ -373,7 +374,7 @@ def test_add_refuses_changed_ignore_rules_after_first_publication(tmp_path, monk
     # All files are now excluded. The earlier publication must still be
     # reconciled, rather than reporting an empty folder over searchable rows.
     (root / '.gitignore').write_bytes(b'*.md\n')
-    monkeypatch.setattr(generations, 'commit_generation', publish)
+    monkeypatch.setattr(publication, 'commit_generation', publish)
     assert _add(root) == exit_codes.PARTIAL
     packet = json.loads(capsys.readouterr().out)
     assert not packet['complete'] and not packet['publication_complete']

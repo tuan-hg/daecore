@@ -134,7 +134,7 @@ def test_two_proven_moves_handoff_independently_without_manual_refresh(installat
 
 @follows_a_moved_folder
 def test_maintenance_defers_a_move_without_losing_its_queue_entry(installation):
-    from daecore.storage.index.generations import manual_build_priority
+    from daecore.storage.index.generations.build_priority import manual_build_priority
 
     first, _second, base, _memory = installation
     first = _identified(first)

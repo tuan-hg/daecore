@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from daecore.config import Config
 from daecore.storage.index import chunk_projection, connections, model_policy
-from daecore.storage.index import generations as gens
+from daecore.storage.index.generations import candidates, lease, publication
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 
@@ -42,9 +42,9 @@ def generation_lease_when_free(base, *, timeout=30.0):
     with ExitStack() as held:
         while True:
             try:
-                held.enter_context(gens.generation_lease(base))
+                held.enter_context(lease.generation_lease(base))
                 break
-            except gens.GenerationLeaseHeldError:
+            except lease.GenerationLeaseHeldError:
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.01)
@@ -52,9 +52,9 @@ def generation_lease_when_free(base, *, timeout=30.0):
 
 
 def publish_index(base):
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
-    gens.commit_generation(base, path)
+    publication.commit_generation(base, path)
     return path
 
 

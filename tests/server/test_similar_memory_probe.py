@@ -241,7 +241,7 @@ def test_the_lookup_never_starts_warm_up(duplicate_context, monkeypatch):
 def test_similarity_acquires_the_published_generation_without_loading_models(duplicate_context, monkeypatch):
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates, publication
     from tests._helpers.execution_profile import stamp_embedding_execution
 
     context, store, record = duplicate_context()
@@ -258,13 +258,13 @@ def test_similarity_acquires_the_published_generation_without_loading_models(dup
 
     # A new, empty memory lane must replace the old projection for this lookup,
     # even though no recall or preload has acquired it yet.
-    path = generations.begin_generation(context.config().index_path)
+    path = candidates.begin_generation(context.config().index_path)
     create_index(path)
     with closing(connections.open_db(path)) as conn:
         stamp_embedding_execution(conn)
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        generations.commit_generation(context.config().index_path, path)
+        publication.commit_generation(context.config().index_path, path)
     calls.clear()
     monkeypatch.setattr(model_residency, 'make_embedder',
                         lambda **_kw: pytest.fail('similarity loaded an embedder'))

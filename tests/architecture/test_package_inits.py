@@ -54,6 +54,7 @@ PURPOSE_ONLY = (
     'setup/merge',
     'storage',
     'storage/index',
+    'storage/index/generations',
     'transfer',
     'workspace',
 )

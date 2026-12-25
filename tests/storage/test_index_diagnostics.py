@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 from daecore import _atomic_file
-from daecore.storage.index import chunk_projection, connections, diagnostics, generations, pointer
+from daecore.storage.index import chunk_projection, connections, diagnostics, pointer
 from daecore.storage.index import key as index_key
+from daecore.storage.index.generations import artifacts, candidates, lease, publication, retention
 from daecore.storage.janitor import plan_prune
 from tests._helpers.index_diagnostics import write_diagnostic
 
@@ -87,7 +88,7 @@ def _candidate(path, *, current_schema=True):
 def _rejected(base):
     source = pointer.generation_path(base, 1)
     source.write_bytes(b'failed candidate')
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         diagnostics.quarantine(base, source, reason='rejected')
     [record] = list(diagnostics.records(base))
     return record
@@ -110,8 +111,8 @@ def test_failed_or_insufficient_replacement_never_starts_expiry(tmp_path, clock,
     candidate = pointer.generation_path(base, 1)
     if boundary == 'invalid':
         candidate.write_bytes(b'bad replacement')
-        with pytest.raises(generations.IndexIntegrityError):
-            generations.commit_generation(base, candidate, encryption_key=KEY)
+        with pytest.raises(publication.IndexIntegrityError):
+            publication.commit_generation(base, candidate, encryption_key=KEY)
     else:
         _candidate(candidate, current_schema=boundary != 'integrity-only')
         if boundary == 'pointer-readback':
@@ -123,10 +124,10 @@ def test_failed_or_insufficient_replacement_never_starts_expiry(tmp_path, clock,
                 return read_bytes(path)
 
             monkeypatch.setattr(Path, 'read_bytes', unreadable)
-            with pytest.raises(generations.PointerDurabilityError, match='read back'):
-                generations.commit_generation(base, candidate, encryption_key=KEY)
+            with pytest.raises(publication.PointerDurabilityError, match='read back'):
+                publication.commit_generation(base, candidate, encryption_key=KEY)
         else:
-            generations.commit_generation(base, candidate, encryption_key=KEY)
+            publication.commit_generation(base, candidate, encryption_key=KEY)
     assert diagnostics.record_for_primary(base, rejected.primary).replacement is None
     clock.wall += 40 * 86400
     clock.restart()
@@ -138,8 +139,8 @@ def test_real_verified_publication_starts_calendar_expiry_and_later_writes_survi
     base = tmp_path / 'index.db'
     rejected = _rejected(base)
     built = _candidate(pointer.generation_path(base, 1))
-    with generations.generation_lease(base):
-        generations.commit_generation(base, built, encryption_key=KEY)
+    with lease.generation_lease(base):
+        publication.commit_generation(base, built, encryption_key=KEY)
     record = diagnostics.record_for_primary(base, rejected.primary)
     assert record.replacement['verified_at'] == clock.wall
     deadline = clock.wall + 7 * 86400
@@ -193,7 +194,7 @@ def test_process_death_during_quarantine_resumes_without_touching_reused_source(
     code = '''
 import os, sys
 from pathlib import Path
-from daecore.storage.index import generations
+from daecore.storage.index.generations import candidates, lease
 from daecore.testing import crashpoints
 count = 0
 def die(name):
@@ -203,8 +204,8 @@ def die(name):
         if count == int(sys.argv[2]):
             os._exit(97)
 crashpoints.crashpoint = die
-with generations.generation_lease(Path(sys.argv[1])):
-    generations.adopt_or_begin_generation(Path(sys.argv[1]), adopt_probe=lambda _path: False)
+with lease.generation_lease(Path(sys.argv[1])):
+    candidates.adopt_or_begin_generation(Path(sys.argv[1]), adopt_probe=lambda _path: False)
 '''
     result = subprocess.run([sys.executable, '-c', code, str(base), str(after_members)],
                             capture_output=True, timeout=30)
@@ -222,11 +223,11 @@ with generations.generation_lease(Path(sys.argv[1])):
             'schema': pointer._POINTER_SCHEMA, 'generation': 3,
             'filename': current.name, 'created_at': time.time(),
         }), encoding='utf-8')
-        with generations.generation_lease(base):
-            generations.prune_generations(base, keep=1)
+        with lease.generation_lease(base):
+            retention.prune_generations(base, keep=1)
         assert source.read_bytes() == b'original'
         assert Path(str(source) + '-shm').read_bytes() == b'original-shm'
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         assert list(diagnostics.maintain(base)) == []
     complete = diagnostics.record_for_primary(base, record.primary)
     assert complete.value['state'] == 'retained' and complete.replacement is None
@@ -258,7 +259,7 @@ def test_failed_move_keeps_the_source_and_adoption_resumes_before_reuse(tmp_path
     assert record.value['state'] == 'moving'
     # The real adoption entry point must settle the journal before it probes
     # or overwrites this next-generation pathname.
-    result = generations.adopt_or_begin_generation(base, adopt_probe=lambda _path: pytest.fail('old source was probed'))
+    result = candidates.adopt_or_begin_generation(base, adopt_probe=lambda _path: pytest.fail('old source was probed'))
     assert not result.adopted and result.target == source
     assert record.primary.read_bytes() == b'failed source'
     assert diagnostics.record_for_primary(base, record.primary).value['state'] == 'retained'
@@ -385,11 +386,11 @@ def test_diagnostic_expiry_waits_for_actual_reader_and_preserves_snapshot(tmp_pa
         conn.execute('PRAGMA journal_mode=DELETE')
     snapshot = tmp_path / 'independent-snapshot.db'
     connections.snapshot_index_copy(candidate, snapshot)
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         diagnostics.quarantine(base, candidate, reason='rejected')
     [record] = list(diagnostics.records(base))
     _candidate(candidate)
-    generations.commit_generation(base, candidate, encryption_key=KEY)
+    publication.commit_generation(base, candidate, encryption_key=KEY)
     clock.restart(wall=clock.wall + 8 * 86400)
     with closing(connections.open_db_readonly(record.primary, encryption_key=KEY, allow_wal=True)) as reader:
         # DELETE journaling keeps this fixture focused on the actual reader
@@ -421,7 +422,7 @@ def test_failed_replacement_receipt_does_not_falsely_fail_published_generation(t
 
     with monkeypatch.context() as fault:
         fault.setattr(_atomic_file, 'publish_bytes', refused)
-        published = generations.commit_generation(base, candidate, encryption_key=KEY)
+        published = publication.commit_generation(base, candidate, encryption_key=KEY)
     assert published.path == candidate and pointer.read_pointer(base).path == candidate
     assert diagnostics.record_for_primary(base, record.primary).replacement is None
     clock.restart(wall=clock.wall + 31 * 86400)
@@ -443,7 +444,7 @@ def test_completion_receipt_retries_without_redeleting_or_losing_original_reason
         report = _cleanup(tmp_path)
     assert report['deleted'] == 1 and report['retained'] == 1
     assert not record.primary.exists() and diagnostics.record_for_primary(base, record.primary).value['state'] == 'retained'
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         assert list(diagnostics.maintain(base)) == []
     completed = diagnostics.record_for_primary(base, record.primary)
     assert completed.value['state'] == 'removed' and completed.value['reason'] == record.value['reason']
@@ -457,7 +458,7 @@ def test_diagnostic_disclosure_is_read_only_and_reports_missing_proof_and_extend
     missing = write_diagnostic(base, now=clock.wall, replacement=False)
     extended = write_diagnostic(base, now=clock.wall, age_days=1, clock_extended=True)
     before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
-    observed = {item.path: item for item in generations.observe_generation_artifacts(base, ObservationBudget())}
+    observed = {item.path: item for item in artifacts.observe_generation_artifacts(base, ObservationBudget())}
     assert observed[str(missing.primary)].blockers
     assert 'Complete a verified index rebuild' in observed[str(missing.primary)].next_action
     assert 'protection for a detected clock anomaly' in observed[str(extended.primary)].retention_reason
@@ -494,12 +495,12 @@ def test_candidate_reuse_respects_the_same_actual_reader_boundary(tmp_path, cloc
     base = tmp_path / 'index.db'
     candidate = _candidate(pointer.generation_path(base, 1))
     with closing(connections.open_db_readonly(candidate, encryption_key=KEY)) as reader:
-        with generations.generation_lease(base), pytest.raises(RuntimeError, match='reader'):
-            generations.begin_generation(base)
+        with lease.generation_lease(base), pytest.raises(RuntimeError, match='reader'):
+            candidates.begin_generation(base)
         assert candidate.exists()
         assert reader.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
-    with generations.generation_lease(base):
-        assert generations.begin_generation(base) == candidate
+    with lease.generation_lease(base):
+        assert candidates.begin_generation(base) == candidate
     assert not candidate.exists()
 
 
@@ -516,7 +517,7 @@ def test_numeric_family_removal_refuses_a_linked_publication_directory(tmp_path)
                        check=True, capture_output=True)
     else:
         alias.symlink_to(physical, target_is_directory=True)
-    outcomes = list(generations.remove_generation_family(alias / 'index.db', alias / target.name))
+    outcomes = list(retention.remove_generation_family(alias / 'index.db', alias / target.name))
     assert any(result.status == 'failed' for result in outcomes)
     assert target.read_bytes() == b'do not remove through alias'
     from daecore.operations.contract import Initiator
@@ -524,6 +525,6 @@ def test_numeric_family_removal_refuses_a_linked_publication_directory(tmp_path)
     from daecore.operations.runtime import operation_scope
 
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        outcomes = list(generations.collect_generation_artifacts(alias / 'index.db'))
+        outcomes = list(retention.collect_generation_artifacts(alias / 'index.db'))
     assert any(result.status == 'failed' for result in outcomes)
     assert list(physical.iterdir()) == [target], 'scheduled cleanup must not create a control file through the alias'

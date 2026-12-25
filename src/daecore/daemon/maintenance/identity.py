@@ -368,10 +368,11 @@ def _raw_index_identity(snapshot: Any, pointer_sha256: str, cause: Exception) ->
 def _capture_index_identity(index_path: Path, read: _FileRead) -> IndexIdentitySnapshot:
     from daecore.sqlite_identity import read_snapshot
     from daecore.storage.index import connections
-    from daecore.storage.index.generations import capture_generation_snapshot, generation_token
     from daecore.storage.index.pointer import (
         GenerationActivationError,
         GenerationSchemaError,
+        capture_generation_snapshot,
+        generation_token,
         pointer_path,
     )
 
@@ -505,7 +506,7 @@ def frozen_read_sources(config: Any) -> dict[str, object]:
     though both Config objects name the same, subsequently edited TOML file.
     """
     from daecore.memory.canonical.location import resolve_memory_store_location
-    from daecore.storage.index.generations import capture_generation_snapshot
+    from daecore.storage.index.pointer import capture_generation_snapshot
 
     base = Path(config.index_path).resolve()
     snapshot = capture_generation_snapshot(base)

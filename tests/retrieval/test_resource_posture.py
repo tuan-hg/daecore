@@ -83,19 +83,19 @@ def test_classify_bare_hard_refresh_as_cold(monkeypatch):
 def test_classify_global_is_full_when_serving_index_resolves(monkeypatch):
     # Behavior: --all with an existing serving index is a FULL rebuild.
     # Killing mutation: classify hard-coding COLD (which would over-reserve).
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
     assert rp.classify_refresh_build(_refresh_args(rebuild_global=True), _cfg()) is BuildClass.FULL
 
 
 def test_classify_global_is_cold_when_no_serving_index(monkeypatch):
     # Behavior: --all with nothing servable yet is a COLD build. Killing
     # mutation: classify hard-coding FULL regardless of serving state.
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: False)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: False)
     assert rp.classify_refresh_build(_refresh_args(rebuild_global=True), _cfg()) is BuildClass.COLD
 
 
 def test_classify_explicit_cold_is_cold_with_a_serving_index(monkeypatch):
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
 
     assert rp.classify_refresh_build(
         _refresh_args(rebuild_global=True, cold=True),
@@ -107,13 +107,12 @@ def test_serving_index_resolves_reads_false_on_broken_pointer(monkeypatch):
     # Behavior: a broken/absent activation pointer raises from the resolver and
     # must read as 'nothing servable' (COLD), never crash classification.
     # Killing mutation: dropping the guard so the raise propagates.
-    import daecore.storage.index.generations as gens
     from daecore.storage.index import pointer
 
     def _boom(_base):
         raise pointer.GenerationActivationError("dangling pointer")
 
-    monkeypatch.setattr(gens, "index_exists", _boom)
+    monkeypatch.setattr(pointer, "index_exists", _boom)
     assert rp.classify_refresh_build(
         _refresh_args(rebuild_global=True), SimpleNamespace(index_path="x"),
     ) is BuildClass.COLD
@@ -155,7 +154,7 @@ def test_resolve_rewrites_to_offline_on_offline_required(monkeypatch):
     # admitted under the minted offline type, carrying the SAME decision.
     # Killing mutation: returning the live type on offline-required (which would
     # take the shared live lease and dead-lock the fence).
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     made = _decision(ResidencyMode.OFFLINE_REQUIRED)
     monkeypatch.setattr(rp, "decide", lambda *a, **k: made)
@@ -170,7 +169,7 @@ def test_resolve_keeps_live_type_for_live_fit_decision(monkeypatch):
     # Behavior: a build-shaped refresh that FITS live keeps the live type but
     # still returns the decision. Killing mutation: rewriting to offline for any
     # non-None decision (which would fence every full rebuild).
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     made = _decision(ResidencyMode.SEQUENTIAL)
     monkeypatch.setattr(rp, "decide", lambda *a, **k: made)
@@ -184,7 +183,7 @@ def test_resolve_keeps_live_type_for_live_fit_decision(monkeypatch):
 def test_decide_forwards_daecore_residency_override(monkeypatch):
     # Behavior: the DAECORE_RESIDENCY env override reaches decide() verbatim, so
     # an operator can force offline. Killing mutation: dropping override=.
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
     monkeypatch.setenv("DAECORE_RESIDENCY", "offline")
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     captured = {}
@@ -203,7 +202,7 @@ def test_decide_forwards_daecore_residency_override(monkeypatch):
 
 
 def test_pre_admission_and_kernel_receive_the_same_dynamic_cpu_capacity(monkeypatch):
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
     memory = build_memory(cpu=True)
     monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *_a, **_k: memory)
     result = rp.resolve_cli_residency(
@@ -233,7 +232,7 @@ def test_rewritten_offline_type_descriptor_demands_offline_posture():
 
 
 def test_daemon_decision_is_full_when_serving_index_resolves(monkeypatch):
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: True)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: True)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     seen = {}
     monkeypatch.setattr(rp, "decide", lambda bc, *a, **k: seen.setdefault("bc", bc) or _decision(ResidencyMode.SEQUENTIAL))
@@ -242,7 +241,7 @@ def test_daemon_decision_is_full_when_serving_index_resolves(monkeypatch):
 
 
 def test_daemon_decision_is_cold_when_no_serving_index(monkeypatch):
-    monkeypatch.setattr("daecore.storage.index.generations.index_exists", lambda _path: False)
+    monkeypatch.setattr("daecore.storage.index.pointer.index_exists", lambda _path: False)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *a, **k: _snapshot())
     seen = {}
     monkeypatch.setattr(rp, "decide", lambda bc, *a, **k: seen.setdefault("bc", bc) or _decision(ResidencyMode.SEQUENTIAL))

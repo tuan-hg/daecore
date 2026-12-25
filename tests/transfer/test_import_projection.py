@@ -194,7 +194,7 @@ def test_existing_generation_keeps_corpus_mirror_and_unrelated_obligations(homes
 
 
 def test_verifier_refuses_another_generation_with_identical_memory_rows(homes):
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates, lease, publication
 
     homes.seed_source(imported=False, owned=1)
     homes.prepare_destination()
@@ -202,10 +202,10 @@ def test_verifier_refuses_another_generation_with_identical_memory_rows(homes):
     with homes.receiving() as config, offline_store_operation(PUBLICATION_OPERATION_TYPE):
         from daecore.storage.index.connections import snapshot_index_copy
 
-        with generations.generation_lease(config.index_path):
-            other = generations.begin_generation(config.index_path)
+        with lease.generation_lease(config.index_path):
+            other = candidates.begin_generation(config.index_path)
             snapshot_index_copy(resolve_index_path(config.index_path), other)
-            generations.commit_generation(config.index_path, other)
+            publication.commit_generation(config.index_path, other)
         with pytest.raises(TransferError, match='different index generation'):
             verify_in_fresh_process(homes.destination, expected=proof, payload_bytes=1)
 
@@ -292,7 +292,8 @@ def test_a_superseded_obligation_refuses_the_whole_acknowledgement(homes):
 
 def test_a_bad_private_generation_is_never_activated(homes, monkeypatch):
     from daecore.memory import index_projection
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
+    from daecore.storage.index.generations import publication
 
     homes.seed_source(imported=False, owned=1)
     homes.prepare_destination()
@@ -302,17 +303,17 @@ def test_a_bad_private_generation_is_never_activated(homes, monkeypatch):
         assert conn.execute('DELETE FROM vec_chunks').rowcount == 1
 
     activations = []
-    commit = generations.commit_generation
+    commit = publication.commit_generation
     def observe(*args, **kwargs):
         activations.append(args[1])
         return commit(*args, **kwargs)
 
     monkeypatch.setattr(index_projection, 'project_selected', lose_vector)
-    monkeypatch.setattr(generations, 'commit_generation', observe)
+    monkeypatch.setattr(publication, 'commit_generation', observe)
     _, outcome = homes.move()
     assert outcome.refusal_code == 'publication_failed' and activations == []
     with homes.as_destination():
-        assert not generations.index_exists(load_config().index_path)
+        assert not pointer.index_exists(load_config().index_path)
 
 
 def test_new_correction_history_verifies_beside_an_existing_correction(homes):
@@ -335,15 +336,16 @@ def test_new_correction_history_verifies_beside_an_existing_correction(homes):
 
 
 def test_first_import_preserves_an_unserved_build_candidate(homes):
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
     from daecore.storage.index.chunk_projection import init_schema
+    from daecore.storage.index.generations import candidates, lease
 
     homes.seed_source(imported=False, owned=1)
     homes.prepare_destination()
     homes.destination_master()
     with homes.receiving() as config, offline_store_operation(PUBLICATION_OPERATION_TYPE):
-        with generations.generation_lease(config.index_path):
-            candidate = generations.begin_generation(config.index_path)
+        with lease.generation_lease(config.index_path):
+            candidate = candidates.begin_generation(config.index_path)
             with closing(connections.open_db(candidate)) as conn:
                 init_schema(conn)
                 conn.commit()
@@ -353,4 +355,4 @@ def test_first_import_preserves_an_unserved_build_candidate(homes):
     assert outcome.refusal_code == 'destination_not_ready' and outcome.recovery_command == 'daecore refresh --all'
     assert candidate.read_bytes() == before
     with homes.as_destination():
-        assert not generations.index_exists(load_config().index_path)
+        assert not pointer.index_exists(load_config().index_path)

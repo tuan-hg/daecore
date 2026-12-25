@@ -104,7 +104,7 @@ def _record(record) -> None:
 
 def _cancellation_probe(stop_event):
     from daecore.daemon.quiescence import get_quiescence_controller
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
     next_check, blocked = 0.0, False
 
@@ -117,8 +117,8 @@ def _cancellation_probe(stop_event):
             snapshot = get_quiescence_controller().snapshot()
             blocked = snapshot.requested or snapshot.durable_blocked
             try:
-                blocked = blocked or generations.manual_build_priority_requested_by_other()
-            except generations.BuildPriorityFenceError:
+                blocked = blocked or build_priority.manual_build_priority_requested_by_other()
+            except build_priority.BuildPriorityFenceError:
                 blocked = True
             next_check = now + 0.25
         return blocked

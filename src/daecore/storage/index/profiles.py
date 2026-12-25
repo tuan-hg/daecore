@@ -500,9 +500,7 @@ def read_index_profile(
     propagate so each operator surface can apply its own error policy without
     silently presenting a partial profile as healthy.
     """
-    from daecore.storage.index.generations import (
-        capture_generation_snapshot,
-    )
+    from daecore.storage.index.pointer import capture_generation_snapshot
 
     base = Path(index_path)
     bound = snapshot or capture_generation_snapshot(base)

@@ -165,7 +165,7 @@ def test_another_failure_of_the_build_keeps_the_index_and_its_own_error(index, m
 
 def test_the_service_never_replaces_a_damaged_index_by_itself(index):
     """It must show the fault; only a command a person runs repairs it."""
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations.lease import generation_lease
     from daecore.workspace.registry import load_registry
 
     _overwrite(index.served)

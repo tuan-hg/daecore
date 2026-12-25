@@ -93,11 +93,11 @@ class Warmup:
         boot_profile.stage('config_load', (time.perf_counter() - t) * 1000)
         skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
         t = time.perf_counter()
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
         # Resolve the pointer: the generational layout retires the bare index.db, so
         # a raw exists-check would report is_first_build=True on every daemon start
         # and dispatch a needless full-corpus rebuild each boot.
-        is_first_build = not gens.index_exists(config.index_path)
+        is_first_build = not pointer.index_exists(config.index_path)
         boot_profile.stage('index_path_check', (time.perf_counter() - t) * 1000)
 
         if is_first_build:
@@ -328,10 +328,10 @@ class Warmup:
     def _wait_for_first_index(self):
         """Wait only in owned warm-up work, never in a request or health read."""
         from daecore.server.readiness import IndexUnavailable
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
         self._serving.index_rebuilds.wait_for_first_build()
         searcher = self._serving.searcher(allow_build=False)
         if searcher is None:
-            raise IndexUnavailable(gens.generation_token(self._serving.config().index_path))
+            raise IndexUnavailable(pointer.generation_token(self._serving.config().index_path))
         return searcher

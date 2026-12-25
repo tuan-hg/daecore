@@ -499,13 +499,13 @@ def test_a_publication_stopped_after_the_switch_is_completed_by_recovery(tmp_pat
 @pytest.mark.parametrize('phase', ['sealed', 'unreadable', 'missing'])
 def test_a_served_generation_whose_handoff_did_not_finish_is_not_taken_for_a_complete_one(tmp_path, monkeypatch,
                                                                                            phase):
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import publication
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     workspaces.candidate('ws-a')
     # Switched to without the publisher's handoff, with a handoff no one can read, or with none left while its
     # receipt still binds one.
-    generations.commit_generation(workspaces.config.index_path, workspaces.target)
+    publication.commit_generation(workspaces.config.index_path, workspaces.target)
     damage = {'unreadable': "UPDATE build_handoff SET dropped_json = 'not json'",
               'missing': 'DELETE FROM build_handoff'}.get(phase)
     if damage is not None:

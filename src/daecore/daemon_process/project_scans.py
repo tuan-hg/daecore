@@ -22,7 +22,7 @@ from daecore.retrieval.name_scan import (
 )
 from daecore.sqlite_space import clear_wal
 from daecore.storage.database import DB_ERRORS
-from daecore.storage.index import file_ledger, generations
+from daecore.storage.index import file_ledger, pointer
 from daecore.storage.index.connections import open_db
 from daecore.storage.index.name_inventory import (
     name_inventory_faults,
@@ -41,7 +41,7 @@ def observe_names(config, *, boot_id: str, registry=None, cancelled=None, clock=
     require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
     registry = load_registry() if registry is None else registry
     entries = () if registry is None else registry.workspaces
-    if not generations.index_exists(config.index_path):
+    if not pointer.index_exists(config.index_path):
         # A scan needs the index; with no enabled project, such as on a fresh installation, there is
         # nothing to check either.
         return None if any(not entry.disabled for entry in entries) else ()

@@ -83,8 +83,11 @@ def inspect_served(config: Any, master_key: bytes, look: Callable[..., Retrieval
     from daecore.retrieval.damaged_index import blames_the_file
     from daecore.sqlite_identity import DatabaseIntegrityError
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
-    from daecore.storage.index.generations import capture_generation_snapshot
-    from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
+    from daecore.storage.index.pointer import (
+        GenerationActivationError,
+        GenerationSchemaError,
+        capture_generation_snapshot,
+    )
 
     try:
         snapshot = capture_generation_snapshot(config.index_path)
@@ -121,10 +124,10 @@ def _look_inside(config: Any, master_key: bytes, snapshot: Any, look: Callable[.
 def capture_served(index_path: Path) -> tuple[Any | None, dict[str, object]]:
     """The served generation, or None, and the identity of what selects it, so that Doctor can plan either way."""
     from daecore.assurance.campaign import path_identity
-    from daecore.storage.index.generations import capture_generation_snapshot
     from daecore.storage.index.pointer import (
         GenerationActivationError,
         GenerationSchemaError,
+        capture_generation_snapshot,
         generation_activation_marker,
         pointer_path,
     )

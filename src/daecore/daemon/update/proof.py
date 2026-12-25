@@ -59,7 +59,7 @@ def no_search_reason(config) -> str | None:
     from daecore.assurance.integrity.breach import BreachRefusedError, BreachWatcher
     from daecore.enablement import sentinel_state
     from daecore.memory.forget import unresolved_forget_requests
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
 
     if sentinel_state(scope='user') != 'enabled':
         return 'Daecore is turned off'

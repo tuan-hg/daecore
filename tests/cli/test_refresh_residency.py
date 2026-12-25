@@ -641,7 +641,7 @@ def test_dispatch_prices_the_full_fallback_without_a_populated_index(tmp_path, m
     monkeypatch.setattr('daecore.config.load_config', lambda: config)
     monkeypatch.setattr('daecore.config.hard_refresh_required', lambda _c: False)
     monkeypatch.setattr(global_build, 'resolve_rebuild_source', lambda _base: (config.index_path, False))
-    monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: serving)
+    monkeypatch.setattr('daecore.storage.index.pointer.index_exists', lambda _path: serving)
     classes = []
     decision = _offline_decision()
 

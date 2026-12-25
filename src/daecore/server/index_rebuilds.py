@@ -83,12 +83,12 @@ class IndexRebuilds:
             raise ServingClosed('the daemon stopped during the first index build')
 
     def _background_first_build(self) -> None:
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
         if not _wait_for_valid_settings(self._work.stopping):
             return
         # An operator may have published while this worker was starting.
-        if gens.index_exists(self.config().index_path):
+        if pointer.index_exists(self.config().index_path):
             return
         try:
             swapped = self._run_automatic_index_build()
@@ -144,7 +144,7 @@ class IndexRebuilds:
             decide_daemon_build_residency,
             record_daemon_residency_skip,
         )
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index.generations import lease
 
         config = config_override if config_override is not None else self.config()
         decision = decide_daemon_build_residency(config)
@@ -161,13 +161,13 @@ class IndexRebuilds:
             stderr_note(f'daecore: automatic index build deferred ({decision.reason})')
             return False
         try:
-            with gens.generation_lease(config.index_path):
+            with lease.generation_lease(config.index_path):
                 swapped = (
                     self._background_rebuild_and_swap_leased()
                     if config_override is None
                     else self._background_rebuild_and_swap_leased(config)
                 )
-        except gens.GenerationLeaseHeldError as exc:
+        except lease.GenerationLeaseHeldError as exc:
             stderr_note(f'daecore: background rebuild skipped ({exc})')
             return False
         except BuildCancelled:

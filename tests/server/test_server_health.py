@@ -315,11 +315,11 @@ class TestHealthSnapshot:
         monkeypatch.setattr(server_health, '_LAST_INDEX_DURATION_CACHE_KEY', None)
         monkeypatch.setattr(server_health, '_LAST_INDEX_DURATION_CACHE_VALUE', None)
 
-        from daecore.storage.index import generations
+        from daecore.storage.index import pointer
 
         generation = 7
         monkeypatch.setattr(
-            generations, 'served_generation_state', lambda _path: (generation, None),
+            pointer, 'served_generation_state', lambda _path: (generation, None),
         )
         first = server_health.build_health_snapshot()['last_index_duration_ms']
         second = server_health.build_health_snapshot()['last_index_duration_ms']

@@ -313,7 +313,7 @@ class PreparedPublication(PublicationPlan):
 def plan_publication(config, *, home, state: ImportJob, master_key,
                      at: datetime, selected_scopes=None) -> PublicationPlan:
     """Classify a validated job against a single local read view and the device's forget authority."""
-    from daecore.storage.index.generations import GenerationCandidateExistsError
+    from daecore.storage.index.generations.candidates import GenerationCandidateExistsError
     from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
     from daecore.transfer.index_additions import addition_index_target
 

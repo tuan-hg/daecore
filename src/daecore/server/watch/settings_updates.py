@@ -69,7 +69,7 @@ class SettingsUpdates:
     def _apply(self, scope: str, *, place: tuple[int | None, int | None] = (None, None)) -> bool | None:
         """``place`` is the workspace's position and the count among those one pass applies."""
         from daecore.retrieval.build.vectors import BuildCancelled
-        from daecore.storage.index.generations import GenerationLeaseHeldError
+        from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
         try:
             registry = self._workspaces.registry()

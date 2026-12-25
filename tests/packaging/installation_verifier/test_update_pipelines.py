@@ -243,40 +243,6 @@ def test_the_receipt_view_of_a_readback_carries_no_field_maps():
     assert evidence['generation_pointer']['generation'] == 1
 
 
-def test_pipeline_probe_retries_only_generation_contention(monkeypatch):
-    from installation_verifier import update_probe
-
-    from daecore.storage.index.generations import GenerationLeaseHeldError
-
-    attempts = []
-
-    def read(**kwargs):
-        attempts.append(kwargs)
-        if len(attempts) == 1:
-            raise GenerationLeaseHeldError('daemon startup owns the generation')
-        return complete_pipeline()
-
-    monkeypatch.setattr(update_probe, '_snapshot', read)
-    monkeypatch.setattr(update_probe.time, 'sleep', lambda _seconds: None)
-    assert update_probe.snapshot() == complete_pipeline()
-    assert len(attempts) == 2
-    def invalid(**_kwargs):
-        raise ValueError('invalid evidence')
-
-    monkeypatch.setattr(update_probe, '_snapshot', invalid)
-    with pytest.raises(ValueError, match='invalid evidence'):
-        update_probe.snapshot()
-
-    def busy(**_kwargs):
-        raise GenerationLeaseHeldError('still owned')
-
-    clock = iter((0, 31))
-    monkeypatch.setattr(update_probe.time, 'monotonic', lambda: next(clock))
-    monkeypatch.setattr(update_probe, '_snapshot', busy)
-    with pytest.raises(GenerationLeaseHeldError, match='still owned'):
-        update_probe.snapshot()
-
-
 def test_the_probe_separates_added_passages_without_losing_a_retained_vector(tmp_path, monkeypatch):
     import hashlib
     from contextlib import closing

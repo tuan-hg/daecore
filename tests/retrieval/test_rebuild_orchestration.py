@@ -4,7 +4,7 @@ from __future__ import annotations
 
 def test_build_priority_wait_retries_until_lease_released(monkeypatch):
     from daecore.retrieval import rebuild
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
     sleeps = []
     monkeypatch.setattr('time.sleep', sleeps.append)
@@ -28,7 +28,7 @@ def test_build_priority_wait_zero_budget_fails_fast(monkeypatch):
     import pytest as _pytest
 
     from daecore.retrieval import rebuild
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
     monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '0')
 
@@ -43,7 +43,7 @@ def test_build_priority_wait_does_not_sleep_past_the_deadline(monkeypatch):
     import pytest
 
     from daecore.retrieval import rebuild
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
     monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '1')
     clock = [0.0]
@@ -81,7 +81,7 @@ def test_one_workspace_shares_its_wait_across_separate_index_turns(monkeypatch):
     import pytest
 
     from daecore.retrieval import rebuild
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
     monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '3')
     clock = [0.0]

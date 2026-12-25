@@ -13,7 +13,7 @@ import pytest
 from daecore import exit_codes
 from daecore.cli.commands.add import cmd_add
 from daecore.retrieval import rebuild
-from daecore.storage.index.generations import index_exists
+from daecore.storage.index.pointer import index_exists
 from daecore.workspace.registry import load_registry
 from tests.cli._adding import add_folder, make_workspace
 from tests.term.shape import closing_verdicts

@@ -8,7 +8,7 @@ import pytest
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import citations, correction, memory
 from daecore.storage.index import chunk_projection, connections
-from daecore.storage.index import generations as gens
+from daecore.storage.index.generations import candidates, publication
 from tests._helpers.chunks import (
     make_chunk,
     project_chunks,
@@ -52,7 +52,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     from tests._helpers.workspace_registry import save_registry
 
     serving, store, target = correction_store
-    path = gens.begin_generation(serving.config().index_path)
+    path = candidates.begin_generation(serving.config().index_path)
     create_index(path)
     chunk = project_chunks([make_chunk('Private disabled source words.', workspace_id='ws-test',
                                        source_path='docs/private.md')])[0]
@@ -63,7 +63,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
         conn.commit()
         passage = conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL').fetchone()[0]
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(serving.config().index_path, path)
+        publication.commit_generation(serving.config().index_path, path)
     reference = {'passage': passage, 'document': document_id('ws-test', 'docs/private.md'),
                  'heading': heading_id('ws-test', 'docs/private.md', ('Private',), 0)}[kind]
     # The retained source is a real, otherwise-citable indexed target.
@@ -140,7 +140,7 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
     from daecore.operations.runtime import operation_scope
 
     serving, store, target = correction_store
-    path = gens.begin_generation(serving.config().index_path)
+    path = candidates.begin_generation(serving.config().index_path)
     create_index(path)
     chunks = [project_chunks([make_chunk(f'Corpus evidence number {i}', source_path=f'docs/{i}.md')])[0]
               for i in range(3)]
@@ -154,7 +154,7 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
         conn.commit()
         refs = [row['id'] for row in conn.execute('SELECT id FROM chunks')]
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(serving.config().index_path, path)
+        publication.commit_generation(serving.config().index_path, path)
     searcher = serving.searcher(allow_build=False)
     snapshots = []
     original = searcher.read_snapshot
@@ -187,7 +187,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
 
     serving, store, target = correction_store
     base = serving.config().index_path
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
     records_bytes = b'{"id": 1}\n'
     with closing(connections.open_db(path)) as conn:
@@ -202,7 +202,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
         ))
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
     guide = document_id('ws-test', 'docs/guide.md')
     install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
     records = document_id('ws-test', 'data/records.jsonl')
@@ -236,14 +236,14 @@ def _publish_guide(serving, text):
     from daecore.operations.runtime import operation_scope
 
     base = serving.config().index_path
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
     with closing(connections.open_db(path)) as conn:
         write_source_document(conn, workspace_id='ws-test', source_path='docs/guide.md', text=text)
         write_source_document(conn, workspace_id='ws-test', source_path='docs/notes.md', text='# Notes\n\nKept.\n')
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -273,14 +273,14 @@ def _publish_data_files(serving, *paths):
     from daecore.operations.runtime import operation_scope
 
     base = serving.config().index_path
-    generation = gens.begin_generation(base)
+    generation = candidates.begin_generation(base)
     create_index(generation)
     with closing(connections.open_db(generation)) as conn:
         for path in paths:
             write_records_document(conn, workspace_id='ws-test', source_path=path)
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, generation)
+        publication.commit_generation(base, generation)
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -429,14 +429,14 @@ def _publish_two_readmes(serving):
     other.mkdir()
     register_workspace(WorkspaceEntry(workspace_id='ws-other', display_name='other', root_path=str(other)))
     base = serving.config().index_path
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
     with closing(connections.open_db(path)) as conn:
         for workspace in ('ws-test', 'ws-other'):
             write_source_document(conn, workspace_id=workspace, source_path='README.md', text='# Readme\n\nHello.\n')
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
     return home / 'workspace', other
 
 
@@ -499,7 +499,7 @@ def test_a_file_whose_name_holds_a_hash_is_found_whole_before_a_heading_is_read(
 
     serving, store, target = correction_store
     base = serving.config().index_path
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
     with closing(connections.open_db(path)) as conn:
         write_source_document(conn, workspace_id='ws-test', source_path='docs/release.md',
@@ -508,7 +508,7 @@ def test_a_file_whose_name_holds_a_hash_is_found_whole_before_a_heading_is_read(
                               text='# Draft\n\nWords.\n')
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
 
     cited = _cite(store, target, [{'target_path': 'docs/release.md#draft.md', 'target_quote': 'Words.'},
                                   {'target_path': 'docs/release.md#Release', 'target_quote': 'Notes.'}])
@@ -588,7 +588,7 @@ def _publish_passage(serving, text, *, document=None, source_map=None):
     from daecore.operations.runtime import operation_scope
 
     base = serving.config().index_path
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
     chunk = project_chunks([make_chunk(text, source_path='docs/runbook.md', section_path='',
                                        source_map=source_map)])[0]
@@ -599,7 +599,7 @@ def _publish_passage(serving, text, *, document=None, source_map=None):
         conn.commit()
         (passage,) = [row['id'] for row in conn.execute('SELECT id FROM chunks')]
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
     return passage
 
 
@@ -683,7 +683,7 @@ def test_no_quote_of_a_native_file_or_heading_binds_to_a_line_its_decoder_wrote(
     digest = hashlib.sha256(b'the report').digest()
     outline = explicit_text_outline(read_native(builder.finish(), format='pdf', input_digest=digest, stem='report'))
     base = serving.config().index_path
-    path = gens.begin_generation(base)
+    path = candidates.begin_generation(base)
     create_index(path)
     with closing(connections.open_db(path)) as conn:
         write_document(conn, IndexedDocument(
@@ -693,7 +693,7 @@ def test_no_quote_of_a_native_file_or_heading_binds_to_a_line_its_decoder_wrote(
         ))
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
     report = document_id('ws-test', 'docs/report.pdf')
     page = heading_id('ws-test', 'docs/report.pdf', ('Page 1',), 0)
 
@@ -854,14 +854,14 @@ def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correct
     from daecore.storage.index import document_reads as documents
 
     serving, _store, _target = correction_store
-    path = gens.begin_generation(serving.config().index_path)
+    path = candidates.begin_generation(serving.config().index_path)
     create_index(path)
     body = '\n'.join(f'# Heading {number}\n\nPassage {number}.\n' for number in range(32))
     with closing(connections.open_db(path)) as conn:
         write_source_document(conn, workspace_id='ws-test', source_path='many.md', text=body)
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(serving.config().index_path, path)
+        publication.commit_generation(serving.config().index_path, path)
     read = documents.read_document_by_id
     loaded = []
 
@@ -887,7 +887,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         from daecore.operations.contract import Initiator
         from daecore.operations.runtime import operation_scope
 
-        path = gens.begin_generation(base)
+        path = candidates.begin_generation(base)
         create_index(path)
         if include:
             with closing(connections.open_db(path)) as conn:
@@ -898,7 +898,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
                 )
                 conn.commit()
         with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-            gens.commit_generation(base, path)
+            publication.commit_generation(base, path)
         if include:
             with closing(connections.open_db_readonly(path, allow_wal=True)) as conn:
                 return conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL').fetchone()[0]
@@ -937,14 +937,14 @@ def test_a_replacement_carries_a_document_citation_as_it_was_made(correction_sto
     from daecore.server.tools._evidence import corpus_citation_resolver, judge_document_citations
 
     serving, store, _target = correction_store
-    path = gens.begin_generation(serving.config().index_path)
+    path = candidates.begin_generation(serving.config().index_path)
     create_index(path)
     with closing(connections.open_db(path)) as conn:
         write_source_document(conn, workspace_id='ws-test', source_path='docs/pool.md',
                               text='# Pool\n\nThe pool size was measured at ten.\n')
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        gens.commit_generation(serving.config().index_path, path)
+        publication.commit_generation(serving.config().index_path, path)
     pool = document_id('ws-test', 'docs/pool.md')
     cited = (CitationInput(pool, target_quote='The pool size was measured at ten.'),)
     target = store.remember('The pool size is ten.', citations=cited,

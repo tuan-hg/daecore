@@ -230,7 +230,7 @@ def index_fingerprints(config) -> tuple[dict[str, str | None], bool]:
     ``has_index`` is False.
     """
     from daecore.storage.index import connections, metadata
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
 
     fingerprints: dict[str, str | None] = dict.fromkeys(rule.meta_key for rule in RECONCILE_RULES)
     if not index_exists(config.index_path):
@@ -278,7 +278,7 @@ def eligible_rules(
 
     A pure path probe that opens nothing and never provisions absent state.
     """
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
 
     return tuple(rules) if index_exists(config.index_path) else ()
 
@@ -306,7 +306,7 @@ def plan_beside_service(config, *, wait_seconds: float = 30.0) -> tuple[Reconcil
     Between its two writes that publication looks like an index whose pointer is lost. Its lease is free once the
     index is published, so a pointer still missing then is really lost, and the error stands.
     """
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations.lease import generation_lease
     from daecore.storage.index.pointer import GenerationActivationError
 
     try:

@@ -51,6 +51,10 @@ class GenerationSchemaError(RuntimeError):
     """A generation control file uses a schema this runtime cannot interpret."""
 
 
+class GenerationSnapshotChangedError(RuntimeError):
+    """The active generation did not stay stable long enough to capture."""
+
+
 @dataclass(frozen=True)
 class Pointer:
     generation: int
@@ -189,3 +193,86 @@ def resolve_index_path(base: str | Path) -> Path:
     """
     ptr = read_pointer(base)
     return ptr.path if ptr is not None else Path(base)
+
+
+@dataclass(frozen=True)
+class GenerationSnapshot:
+    """One stable logical-base to serving-generation binding."""
+
+    base: Path
+    path: Path
+    generation: int | None
+    token: tuple[int, float, int]
+    pointer_created_at: float | None
+
+
+def index_exists(base: str | Path) -> bool:
+    """Whether a readable index exists at ``base``."""
+    return file_probe.path_exists(resolve_index_path(base))
+
+
+def observed_index_base() -> Path:
+    """The index base that status and health read without a configuration."""
+    from daecore.paths import home
+
+    return home() / 'index.db'
+
+
+def served_generation_state(base: str | Path) -> tuple[int | None, float | None]:
+    """Tolerantly read the served generation number and pointer flip time."""
+    try:
+        pointer = read_pointer(base)
+    except Exception:  # noqa: BLE001 - observability must remain available
+        return (None, None)
+    if pointer is None:
+        return (None, None)
+    return (pointer.generation, pointer.created_at)
+
+
+def generation_token(base: str | Path) -> tuple[int, float, int]:
+    """Cheap change token for reopen checks: (generation, pointer mtime, size).
+
+    A served process compares this between requests to notice an out-of-process
+    flip. The generation number is load-bearing: two distinct generations can
+    yield pointer files with identical (mtime, size) — same-length filenames and
+    created_at, or coarse-granularity mtimes — so stat alone can miss a flip and
+    leave the daemon serving a generation a later prune then deletes. Reading the
+    pointer is the same tiny file ``resolve_index_path`` already reads on this
+    path. (-1, 0.0, -1) means "no pointer".
+    """
+    ptr = read_pointer(base)
+    if ptr is None:
+        return (-1, 0.0, -1)
+    try:
+        st = pointer_path(base).stat()
+    except OSError:
+        return (ptr.generation, 0.0, -1)
+    return (ptr.generation, st.st_mtime, st.st_size)
+
+
+def capture_generation_snapshot(
+    base: str | Path,
+    *,
+    max_attempts: int = 3,
+) -> GenerationSnapshot:
+    """Capture a stable pointer binding under bounded concurrent flips."""
+    if max_attempts < 1:
+        raise ValueError('max_attempts must be at least 1')
+    base_path = Path(base)
+    for _attempt in range(max_attempts):
+        before = generation_token(base_path)
+        pointer = read_pointer(base_path)
+        after = generation_token(base_path)
+        expected_generation = pointer.generation if pointer is not None else -1
+        if before != after or after[0] != expected_generation:
+            continue
+        return GenerationSnapshot(
+            base=base_path,
+            path=pointer.path if pointer is not None else base_path,
+            generation=pointer.generation if pointer is not None else None,
+            token=after,
+            pointer_created_at=pointer.created_at if pointer is not None else None,
+        )
+    raise GenerationSnapshotChangedError(
+        f'active index changed repeatedly while capturing {base_path}'
+    )

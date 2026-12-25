@@ -681,7 +681,7 @@ def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgemen
 ) -> None:
     from daecore.memory import projection_outbox
     from daecore.storage.index import chunk_projection, connections
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import candidates, publication
 
     result_id = corp_ref('future-withdrawal')
     payload = json.dumps({
@@ -696,7 +696,7 @@ def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgemen
     serving = sqlite3.connect(':memory:')
     serving.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     base = tmp_path / 'index.db'
-    generation = gens.begin_generation(base)
+    generation = candidates.begin_generation(base)
     target = connections.open_db(generation)
     chunk_projection.init_schema(target, embed_dim=3)
     serving.execute(
@@ -712,7 +712,7 @@ def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgemen
     target.commit()
     target.close()
     serving.close()
-    gens.commit_generation(base, generation)
+    publication.commit_generation(base, generation)
 
     with pytest.raises(projection_outbox.QueryWithdrawalJournalError):
         projection_outbox.IndexQueryWithdrawalJournal(base).pending()
@@ -780,11 +780,11 @@ def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None
         enqueue_query_result_withdrawals,
     )
     from daecore.storage.index import chunk_projection, connections
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import candidates, lease, publication
     from tests._helpers.chunks import projected_chunk
 
     base = tmp_path / 'index.db'
-    generation = gens.begin_generation(base)
+    generation = candidates.begin_generation(base)
     conn = connections.open_db(generation)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
@@ -807,17 +807,17 @@ def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None
         conn.commit()
     finally:
         conn.close()
-    gens.commit_generation(base, generation)
+    publication.commit_generation(base, generation)
 
     journal = IndexQueryWithdrawalJournal(base)
     withdrawn: list[tuple[str, ...]] = []
-    with gens.generation_lease(base):
-        record = gens.generation_lease_path(base).read_bytes()
+    with lease.generation_lease(base):
+        record = lease.generation_lease_path(base).read_bytes()
         pending = journal.pending()  # A poll reads beside a publisher and leaves its lock record alone.
         assert len(pending) == 1
-        with pytest.raises(gens.GenerationLeaseHeldError):
+        with pytest.raises(lease.GenerationLeaseHeldError):
             journal.apply(pending[0], withdrawn.append)
-        assert gens.generation_lease_path(base).read_bytes() == record and not withdrawn
+        assert lease.generation_lease_path(base).read_bytes() == record and not withdrawn
 
     assert journal.apply(pending[0], withdrawn.append)
     assert withdrawn == [(absent_id,)]
@@ -868,7 +868,7 @@ def test_withdrawal_backpressure_retries_without_reporting_unavailability(
     from types import SimpleNamespace
 
     from daecore.memory import projection_outbox
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
     from tests._helpers.broken_stream import BrokenStream
 
     clock = [100.0]

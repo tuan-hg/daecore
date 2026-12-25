@@ -169,10 +169,10 @@ def _damaged_rollback_marker(home):
 
 
 def _index_without_its_pointer(_home):
-    from daecore.storage.index.generations import observed_index_base
     from daecore.storage.index.pointer import (
         _ACTIVATION_MARKER_SCHEMA,
         generation_activation_marker,
+        observed_index_base,
     )
 
     generation_activation_marker(observed_index_base()).write_text(

@@ -14,7 +14,8 @@ from daecore.retrieval.build.candidate_start import CandidateRequest
 from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.build.workspaces import Approval
-from daecore.storage.index import connections, file_ledger, generations
+from daecore.storage.index import connections, file_ledger
+from daecore.storage.index.generations import build_priority, candidates, lease
 from tests.indexing.test_ledger_candidate import _NOW, _Embedder, _note, _reads, _texts, _Workspaces
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
@@ -23,10 +24,10 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolate
 @contextmanager
 def _foreign_request():
     # The pytest worker's parent is a live process distinct from this builder.
-    fence = generations.build_priority_path()
+    fence = build_priority.build_priority_path()
     fence.write_text(json.dumps({'schema': 1, 'pid': os.getppid(), 'reason': 'manual refresh', 'created_at': 0}))
     try:
-        assert generations.manual_build_priority_requested_by_other()
+        assert build_priority.manual_build_priority_requested_by_other()
         yield
     finally:
         fence.unlink()
@@ -45,7 +46,7 @@ def test_private_build_checkpoints_share_the_same_priority_probe(tmp_path, monke
         probes.append(True)
         return False
 
-    monkeypatch.setattr(generations, 'manual_build_priority_requested_by_other', probe)
+    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other', probe)
     request = CandidateRequest((workspaces.workspace('ws-a'),), workspaces.served_path())
     build_ledger_candidate(workspaces.config, request, candidate_path=tmp_path / 'candidate.db',
                            embed=workspaces.embed, embedder=_Embedder(), now=_NOW, yield_to_manual_priority=True)
@@ -61,11 +62,11 @@ def _yielded(tmp_path, *, ending='ordinary'):
     served = workspaces.served_path()
     from daecore.retrieval.build import cancellation
 
-    with generations.generation_lease(config.index_path), ExitStack() as priority:
+    with lease.generation_lease(config.index_path), ExitStack() as priority:
         clock = [100.]
         patch = priority.enter_context(pytest.MonkeyPatch.context())
         patch.setattr(cancellation, 'monotonic', lambda: clock[0])
-        target = generations.begin_generation(config.index_path)
+        target = candidates.begin_generation(config.index_path)
         approvals = {'ws-a': Approval.listed(ws.policy, ws.survey())} if ending == 'approved' else {}
         args = dict(request=CandidateRequest((ws,), served, approvals=approvals), candidate_path=target, now=_NOW,
                     embedder=_Embedder())
@@ -97,7 +98,7 @@ def _yielded(tmp_path, *, ending='ordinary'):
 @pytest.mark.parametrize(('ending', 'priority', 'options'), [
     pytest.param('ordinary', nullcontext, {'yield_to_manual_priority': True}, id='automatic retry'),
     pytest.param('later round', _foreign_request, {}, id='operator after a later round'),
-    pytest.param('approved', generations.manual_build_priority, {}, id='operator with its own signal'),
+    pytest.param('approved', build_priority.manual_build_priority, {}, id='operator with its own signal'),
 ])
 def test_a_compatible_ledger_build_keeps_the_files_committed_before_yielding(tmp_path, monkeypatch, ending,
                                                                             priority, options):
@@ -107,7 +108,7 @@ def test_a_compatible_ledger_build_keeps_the_files_committed_before_yielding(tmp
     reads = _reads(monkeypatch)
     # The automatic worker retries once the signal clears. An operator who acquired the lease can finish
     # with its own signal up, and even a foreign signal only interrupts builds that opted in.
-    with priority(), generations.generation_lease(workspaces.config.index_path):
+    with priority(), lease.generation_lease(workspaces.config.index_path):
         result = build_ledger_candidate(workspaces.config, **args, adopted=True, embed=workspaces.embed, **options)
     assert result['build_id'] == build_id
     assert 'a.md' not in reads and 'early.md' not in reads and reads.count('b.md') == 1

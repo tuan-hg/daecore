@@ -33,8 +33,9 @@ from daecore.retrieval.build import (
 )
 from daecore.retrieval.build.loss_checks import LossNotProven
 from daecore.retrieval.build.workspaces import Approval, CandidateWorkspace, check_approval
-from daecore.storage.index import connections, file_ledger, generations
+from daecore.storage.index import connections, file_ledger
 from daecore.storage.index import pointer as _pointer
+from daecore.storage.index.generations import publication, retention
 
 
 class CannotPublish(ValueError):
@@ -119,7 +120,7 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     )
     if withheld is not None:
         return results.publication_result(publication_incomplete=withheld)
-    pointer = generations.commit_generation(base, candidate_path, encryption_key=target_encryption_key)
+    pointer = publication.commit_generation(base, candidate_path, encryption_key=target_encryption_key)
     crashpoint('ledger-publication-switched')
     try:
         _finish(base, pointer.path, target_encryption_key, after_switch, basis, handoff.outcomes)
@@ -269,7 +270,7 @@ def _holds_documents(conn, workspace_id: str) -> bool:
 
 
 def _finish(base, path, encryption_key, after_switch, basis, outcomes):
-    generations.prune_generations(base)
+    retention.prune_generations(base)
     if after_switch is not None:
         after_switch(basis, outcomes)
     _complete(path, encryption_key)

@@ -253,7 +253,8 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
 
 def test_build_releases_checked_inputs_when_model_release_fails(tmp_path, monkeypatch):
     from daecore.retrieval import file_ingest
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
+    from daecore.storage.index.generations import lease
 
     cfg = _register_one(tmp_path)
     store = file_ingest.packed_files.stored_file
@@ -271,8 +272,8 @@ def test_build_releases_checked_inputs_when_model_release_fails(tmp_path, monkey
         _build_recording_events(cfg, monkeypatch, snapshot=_ROOMY, release_error=True)
     assert copies and all(not path.exists() for path in copies)
     # A retry can take the writer's lease. The failed release did not publish the candidate.
-    with generations.generation_lease(cfg.index_path):
-        assert not generations.index_exists(cfg.index_path)
+    with lease.generation_lease(cfg.index_path):
+        assert not pointer.index_exists(cfg.index_path)
 
 
 # --------------------------------------------------------------------------

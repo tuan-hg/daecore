@@ -21,7 +21,7 @@ from daecore.memory.store import MemoryStore
 from daecore.request_deadline import REPLY_RESERVE, RequestDeadline, bind_deadline
 from daecore.sqlite_identity import DatabaseIntegrityError
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.index.generations import generation_lease
+from daecore.storage.index.generations.lease import generation_lease
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

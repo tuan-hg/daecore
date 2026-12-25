@@ -8,13 +8,13 @@ from daecore import file_probe
 
 def addition_index_target(base):
     """Return the serving path, or prove a private first generation can be reserved."""
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates
     from daecore.storage.index.pointer import resolve_index_path
 
     serving = resolve_index_path(base)
     if file_probe.path_exists(serving):
         return serving
-    generations.refuse_next_generation_candidate(base)
+    candidates.refuse_next_generation_candidate(base)
     return None
 
 
@@ -74,7 +74,8 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.retrieval.embedders import BuildEmbedderLease
-    from daecore.storage.index import connections, generations, model_policy
+    from daecore.storage.index import connections, model_policy
+    from daecore.storage.index.generations import candidates, lease, publication
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
     from daecore.testing.crashpoints import crashpoint
@@ -83,10 +84,10 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
     dimensions = model_policy.infer_embed_dim(config.embedder_model)
     judgements = hashlib.sha256()
     scopes = frozenset(scopes)
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         serving = addition_index_target(base)
         first = serving is None
-        target = generations.begin_generation(base) if first else serving
+        target = candidates.begin_generation(base) if first else serving
         undo.select_target(target, first=first)
         embedder = BuildEmbedderLease(model_id=config.embedder_model)
         try:
@@ -112,7 +113,7 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
             if first:
                 _verify_first_generation(target, records, encryption_key=encryption_key, dimensions=dimensions, roots=roots)
                 crashpoint('import-private-generation-verified')
-                generations.commit_generation(base, target, encryption_key=encryption_key)
+                publication.commit_generation(base, target, encryption_key=encryption_key)
                 crashpoint('import-pointer-activated')
         finally:
             embedder.release()

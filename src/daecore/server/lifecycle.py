@@ -319,7 +319,7 @@ class ServingContext:
         from daecore.retrieval.searcher import RetrievalStateChanged
         from daecore.storage.database import ReadPoolBusy, ReadPoolRetired
         from daecore.storage.index import connections
-        from daecore.storage.index.generations import index_exists
+        from daecore.storage.index.pointer import index_exists
 
         base = self.config().index_path
         with ExitStack() as stack:
@@ -340,7 +340,7 @@ class ServingContext:
 
     def _open_searcher_of(self, base) -> SemanticSearcher | None:
         """The searcher already open on the generation ``base`` publishes now, if any; never opens or closes one."""
-        from daecore.storage.index.generations import generation_token
+        from daecore.storage.index.pointer import generation_token
 
         with self._singleton_lock:
             searcher, token = self._searcher, self._searcher_generation_token
@@ -714,7 +714,7 @@ class ServingContext:
         another thread already finished the build.
         """
         from daecore.security.lock_state import assert_unlocked
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
         allow_build = allow_build and not read_posture.active()
         assert_unlocked()
@@ -731,7 +731,7 @@ class ServingContext:
         # or the explicit AUTO_REFRESH opt-in.
         # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
         # used by ``_background_rebuild_and_swap`` and CLI refresh.
-        if not gens.index_exists(config.index_path):
+        if not pointer.index_exists(config.index_path):
             if allow_build:
                 self._index_rebuilds.start_first_build()
             # Only the build kernel publishes a usable generation. In particular,
@@ -743,7 +743,7 @@ class ServingContext:
 
     def _served_searcher(self, config) -> SemanticSearcher | None:
         """The searcher already open, unless another process has published a newer generation since."""
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
         with self._singleton_lock:
             if self._searcher is not None:
@@ -755,7 +755,7 @@ class ServingContext:
                 # constant. Every published searcher carries the exact token
                 # captured when it opened.
                 recorded = self._searcher_generation_token
-                if recorded == gens.generation_token(config.index_path):
+                if recorded == pointer.generation_token(config.index_path):
                     return self._searcher
                 self._searcher.close()
                 self._searcher = None
@@ -772,7 +772,7 @@ class ServingContext:
 
     def _open_published_generation(self, config) -> SemanticSearcher:
         """Open the generation the pointer names now, or record why this index cannot be served."""
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
         # First open attempt — under singleton lock so the singleton is published
         # atomically. Schema/embedder drift is identified here and refused below;
@@ -787,11 +787,11 @@ class ServingContext:
                 # constructing; recording a post-construction token would then
                 # permanently label the old connection as the new generation.
                 try:
-                    snapshot = gens.capture_generation_snapshot(
+                    snapshot = pointer.capture_generation_snapshot(
                         config.index_path,
                         max_attempts=1,
                     )
-                except gens.GenerationSnapshotChangedError:
+                except pointer.GenerationSnapshotChangedError:
                     continue
                 opening_token = snapshot.token
                 db_path = str(snapshot.path)
@@ -818,7 +818,7 @@ class ServingContext:
                     index_drift_error = e
                     self._searcher = None
                     break
-                if opening_token != gens.generation_token(config.index_path):
+                if opening_token != pointer.generation_token(config.index_path):
                     searcher.close()
                     continue
                 self._searcher = searcher

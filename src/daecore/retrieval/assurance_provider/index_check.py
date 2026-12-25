@@ -39,7 +39,7 @@ class RetrievalProvider:
             # A pointer change cannot establish recovery from a provider error
             # whose result was never attributed to an index generation.
             return None
-        from daecore.storage.index.generations import capture_generation_snapshot
+        from daecore.storage.index.pointer import capture_generation_snapshot
 
         snapshot = capture_generation_snapshot(self._config.index_path)
         if snapshot.generation == generation:

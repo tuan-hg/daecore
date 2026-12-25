@@ -176,10 +176,7 @@ class SystemStatusSnapshot:
 
 
 def _served_generation(reported: set[str]) -> tuple[int | None, float | None]:
-    from daecore.storage.index.generations import (
-        capture_generation_snapshot,
-        observed_index_base,
-    )
+    from daecore.storage.index.pointer import capture_generation_snapshot, observed_index_base
 
     try:
         snapshot = capture_generation_snapshot(observed_index_base())

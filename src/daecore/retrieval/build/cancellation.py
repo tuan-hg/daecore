@@ -57,7 +57,7 @@ def build_cancellation(sigint_requested: Callable[[], bool], *, yield_to_manual_
     if not yield_to_manual_priority:
         return sigint_requested
 
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
     next_probe = float('-inf')
     observed = False
@@ -70,7 +70,7 @@ def build_cancellation(sigint_requested: Callable[[], bool], *, yield_to_manual_
         if now >= next_probe:
             # Checking a foreign request reads the filesystem. Large runs check many files per second.
             next_probe = now + .25
-            observed = generations.manual_build_priority_requested_by_other()
+            observed = build_priority.manual_build_priority_requested_by_other()
         return observed
 
     return requested

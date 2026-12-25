@@ -12,8 +12,9 @@ import pytest
 
 from daecore import _atomic_file
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.index import diagnostics, generations, pointer
+from daecore.storage.index import diagnostics, pointer
 from daecore.storage.index import key as index_key
+from daecore.storage.index.generations import candidates, lease, publication
 from daecore.storage.index.pointer import catalog_paths
 from daecore.storage.index.shared_generations import collect_shared_storage
 from tests._helpers.index_diagnostics import write_diagnostic
@@ -66,7 +67,8 @@ os._exit(97)
         mover = '''
 import os, sys
 from pathlib import Path
-from daecore.storage.index import generations, key
+from daecore.storage.index import key
+from daecore.storage.index.generations import candidates, lease
 from daecore.testing import crashpoints
 key.resolve_index_key = lambda **kwargs: b'd' * 32
 key.key_for_open = lambda **kwargs: b'd' * 32
@@ -74,19 +76,19 @@ def die(name):
     if name == 'index-diagnostic-member-moved':
         os._exit(97)
 crashpoints.crashpoint = die
-with generations.generation_lease(Path(sys.argv[1])):
-    generations.adopt_or_begin_generation(Path(sys.argv[1]), adopt_probe=lambda _path: False)
+with lease.generation_lease(Path(sys.argv[1])):
+    candidates.adopt_or_begin_generation(Path(sys.argv[1]), adopt_probe=lambda _path: False)
 '''
         crashed = subprocess.run([sys.executable, '-c', PROCESS_START + mover, str(base)], capture_output=True, timeout=30)
         assert crashed.returncode == 97, crashed.stderr
     else:
-        with generations.generation_lease(base):
+        with lease.generation_lease(base):
             diagnostics.quarantine(base, source, reason='rejected')
     [record] = list(diagnostics.records(base))
     assert record.value['state'] == ('moving' if partial_move else 'retained')
     if not partial_move:
         _candidate(source)
-        generations.commit_generation(base, source, encryption_key=KEY)
+        publication.commit_generation(base, source, encryption_key=KEY)
     before = _family_bytes(source, record.primary) if partial_move else _family_bytes(record.primary)
     with closing(open_encrypted_db(catalog_path, KEY, mode='recovery-ro')) as catalog:
         payloads = catalog.execute('SELECT digest,data FROM objects ORDER BY digest').fetchall()
@@ -99,7 +101,7 @@ with generations.generation_lease(Path(sys.argv[1])):
     with closing(open_encrypted_db(catalog_path, KEY, mode='recovery-ro')) as catalog:
         assert catalog.execute('SELECT digest,data FROM objects ORDER BY digest').fetchall() == payloads
     if partial_move:
-        with generations.generation_lease(base):
+        with lease.generation_lease(base):
             assert list(diagnostics.maintain(base)) == []
         assert diagnostics.record_for_primary(base, record.primary).value['state'] == 'retained'
         assert not source.exists()
@@ -147,7 +149,7 @@ def test_compact_history_cannot_fill_the_active_inventory_or_hide_replacement(tm
     expired = write_diagnostic(base, identity='e' * 32)
     unverified = write_diagnostic(base, identity='f' * 32, replacement=False)
     candidate = _candidate(pointer.generation_path(base, 1))
-    generations.commit_generation(base, candidate, encryption_key=KEY)
+    publication.commit_generation(base, candidate, encryption_key=KEY)
     assert diagnostics.record_for_primary(base, unverified.primary).replacement is not None
     result = _cleanup(tmp_path)
     assert result['deleted'] == 1 and not result['errors'], result
@@ -182,7 +184,8 @@ def test_record_phase_publication_resumes_after_process_death(tmp_path, phase, b
 import os, sys
 from pathlib import Path
 from daecore import _durable_file
-from daecore.storage.index import diagnostics, generations
+from daecore.storage.index import diagnostics
+from daecore.storage.index.generations import candidates, lease
 base, phase, boundary = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 replace = _durable_file.durable_replace
 def die(source, target):
@@ -194,9 +197,9 @@ def die(source, target):
         os._exit(97)
     return result
 _durable_file.durable_replace = die
-with generations.generation_lease(base):
+with lease.generation_lease(base):
     if phase == 'retained':
-        generations.adopt_or_begin_generation(base, adopt_probe=lambda _path: False)
+        candidates.adopt_or_begin_generation(base, adopt_probe=lambda _path: False)
     else:
         [record] = list(diagnostics.records(base))
         for path, _identity in record.members:
@@ -209,13 +212,13 @@ with generations.generation_lease(base):
     if phase == 'retained':
         [record] = list(diagnostics.records(base))
         source.write_bytes(b'new resumable source')
-        with generations.generation_lease(base):
-            adopted = generations.adopt_or_begin_generation(base, adopt_probe=lambda path: path.read_bytes() == b'new resumable source')
+        with lease.generation_lease(base):
+            adopted = candidates.adopt_or_begin_generation(base, adopt_probe=lambda path: path.read_bytes() == b'new resumable source')
         assert adopted.adopted and source.read_bytes() == b'new resumable source'
         assert record.primary.read_bytes() == b'original failed data'
     else:
         assert not record.primary.exists()
-        with generations.generation_lease(base):
+        with lease.generation_lease(base):
             assert list(diagnostics.maintain(base)) == []
     current = diagnostics.record_for_primary(base, record.primary)
     assert current.value['state'] == ('retained' if phase == 'retained' else 'removed')
@@ -231,8 +234,8 @@ def test_one_publication_qualifies_every_preexisting_diagnostic_without_a_census
         monkeypatch.setattr(diagnostics, '_MAX_RECORDS', page_limit)
     candidate = _candidate(pointer.generation_path(base, 1))
     before = {record.path: record.path.read_bytes() for record in records}
-    with generations.generation_lease(base):
-        generations.commit_generation(base, candidate, encryption_key=KEY)
+    with lease.generation_lease(base):
+        publication.commit_generation(base, candidate, encryption_key=KEY)
 
     evidence = [diagnostics.record_for_primary(base, record.primary).replacement for record in records]
     assert all(item is not None for item in evidence)
@@ -248,7 +251,7 @@ def test_verified_batch_cannot_qualify_a_future_failure_or_reset_its_first_time(
     diagnostics.quarantine(base, source, reason='rejected')
     [first] = list(diagnostics.records(base))
     _candidate(source)
-    generations.commit_generation(base, source, encryption_key=KEY)
+    publication.commit_generation(base, source, encryption_key=KEY)
     verified_at = diagnostics.record_for_primary(base, first.primary).replacement['verified_at']
 
     clock.restart(wall=clock.wall + 86400)
@@ -261,7 +264,7 @@ def test_verified_batch_cannot_qualify_a_future_failure_or_reset_its_first_time(
     assert diagnostics.record_for_primary(base, first.primary).replacement['verified_at'] == verified_at
 
     _candidate(next_source)
-    generations.commit_generation(base, next_source, encryption_key=KEY)
+    publication.commit_generation(base, next_source, encryption_key=KEY)
     assert diagnostics.record_for_primary(base, later.primary).replacement['verified_at'] == clock.wall
     assert diagnostics.record_for_primary(base, first.primary).replacement['verified_at'] == verified_at
 
@@ -286,7 +289,7 @@ def test_clock_extension_protects_unvisited_batches_across_a_restart(tmp_path, c
     assert not plan_prune(tmp_path)
     assert {path: path.read_bytes() for path in before} == before, 'preview cannot persist a clock observation'
     if page == 'exhausted-budget':
-        with generations.generation_lease(base):
+        with lease.generation_lease(base):
             list(diagnostics.maintenance_page(base, deadline=clock.monotonic))
     else:
         assert _cleanup(tmp_path)['deleted'] == 0
@@ -312,7 +315,7 @@ def test_clock_maintenance_does_not_initialize_an_absent_or_empty_namespace(tmp_
     directory = diagnostics.record_directory(base)
     if directory_exists:
         directory.mkdir()
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         assert list(diagnostics.maintenance_page(base)) == []
     assert directory.exists() == directory_exists
     assert list(directory.glob('*')) == []
@@ -374,7 +377,8 @@ from pathlib import Path
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore import _atomic_file
-from daecore.storage.index import diagnostics, generations
+from daecore.storage.index import diagnostics
+from daecore.storage.index.generations import lease, publication
 base, candidate, boundary = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 publish = _atomic_file.publish_bytes
 def die(path, data, **kwargs):
@@ -386,8 +390,8 @@ def die(path, data, **kwargs):
         os._exit(97)
     return result
 _atomic_file.publish_bytes = die
-with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), generations.generation_lease(base):
-    generations.commit_generation(base, candidate, encryption_key=b'd' * 32)
+with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), lease.generation_lease(base):
+    publication.commit_generation(base, candidate, encryption_key=b'd' * 32)
 '''
     result = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(base), str(candidate), boundary],
                             capture_output=True, timeout=30)

@@ -74,10 +74,10 @@ def index_walked_under(config, ignore_files) -> bool:
     from contextlib import closing
 
     from daecore.retrieval import workspace_resolution
-    from daecore.storage.index import connections, generations
+    from daecore.storage.index import connections, pointer
 
     policy = workspace_resolution.available_workspace_policy(config)
-    if policy is None or not generations.index_exists(config.index_path):
+    if policy is None or not pointer.index_exists(config.index_path):
         return False
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as conn:
         return walked_under(conn, config.workspace_id, policy.policy_hash, ignore_files)

@@ -25,7 +25,7 @@ from daecore.storage.index import chunk_projection, connections, metadata, model
 # the bare logical index.db filename is never written, so existence checks
 # must go through the pointer. Reads in this module already self-resolve via
 # connections.open_db.
-from daecore.storage.index.generations import index_exists
+from daecore.storage.index.pointer import index_exists
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.model_stubs import model_free_release_stack

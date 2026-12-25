@@ -14,7 +14,7 @@ from daecore.inference.profile import FLOOR_PROFILE, ActiveProfile
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from daecore.server.tools.health import TELEMETRY, health
-from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
+from daecore.storage.index import chunk_projection, connections, metadata, pointer, profiles
 from daecore.storage.index.model_policy import EMBED_DIM
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -469,7 +469,7 @@ def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(index
 
 def test_an_index_fault_makes_health_report_daecore_unavailable_with_its_repair(indexed):
     fault = 'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
-    get_context().readiness.record_index_fault(generations.generation_token(indexed.index_path), fault)
+    get_context().readiness.record_index_fault(pointer.generation_token(indexed.index_path), fault)
     packet, readiness = surfaces()
     # Every content call refuses, memory included, so install readiness must not pass either.
     assert packet['outcome'] == 'unavailable'
@@ -610,7 +610,8 @@ def test_health_reports_last_index_duration(indexed):
 
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_health_pins_the_resolved_generation(configured):
-    from daecore.storage.index.generations import begin_generation, commit_generation
+    from daecore.storage.index.generations.candidates import begin_generation
+    from daecore.storage.index.generations.publication import commit_generation
 
     generation = begin_generation(configured.index_path)
     with closing(connections.open_db(generation)) as conn:

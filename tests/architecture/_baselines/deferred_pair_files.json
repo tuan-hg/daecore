@@ -155,7 +155,7 @@
  ],
  "storage->security": [
   "storage/assurance_provider.py",
-  "storage/index/generations.py",
+  "storage/index/generations/publication.py",
   "storage/index/key.py",
   "storage/integrity.py",
   "storage/meta_store.py"

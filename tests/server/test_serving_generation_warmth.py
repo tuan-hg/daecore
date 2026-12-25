@@ -8,7 +8,7 @@ from daecore.server import lifecycle, model_residency, tool_runtime
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.storage.index import chunk_projection, connections
-from daecore.storage.index import generations as gens
+from daecore.storage.index.generations import candidates, publication
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.reranking import RerankerSession
 from tests._helpers.serving_index import create_index
@@ -49,7 +49,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
         return Reranker()
 
     def publish():
-        path = gens.begin_generation(base)
+        path = candidates.begin_generation(base)
         create_index(path)
         conn = connections.open_db(path)
         try:
@@ -61,7 +61,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
             conn.commit()
         finally:
             conn.close()
-        gens.commit_generation(base, path)
+        publication.commit_generation(base, path)
 
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)

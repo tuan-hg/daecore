@@ -23,9 +23,10 @@ from daecore.storage.index import (
     connections,
     document_writers,
     file_ledger,
-    generations,
+    pointer,
     vector_encoding,
 )
+from daecore.storage.index.generations import candidates
 from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._helpers import extracted_documents
 from tests._helpers.workspace_registry import register_workspace
@@ -185,7 +186,7 @@ def test_unreadable_discovery_withdraws_and_the_reported_operator_line_restores_
 def _private_candidate(root: Path) -> Path:
     """A copy of the served index as a candidate generation that is never published."""
     index_path = load_config(repo_root=root).index_path
-    target = generations.begin_generation(index_path)
+    target = candidates.begin_generation(index_path)
     with closing(connections.open_db(index_path)) as served, closing(connections.open_db(target)) as copy:
         served.backup(copy)
     return target
@@ -983,7 +984,7 @@ def _plant(monkeypatch, fault: str):
         # Only the passage write fails, so recording an attempt instead would succeed and show.
         write_document = document_writers.write_document
         error = (dbapi2.OperationalError('disk I/O error') if fault == 'index_write'
-                 else generations.GenerationSnapshotChangedError('the generation changed during the write'))
+                 else pointer.GenerationSnapshotChangedError('the generation changed during the write'))
 
         def failing_write(conn, document):
             if document.source_path == 'docs/a.md':
@@ -1045,7 +1046,7 @@ def test_a_failure_after_the_read_is_the_files_only_when_the_file_owns_it(tmp_pa
         assert (other.verdict, other.verdict_fingerprint) == ('indexed', hashlib.sha256(_LATER).hexdigest())
     else:
         expected = {'embedding_capacity': AcceleratorError, 'index_write': dbapi2.OperationalError,
-                    'index_generation': generations.GenerationSnapshotChangedError}[fault]
+                    'index_generation': pointer.GenerationSnapshotChangedError}[fault]
         with pytest.raises(expected):
             _run(route, root, embedder, embed)
         # A failure of the model or of the index stops the operation and is recorded against no file.

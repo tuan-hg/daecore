@@ -17,7 +17,7 @@ def cmd_remove(args) -> int:
         finish_removal,
         plan_removal,
     )
-    from daecore.storage.index.generations import GenerationLeaseHeldError
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
     from daecore.workspace.availability import RemovalDeferred, cancel_removal
     from daecore.workspace.recovery import (
         recover_workspace_configuration,
@@ -74,7 +74,7 @@ def cmd_remove(args) -> int:
             else:
                 from daecore.approval import approve_binary
                 from daecore.retrieval.rebuild import wait_for_manual_build
-                from daecore.storage.index.generations import manual_build_priority
+                from daecore.storage.index.generations.build_priority import manual_build_priority
 
                 if leftover is not None:
                     plan, finish = leftover, partial(finish_leftover_removal, leftover)

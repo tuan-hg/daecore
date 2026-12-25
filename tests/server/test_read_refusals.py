@@ -62,10 +62,10 @@ def _breach_unreadable(monkeypatch):
 
 def _index_fault(_monkeypatch):
     from daecore.server.lifecycle import get_context
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
 
     context = get_context()
-    context.readiness.record_index_fault(generations.generation_token(context.config().index_path),
+    context.readiness.record_index_fault(pointer.generation_token(context.config().index_path),
                                          'Index has chunks but no vec_chunks table.')
 
 
@@ -171,11 +171,11 @@ def test_a_failed_index_that_a_newer_one_replaced_is_retried_not_reported(measur
     from daecore.server.content_access import check_content_access, read_refusals
     from daecore.server.lifecycle import get_context
     from daecore.server.readiness import FAILURE_INDEX_FAULT, PHASE_FAILED
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
 
     readiness = get_context().readiness
     _settle(PHASE_FAILED, failure_class=FAILURE_INDEX_FAULT, detail='no vec_chunks table', repair='daecore refresh --all')
-    readiness._index_failure_token = generations.generation_token(get_context().config().index_path)
+    readiness._index_failure_token = pointer.generation_token(get_context().config().index_path)
     assert [refusal.code for refusal in read_refusals()] == ['index_fault']
     # The failure belonged to an older generation than the one published now: the next call warms up again.
     readiness._index_failure_token = (-2, 0.0, -2)

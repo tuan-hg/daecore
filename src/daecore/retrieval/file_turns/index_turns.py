@@ -8,7 +8,8 @@ from threading import Condition, local
 
 from daecore.retrieval import workspace_resolution
 from daecore.stage_timings import stage
-from daecore.storage.index import connections, errors, generations
+from daecore.storage.index import connections, errors, pointer
+from daecore.storage.index.generations import build_priority, lease
 
 
 class TurnRefused(Exception):
@@ -27,7 +28,7 @@ def defer_when_held(acquire: Callable[[], object]) -> None:
     """Take the generation lease, or refuse the turn while another holder has it."""
     try:
         acquire()
-    except generations.GenerationLeaseHeldError:
+    except lease.GenerationLeaseHeldError:
         raise TurnRefused('deferred') from None
 
 
@@ -37,7 +38,7 @@ def raise_when_held(acquire: Callable[[], object]) -> None:
 
 
 def serving_generation(config) -> tuple:
-    token = generations.generation_token(config.index_path)
+    token = pointer.generation_token(config.index_path)
     if token[0] < 0:
         # A direct descriptor has no publication pointer.
         info = Path(config.index_path).stat()
@@ -185,12 +186,12 @@ class IndexTurns:
 
     def _admit(self, config, held: ExitStack, take_lease) -> None:
         # A waiting refresh retries the lease. Leave it free between those attempts.
-        if generations.manual_build_priority_requested_by_other():
+        if build_priority.manual_build_priority_requested_by_other():
             raise TurnRefused('deferred')
-        take_lease(lambda: held.enter_context(generations.generation_lease(config.index_path)))
+        take_lease(lambda: held.enter_context(lease.generation_lease(config.index_path)))
         if self._withheld(config.workspace_id):
             raise TurnRefused('index-fault')
-        if not generations.index_exists(config.index_path):
+        if not pointer.index_exists(config.index_path):
             raise TurnRefused('no-index')
 
     def _open(self, index: OpenIndex, config, *, shared: bool) -> None:

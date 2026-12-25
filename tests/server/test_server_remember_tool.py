@@ -358,7 +358,7 @@ def _hold_index_lease(seconds):
     """Hold the index lease on another thread, as the search updater or a build does."""
     import threading
 
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations.lease import generation_lease
 
     taken = threading.Event()
 

@@ -130,7 +130,7 @@ def _rebuild_derived_index(
     config, *, record_count: int, restore: str, documents_sealed
 ) -> int | None:
     from daecore.retrieval.rebuild import rebuild_index, rebuild_restored_memories
-    from daecore.storage.index.generations import manual_build_priority
+    from daecore.storage.index.generations.build_priority import manual_build_priority
 
     work = _index_inputs(config, record_count)
     if not work.required:

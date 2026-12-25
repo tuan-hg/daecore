@@ -10,14 +10,14 @@ from datetime import timedelta
 from daecore.exception_text import type_name
 from daecore.storage.database import EncryptedDbUnavailable
 from daecore.storage.index import connections
-from daecore.storage.index.generations import (
-    GenerationSnapshotChangedError,
-    capture_generation_snapshot,
-)
 from daecore.storage.index.hygiene_review import review_counts
 from daecore.storage.index.key import IndexKeyUnavailable
 from daecore.storage.index.link_revisions import links_revision
 from daecore.storage.index.link_view import IndexLinkView
+from daecore.storage.index.pointer import (
+    GenerationSnapshotChangedError,
+    capture_generation_snapshot,
+)
 from daecore.time_utils import utc_now
 from daecore.workspace.registry import load_registry_cached
 

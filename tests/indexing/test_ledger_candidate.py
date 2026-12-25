@@ -26,11 +26,11 @@ from daecore.storage.index import (
     chunk_projection,
     connections,
     file_ledger,
-    generations,
     lexical,
     metadata,
     vector_encoding,
 )
+from daecore.storage.index.generations import candidates, publication
 from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.storage.index.schema import digest_column
 from daecore.workspace.registry import WorkspaceEntry, load_registry
@@ -120,7 +120,7 @@ class _Workspaces:
         An unpublished candidate sits at the next generation's path, which the next build reserves and clears, so
         the tests read a copy that no later build can replace.
         """
-        self.target = generations.begin_generation(self.config.index_path)
+        self.target = candidates.begin_generation(self.config.index_path)
         return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
                            cold=cold, adopted=False, approvals=approvals, restore=restore,
                            documents_sealed=documents_sealed, root_config=root_config, scope=scope)
@@ -1474,7 +1474,7 @@ def test_a_copy_of_a_generation_a_ledger_build_published_starts_its_own_handoff(
     workspaces.candidate('ws-a', cold=True)
     first = workspaces.target
     # Served through the switch, it carries the handoff of the build that made it, which dropped ws-b.
-    generations.commit_generation(workspaces.config.index_path, first)
+    publication.commit_generation(workspaces.config.index_path, first)
     monkeypatch.delenv('DAECORE_ALLOW_EMPTY_REBUILD')
 
     candidate, result = workspaces.candidate('ws-a')

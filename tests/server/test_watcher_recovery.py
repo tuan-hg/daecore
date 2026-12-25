@@ -70,14 +70,14 @@ def test_an_older_delivery_does_not_consume_a_second_hint_queued_during_a_routin
 
 def test_checks_of_a_missing_index_leave_the_file_absent(tmp_path):
     from daecore.server.lifecycle import ServingContext
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
     from tests._helpers.serving_index import config_for_index
 
     config = config_for_index(tmp_path / 'never-built.db')
     with ServingContext(config) as serving:
         assert serving.file_turns.check_workspace(config, trigger='startup').end == 'no-index'
         assert serving.file_turns.observe(config, 'doc.md', embed=pytest.fail) == 'no-index'
-    assert not generations.index_exists(config.index_path)
+    assert not pointer.index_exists(config.index_path)
     assert not config.index_path.exists()
 
 

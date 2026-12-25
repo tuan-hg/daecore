@@ -197,10 +197,10 @@ def test_failed_entry_can_reopen_background_admission() -> None:
 
 def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
     from daecore.daemon import quiescence
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import build_priority
 
     monkeypatch.setattr(
-        gens, 'manual_build_priority_requested_by_other', lambda: True,
+        build_priority, 'manual_build_priority_requested_by_other', lambda: True,
     )
     controller = quiescence.MaintenanceQuiescenceController()
     # Both lease-contending units defer while a manual refresh holds
@@ -221,15 +221,15 @@ def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
 @pytest.mark.parametrize("failure", ["schema", "unreadable"])
 def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(monkeypatch, failure):
     from daecore.daemon import quiescence
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import build_priority
 
     def _unknown_fence():
         if failure == "unreadable":
             raise OSError('priority check unavailable')
-        raise gens.BuildPriorityFenceError('unsupported fence schema')
+        raise build_priority.BuildPriorityFenceError('unsupported fence schema')
 
     monkeypatch.setattr(
-        gens,
+        build_priority,
         'manual_build_priority_requested_by_other',
         _unknown_fence,
     )
@@ -237,14 +237,14 @@ def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(monkeyp
 
     with controller.mutation_unit('automatic-index-build') as admitted:
         assert admitted is False
-    monkeypatch.setattr(gens, 'manual_build_priority_requested_by_other', lambda: False)
+    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other', lambda: False)
     with controller.mutation_unit('automatic-index-build') as admitted:
         assert admitted is True
 
 
 def test_a_failing_priority_check_is_reported_once_per_failure(monkeypatch, caplog):
     from daecore.daemon import quiescence
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import build_priority
 
     state = {'fail': True}
 
@@ -253,7 +253,7 @@ def test_a_failing_priority_check_is_reported_once_per_failure(monkeypatch, capl
             raise OSError('priority check unavailable')
         return False
 
-    monkeypatch.setattr(gens, 'manual_build_priority_requested_by_other', _probe)
+    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other', _probe)
     controller = quiescence.MaintenanceQuiescenceController()
 
     def attempt():
@@ -275,13 +275,13 @@ def test_a_failing_priority_check_is_reported_once_per_failure(monkeypatch, capl
 
 def test_unreadable_priority_file_defers_only_index_writes_until_recovery(isolated_daecore_home):
     from daecore.daemon import quiescence
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
-    path = generations.build_priority_path()
+    path = build_priority.build_priority_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'\xff')
-    with pytest.raises(generations.BuildPriorityFenceError):
-        generations.manual_build_priority_requested_by_other()
+    with pytest.raises(build_priority.BuildPriorityFenceError):
+        build_priority.manual_build_priority_requested_by_other()
     controller = quiescence.MaintenanceQuiescenceController()
     with controller.mutation_unit('automatic-index-build') as admitted:
         assert not admitted

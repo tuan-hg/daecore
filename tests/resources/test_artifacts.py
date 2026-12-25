@@ -232,7 +232,8 @@ def test_unknown_index_residue_and_orphaned_sidecars_are_visible(tmp_path, monke
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_external_index_counts_current_quarantine_and_nested_diagnostic_evidence(tmp_path, monkeypatch):
     from daecore import resources
-    from daecore.storage.index import diagnostics, generations, pointer
+    from daecore.storage.index import diagnostics, pointer
+    from daecore.storage.index.generations import lease
     from tests._helpers.index_diagnostics import write_diagnostic
 
     home, config = _environment(tmp_path, monkeypatch)
@@ -242,7 +243,7 @@ def test_external_index_counts_current_quarantine_and_nested_diagnostic_evidence
     source = pointer.generation_path(base, 1)
     source.write_bytes(b'failed index bytes' * 1000)
     Path(str(source) + '-wal').write_bytes(b'failed write log' * 1000)
-    with generations.generation_lease(base):
+    with lease.generation_lease(base):
         diagnostics.quarantine(base, source, reason='rejected')
     [produced] = list(diagnostics.records(base))
     compact = write_diagnostic(base)

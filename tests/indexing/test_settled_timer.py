@@ -9,7 +9,8 @@ import pytest
 
 from daecore.retrieval import file_turns, sweep
 from daecore.server.lifecycle import ServingContext
-from daecore.storage.index import connections, file_ledger, generations
+from daecore.storage.index import connections, file_ledger, pointer
+from daecore.storage.index.generations import candidates, lease, publication
 from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import load_registry
 from tests._helpers.workspace_registry import save_registry
@@ -26,7 +27,7 @@ def work(tmp_path, monkeypatch):
 
 def _lease_record(work):
     """Every holder of the index's generation lease leaves its own time here."""
-    return generations.generation_lease_path(work.config.index_path).read_bytes()
+    return lease.generation_lease_path(work.config.index_path).read_bytes()
 
 
 @contextmanager
@@ -151,10 +152,10 @@ def test_a_disabled_workspace_is_not_reported_settled(work):
 def _publish_next_generation(work):
     base = work.config.index_path
     serving = resolve_index_path(base)
-    with generations.generation_lease(base):
-        target = generations.begin_generation(base)
+    with lease.generation_lease(base):
+        target = candidates.begin_generation(base)
         connections.snapshot_index_copy(serving, target)
-        generations.commit_generation(base, target)
+        publication.commit_generation(base, target)
     return serving
 
 
@@ -183,7 +184,7 @@ def test_a_stopped_timer_lets_the_index_go(work, stop):
 def test_an_unusable_index_is_reported_without_repeating_its_warning(work, capsys):
     with _settled(work) as (serving, timer):
         _marked_file(work)
-        token = generations.generation_token(work.config.index_path)
+        token = pointer.generation_token(work.config.index_path)
         serving.readiness.record_index_fault(token, 'fault in the served generation')
         record = _lease_record(work)
         capsys.readouterr()

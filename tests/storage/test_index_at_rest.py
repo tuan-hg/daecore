@@ -247,7 +247,7 @@ def test_encrypted_generation_commit_publishes_activation_marker(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore.storage.index import connections, pointer
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import publication
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'p' * 32)
@@ -261,7 +261,7 @@ def test_encrypted_generation_commit_publishes_activation_marker(
     finally:
         conn.close()
 
-    ptr = gens.commit_generation(base, built)
+    ptr = publication.commit_generation(base, built)
 
     assert ptr.path == built
     marker = json.loads(
@@ -280,7 +280,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
 ) -> None:
     """An explicit build key must reach the pre-publication integrity probe."""
     from daecore.storage.index import connections, pointer
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import publication
 
     home = tmp_path / 'home'
     ambient_key = _install_key(monkeypatch, home, b'a' * 32)
@@ -297,7 +297,7 @@ def test_generation_commit_verifies_with_explicit_target_key(
     finally:
         conn.close()
 
-    ptr = gens.commit_generation(base, built, encryption_key=target_key)
+    ptr = publication.commit_generation(base, built, encryption_key=target_key)
 
     assert ptr.path == built
     reopened = connections.open_db_readonly(built, encryption_key=target_key)
@@ -314,7 +314,7 @@ def test_activation_marker_crash_forbids_pointer_publication(
     # The activation marker publishes BEFORE the pointer; a crash inside the
     # marker write must leave the pointer unpublished (fail closed).
     from daecore.storage.index import connections, pointer
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import publication
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'r' * 32)
@@ -328,16 +328,16 @@ def test_activation_marker_crash_forbids_pointer_publication(
         conn.close()
 
     marker = pointer.generation_activation_marker(base)
-    replace = gens.durable_replace
+    replace = publication.durable_replace
 
     def fail_before_pointer(source, destination):
         if destination == marker:
             raise RuntimeError('simulated crash before pointer publication')
         return replace(source, destination)
 
-    monkeypatch.setattr(gens, 'durable_replace', fail_before_pointer)
+    monkeypatch.setattr(publication, 'durable_replace', fail_before_pointer)
     with pytest.raises(RuntimeError, match='simulated crash'):
-        gens.commit_generation(base, built)
+        publication.commit_generation(base, built)
 
     assert not pointer.pointer_path(base).exists()
 
@@ -346,8 +346,8 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
     # Encrypted generations are mandatory: a plaintext build artifact must
     # never publish, and neither the activation marker nor the pointer may
     # appear after the refusal.
-    from daecore.storage.index import generations as gens
     from daecore.storage.index import pointer
+    from daecore.storage.index.generations import publication
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b'q' * 32)
@@ -358,8 +358,8 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
     conn.commit()
     conn.close()
 
-    with pytest.raises((pointer.GenerationActivationError, gens.IndexIntegrityError)):
-        gens.commit_generation(base, built)
+    with pytest.raises((pointer.GenerationActivationError, publication.IndexIntegrityError)):
+        publication.commit_generation(base, built)
 
     assert not pointer.generation_activation_marker(base).exists()
     assert not pointer.pointer_path(base).exists()

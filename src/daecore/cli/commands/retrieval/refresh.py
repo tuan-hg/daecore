@@ -250,7 +250,7 @@ class _RefreshExecution:
         report.warn_before_build(self.config)
         self._stage('apply', 'Updating the index', self.sub)
         from daecore.inference.residency import ResidencyEscalationRequired
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index.generations import build_priority
 
         def _run_build():
             return rebuild.rebuild_index(
@@ -266,7 +266,7 @@ class _RefreshExecution:
             # build yields at its next durable batch boundary and the daemon
             # defers new index mutation; removing it (context exit) is the resume
             # signal for automatic synchronization.
-            with gens.manual_build_priority('manual refresh'):
+            with build_priority.manual_build_priority('manual refresh'):
                 self.result = rebuild.wait_for_manual_build(_run_build, on_wait=report.announce_build_wait)
         except ResidencyEscalationRequired as exc:
             # Backstop for a race: the build core decided it needs the exclusive

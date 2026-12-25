@@ -160,9 +160,9 @@ def corpus_revision_is_applied(config) -> bool:
     """Whether each available workspace has applied the rules the authority asks for."""
     from contextlib import closing
 
-    from daecore.storage.index import connections, generations
+    from daecore.storage.index import connections, pointer
 
-    if not generations.index_exists(config.index_path):
+    if not pointer.index_exists(config.index_path):
         return False
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
         return not workspaces_owing_rules(conn)
@@ -198,7 +198,7 @@ def startup_refresh_required(config) -> bool:
     The ordinary refresh/status comparison continues to report that missing
     publication as pending work.
     """
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
 
     try:
         if index_exists(config.index_path):

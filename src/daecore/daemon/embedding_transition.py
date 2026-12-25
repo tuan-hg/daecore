@@ -111,7 +111,7 @@ def index_embedding_identity() -> ServedEmbeddingIdentity | None:
         raise ConfigUnavailableError(reason(exc)) from exc
     try:
         from daecore.storage.index import connections, metadata
-        from daecore.storage.index.generations import index_exists
+        from daecore.storage.index.pointer import index_exists
 
         if not index_exists(config.index_path):
             return None

@@ -1660,10 +1660,10 @@ _BUILT = {'docs/locked.md': _NOTE + b'locked', 'docs/sibling.md': _NOTE + b'sibl
 @contextmanager
 def _candidate(workspace: _Workspace):
     """A private candidate generation copied from the served index, and a connection to it."""
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates
 
     index_path = load_config(repo_root=workspace.root).index_path
-    target = generations.begin_generation(index_path)
+    target = candidates.begin_generation(index_path)
     with closing(connections.open_db(index_path)) as served, closing(connections.open_db(target)) as copy:
         served.backup(copy)
     with closing(connections.open_db(target)) as conn:
@@ -1673,10 +1673,10 @@ def _candidate(workspace: _Workspace):
 def _switch(workspace: _Workspace, target: Path) -> None:
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import publication
 
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
-        generations.commit_generation(load_config(repo_root=workspace.root).index_path, target)
+        publication.commit_generation(load_config(repo_root=workspace.root).index_path, target)
 
 
 @contextmanager
@@ -1834,7 +1834,7 @@ def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_find
 def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, monkeypatch, interrupted):
     from daecore.retrieval import file_ingest, file_turns
     from daecore.server.lifecycle import ServingContext
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import candidates
     from daecore.storage.index.pointer import read_pointer
     from daecore.testing import crashpoints
     from tests.indexing.test_ledger_candidate import _texts
@@ -1893,7 +1893,7 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, mo
         assert rebuild.complete_interrupted_publication(config, load_registry()).complete
     else:
         assert pointer == before
-        built = generations.next_generation_candidate(config.index_path)
+        built = candidates.next_generation_candidate(config.index_path)
 
     with closing(connections.open_db_readonly(built, allow_wal=True)) as conn:
         rows = file_ledger.read_files(conn, 'ws-a')

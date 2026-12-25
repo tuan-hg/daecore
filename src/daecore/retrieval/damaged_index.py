@@ -14,7 +14,7 @@ def unselect_if_damaged(config: Any, *, every_page: bool) -> bool:
     ``every_page`` finds damage that opening the index does not, and takes as long as reading the file. Only a
     command a person runs may call this: the service must show the fault, never repair it unseen.
     """
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations.lease import generation_lease
     from daecore.storage.index.pointer import unselect_generation
 
     if not is_damaged(config, every_page=every_page):

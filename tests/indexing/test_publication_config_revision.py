@@ -169,13 +169,13 @@ def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
 def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, monkeypatch):
     from dataclasses import replace
 
-    from daecore.storage.index import generations as index_generations
+    from daecore.storage.index.generations import retention
     from daecore.workspace.config_transaction import replace_workspace_if_current
 
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
     config = load_config()
-    prune = index_generations.prune_generations
+    prune = retention.prune_generations
 
     def prune_then_disappear(*args, **kwargs):
         result = prune(*args, **kwargs)
@@ -185,7 +185,7 @@ def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, mon
         ))
         return result
 
-    monkeypatch.setattr(index_generations, 'prune_generations', prune_then_disappear)
+    monkeypatch.setattr(retention, 'prune_generations', prune_then_disappear)
     result = _build(config)
     assert read_pointer(config.index_path) is not None
     assert 'publication_incomplete' not in result
@@ -197,7 +197,7 @@ def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, mon
 def test_scoped_refresh_opens_only_the_current_workspace_revision(
     tmp_path, monkeypatch, controlled_embedder, returns_again,
 ):
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import publication
     from daecore.workspace.availability import record_observation
     from daecore.workspace.filesystem import RootObservation
 
@@ -216,7 +216,7 @@ def test_scoped_refresh_opens_only_the_current_workspace_revision(
         return returned
 
     returning = record_return(100)
-    commit = generations.commit_generation
+    commit = publication.commit_generation
 
     def publish(*args, **kwargs):
         assert load_registry().get('ws-a') == returning
@@ -226,7 +226,7 @@ def test_scoped_refresh_opens_only_the_current_workspace_revision(
             record_return(200)
         return pointer
 
-    monkeypatch.setattr(generations, 'commit_generation', publish)
+    monkeypatch.setattr(publication, 'commit_generation', publish)
     result = rebuild.rebuild_index(config, load_registry(), workspace_id='ws-a')
 
     assert result['scoped'] is True
@@ -425,7 +425,7 @@ def test_a_daemon_started_on_the_recovery_copy_publishes_the_repaired_policy(tmp
     # The daemon's automatic build takes the corpus policy saved in the file,
     # not the one the daemon started with.
     from daecore.retrieval.rebuild import rebuild_while_leased
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import lease
 
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
@@ -438,7 +438,7 @@ def test_a_daemon_started_on_the_recovery_copy_publishes_the_repaired_policy(tmp
 
     with mock.patch.dict(os.environ), mock.patch.object(
         embedders, 'make_embedder', return_value=_FakeEmbedder(),
-    ), gens.generation_lease(started_on_copy.index_path):
+    ), lease.generation_lease(started_on_copy.index_path):
         result = rebuild_while_leased(started_on_copy, load_registry())
 
     assert 'publication_incomplete' not in result

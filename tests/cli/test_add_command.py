@@ -9,7 +9,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli.commands.add import cmd_add
-from daecore.storage.index.generations import index_exists
+from daecore.storage.index.pointer import index_exists
 from daecore.workspace.registry import load_registry
 from daecore.workspace.scope import workspace_at_root
 from tests._helpers.model_stubs import model_free_release_stack
@@ -161,7 +161,8 @@ def test_add_waits_for_daecore_to_let_go_of_the_index_then_builds(tmp_path, monk
 
     from daecore.cli.commands.retrieval import refresh_reporting
     from daecore.config import load_config
-    from daecore.storage.index.generations import build_priority_path, generation_lease
+    from daecore.storage.index.generations.build_priority import build_priority_path
+    from daecore.storage.index.generations.lease import generation_lease
 
     root = tmp_path / 'repo-a'
     make_workspace(
@@ -331,7 +332,8 @@ def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
     from daecore.retrieval.embedders import embed_passages
     from daecore.server.lifecycle import ServingContext
     from daecore.status.sources import build_sources_snapshot
-    from daecore.storage.index import connections, file_ledger, generations
+    from daecore.storage.index import connections, file_ledger
+    from daecore.storage.index import pointer as index_pointer
     from tests._helpers import extracted_documents
     from tests._helpers.chunk_geometry import FakeEmbedder
 
@@ -355,7 +357,7 @@ def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
         assert state['verdict'] == 'left_out' and state['detail'] == 'no_text_layer'
     entry = workspace_at_root(load_registry(), root)
     config = replace(load_config(), workspace_id=entry.workspace_id, repo_root=root)
-    pointer = generations.generation_token(config.index_path)
+    pointer = index_pointer.generation_token(config.index_path)
     (root / 'docs').mkdir()
     note = root / 'docs' / 'note.md'
     note.write_text('# Note\n\nA decision and the reason for it, written down for later.\n', encoding='utf-8')
@@ -364,7 +366,7 @@ def test_add_records_a_folder_with_nothing_to_index(tmp_path, capsys, content):
                                          embed=lambda chunks: embed_passages(chunks, FakeEmbedder())) == 'indexed'
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
         assert file_ledger.read_file(conn, entry.workspace_id, 'docs/note.md').passage_count >= 1
-    assert generations.generation_token(config.index_path) == pointer
+    assert index_pointer.generation_token(config.index_path) == pointer
 
 
 def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):

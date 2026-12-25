@@ -76,16 +76,16 @@ def _publish_config(config):
     from contextlib import closing
 
     from daecore.storage.index import connections, metadata
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import candidates, publication
     from tests._helpers.serving_index import create_index
 
-    staged = gens.begin_generation(config.index_path)
+    staged = candidates.begin_generation(config.index_path)
     create_index(staged)
     with closing(connections.open_db(staged)) as conn:
         metadata.set_meta(conn, 'config_hash', config.registry_signature)
         metadata.set_meta(conn, 'authority_geometry_hash', config.authority_geometry_hash)
         conn.commit()
-    gens.commit_generation(config.index_path, staged)
+    publication.commit_generation(config.index_path, staged)
 
 
 @pytest.mark.parametrize('source_count', [1, 512])

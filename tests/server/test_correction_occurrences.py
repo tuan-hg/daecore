@@ -429,7 +429,7 @@ def test_source_publication_stays_pinned_until_the_tool_receipt_finishes(served,
     from concurrent.futures import ThreadPoolExecutor
 
     from daecore.server.packets import PendingToolResult
-    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
 
     tools, base, store = served
     _original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)

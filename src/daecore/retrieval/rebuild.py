@@ -35,7 +35,7 @@ class ManualBuildWait:
 
     def run(self, acquire):
         """Wait only for a held lease. Work between acquisitions spends no wait time."""
-        from daecore.storage.index.generations import GenerationLeaseHeldError
+        from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
         deadline = time.monotonic() + self._remaining
         waiting = False
@@ -83,10 +83,10 @@ def rebuild_index(config, registry, *, workspace_id=None, cold=False, workspace_
 def build_global_index(config, registry, **options) -> dict:
     """Acquire the generation lease once and record the elapsed time of a completed global publication."""
     from daecore.retrieval.build import global_build
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import lease
 
     started = time.perf_counter()
-    with generations.generation_lease(config.index_path):
+    with lease.generation_lease(config.index_path):
         result = rebuild_index_leased(config, registry, **options)
         global_build.finish_global_build(config, result, started=started)
     return result
@@ -95,14 +95,14 @@ def build_global_index(config, registry, **options) -> dict:
 def build_workspace_index(config, registry, workspace_id, *, workspace_config_override=None,
                           workspace_config_overrides=None, **options) -> dict:
     """Acquire the lease before resolving the serving generation or choosing a scoped or full build."""
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import lease
 
     if workspace_config_override is not None:
         if workspace_config_overrides is not None:
             raise ValueError('two approvals were supplied for one workspace')
         workspace_config_overrides = {workspace_id: workspace_config_override}
 
-    with generations.generation_lease(config.index_path):
+    with lease.generation_lease(config.index_path):
         return rebuild_index_leased(config, registry, workspace_id=workspace_id,
                                     workspace_config_overrides=workspace_config_overrides, **options)
 
@@ -171,9 +171,9 @@ def rebuild_while_leased(config, registry, *, embedder_factory=None):
 def complete_interrupted_publication(config, registry):
     """Finish the already-selected generation; never replace it on failure."""
     from daecore.retrieval.build import after_publication
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import lease
 
-    with generations.generation_lease(config.index_path):
+    with lease.generation_lease(config.index_path):
         return after_publication.complete_served(config)
 
 
@@ -185,7 +185,7 @@ def rebuild_in_maintenance(
 
     Full builds call ``before_publish`` exactly at cutover.
     """
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
     from daecore.workspace.registry import load_registry
 
     registry = registry_override or load_registry()

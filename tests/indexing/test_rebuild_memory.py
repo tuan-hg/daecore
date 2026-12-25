@@ -7,7 +7,8 @@ import pytest
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.store import MemoryStore
 from daecore.server.memory_projection import MemoryProjection
-from daecore.storage.index import connections, generations
+from daecore.storage.index import connections
+from daecore.storage.index.generations import lease
 from tests.indexing.test_ledger_candidate import _Embedder, _note, _Workspaces
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
@@ -40,7 +41,7 @@ def test_memory_projects_between_document_and_memory_work_and_after_the_snapshot
             if point not in ('build-corpus-complete', 'build-memory-projection-committed'):
                 return
             expected.append(store.remember(f'A searchable memory recorded at {point}.').record.id)
-            with pytest.raises(generations.GenerationLeaseHeldError), generations.generation_lease(work.config.index_path):
+            with pytest.raises(lease.GenerationLeaseHeldError), lease.generation_lease(work.config.index_path):
                 pytest.fail('a second builder got in')
             assert worker.drain_once() == 1
             assert work.served_path() == original
@@ -121,7 +122,7 @@ def test_failure_after_live_commit_leaves_the_old_index_searchable_and_resumes(t
         assert not store.database.pending_projection()
         # The abandoned window must not authorize projection during a different operation.
         ids.append(store.remember('A second record while the builder is gone.').record.id)
-        with generations.generation_lease(work.config.index_path):
+        with lease.generation_lease(work.config.index_path):
             assert worker.drain_once() == 0
             pending, = store.database.pending_projection()
             assert pending.attempts == 0

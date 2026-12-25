@@ -181,9 +181,9 @@ class ReadinessCoordinator:
         return fault[1]
 
     def _published_token(self):
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
-        return gens.generation_token(self._serving.config().index_path)
+        return pointer.generation_token(self._serving.config().index_path)
 
     def stop(self) -> None:
         """Wake pending callers without claiming a successful warm-up."""
@@ -204,10 +204,10 @@ class ReadinessCoordinator:
         """Called with the lock held."""
         if self._failure_class not in _INDEX_FAILURES:
             return False
-        from daecore.storage.index import generations as gens
+        from daecore.storage.index import pointer
 
         index_path = self._serving.config().index_path
-        return gens.index_exists(index_path) and gens.generation_token(index_path) != self._index_failure_token
+        return pointer.index_exists(index_path) and pointer.generation_token(index_path) != self._index_failure_token
 
     # -------------------------------------------------------------- driver
 

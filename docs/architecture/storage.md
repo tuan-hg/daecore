@@ -148,7 +148,7 @@ A logical index path resolves through a small pointer to the file currently
 served. Full builds write another file while the served one stays usable;
 per-file updates modify the selected index transactionally. The
 [pointer owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/pointer.py)
-and [publication owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/generations.py)
+and [publication owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/storage/index/generations/publication.py)
 keep file selection separate from building contents.
 
 Before pointer-based operation is first activated, an absent pointer can fall

@@ -247,10 +247,11 @@ def publish_imported_files(conn, database: Any) -> None:
 def _index_writes(index_path):
     """One index transaction under the generation lease, committed only when the caller's block ends without error."""
     from daecore.memory.projection_outbox import ProjectionDeferred
-    from daecore.storage.index import connections, generations
+    from daecore.storage.index import connections, pointer
+    from daecore.storage.index.generations import lease
 
-    with generations.generation_lease(index_path):
-        if not generations.index_exists(index_path):
+    with lease.generation_lease(index_path):
+        if not pointer.index_exists(index_path):
             # A first build may already have read the store; acknowledging now could lose this file when it publishes.
             raise ProjectionDeferred('no serving index exists yet')
         conn = connections.open_db(str(index_path))

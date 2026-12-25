@@ -11,8 +11,8 @@ import pytest
 
 from daecore.retrieval import embedders
 from daecore.retrieval.build import global_build
-from daecore.storage.index import generations as gens
 from daecore.storage.index import pointer
+from daecore.storage.index.generations import candidates, publication
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -65,7 +65,7 @@ class GenerationalBuildSafetyTests:
     A build never mutates the serving file: `begin_generation`
     reserves a fresh `index.db.gen-NNNN` target, the write lands there, and
     `commit_generation` installs it with one atomic pointer-file replace
-    (`daecore.storage.index.generations`). A failed build never touches the
+    (`daecore.storage.index.generations.publication`). A failed build never touches the
     prior generation at all — there is nothing to restore, because nothing
     was ever overwritten in place. `discard_generation` best-effort-removes
     the FAILED target (+ its WAL/SHM sidecars) so it doesn't accrete as an
@@ -86,9 +86,9 @@ class GenerationalBuildSafetyTests:
         # (no rename-over, no in-place mutation to protect).
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            target = gens.begin_generation(base)
+            target = candidates.begin_generation(base)
             _build_index_with_chunks(target, n=3)
-            gens.commit_generation(base, target)
+            publication.commit_generation(base, target)
 
             assert not base.exists(), 'the bare base filename is never written'
             resolved = pointer.resolve_index_path(base)
@@ -103,11 +103,11 @@ class GenerationalBuildSafetyTests:
         # orphaned target to discard.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            gen1 = gens.begin_generation(base)
+            gen1 = candidates.begin_generation(base)
             _build_index_with_chunks(gen1, n=5)
-            gens.commit_generation(base, gen1)
+            publication.commit_generation(base, gen1)
 
-            gen2 = gens.begin_generation(base)
+            gen2 = candidates.begin_generation(base)
             _build_index_with_chunks(gen2, n=0)  # simulate a destructive partial build
             global_build.discard_generation(gen2)  # the failure-path cleanup
 
@@ -122,7 +122,7 @@ class GenerationalBuildSafetyTests:
         # discard helper must clear all three so no orphan accretes.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            target = gens.begin_generation(base)
+            target = candidates.begin_generation(base)
             _build_index_with_chunks(target, n=6)
             wal = Path(str(target) + '-wal')
             shm = Path(str(target) + '-shm')
@@ -230,18 +230,18 @@ class ConcurrentWriterSafetyTests:
     def test_commit_survives_a_concurrent_reader_holding_the_serving_generation_open(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            gen1 = gens.begin_generation(base)
+            gen1 = candidates.begin_generation(base)
             _build_index_with_chunks(gen1, n=2)
-            gens.commit_generation(base, gen1)
+            publication.commit_generation(base, gen1)
 
             # Stand-in for a live daemon's searcher connection: held open for
             # the ENTIRE next build+install below.
             from daecore.storage.index import connections
             reader = connections.open_db(str(gen1))
             try:
-                gen2 = gens.begin_generation(base)
+                gen2 = candidates.begin_generation(base)
                 _build_index_with_chunks(gen2, n=4)
-                gens.commit_generation(base, gen2)  # must not raise or touch gen1
+                publication.commit_generation(base, gen2)  # must not raise or touch gen1
 
                 # The reader's already-open handle is unaffected: still its
                 # own generation's original row count, not truncated/replaced.
@@ -259,14 +259,14 @@ class ConcurrentWriterSafetyTests:
         # path never touches anything but the target file and the pointer.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'index.db'
-            gen1 = gens.begin_generation(base)
+            gen1 = candidates.begin_generation(base)
             _build_index_with_chunks(gen1, n=1)
-            gens.commit_generation(base, gen1)
+            publication.commit_generation(base, gen1)
             gen1_bytes_before = gen1.read_bytes()
 
-            gen2 = gens.begin_generation(base)
+            gen2 = candidates.begin_generation(base)
             _build_index_with_chunks(gen2, n=1)
-            gens.commit_generation(base, gen2)
+            publication.commit_generation(base, gen2)
 
             assert gen1.exists(), 'install must not delete the prior generation'
             assert gen1.read_bytes() == gen1_bytes_before, 'install must not rewrite the prior generation file'

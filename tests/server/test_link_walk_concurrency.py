@@ -18,12 +18,12 @@ from daecore.server.reads.link_walks import (
     walk_page,
 )
 from daecore.storage.index import connections, pointer
-from daecore.storage.index import generations as gens
 from daecore.storage.index.document_writers import (
     IndexedDocument,
     replace_workspace_documents,
     write_document,
 )
+from daecore.storage.index.generations import candidates as index_candidates
 from tests._helpers.serving_index import create_index, index_memory_snapshot, publish_index
 
 WS = 'ws-a'
@@ -154,7 +154,7 @@ def test_a_generation_being_built_refuses_no_page(tmp_path):
 
     def build(pages):
         if len(pages) == 2:
-            candidates.append(gens.begin_generation(base))
+            candidates.append(index_candidates.begin_generation(base))
 
     pages, restarts = _pages(base, between=build, generation=lambda: str(pointer.resolve_index_path(base)))
     assert candidates and restarts == []

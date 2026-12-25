@@ -83,11 +83,9 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.security.key_material import KeyMaterialUnavailableError
         from daecore.security.lock_state import StoreLockedError
         from daecore.storage.database import StoreFsUnsafeError
-        from daecore.storage.index.generations import (
-            BuildPriorityFenceError,
-            GenerationCandidateExistsError,
-            GenerationLeaseHeldError,
-        )
+        from daecore.storage.index.generations.build_priority import BuildPriorityFenceError
+        from daecore.storage.index.generations.candidates import GenerationCandidateExistsError
+        from daecore.storage.index.generations.lease import GenerationLeaseHeldError
         from daecore.storage.index.key import IndexKeyUnavailable
         from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
     except Exception:  # noqa: BLE001 - never replace the original exception

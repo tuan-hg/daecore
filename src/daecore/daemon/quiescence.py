@@ -55,9 +55,9 @@ def _manual_priority_blocks(name: str) -> bool:
     """
     if name not in _INDEX_MUTATION_UNITS:
         return False
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import build_priority
 
-    return gens.manual_build_priority_requested_by_other()
+    return build_priority.manual_build_priority_requested_by_other()
 
 
 class MaintenanceQuiescenceController:

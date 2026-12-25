@@ -353,7 +353,7 @@ def test_retrieval_campaign_identity_ignores_empty_sqlite_wal_creation(
     generation = tmp_path / "index.db.gen-0001"
     generation.write_bytes(b"encrypted-index")
     monkeypatch.setattr(
-        "daecore.storage.index.generations.capture_generation_snapshot",
+        "daecore.storage.index.pointer.capture_generation_snapshot",
         lambda _base: SimpleNamespace(
             path=generation,
             generation=1,

@@ -26,7 +26,7 @@ class BackgroundRebuildEmptySwapGuardTests:
         server, _ = configured_server(_BASIC_TOML)
         from daecore.retrieval import rebuild
         from daecore.retrieval.build.loss_checks import EmptyRebuildError
-        from daecore.storage.index import generations as index_generations
+        from daecore.storage.index.generations import publication
         with (
             # Model provisioning is outside this fake build's publication test.
             patch('daecore.inference.model.registry.register_embed_model'),
@@ -41,7 +41,7 @@ class BackgroundRebuildEmptySwapGuardTests:
             # not sufficient — a background index build that outlives its own
             # test publishes through this exact primitive, so
             # tests/server/conftest.py quiesces abandoned writers as well.
-            patch.object(index_generations, 'durable_replace') as publish,
+            patch.object(publication, 'durable_replace') as publish,
         ):
             assert not serving_context().index_rebuilds.rebuild()
             publish.assert_not_called()

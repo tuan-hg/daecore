@@ -84,7 +84,7 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
     """
     _check_start(request, candidate_path, adopted=adopted, proves_restore=documents_sealed is not None)
     from daecore.retrieval import ingest_governor
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import lease
 
     with ExitStack() as stack:
         requested, checkpoint = _stop_requests(stack, yield_to_manual_priority=yield_to_manual_priority)
@@ -105,7 +105,7 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
         projections = stack.enter_context(ExitStack())
         window = None
         if _takes_memories_saved_meanwhile(request, serving) and (lends or compatible()):
-            window = projections.enter_context(generations.projection_window(root_config.index_path))
+            window = projections.enter_context(lease.projection_window(root_config.index_path))
         files = CandidateFiles(conn, serving, request, approved, copied=begun.start == 'copy', continues=record, now=now,
                                checkpoint=checkpoint)
         files.apply_policies()

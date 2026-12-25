@@ -92,9 +92,9 @@ def test_forbidden_handler_replacement_keeps_ordinary_interrupts(monkeypatch) ->
 
 def test_operator_builds_do_not_observe_the_priority_fence(monkeypatch) -> None:
     from daecore.retrieval.build import cancellation
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
-    monkeypatch.setattr(generations, 'manual_build_priority_requested_by_other',
+    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other',
                         lambda: pytest.fail('an operator build checked the priority fence'))
     sigint = threading.Event()
     interrupted = sigint.is_set
@@ -107,11 +107,11 @@ def test_operator_builds_do_not_observe_the_priority_fence(monkeypatch) -> None:
 
 def test_preemptible_build_probes_the_fence_at_a_bounded_rate(monkeypatch) -> None:
     from daecore.retrieval.build import cancellation
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
     probes = []
     clock = [100.]
-    monkeypatch.setattr(generations, 'manual_build_priority_requested_by_other', lambda: probes.append(clock[0]) or False)
+    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other', lambda: probes.append(clock[0]) or False)
     monkeypatch.setattr(cancellation, "monotonic", lambda: clock[0])
     requested = cancellation.build_cancellation(lambda: False, yield_to_manual_priority=True)
     for _ in range(100):
@@ -124,11 +124,11 @@ def test_preemptible_build_probes_the_fence_at_a_bounded_rate(monkeypatch) -> No
 
 def test_observed_fence_latches_until_the_build_yields(monkeypatch) -> None:
     from daecore.retrieval.build import cancellation
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import build_priority
 
     answers = iter([True, False])
     clock = [100.]
-    monkeypatch.setattr(generations, 'manual_build_priority_requested_by_other', lambda: next(answers))
+    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other', lambda: next(answers))
     monkeypatch.setattr(cancellation, "monotonic", lambda: clock[0])
     requested = cancellation.build_cancellation(lambda: False, yield_to_manual_priority=True)
     assert requested()

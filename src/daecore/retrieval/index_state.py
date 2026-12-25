@@ -33,10 +33,9 @@ def memory_only_index_exists(config) -> bool:
     closed on every unreadable or ambiguous state.
     """
     from daecore.storage.index import connections, pointer
-    from daecore.storage.index import generations as gens
 
     try:
-        if not gens.index_exists(config.index_path):
+        if not pointer.index_exists(config.index_path):
             return False
         conn = connections.open_db_readonly(
             pointer.resolve_index_path(config.index_path),

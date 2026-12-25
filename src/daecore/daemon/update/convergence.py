@@ -85,7 +85,7 @@ def _run_planned_migrations(config, fence, update_id: str) -> None:
 def _build_missing_memory_index(config, store, fence, update_id: str) -> None:
     """Give stored memories an index when the installation has none yet."""
     from daecore.retrieval.rebuild import rebuild_in_maintenance
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
 
     if index_exists(config.index_path) or store is None or not store.list_records(include_inactive=True):
         return

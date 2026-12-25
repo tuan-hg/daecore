@@ -17,9 +17,9 @@ def index_is_stale(config: Config) -> bool:
     from contextlib import closing
 
     from daecore.retrieval.workspace_resolution import serving_workspace_ids
-    from daecore.storage.index import generations
+    from daecore.storage.index import pointer
 
-    if not generations.index_exists(config.index_path):
+    if not pointer.index_exists(config.index_path):
         return False
     try:
         with closing(connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True)) as conn:

@@ -40,7 +40,7 @@ def _plan_payload(plan) -> dict:
 def _builds_index(plan) -> bool:
     """Whether applying ``plan`` builds: always when an index exists to record the workspace in, even with
     nothing to index; without one, only for documents, so a folder with nothing to index makes no empty index."""
-    from daecore.storage.index.generations import index_exists
+    from daecore.storage.index.pointer import index_exists
 
     return bool(plan.document_count) or index_exists(plan.target_index)
 
@@ -145,7 +145,7 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict, str | None]:
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.inference.residency import ResidencyEscalationRequired
     from daecore.retrieval.rebuild import rebuild_index, wait_for_manual_build
-    from daecore.storage.index.generations import manual_build_priority
+    from daecore.storage.index.generations.build_priority import manual_build_priority
 
     stale = intake.validate_intake_plan(plan)
     if stale:

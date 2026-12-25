@@ -177,10 +177,7 @@ def test_quick_check_of_a_served_generation_reads_past_the_live_wal(
     served_index_with_live_wal: Path,
 ):
     """The forensic default stays for a built candidate no writer holds."""
-    from daecore.storage.index.generations import (
-        IndexIntegrityError,
-        verify_index_file,
-    )
+    from daecore.storage.index.generations.publication import IndexIntegrityError, verify_index_file
 
     with pytest.raises(IndexIntegrityError, match='uncheckpointed WAL'):
         verify_index_file(served_index_with_live_wal)

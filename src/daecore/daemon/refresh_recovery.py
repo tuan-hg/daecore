@@ -31,7 +31,7 @@ RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND = "resource-escalated-refresh-v1"
 def _verified_served_generation(config: Any) -> int:
     """Return one schema-current, quick-checked served generation."""
     from daecore.storage.index import connections, model_policy, profiles
-    from daecore.storage.index.generations import verify_index_file
+    from daecore.storage.index.generations.publication import verify_index_file
     from daecore.storage.index.pointer import generation_path, read_pointer
 
     pointer = read_pointer(config.index_path)

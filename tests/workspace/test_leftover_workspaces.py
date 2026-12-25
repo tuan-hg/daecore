@@ -22,7 +22,8 @@ from daecore.retrieval import embedders, rebuild
 from daecore.retrieval.build.loss_checks import LossNotProven
 from daecore.retrieval.build.source_selection import build_blocker
 from daecore.retrieval.workspace_withdrawal import leftover_removals
-from daecore.storage.index import connections, generations
+from daecore.storage.index import connections
+from daecore.storage.index.generations import candidates
 from daecore.workspace.project_membership import apply_project, local_descriptor, read_projects
 from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
@@ -271,7 +272,7 @@ def test_a_rebuild_that_must_lose_a_workspace_stops_before_it_starts(installatio
     with pytest.raises(LossNotProven, match='`daecore remove photos`'):
         installation.build(cold=True)
     # A half-built index would refuse the removal that the message asks for.
-    assert generations.next_generation_candidate(home() / 'index.db') is None
+    assert candidates.next_generation_candidate(home() / 'index.db') is None
     assert remove('photos', capsys)[0] == 0
     installation.build(cold=True)
     assert installation.holds() == {NOTES: 1}

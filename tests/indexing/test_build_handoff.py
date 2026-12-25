@@ -7,7 +7,9 @@ import pytest
 from daecore.config import load_config
 from daecore.retrieval import rebuild
 from daecore.retrieval.build import state
-from daecore.storage.index import connections, generations
+from daecore.storage.index import connections
+from daecore.storage.index.generations import candidates
+from daecore.storage.index.generations import lease as index_lease
 from daecore.storage.index.pointer import read_pointer
 from daecore.testing import crashpoints
 from daecore.workspace.registry import (
@@ -64,7 +66,7 @@ def test_a_served_withdrawal_at_handover_is_journaled_in_the_generation_that_tak
             # A daemon in a separate process has its own Python locks. It must see the same lease.
             probe = """
 import sys
-from daecore.storage.index.generations import generation_lease, GenerationLeaseHeldError
+from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
 try:
     with generation_lease(sys.argv[1]):
         sys.exit('the generation was writable during handover')
@@ -148,7 +150,7 @@ def test_only_the_switch_moves_the_pointer_and_recovery_keeps_the_built_generati
         assert rebuild.complete_interrupted_publication(config, load_registry()) is None
     else:
         assert pointer == before
-        candidate = generations.next_generation_candidate(config.index_path)
+        candidate = candidates.next_generation_candidate(config.index_path)
         with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:
             receipt = state.read_finalized_build_receipt(conn)
         result = rebuild.rebuild_index(config, load_registry(), workspace_id=scope)
@@ -219,7 +221,7 @@ def test_a_second_request_can_adopt_only_a_matching_private_build(tmp_path, same
     with pytest.raises(RuntimeError, match='interrupted before publication'):
         rebuild.rebuild_index(config, registry, workspace_id='ws-a', precommit_validator=veto)
     assert read_pointer(config.index_path) == before
-    target = generations.next_generation_candidate(config.index_path)
+    target = candidates.next_generation_candidate(config.index_path)
     with closing(connections.open_db_readonly(target, allow_wal=True)) as conn:
         private = state.read_finalized_build_receipt(conn).build_id
     assert private != original['build_id']
@@ -248,7 +250,7 @@ def test_a_refresh_the_settings_require_starts_cold_unless_it_continues_a_stoppe
 
     with pytest.raises(RuntimeError, match='interrupted before publication'):
         rebuild.rebuild_index(config, registry, workspace_id=None if same_scope else 'ws-a', precommit_validator=veto)
-    with closing(connections.open_db_readonly(generations.next_generation_candidate(config.index_path),
+    with closing(connections.open_db_readonly(candidates.next_generation_candidate(config.index_path),
                                               allow_wal=True)) as conn:
         private = state.read_finalized_build_receipt(conn).build_id
     result = rebuild.rebuild_index(config, registry, refresh_request=rebuild.RefreshRequest(None, cold=False))
@@ -293,7 +295,7 @@ def test_a_returning_file_can_repair_a_previously_withheld_empty_refresh(tmp_pat
     with pytest.raises(EmptyRebuildError):
         rebuild.rebuild_index(config, registry)
     assert read_pointer(config.index_path) == before
-    assert generations.next_generation_candidate(config.index_path).is_file()
+    assert candidates.next_generation_candidate(config.index_path).is_file()
     guide.write_text('# Returned\n\nThe file that a refresh was waiting for is back.')
     repaired = rebuild.rebuild_index(config, registry)
     assert repaired['generation'] == before.generation + 1
@@ -330,7 +332,7 @@ def test_a_scoped_request_selects_the_predecessor_after_it_acquires_the_lease(tm
     config = _project(tmp_path)
     registry = load_registry()
     assert read_pointer(config.index_path) is None
-    lease = generations.generation_lease
+    lease = index_lease.generation_lease
     arrivals = []
 
     @contextmanager
@@ -341,7 +343,7 @@ def test_a_scoped_request_selects_the_predecessor_after_it_acquires_the_lease(tm
         with lease(base):
             yield
 
-    monkeypatch.setattr(generations, 'generation_lease', acquire)
+    monkeypatch.setattr(index_lease, 'generation_lease', acquire)
     result = rebuild.rebuild_index(config, registry, workspace_id='ws-a')
     assert result['scoped'] and result['start'] == 'copy'
     assert result['generation'] == 2
@@ -439,7 +441,7 @@ def test_a_first_build_stopped_after_one_file_survives_bare_refresh_and_resumes_
         patch.setattr(crashpoints, 'crashpoint', stop)
         with pytest.raises(InterruptedError, match='after the first file'):
             rebuild.rebuild_index(config, load_registry(), yield_to_manual_priority=True)
-    candidate = generations.next_generation_candidate(config.index_path)
+    candidate = candidates.next_generation_candidate(config.index_path)
     with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:
         original = state.read_build_manifest(conn).build_id
     monkeypatch.chdir(config.repo_root)

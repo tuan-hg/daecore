@@ -11,7 +11,7 @@ import pytest
 from daecore.config import load_config
 from daecore.retrieval import embedders, rebuild
 from daecore.storage.index import connections, metadata
-from daecore.storage.index import generations as gens_mod
+from daecore.storage.index.generations import publication
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -93,7 +93,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
     edit occupies. ``allow_empty`` sets the operator override that authorizes a
     build to reduce a populated index to nothing.
     """
-    real_commit = gens_mod.commit_generation
+    real_commit = publication.commit_generation
 
     def _wrapped_commit(base, built, **commit_kwargs):
         # Forward the production call shape verbatim (encryption_key included)
@@ -107,7 +107,7 @@ def _build(cfg, *, after_flip=None, allow_empty=False, **kwargs):
             mock.patch.object(
                 embedders, "make_embedder", return_value=_FakeEmbedder()
             ), \
-            mock.patch.object(gens_mod, "commit_generation", _wrapped_commit):
+            mock.patch.object(publication, "commit_generation", _wrapped_commit):
         if allow_empty:
             os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         else:

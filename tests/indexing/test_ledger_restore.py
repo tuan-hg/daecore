@@ -41,13 +41,13 @@ def test_a_restore_build_names_its_restore_and_gives_its_proof_together(tmp_path
 
 def test_a_memory_only_restore_refuses_while_a_workspace_is_enabled(tmp_path):
     from daecore.retrieval import rebuild
-    from daecore.storage.index import generations
+    from daecore.storage.index.generations import lease
     from daecore.workspace.registry import load_registry
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     served = workspaces.served_path()
 
-    with (generations.generation_lease(workspaces.config.index_path),
+    with (lease.generation_lease(workspaces.config.index_path),
           pytest.raises(ValueError, match='a memory-only restore requires no enabled workspaces')):
         rebuild.rebuild_index_leased(workspaces.config, load_registry(), restore_memory_only=True)
     assert workspaces.served_path() == served

@@ -26,7 +26,7 @@ KEY = b'g' * 32
 
 @pytest.mark.parametrize('residue', [b'', b'SQLite format 3\x00' + bytes(4096)])
 def test_rejected_plain_candidate_cannot_block_cold_recovery(tmp_path, monkeypatch, residue):
-    from daecore.storage.index.generations import adopt_or_begin_generation
+    from daecore.storage.index.generations.candidates import adopt_or_begin_generation
     from daecore.storage.index.pointer import generation_path
 
     base = tmp_path / 'index.db'
@@ -336,9 +336,9 @@ def test_numeric_retirement_preserves_actual_readers_and_snapshot_roots(generati
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
-    from daecore.storage.index.generations import (
+    from daecore.storage.index.generations.publication import commit_generation
+    from daecore.storage.index.generations.retention import (
         collect_generation_artifacts,
-        commit_generation,
         prune_generations,
     )
     from daecore.storage.index.pointer import generation_path

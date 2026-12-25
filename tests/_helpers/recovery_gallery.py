@@ -98,7 +98,7 @@ def _model_observations(home, budget):
 
 
 def _index_observations(home, budget):
-    from daecore.storage.index.generations import observe_generation_artifacts
+    from daecore.storage.index.generations.artifacts import observe_generation_artifacts
     from tests._helpers.index_diagnostics import write_diagnostic
 
     base = home / 'index.db'

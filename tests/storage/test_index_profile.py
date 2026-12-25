@@ -49,17 +49,11 @@ def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_columns(tmp_
 
 
 def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path):
-    from daecore.storage.index import (
-        chunk_projection,
-        connections,
-        generations,
-        metadata,
-        profiles,
-        schema,
-    )
+    from daecore.storage.index import chunk_projection, connections, metadata, profiles, schema
+    from daecore.storage.index.generations import candidates, publication
 
     base = tmp_path / 'index.db'
-    generation = generations.begin_generation(base)
+    generation = candidates.begin_generation(base)
     conn = connections.open_db(generation)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
@@ -71,7 +65,7 @@ def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path)
         conn.commit()
     finally:
         conn.close()
-    generations.commit_generation(base, generation)
+    publication.commit_generation(base, generation)
 
     profile = profiles.read_index_profile(base)
 
@@ -101,17 +95,18 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
     """
     import json
 
-    from daecore.storage.index import chunk_projection, connections, generations, pointer, profiles
+    from daecore.storage.index import chunk_projection, connections, pointer, profiles
+    from daecore.storage.index.generations import candidates, publication
 
     base = tmp_path / 'index.db'
-    generation = generations.begin_generation(base)
+    generation = candidates.begin_generation(base)
     conn = connections.open_db(generation)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
     finally:
         conn.close()
-    generations.commit_generation(base, generation)
+    publication.commit_generation(base, generation)
 
     recorded = json.loads(
         pointer.pointer_path(base).read_text(encoding='utf-8')
@@ -124,28 +119,29 @@ def test_index_profile_carries_the_pointer_flip_timestamp(tmp_path):
 
 def test_index_profile_uses_the_timestamp_bound_to_its_generation_snapshot(tmp_path):
     """A later pointer flip cannot relabel an already-pinned profile."""
-    from daecore.storage.index import chunk_projection, connections, generations, pointer, profiles
+    from daecore.storage.index import chunk_projection, connections, pointer, profiles
+    from daecore.storage.index.generations import candidates, publication
 
     base = tmp_path / 'index.db'
-    first = generations.begin_generation(base)
+    first = candidates.begin_generation(base)
     conn = connections.open_db(first)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
     finally:
         conn.close()
-    generations.commit_generation(base, first)
-    snapshot = generations.capture_generation_snapshot(base)
+    publication.commit_generation(base, first)
+    snapshot = pointer.capture_generation_snapshot(base)
     first_created_at = pointer.read_pointer(base).created_at
 
-    second = generations.begin_generation(base)
+    second = candidates.begin_generation(base)
     conn = connections.open_db(second)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
     finally:
         conn.close()
-    generations.commit_generation(base, second)
+    publication.commit_generation(base, second)
 
     profile = profiles.read_index_profile(base, snapshot=snapshot)
 
@@ -178,10 +174,11 @@ def test_index_profile_has_no_flip_timestamp_without_a_pointer(tmp_path):
 
 
 def test_index_profile_reads_committed_wal_state_from_active_generation(tmp_path):
-    from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
+    from daecore.storage.index import chunk_projection, connections, metadata, profiles
+    from daecore.storage.index.generations import candidates, publication
 
     base = tmp_path / 'index.db'
-    generation = generations.begin_generation(base)
+    generation = candidates.begin_generation(base)
     conn = connections.open_db(generation)
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
@@ -190,7 +187,7 @@ def test_index_profile_reads_committed_wal_state_from_active_generation(tmp_path
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     finally:
         conn.close()
-    generations.commit_generation(base, generation)
+    publication.commit_generation(base, generation)
 
     writer = connections.open_db(generation)
     try:

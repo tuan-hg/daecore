@@ -190,7 +190,7 @@ class _ProjectionRestore:
             db.commit()
 
     def settle(self, base, key, *, undo):
-        from daecore.storage.index.generations import remove_generation_family
+        from daecore.storage.index.generations.retention import remove_generation_family
         from daecore.storage.index.pointer import logical_index_base
         from daecore.storage.index.shared_generations import remove_empty_catalog
         from daecore.storage.index.shared_objects import SharedObjects

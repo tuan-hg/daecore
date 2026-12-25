@@ -102,13 +102,13 @@ def test_pending_file_work_serves_the_same_index_without_scheduling_a_build(monk
 
 @pytest.mark.parametrize('during_open', [True, False])
 def test_generation_changes_retire_the_old_reader_and_publish_the_exact_new_one(monkeypatch, tmp_path, during_open):
-    from daecore.storage.index import generations as gens
+    from daecore.storage.index.generations import candidates, publication
 
     base = tmp_path / 'index.db'
-    first_path = gens.begin_generation(base)
+    first_path = candidates.begin_generation(base)
     create_index(first_path)
-    gens.commit_generation(base, first_path)
-    second_path = gens.begin_generation(base)
+    publication.commit_generation(base, first_path)
+    second_path = candidates.begin_generation(base)
     create_index(second_path)
     real_searcher = lifecycle.SemanticSearcher
     opened = []
@@ -117,7 +117,7 @@ def test_generation_changes_retire_the_old_reader_and_publish_the_exact_new_one(
         reader = real_searcher(path, **kwargs)
         opened.append(reader)
         if during_open and len(opened) == 1:
-            gens.commit_generation(base, second_path)
+            publication.commit_generation(base, second_path)
         return reader
 
     monkeypatch.setattr(lifecycle, 'SemanticSearcher', construct)
@@ -126,7 +126,7 @@ def test_generation_changes_retire_the_old_reader_and_publish_the_exact_new_one(
         if not during_open:
             assert Path(first.resolved_db_path) == first_path
             assert serving.searcher(allow_build=False) is first
-            gens.commit_generation(base, second_path)
+            publication.commit_generation(base, second_path)
         current = serving.searcher(allow_build=False)
         assert len(opened) == 2
         assert opened[0].conn is None, 'the old generation reader remained open'

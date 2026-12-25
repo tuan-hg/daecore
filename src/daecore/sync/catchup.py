@@ -53,7 +53,8 @@ def _check_in_turn(serving, workspace, model, on_wait) -> str:
     from daecore.retrieval import rebuild
     from daecore.retrieval.embedders import embed_passages
     from daecore.retrieval.file_turns import Walked
-    from daecore.storage.index.generations import GenerationLeaseHeldError, manual_build_priority
+    from daecore.storage.index.generations.build_priority import manual_build_priority
+    from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
     def waiting(limit):
         # A loaded model is never held while waiting for the index; the next read loads it again.

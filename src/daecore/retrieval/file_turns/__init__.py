@@ -27,7 +27,7 @@ from daecore.retrieval.file_turns.outcomes import NO_TURN, NextStep, PassResult,
 from daecore.retrieval.file_turns.walk import WalkOrder, WorkspaceWalk
 from daecore.retrieval.ledger_comparison import SettleWatch
 from daecore.retrieval.survey_storage import runtime_survey_storage
-from daecore.storage.index import file_ledger, generations
+from daecore.storage.index import file_ledger, pointer
 from daecore.time_utils import utc_now
 
 
@@ -40,7 +40,7 @@ class MarkedEdit:
     action: str | None
 
     def still_holds(self, config, key: str) -> bool:
-        return self.key == key and self.generation == generations.generation_token(config.index_path)
+        return self.key == key and self.generation == pointer.generation_token(config.index_path)
 
 
 class _WalkTurn:
@@ -135,7 +135,7 @@ class FileTurnDispatcher:
         try:
             with self._turns.workspace_turn(config, foreground=True) as (index, policy):
                 action = observed_edits.mark_observed(index.conn, config, key, policy, utc_now())
-                return MarkedEdit(config, key, generations.generation_token(config.index_path), action)
+                return MarkedEdit(config, key, pointer.generation_token(config.index_path), action)
         except TurnRefused as refused:
             return refused.reason
 

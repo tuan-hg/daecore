@@ -638,7 +638,7 @@ def test_generation_publication_rejects_missing_operation_context(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.storage.index.generations import commit_generation
+    from daecore.storage.index.generations.publication import commit_generation
 
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
         commit_generation(tmp_path / "index.db", tmp_path / "index.db.gen-0001")
