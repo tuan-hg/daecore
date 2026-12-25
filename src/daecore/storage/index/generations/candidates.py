@@ -37,16 +37,18 @@ def begin_generation(base: str | Path) -> Path:
     failed recovery attempts would otherwise add a full copy each and fill the
     disk that the recovery build needs. The number still passes the highest one
     seen, so a straggler that keeps an old file alive never meets the new build.
+    It also passes the one that the pointer names: a new file under the name of
+    the lost one would be served from its first moment, half built.
     """
     base = Path(base)
     try:
         selected = read_pointer(base)
         number = 1 if selected is None else selected.generation + 1
-    except GenerationActivationError:
+    except GenerationActivationError as lost:
         extant = numeric_generations(base)
         for _number, path in extant:
             list(remove_generation_family(base, path))
-        number = max((number for number, _path in extant), default=0) + 1
+        number = max([lost.named, *(number for number, _path in extant)]) + 1
     target = generation_path(base, number)
     for result in remove_generation_family(base, target):
         if result.status not in {'removed', 'absent'}:

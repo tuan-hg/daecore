@@ -26,7 +26,7 @@ def capture_family(tmp_path, monkeypatch):
     monkeypatch.setattr(connections, 'open_db_readonly', unreadable_index)
 
     def capture(path, resource):
-        from daecore.storage.index.pointer import pointer_path
+        from daecore.storage.index.pointer import logical_index_base, pointer_path
 
         def unreadable_store(**_options):
             raise ValueError('unreadable store fixture')
@@ -38,7 +38,7 @@ def capture_family(tmp_path, monkeypatch):
                                    read_identity_snapshot=unreadable_store, close=lambda: None)
 
         monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
-        base = tmp_path / 'index.db'
+        base = logical_index_base(path)
         if resource == 'index':
             # The served generation is the file under test, as a build publishes it.
             pointer_path(base).write_text(json.dumps({
@@ -61,7 +61,7 @@ def capture_family(tmp_path, monkeypatch):
 @pytest.mark.parametrize('resource', ['index', 'encrypted store'])
 @pytest.mark.parametrize('sidecars', ['absent', 'empty', 'present'])
 def test_raw_family_digest_preserves_persisted_framing(tmp_path, capture_family, resource, sidecars):
-    path = tmp_path / 'données.db'
+    path = tmp_path / 'données.db.gen-0001'
     path.write_bytes(b'base\x00\xff' * 300000)
     if sidecars != 'absent':
         path.with_name(path.name + '-wal').write_bytes(b'' if sidecars == 'empty' else b'wal\x00data')
@@ -80,7 +80,7 @@ def test_raw_family_digest_preserves_persisted_framing(tmp_path, capture_family,
 def test_raw_family_read_errors_keep_the_resource_diagnostic(tmp_path, monkeypatch, capture_family, resource):
     from pathlib import Path
 
-    path = tmp_path / 'data.db'
+    path = tmp_path / 'data.db.gen-0001'
     path.write_bytes(b'unreadable')
     original_open = Path.open
 
@@ -99,7 +99,7 @@ def test_raw_family_read_errors_keep_the_resource_diagnostic(tmp_path, monkeypat
 def test_raw_family_refuses_a_length_change_during_capture(tmp_path, monkeypatch, capture_family):
     from pathlib import Path
 
-    path = tmp_path / 'data.db'
+    path = tmp_path / 'data.db.gen-0001'
     path.write_bytes(b'initial')
     original_open = Path.open
 
@@ -131,7 +131,7 @@ def test_raw_family_refuses_a_length_change_during_capture(tmp_path, monkeypatch
 @pytest.mark.perf
 @pytest.mark.parametrize('resource', ['index', 'encrypted store'])
 def test_raw_family_hash_memory_does_not_scale_with_file_size(tmp_path, capture_family, resource):
-    path = tmp_path / 'data.db'
+    path = tmp_path / 'data.db.gen-0001'
     block = b'x' * (1024 * 1024)
     peaks = []
     for megabytes in (4, 16):

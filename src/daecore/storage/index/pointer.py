@@ -46,7 +46,14 @@ def catalog_paths(base: Path):
 
 
 class GenerationActivationError(RuntimeError):
-    """Generation activation forbids fallback but the pointer is missing, malformed or leads nowhere."""
+    """Generation activation forbids fallback but the pointer is missing, malformed or leads nowhere.
+
+    ``named`` is the generation that the pointer names although its file is gone, or 0.
+    """
+
+    def __init__(self, message: str, *, named: int = 0) -> None:
+        super().__init__(message)
+        self.named = named
 
 
 class GenerationSchemaError(RuntimeError):
@@ -157,21 +164,24 @@ def _selected(base: Path, read_metadata: Callable[[Path], str]) -> Pointer:
         record = json.loads(read_metadata(pointer_path(base)))
         if not _is_schema(record['schema'], _POINTER_SCHEMA):
             raise GenerationSchemaError(f'generation pointer at {pointer_path(base)} uses an unsupported schema')
-        selected = Pointer(generation=int(record['generation']), path=base.with_name(str(record['filename'])),
+        number = int(record['generation'])
+        selected = Pointer(generation=number, path=generation_path(base, number),
                            created_at=float(record.get('created_at', 0.0)))
+        if record['filename'] != selected.path.name:
+            raise ValueError('the pointer names the file of another generation')
     except FileNotFoundError as exc:
         raise _unusable(base, 'missing') from exc
     except (LookupError, OverflowError, TypeError, ValueError) as exc:
         raise _unusable(base, 'malformed') from exc
     if not file_probe.path_exists(selected.path):
-        raise _unusable(base, f'dangling (missing {selected.path.name})')
+        raise _unusable(base, f'dangling (missing {selected.path.name})', named=selected.generation)
     return selected
 
 
-def _unusable(base: Path, problem: str) -> GenerationActivationError:
+def _unusable(base: Path, problem: str, *, named: int = 0) -> GenerationActivationError:
     return GenerationActivationError(
         f'generations are activated at {generation_activation_marker(base)}, but the generation '
-        f'pointer is {problem}; refusing {base} base-file fallback.')
+        f'pointer is {problem}; refusing {base} base-file fallback.', named=named)
 
 
 def unselect_generation(base: str | Path) -> None:

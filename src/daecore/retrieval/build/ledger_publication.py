@@ -186,7 +186,7 @@ def complete_ledger_publication(root_config: Config, *, target_encryption_key: b
         return False
     with closing(connections.open_db_readonly(current.path, encryption_key=target_encryption_key,
                                                allow_wal=True, metadata_only=True)) as conn:
-        handoff, receipt = _unfinished_handoff(conn)
+        handoff, receipt = unfinished_handoff(conn)
         if handoff is None:
             return False
         basis = json.loads(handoff.basis_json)
@@ -199,7 +199,7 @@ def complete_ledger_publication(root_config: Config, *, target_encryption_key: b
     return True
 
 
-def _unfinished_handoff(conn):
+def unfinished_handoff(conn):
     """The handoff a stopped publication still has to complete and the receipt that binds it, or ``(None, None)``."""
     handoff = state.read_ledger_handoff(conn)
     if handoff is None:
@@ -283,4 +283,4 @@ def _complete(path: Path, encryption_key: bytes | None) -> None:
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
 
 
-__all__ = ['CannotPublish', 'can_adopt', 'complete_ledger_publication', 'publish_ledger_candidate']
+__all__ = ['CannotPublish', 'can_adopt', 'complete_ledger_publication', 'publish_ledger_candidate', 'unfinished_handoff']

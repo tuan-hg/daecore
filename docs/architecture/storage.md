@@ -164,6 +164,8 @@ half a second.
 Publication verifies the candidate, rejects plaintext, writes the activation
 record, durably replaces the pointer and reads it back.
 
+- **An unfinished index is never served:** a new file never takes the name that
+  the pointer gives, even when the file under that name was lost.
 - **Pointer replacement is the cutover:** an error afterward does not prove the
   old pointer stayed installed. Cleanup preserves the candidate until a later
   verified publication supersedes it, and a failed readback is reported even if

@@ -41,13 +41,13 @@ def build_past_damage(build: Callable[[], Any], replace_damaged: Callable[[], bo
 
 
 def is_damaged(config: Any, *, every_page: bool) -> bool:
-    """Whether the served index is proven unusable: its pointer leads nowhere, or its file cannot be read."""
+    """Whether the served index is proven unusable: its pointer leads nowhere, its file cannot be read, or its build
+    never finished."""
     from daecore.storage.index import pointer
 
     try:
         served = pointer.read_pointer(config.index_path)
     except pointer.GenerationActivationError:
-        # A pointer left naming a lost file could select the next build before it is complete, so it goes too.
         return True
     except (pointer.GenerationSchemaError, OSError):
         # Another version may have written it, so the build refuses and names the file.
@@ -56,6 +56,9 @@ def is_damaged(config: Any, *, every_page: bool) -> bool:
 
 
 def _file_is_damaged(config: Any, index: Path, *, every_page: bool) -> bool:
+    from daecore.retrieval.build.ledger_publication import unfinished_handoff
+    from daecore.retrieval.build.state import BuildStateIntegrityError
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.sqlite_identity import DatabaseIntegrityError, require_database_integrity
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, require_storage_driver
     from daecore.storage.index import connections, metadata
@@ -64,10 +67,12 @@ def _file_is_damaged(config: Any, index: Path, *, every_page: bool) -> bool:
     require_storage_driver()
     try:
         with closing(connections.open_db_readonly(index, allow_wal=True, metadata_only=True)) as connection:
-            metadata.get_meta(connection, 'schema_version')
+            if metadata.get_meta(connection, 'schema_version') == str(INDEX_SCHEMA_VERSION):
+                # Every build first completes the publication before it. One that cannot be completed stops them all.
+                unfinished_handoff(connection)
             if every_page:
                 require_database_integrity(connection)
-    except PlaintextIndexAfterEncryptionError:
+    except (BuildStateIntegrityError, PlaintextIndexAfterEncryptionError):
         return True
     except (DatabaseIntegrityError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
         return blames_the_file(config, exc)

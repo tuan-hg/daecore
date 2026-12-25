@@ -96,6 +96,46 @@ def test_one_refresh_builds_a_new_index_from_the_files_and_memories(index, capsy
     assert _doctor() == VERIFIED
 
 
+def test_a_served_index_whose_build_never_finished_is_replaced(index):
+    """Version 0.3.14 could start a build under the name of a lost index file, and serve it half built. Every refresh
+    then refused, because each build first completes the one before it."""
+    with closing(connections.open_db(index.served)) as conn:
+        assert conn.execute("UPDATE build_handoff SET phase = 'building'").rowcount == 1
+        conn.commit()
+    assert _doctor() != VERIFIED
+    assert _refresh() == 0
+    assert _rows(index) == [(None, 1), (index.memory, 1)] and _doctor() == VERIFIED
+
+
+def test_adding_a_folder_after_the_index_file_was_lost_serves_no_unfinished_index(index, tmp_path, monkeypatch):
+    """The pointer names the lost file until the new index is complete, so nothing may be built under that name."""
+    from daecore import exit_codes
+    from daecore.cli.commands.add import cmd_add
+    from daecore.storage.index import pointer
+    from daecore.storage.index.generations import publication
+
+    assert pointer.generation_path(index.config.index_path, 1).is_file(), 'the index before the served one is still there'
+    index.served.unlink()
+    second = tmp_path / 'second'
+    (second / 'docs').mkdir(parents=True)
+    (second / 'docs' / 'other.md').write_text('# Other\n\nAnother lesson.\n', encoding='utf-8')
+    commit, refused = publication.commit_generation, []
+
+    def before_the_switch(base, built, **options):
+        with pytest.raises(pointer.GenerationActivationError):
+            pointer.read_pointer(base)
+        refused.append(built)
+        return commit(base, built, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publication, 'commit_generation', before_the_switch)
+        # The first folder's files went with the lost index, so the command names the refresh that brings them back.
+        assert cmd_add(Namespace(path=str(second), yes=True)) == exit_codes.PARTIAL
+    assert refused
+    assert _refresh() == 0
+    assert sorted(count for _memory, count in _rows(index)) == [1, 2] and _doctor() == VERIFIED
+
+
 @pytest.mark.parametrize('how', ['cold', 'one folder'])
 def test_every_kind_of_refresh_repairs_a_page_the_index_lost(index, how):
     _lose_one_page(index.served)

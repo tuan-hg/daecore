@@ -161,6 +161,7 @@ def test_a_control_file_that_is_open_elsewhere_for_a_moment_is_read(published, m
 @pytest.mark.parametrize('content', [
     'not json', '[]', '{"schema": 1}', '{"schema": 1, "generation": "x", "filename": "index.db.gen-0002"}',
     '{"schema": 1, "generation": 2, "filename": "../index.db.gen-0002"}',
+    '{"schema": 1, "generation": 2, "filename": "index.db.gen-0001"}',
     '{"schema": 1, "generation": 2, "filename": "index.db.gen-0002", "created_at": null}',
 ])
 def test_a_malformed_pointer_refuses_every_read(published, content):

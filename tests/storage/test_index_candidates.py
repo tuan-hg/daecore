@@ -118,3 +118,22 @@ def test_corrupt_pointer_recovery_reclaims_prior_orphans(tmp_path):
         second_retry = candidates.begin_generation(base)
     assert second_retry == generation_path(base, 6), 'reclaimed numbers are never reused'
     assert not first_retry.exists(), 'each retry reclaims its failed predecessor'
+
+
+@pytest.mark.parametrize('left', [[], [1]], ids=['no other file', 'the one before it'])
+def test_a_new_file_never_takes_the_name_of_the_lost_one(tmp_path, left):
+    """The pointer keeps naming the lost file until a build is complete, so a file under that name would be served at
+    once, half built."""
+    base = tmp_path / 'index.db'
+    for _build in range(2):
+        commit_generation(base, valid_db(candidates.begin_generation(base)))
+    for number in {1, 2} - set(left):
+        generation_path(base, number).unlink()
+
+    target = valid_db(candidates.begin_generation(base))
+
+    assert target == generation_path(base, 3)
+    with pytest.raises(_pointer.GenerationActivationError, match='dangling'):
+        resolve_index_path(base)
+    commit_generation(base, target)
+    assert resolve_index_path(base) == target
