@@ -1,6 +1,8 @@
 """Check that publication uses the release files and checks proved by CI."""
 from __future__ import annotations
 
+import json
+
 import pytest
 import relay_matrix
 import release_run
@@ -190,7 +192,12 @@ def test_main_runs_the_release_profile_on_its_own_build(test_workflow) -> None:
     workflow = _load(RELEASE_PROFILE_WORKFLOW)
     job = workflow['jobs']['release-profile']
     assert set(workflow['on']) == {'workflow_call'}
-    systems = set(job['strategy']['matrix']['os'])
+    # The push passes nothing, so a release proves these defaults.
+    assert 'with' not in caller
+    inputs = workflow['on']['workflow_call']['inputs']
+    assert inputs['accelerator']['default'] == 'cpu'
+    assert job['strategy']['matrix']['os'] == '${{ fromJSON(inputs.runners) }}'
+    systems = set(json.loads(inputs['runners']['default']))
     assert systems == set(release_run.PROFILE_RUNNERS) == {'windows-latest', 'macos-latest', 'ubuntu-latest'}
     assert job['strategy']['fail-fast'] is False
     for system in systems:
@@ -276,7 +283,9 @@ def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow
                if 'upload-artifact' in step.get('uses', '')}
     assert set(uploads) == {'release-custody', 'locked-core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}',
                             "${{ job.status == 'success' && 'release-profile-receipt' || "
-                            "format('release-profile-failure-{0}', github.run_attempt) }}-${{ matrix.os }}"}
+                            "format('release-profile-failure-{0}', github.run_attempt) }}-${{ matrix.os }}"
+                            # A release reads the CPU receipts, whose names have no ending.
+                            "${{ inputs.accelerator != 'cpu' && format('-{0}', inputs.accelerator) || '' }}"}
     assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['core-build']
     assert build['uses'] == './.github/workflows/core-build.yml'

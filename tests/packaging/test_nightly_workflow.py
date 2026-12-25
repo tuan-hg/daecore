@@ -1,6 +1,7 @@
 """The checks that run outside ci-gate: they test today's build as users get it, and can block nothing."""
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import tomllib
@@ -33,10 +34,10 @@ def test_the_nightly_run_tests_the_newest_main_with_the_released_core():
     (entry,) = NIGHTLY['on']['schedule']
     assert re.fullmatch(r'\d+ \d+ \* \* \*', entry['cron'])
     jobs = NIGHTLY['jobs']
-    assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'published-update',
+    assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'metal-profile', 'published-update',
                          'core-lint', 'core-crates', 'public-install'}
     assert jobs['native-build']['uses'] == _called('native-build.yml')
-    for name in ('release-profile', 'published-update'):
+    for name in ('release-profile', 'metal-profile', 'published-update'):
         assert set(jobs[name]['needs']) == {'native-build', 'locked-core'}, 'both read what this run built and gathered'
 
 
@@ -56,6 +57,22 @@ def test_the_full_installation_is_verified_with_each_installer_people_use():
     steps = profile['jobs']['release-profile']['steps']
     run = steps[_index(steps, run='verify_installation.py')]
     assert run['env']['INSTALLER'] == '${{ inputs.installer }}' and '--installer "$INSTALLER"' in run['run']
+
+
+def test_the_mac_is_also_verified_on_its_gpu():
+    profile = _load(WORKFLOWS / 'release-profile.yml')
+    inputs = profile['on']['workflow_call']['inputs']
+    assert inputs['accelerator']['default'] == 'cpu'
+    assert set(json.loads(inputs['runners']['default'])) == set(release_run.PROFILE_RUNNERS)
+    metal = NIGHTLY['jobs']['metal-profile']
+    assert metal['uses'] == _called('release-profile.yml')
+    assert metal['with'] == {'installer': 'uv', 'accelerator': 'metal', 'runners': '["macos-latest"]'}
+    steps = profile['jobs']['release-profile']['steps']
+    run = steps[_index(steps, run='verify_installation.py')]
+    assert run['env']['ACCELERATOR'] == '${{ inputs.accelerator }}' and '--accelerator "$ACCELERATOR"' in run['run']
+    # Both runs upload a receipt for the Mac, and GitHub keeps one file per name.
+    name = steps[_index(steps, uses='upload-artifact')]['with']['name']
+    assert name.endswith("${{ inputs.accelerator != 'cpu' && format('-{0}', inputs.accelerator) || '' }}")
 
 
 def test_the_core_is_linted_where_each_part_compiles():

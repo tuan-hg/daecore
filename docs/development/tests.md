@@ -349,6 +349,7 @@ workflow builds the newest `main` and runs installed checks on all three systems
 
 - the [release lifecycle](installed-verification.md#full-release-lifecycle) with
   uv, which the one-line installers use. Every push runs it with pipx;
+- the same lifecycle on macOS with Metal, where the models run on the GPU;
 - a [published update](installed-verification.md#published-update) to this build,
   from the oldest release that updates start from and from the newest release
   before its version;

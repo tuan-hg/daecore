@@ -59,6 +59,17 @@ jobs:
     with:
       installer: uv
 
+  metal-profile:
+    name: installed release verifier with Metal
+    # A Mac with Apple silicon runs the models on its GPU. Every other hosted run
+    # expects the CPU.
+    needs: [native-build, locked-core]
+    uses: ./.github/workflows/release-profile.yml
+    with:
+      installer: uv
+      accelerator: metal
+      runners: '["macos-latest"]'
+
   published-update:
     name: published update
     needs: [native-build, locked-core]
