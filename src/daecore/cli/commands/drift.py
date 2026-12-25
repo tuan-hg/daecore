@@ -27,7 +27,7 @@ def cmd_drift_plan(args) -> int:
         from daecore import __version__
         from daecore.config import load_config
         from daecore.inference import profile
-        from daecore.reconcile import plan_current
+        from daecore.reconcile import plan_beside_service
 
         runtime_version = __version__
         # Older updaters trust this response after installing the candidate.
@@ -35,7 +35,7 @@ def cmd_drift_plan(args) -> int:
         active = profile.active_profile()
         if active.provenance == 'corrupt':
             raise profile.ProfileError(active.detail)
-        plan = plan_current(load_config())
+        plan = plan_beside_service(load_config())
     except Exception as exc:  # noqa: BLE001 - internal machine boundary
         from daecore.cli import machine
 

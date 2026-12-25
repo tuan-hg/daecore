@@ -1,4 +1,4 @@
-"""Setup compares the index with the package while the service may be publishing its first index."""
+"""Setup and `daecore update` compare the index with the package while the service may be publishing its first index."""
 from __future__ import annotations
 
 import threading
@@ -28,7 +28,21 @@ def _publish(base):
         commit_generation(base, path)
 
 
-def test_an_index_that_is_being_published_is_waited_for(tmp_path, monkeypatch, index_and_store_write_authority):
+def _setup_check(config):
+    return reconcile.plan_beside_service(config) == ()
+
+
+def _update_check(config):
+    """The plan that `daecore update` asks the installed runtime for, while its service runs."""
+    from daecore.cli.commands.drift import cmd_drift_plan
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('daecore.config.load_config', lambda: config)
+        return cmd_drift_plan(None) == 0
+
+
+@pytest.mark.parametrize('check', [_setup_check, _update_check])
+def test_an_index_that_is_being_published_is_waited_for(tmp_path, monkeypatch, index_and_store_write_authority, check):
     base = tmp_path / 'index.db'
     between, looked = threading.Event(), threading.Event()
 
@@ -54,7 +68,7 @@ def test_an_index_that_is_being_published_is_waited_for(tmp_path, monkeypatch, i
         assert between.wait(30)
         with pytest.raises(GenerationActivationError):
             read_pointer(base)
-        assert reconcile.plan_beside_service(config_for_index(base)) == ()
+        assert check(config_for_index(base))
     finally:
         looked.set()
         publisher.join(30)
