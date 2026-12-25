@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import stat
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.storage.index import pointer as _pointer
+from daecore.operation_files import WorkResult
 from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
-from daecore.storage.index.pointer import GenerationActivationError
+from daecore.storage.index.pointer import (
+    GenerationActivationError,
+    Pointer,
+    logical_index_base,
+    read_pointer,
+)
 
 # Current + one predecessor, which lets a process that opened it just before a
 # flip finish. A pointer-relative unserved candidate is also protected.
@@ -20,79 +26,29 @@ PREDECESSOR_GRACE_SECONDS = 24 * 60 * 60
 
 
 def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
-    """Reclaim superseded generation files; returns the count removed.
+    """Remove superseded generation files and return how many files went.
 
-    Keeps the ``keep`` newest generations, the selected one and its next
-    unserved candidate regardless of numbering. Generations older than the
+    The ``keep`` newest generations stay, and so do the selected one and its
+    next unserved candidate, whatever their numbers. Generations older than the
     selected one leave once it has been selected for
-    :data:`PREDECESSOR_GRACE_SECONDS`; a pointer dated in the future keeps
-    them. Once a pointer exists the direct bare
-    ``index.db`` and its sidecars are retired too. Every unlink
-    is best-effort: a file held open (Windows sharing violation) is skipped
-    silently and reclaimed by a later prune — pruning never blocks or fails a
-    build that already committed.
+    :data:`PREDECESSOR_GRACE_SECONDS`; a pointer dated in the future keeps them.
+    The bare ``index.db`` is retired too once a pointer exists. A file that is
+    held open is skipped and goes with a later prune: this never blocks or
+    fails a build that already committed.
 
-    Within one victim the sidecars go before the database file, and a held
-    sidecar aborts that victim: rediscovery keys on the bare generation
-    filename, so deleting it while a sidecar lingered would orphan the sidecar
-    permanently. Sidecars already orphaned that way are swept independently.
-
-    While generations are activated but the pointer is unusable, reads fail
-    closed — nothing can serve ANY generation until a verified rebuild heals
-    the pointer, so superseded copies are dead weight and must not starve the
-    recovery build of disk. In that state the newest numeric generation alone
-    survives (a recovery build may be writing it; prune is not guaranteed the
-    generation lease) and everything else, the forbidden base file included,
-    is reclaimed.
+    While the pointer is unusable, reads refuse every generation, so the copies
+    are dead weight and must not starve the recovery build of disk. Only the
+    newest survives then, because a recovery build may be writing it: prune is
+    not guaranteed the generation lease.
     """
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('generation-prune-pre')
-    return sum(result.status == 'removed' for result in _prune_generation_results(Path(base), keep=keep))
+    return sum(result.status == 'removed' for result in _prune(Path(base), keep=keep))
 
 
-def _prune_state(base: Path):
-    try:
-        return _pointer.read_pointer(base), False
-    except GenerationActivationError:
-        return None, True
-
-
-def _prune_generation_results(base: Path, *, keep: int = DEFAULT_KEEP, deadline=None):
-    from daecore.operation_files import WorkResult
-
-    state = _prune_state(base)
-    pointer, unusable = state
-    if pointer is None and not unusable:
-        return
-    generations = numeric_generations(base)
-    if unusable:
-        doomed = [path for _number, path in sorted(generations)[:-1]]
-    else:
-        survivors = {number for number, _path in sorted(generations, reverse=True)[:max(keep, 1)]}
-        if time.time() - pointer.created_at >= PREDECESSOR_GRACE_SECONDS:
-            survivors = {number for number in survivors if number > pointer.generation}
-        # An irregular higher residue must not evict the next resumable target.
-        survivors.update((pointer.generation, pointer.generation + 1))
-        doomed = [path for number, path in generations if number not in survivors]
-    doomed.append(base)
-    for path in doomed:
-        if deadline is not None and time.monotonic() >= deadline:
-            yield WorkResult(path, 'deferred', 'numeric generation cleanup will continue on the next maintenance pass')
-            return
-        yield from remove_generation_family(base, path, authorize=lambda: _prune_state(base) == state,
-                                             deadline=deadline)
-    primaries = {path.with_name(path.name[:-4]) for path in orphaned_generation_sidecars(base)}
-    for primary in sorted(primaries):
-        yield from remove_generation_family(
-            base, primary, authorize=lambda primary=primary: _prune_state(base) == state and not file_probe.path_exists(primary),
-            deadline=deadline,
-        )
-
-
-def collect_generation_artifacts(base: Path, *, seconds: float = 2.0):
+def collect_generation_artifacts(base: Path, *, seconds: float = 2.0) -> Iterator[WorkResult]:
     """Retry numeric retirement under the same builder and reader boundaries."""
-    from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.private_files import control_directory
@@ -104,101 +60,143 @@ def collect_generation_artifacts(base: Path, *, seconds: float = 2.0):
     deadline = time.monotonic() + seconds
     try:
         with control_directory(base.parent, trusted=True), generation_lease(base):
-            yield from _prune_generation_results(base, deadline=deadline)
+            yield from _prune(base, deadline=deadline)
     except GenerationLeaseHeldError:
         yield WorkResult(base, 'deferred', 'an index builder or recovery operation still owns the generation lease')
     except Exception as exc:  # noqa: BLE001 - one index owner must not suppress other cleanup
         yield WorkResult(base, 'failed', f'numeric generation cleanup: {exc}')
 
 
-def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
-    """List bare numbered generations using the prune/doctor predicate."""
-    base = Path(base)
+def _prune(base: Path, *, keep: int = DEFAULT_KEEP, deadline: float | None = None) -> Iterator[WorkResult]:
+    selection = _selection(base)
+    if selection is None:
+        return
+
+    def still_selected() -> bool:
+        return _selection(base) == selection
+
+    for path in _superseded(base, selection, keep):
+        if _is_past(deadline):
+            yield WorkResult(path, 'deferred', 'numeric generation cleanup will continue on the next maintenance pass')
+            return
+        yield from remove_generation_family(base, path, authorize=still_selected, deadline=deadline)
+    for primary in sorted({path.with_name(path.name[:-4]) for path in orphaned_generation_sidecars(base)}):
+        yield from remove_generation_family(
+            base, primary, deadline=deadline,
+            authorize=lambda primary=primary: still_selected() and not file_probe.path_exists(primary))
+
+
+def _selection(base: Path) -> Pointer | str | None:
+    """What the pointer selects, ``'unusable'``, or None before the first build published one."""
+    try:
+        return read_pointer(base)
+    except GenerationActivationError:
+        return 'unusable'
+
+
+def _superseded(base: Path, selection: Pointer | str, keep: int) -> list[Path]:
+    generations = sorted(numeric_generations(base))
+    if isinstance(selection, str):
+        return [path for _number, path in generations[:-1]] + [base]
+    survivors = {number for number, _path in generations[-max(keep, 1):]}
+    if time.time() - selection.created_at >= PREDECESSOR_GRACE_SECONDS:
+        survivors = {number for number in survivors if number > selection.generation}
+    # An irregular higher residue must not evict the next resumable target.
+    survivors |= {selection.generation, selection.generation + 1}
+    return [path for number, path in generations if number not in survivors] + [base]
+
+
+def _is_past(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _numbered(base: Path) -> Iterator[tuple[str, Path]]:
+    """Every file named after a generation of this index, with what follows ``.gen-`` in its name."""
     prefix = base.name + '.gen-'
-    out: list[tuple[int, Path]] = []
-    for cand in file_probe.path_glob(base.parent, base.name + '.gen-*'):
-        tail = cand.name[len(prefix):]
-        # Sidecars ('0007-wal') and temps fail isdigit — only bare generations pass.
-        if tail.isdigit():
-            out.append((int(tail), cand))
-    return out
+    for path in file_probe.path_glob(base.parent, prefix + '*'):
+        yield path.name[len(prefix):], path
 
 
-def remove_generation_family(base: Path, victim: Path, *, authorize=None, deadline=None):
-    """Remove one exact family under root leases, keeping sidecar retry anchors."""
+def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
+    """Each numbered index file with its number. A side file or a staged file is none."""
+    return [(int(tail), path) for tail, path in _numbered(Path(base)) if tail.isdigit()]
+
+
+def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
+    """List generation WAL/SHM sidecars whose database file is absent."""
+    return [path for tail, path in _numbered(Path(base))
+            if tail.endswith(('-wal', '-shm')) and tail[:-4].isdigit()
+            and not file_probe.path_exists(path.with_name(path.name[:-4]))]
+
+
+def remove_generation_family(base: Path, victim: Path, *, authorize: Callable[[], bool] | None = None,
+                             deadline: float | None = None) -> Iterator[WorkResult]:
+    """Remove one index file with its side files while no reader holds it, side files first.
+
+    The bare file name is what a later cleanup looks for, so it goes last: any
+    member that must stay ends the removal, and the rest is tried again later.
+    """
     from daecore._exclusive_lock import LockHeldError
-    from daecore.operation_files import WorkResult
     from daecore.private_files import control_directory
-    from daecore.storage.index.diagnostics import source_blocker
     from daecore.storage.index.shared_generations import protect_index_removal
 
-    def identity(path):
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            return None
-        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-            raise OSError(f'index family member is linked or not a regular file: {path}')
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-
-    members = (_wal(victim), _shm(victim), victim)
+    members = [victim.with_name(victim.name + suffix) for suffix in ('-wal', '-shm', '')]
     try:
-        before = {path: identity(path) for path in members}
+        before = {path: _identity(path) for path in members}
         if not any(before.values()):
             yield WorkResult(victim, 'absent', 'generation family was already removed')
             return
         with control_directory(victim.parent, trusted=True), protect_index_removal(base, victim):
             for path in members:
-                if deadline is not None and time.monotonic() >= deadline:
-                    yield WorkResult(path, 'deferred', 'generation family cleanup budget reached')
-                    return
-                if authorize is not None and not authorize():
-                    yield WorkResult(path, 'retained', 'generation selection changed before removal')
-                    return
-                if victim != base and _pointer.logical_index_base(victim) == base:
-                    blocker = source_blocker(base, victim)
-                    if blocker:
-                        yield WorkResult(path, 'retained', blocker)
-                        return
-                current = identity(path)
-                if current is None:
+                stays = _why_it_stays(base, victim, authorize, deadline)
+                result = WorkResult(path, *stays) if stays else _remove(path, before[path])
+                if result is None:
                     continue
-                if current != before[path]:
-                    yield WorkResult(path, 'changed', 'generation family member changed before removal')
+                yield result
+                if result.status != 'removed':
                     return
-                try:
-                    path.unlink()
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    yield WorkResult(path, 'failed', f'generation family retained for retry: {exc}')
-                    return
-                yield WorkResult(path, 'removed', 'superseded generation family member removed',
-                                 bytes_removed=current[2], kind='index_generation')
     except LockHeldError:
         yield WorkResult(victim, 'deferred', 'an index reader still holds a shared payload root')
     except Exception as exc:  # noqa: BLE001 - uncertainty retains this family and permits independent progress
         yield WorkResult(victim, 'failed', f'generation family ownership could not be verified: {exc}')
 
 
-def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
-    """List generation WAL/SHM sidecars whose database file is absent."""
-    base = Path(base)
-    out: list[Path] = []
-    prefix = base.name + '.gen-'
-    for cand in file_probe.path_glob(base.parent, base.name + '.gen-*'):
-        tail = cand.name[len(prefix):]
-        for suffix in ('-wal', '-shm'):
-            if tail.endswith(suffix) and tail[:-len(suffix)].isdigit():
-                if not file_probe.path_exists(cand.with_name(cand.name[:-len(suffix)])):
-                    out.append(cand)
-                break
-    return out
+def _identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+        raise OSError(f'index family member is linked or not a regular file: {path}')
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _wal(p: Path) -> Path:
-    return p.with_name(p.name + '-wal')
+def _why_it_stays(base: Path, victim: Path, authorize: Callable[[], bool] | None,
+                  deadline: float | None) -> tuple[str, str] | None:
+    """The status and the reason of a family that must not go now, or None."""
+    from daecore.storage.index.diagnostics import source_blocker
+
+    if _is_past(deadline):
+        return 'deferred', 'generation family cleanup budget reached'
+    if authorize is not None and not authorize():
+        return 'retained', 'generation selection changed before removal'
+    if victim != base and logical_index_base(victim) == base and (blocker := source_blocker(base, victim)):
+        return 'retained', blocker
+    return None
 
 
-def _shm(p: Path) -> Path:
-    return p.with_name(p.name + '-shm')
+def _remove(path: Path, seen: tuple[int, int, int, int] | None) -> WorkResult | None:
+    """Remove one member unless it changed since ``seen``. None when it is gone already."""
+    current = _identity(path)
+    if current is None:
+        return None
+    if current != seen:
+        return WorkResult(path, 'changed', 'generation family member changed before removal')
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return WorkResult(path, 'failed', f'generation family retained for retry: {exc}')
+    return WorkResult(path, 'removed', 'superseded generation family member removed', bytes_removed=current[2],
+                      kind='index_generation')

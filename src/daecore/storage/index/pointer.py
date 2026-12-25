@@ -72,7 +72,23 @@ def generation_activation_marker(base: str | Path) -> Path:
     return base.with_name(base.name + ACTIVATION_SUFFIX)
 
 
-def _generation_activation_enabled(base: str | Path, *, read_metadata=None) -> bool:
+def encode_pointer(selected: Pointer) -> bytes:
+    """The pointer file that selects this generation."""
+    return json.dumps({
+        'schema': _POINTER_SCHEMA,
+        'generation': selected.generation,
+        'filename': selected.path.name,
+        'created_at': selected.created_at,
+    }).encode('utf-8')
+
+
+def encode_activation(activated_at: float) -> bytes:
+    """The marker that forbids the base file from now on."""
+    return json.dumps({'schema': _ACTIVATION_MARKER_SCHEMA, 'activated_at': activated_at}, sort_keys=True).encode('utf-8')
+
+
+def is_activated(base: str | Path, *, read_metadata=None) -> bool:
+    """Whether a generation was ever published here, so that nothing may open the base file any more."""
     marker = generation_activation_marker(base)
     try:
         payload = json.loads(marker.read_text(encoding='utf-8') if read_metadata is None else read_metadata(marker))
@@ -134,7 +150,7 @@ def read_pointer(base: str | Path, *, read_metadata=None) -> Pointer | None:
     raises :class:`GenerationActivationError`; base-file fallback is then
     permanently forbidden.
     """
-    activated = _generation_activation_enabled(base, read_metadata=read_metadata)
+    activated = is_activated(base, read_metadata=read_metadata)
     pp = pointer_path(base)
     try:
         raw = json.loads(pp.read_text(encoding='utf-8') if read_metadata is None else read_metadata(pp))

@@ -12,7 +12,7 @@ pointer; ``storage.index.pointer`` applies the fail-closed rule it sets.
 """
 from __future__ import annotations
 
-import json
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,12 +20,12 @@ from pathlib import Path
 from daecore._atomic_file import publication_area
 from daecore._durable_file import durable_replace
 from daecore.storage.index.pointer import (
-    _ACTIVATION_MARKER_SCHEMA,
-    _POINTER_SCHEMA,
     GenerationActivationError,
     Pointer,
-    _generation_activation_enabled,
+    encode_activation,
+    encode_pointer,
     generation_activation_marker,
+    is_activated,
     pointer_path,
 )
 
@@ -37,16 +37,12 @@ class IndexIntegrityError(RuntimeError):
 class PointerDurabilityError(RuntimeError):
     """The generation pointer could not be durably committed to storage.
 
-    ``committed`` locates the failure against the pointer replacement — the
-    commit point. ``False`` means the replacement was never attempted: the
-    previously served pointer is intact and the built target is unreferenced,
-    so a caller may discard it. ``True`` means the failure happened at or after
-    the replacement attempt: the installed pointer may already name the target
-    (a failed replace is ambiguous on filesystems that can apply the rename
-    before reporting the failure, and a readback failure follows a replace
-    that ran), so deleting the target could strand every reader on a dangling
-    pointer that forbids base-file fallback. Callers gate cleanup on
-    :func:`generation_may_be_referenced` rather than reading this directly.
+    ``committed`` says on which side of the replacement, the commit point, it
+    failed. ``False``: the replacement was never attempted, so the served
+    pointer is intact and a caller may discard the built target. ``True``: it
+    failed at or after the attempt, and the pointer may already name the target,
+    because a filesystem can apply a rename and then report a failure. Callers
+    ask :func:`generation_may_be_referenced` instead of reading this.
     """
 
     def __init__(self, message: str, *, committed: bool = False) -> None:
@@ -55,15 +51,11 @@ class PointerDurabilityError(RuntimeError):
 
 
 def generation_may_be_referenced(exc: BaseException) -> bool:
-    """Whether a failed commit may have installed the pointer over its target.
+    """Whether a failed :func:`commit_generation` may have installed the pointer over its target.
 
-    The discard gate for every builder that cleans up after a failed
-    :func:`commit_generation`: when this returns ``True`` the activation
-    pointer may (or does) already name the generation the builder produced, and
-    unlinking that file would leave a dangling pointer whose every read fails
-    closed — the built index would be destroyed AFTER becoming the served one.
-    Any other exception is pre-commit by construction, so discarding the
-    target is safe.
+    Every builder asks this before it discards what it built: removing a file
+    that the pointer names would destroy the index after it became the served
+    one. Any other exception comes before the commit point.
     """
     return isinstance(exc, PointerDurabilityError) and exc.committed
 
@@ -82,16 +74,14 @@ def verify_index_file(
     encryption_key: bytes | None = None,
     allow_wal: bool = False,
 ) -> IndexVerification:
-    """PRAGMA quick_check gate — raise IndexIntegrityError unless 'ok'.
+    """Raise IndexIntegrityError unless SQLite's quick check and the payload check pass.
 
-    Build success is claimed only after the artifact itself verifies: the
-    2026-07-07 corruption shipped behind an exit-0 refresh, so the exit code
-    of the build is explicitly not trusted as the success signal.
+    A build counts as successful only once the file itself verifies: a damaged
+    index once shipped behind a refresh that exited 0.
 
-    The default refuses uncheckpointed WAL data, which is right for a freshly
-    built candidate no writer holds. Checking a generation that may be served
-    needs ``allow_wal=True``: a running daemon keeps its WAL non-empty, so the
-    default would answer "not verifiable" for its whole uptime.
+    Uncheckpointed WAL data is refused, which is right for a fresh candidate
+    that no writer holds. Checking a generation that may be served needs
+    ``allow_wal=True``, because a running service keeps its WAL non-empty.
     """
     from daecore.security.key_material import KeyMaterialUnavailableError
     from daecore.storage.index.key import IndexKeyUnavailable
@@ -136,46 +126,32 @@ def commit_generation(
     *,
     encryption_key: bytes | None = None,
 ) -> Pointer:
-    """Verify the built file, then install it with one durable pointer write.
+    """Verify the built file, then serve it from now on with one durable replacement of the pointer.
 
-    The pointer is staged in private owned work, flushed to stable
-    storage, atomically renamed over the live pointer, and read back to confirm
-    the committed bytes reached disk. On NTFS the rename is issued write-through,
-    so a crash leaves the pointer either wholly the previous one or wholly the
-    new one, never torn; filesystems that cannot honor a write-through rename
-    get that ordering only to the extent they support it. A failure to durably
-    stage the pointer aborts before the rename; a crash after the activation
-    marker but before the pointer fails closed by design. The previous
-    generation stays intact on disk for in-flight readers and one-cycle
-    rollback.
+    A crash leaves the pointer wholly old or wholly new, as far as the
+    filesystem honors a write-through rename. One between the marker and the
+    pointer fails closed by design. The previous generation stays on disk for
+    readers that have it open.
 
-    The rename is the commit point, and the exception contract encodes it:
-    failures before the replacement attempt raise with ``committed=False``,
-    failures at or after it with ``committed=True``. A post-replacement
-    verification failure still raises — the operator must learn the pointer is
-    suspect — but the pointer may already name ``built_path``, so callers
-    consult :func:`generation_may_be_referenced` before discarding anything.
+    The replacement is the commit point: a failure before it raises with
+    ``committed=False``, one at or after it with ``committed=True``. The latter
+    still raises, because the operator must learn that the pointer is suspect,
+    but the pointer may already name ``built_path``, so callers consult
+    :func:`generation_may_be_referenced` before they discard anything.
     """
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
-
-    # Function-scoped like every other import in this module: the crashpoint
-    # boundaries below are inert instrumentation, and binding them lazily keeps
-    # a test-only package off this module's import graph.
+    from daecore.storage.index.key import plain_sqlite_can_read
     from daecore.testing.crashpoints import crashpoint
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
     base = Path(base)
-    name = built_path.name
     prefix = base.name + '.gen-'
-    if not name.startswith(prefix):
+    if not built_path.name.startswith(prefix):
         raise ValueError(f'{built_path} is not a generation of {base}')
-    generation = int(name[len(prefix):])
+    generation = int(built_path.name.removeprefix(prefix))
     verification = verify_index_file(built_path, encryption_key=encryption_key)
     crashpoint('generation-verified-pre-marker')
-
-    from daecore.storage.index.key import plain_sqlite_can_read
-
     if plain_sqlite_can_read(built_path):
         raise GenerationActivationError(
             f'generation {built_path} is plaintext; encrypted generations are mandatory'
@@ -184,25 +160,33 @@ def commit_generation(
     # Publish the irreversible generations marker BEFORE the pointer. A crash
     # in this narrow window fails closed on restart instead of reopening a
     # stale base-file index. A subsequent retry can finish the pointer commit.
-    _write_activation_marker(base)
+    if not is_activated(base):
+        marker = generation_activation_marker(base)
+        with publication_area(marker).atomic_file() as staged:
+            staged.write(encode_activation(time.time()))
+            with staged.publication() as temp:
+                durable_replace(temp, marker)
     crashpoint('activation-marker-published')
 
-    pp = pointer_path(base)
-    payload = json.dumps({
-        'schema': _POINTER_SCHEMA,
-        'generation': generation,
-        'filename': name,
-        'created_at': time.time(),
-    })
-    data = payload.encode('utf-8')
-    # Stage the pointer durably BEFORE the rename. A flush failure here (a full
-    # or failing device) aborts publication rather than renaming a pointer whose
-    # bytes may never reach disk: the activation marker already forbids base-file
-    # fallback, so a half-published pointer must fail closed, not silently
-    # install. The tmp is cleaned up so a retry starts from a clean slate.
+    selected = Pointer(generation=generation, path=built_path, created_at=time.time())
+    _install(base, selected)
+    if verification.payloads_verified:
+        _record_replacement(base, generation, int(verification.schema_version))
+    return selected
+
+
+def _install(base: Path, selected: Pointer) -> None:
+    """Replace the pointer once its new bytes are on the disk, and read them back."""
+    from daecore.testing.crashpoints import crashpoint
+
+    path, data = pointer_path(base), encode_pointer(selected)
+    # A flush failure here (a full or failing device) aborts publication rather
+    # than renaming a pointer whose bytes may never reach disk: the activation
+    # marker already forbids base-file fallback, so a half-published pointer
+    # must fail closed, not silently install.
     replacement_attempted = False
     try:
-        with publication_area(pp).atomic_file() as staged:
+        with publication_area(path).atomic_file() as staged:
             crashpoint('pointer-stage-open')
             staged.write(data)
             crashpoint('pointer-tmp-fsynced')
@@ -210,7 +194,7 @@ def commit_generation(
             # that attempt onward, callers must preserve the named generation.
             with staged.publication() as tmp:
                 replacement_attempted = True
-                durable_replace(tmp, pp)
+                durable_replace(tmp, path)
     except OSError as exc:
         raise PointerDurabilityError(
             f'could not durably publish the generation pointer for {base}: {exc}',
@@ -218,46 +202,31 @@ def commit_generation(
         ) from exc
     crashpoint('pointer-replace-mid')
 
-    # Read the installed pointer back and confirm it holds the exact committed
-    # bytes. On a filesystem that cannot honor the write-through rename this is
-    # the last chance to catch a torn or unflushed pointer before it is trusted.
+    # On a filesystem that cannot honor the write-through rename this is the
+    # last chance to catch a torn or unflushed pointer before it is trusted.
     # The replacement already ran, so from here every failure is committed:
     # loud, but forbidding the caller to destroy what the pointer may serve.
     try:
-        installed = pp.read_bytes()
+        installed = path.read_bytes()
     except OSError as exc:
         raise PointerDurabilityError(
-            f'could not read back the generation pointer at {pp}: {exc}',
+            f'could not read back the generation pointer at {path}: {exc}',
             committed=True,
         ) from exc
     if installed != data:
         raise PointerDurabilityError(
-            f'generation pointer at {pp} did not read back the committed bytes',
+            f'generation pointer at {path} did not read back the committed bytes',
             committed=True,
         )
-    created_at = time.time()
-    if verification.payloads_verified:
-        import logging
-
-        from daecore.storage.index.diagnostics import mark_replacement
-
-        try:
-            for outcome in mark_replacement(base, generation=generation, schema_version=int(verification.schema_version)):
-                logging.getLogger(__name__).warning('Index diagnostics retained: %s', outcome.reason)
-        except Exception as exc:  # noqa: BLE001 - receipt failure cannot undo an already verified publication
-            logging.getLogger(__name__).warning('Index diagnostic replacement evidence was not saved; data retained: %s', exc)
-    return Pointer(generation=generation, path=built_path, created_at=created_at)
 
 
-def _write_activation_marker(base: Path) -> None:
-    marker = generation_activation_marker(base)
-    if _generation_activation_enabled(base):
-        return
-    payload = json.dumps({
-        'schema': _ACTIVATION_MARKER_SCHEMA,
-        'activated_at': time.time(),
-    }, sort_keys=True)
-    with publication_area(marker).atomic_file() as staged:
-        staged.write(payload.encode('utf-8'))
-        with staged.publication() as temp:
-            durable_replace(temp, marker)
+def _record_replacement(base: Path, generation: int, schema_version: int) -> None:
+    """Note that a verified index replaced the rejected ones kept for diagnosis, so that their time can run out."""
+    from daecore.storage.index.diagnostics import mark_replacement
+
+    log = logging.getLogger(__name__)
+    try:
+        for outcome in mark_replacement(base, generation=generation, schema_version=schema_version):
+            log.warning('Index diagnostics retained: %s', outcome.reason)
+    except Exception as exc:  # noqa: BLE001 - receipt failure cannot undo an already verified publication
+        log.warning('Index diagnostic replacement evidence was not saved; data retained: %s', exc)

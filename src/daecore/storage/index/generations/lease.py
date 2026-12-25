@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -86,32 +87,36 @@ def projection_window(base: str | Path):
 @contextmanager
 def memory_projection_lease(base: str | Path):
     """Take the ordinary lease, or one journalled write approved by its owner."""
-    from daecore._exclusive_lock import LockHeldError, acquire_lease
-    from daecore.private_files import control_descriptor
     from daecore.storage.index.memory_journal import ProjectionJournal
 
     path = Path(base).resolve(strict=False)
     with ExitStack() as stack:
+        token = None
         try:
             stack.enter_context(generation_lease(path))
-        except GenerationLeaseHeldError as busy:
+        except GenerationLeaseHeldError:
             stack.enter_context(_projection_turn(path))
-            window = _control(path, _MEMORY_WINDOW)
-            # A leftover file (including after a crash) is never a grant.
-            try:
-                with acquire_lease(window, exclusive=True, create=False):
-                    raise busy
-            except FileNotFoundError:
-                raise busy from None
-            except LockHeldError:
-                with control_descriptor(window) as fd:
-                    value = os.read(fd, 33)
-                if len(value) != 32 or any(c not in b'0123456789abcdef' for c in value):
-                    raise busy from None
-            token = value.decode('ascii')
-        else:
-            token = None
+            token = _open_window(path)
+            if token is None:
+                raise
         yield ProjectionJournal(token)
+
+
+def _open_window(path: Path) -> str | None:
+    """The token of the window that a builder holds open now. A file left there, also by a crash, is never a grant."""
+    from daecore._exclusive_lock import LockHeldError, acquire_lease
+    from daecore.private_files import control_descriptor
+
+    window = _control(path, _MEMORY_WINDOW)
+    try:
+        with acquire_lease(window, exclusive=True, create=False):
+            return None
+    except FileNotFoundError:
+        return None
+    except LockHeldError:
+        with control_descriptor(window) as descriptor:
+            token = os.read(descriptor, 33)
+    return token.decode('ascii') if re.fullmatch(rb'[0-9a-f]{32}', token) else None
 
 
 def _try_generation_lease(local: threading.Lock, lock_path: Path) -> ExitStack | None:
