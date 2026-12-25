@@ -5,8 +5,8 @@ lands, and how to keep a development environment in step with the source tree.
 
 ## How updates arrive
 
-Dependabot groups monthly updates separately for Python packages, Core's
-Rust crates, Relay's Rust crates and GitHub Actions. **ONNX Runtime
+Dependabot groups monthly updates separately for Python packages, GitHub
+Actions and the Rust crates of Core, Relay and the file checker. **ONNX Runtime
 arrives on its own pull request**, because it cannot land without a newly
 qualified reranker score mapping ([below](#onnx-runtime)). Security updates
 follow the repository's security settings.

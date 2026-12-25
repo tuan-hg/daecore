@@ -39,6 +39,13 @@ updates:
     groups:
       relay-dependencies:
         patterns: ['*']
+  - package-ecosystem: cargo
+    directory: /filesystem
+    schedule:
+      interval: monthly
+    groups:
+      file-checker-dependencies:
+        patterns: ['*']
   - package-ecosystem: github-actions
     directory: /
     schedule:

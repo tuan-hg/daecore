@@ -762,7 +762,8 @@ def test_dependency_updates_arrive_monthly_and_grouped() -> None:
     assert config['version'] == 2
     updates = config['updates']
     assert {entry['package-ecosystem'] for entry in updates} == {'pip', 'cargo', 'github-actions'}
-    assert {entry['directory'] for entry in updates if entry['package-ecosystem'] == 'cargo'} == {'/core', '/relay'}
+    crates = {f'/{path.parent.name}' for path in REPO.glob('*/Cargo.toml')}
+    assert {entry['directory'] for entry in updates if entry['package-ecosystem'] == 'cargo'} == crates
     for entry in updates:
         assert entry['schedule'] == {'interval': 'monthly'}, entry
         (group,) = entry['groups'].values()
