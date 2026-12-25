@@ -47,8 +47,7 @@ slashes in double-quoted paths or a TOML literal string such as `'C:\notes'`.
 
 Unrecognized keys are ignored and listed by `daecore status` and `daecore doctor`.
 A near-miss of a current key in the same table, such as `keep_runing`, is refused
-and names the likely intended key. Exact retired names remain reported and
-ignored, even when they resemble a current key.
+and names the likely intended key.
 
 ## Installation-wide tables
 

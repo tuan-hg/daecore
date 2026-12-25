@@ -4,7 +4,7 @@ A key this release does not read must never stop Daecore from starting,
 because a later release may retire any setting. A misspelt key must never be
 silently ignored either, because it would leave the setting it was meant to
 change at its default. These tests pin both halves against the keys each
-table accepts and the keys earlier releases accepted.
+table accepts.
 """
 from __future__ import annotations
 
@@ -71,21 +71,6 @@ CURRENT = {
     ),
 }
 
-# Keys an earlier release accepted. An installation upgraded with one still in
-# its file must keep starting, so none may read as a near-miss of a key above.
-RETIRED = {
-    '': ('fusion', 'recall', 'embedder', 'reranker', 'induce', 'graph', 'overrides',
-         'roots', 'security', 'scope', 'update', 'sources', 'salience', 'retrieval',
-         'index', 'live_reindex', 'memory', 'maintenance', 'mcp'),
-    'daemon': ('idle_timeout_sec',),
-    'setup.daemon': ('bind_host',),
-    'workspace."ws-a"': ('archive',),
-    'workspace."ws-a".discovery': ('cascade',),
-    'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
-                                    'reconstitute', 'origin', 'origin_subtype', 'sealed'),
-    'workspace."ws-a".sources[0].parser_options': ('labels', 'chunking'),
-}
-
 
 def _parse(table: str, line: str):
     return parse_authority_document(_TABLES[table].format(line=line).encode(), source=None)
@@ -150,17 +135,14 @@ path = "notes/index.md"
     assert sample.unknown_keys == ()
 
 
-@pytest.mark.parametrize(('table', 'key'), [
-    (table, key) for table, keys in RETIRED.items() for key in keys
-])
-def test_a_retired_key_is_ignored_and_reported_by_its_full_path(table: str, key: str) -> None:
-    doc = _parse(table, f'{key} = 1')
+@pytest.mark.parametrize('table', CURRENT)
+def test_an_unknown_key_is_ignored_and_reported_by_its_full_path(table: str) -> None:
+    doc = _parse(table, 'unrelated_name = 1')
 
-    path = f'{table}.{key}' if table else key
-    assert doc.unknown_keys == (path,)
+    assert doc.unknown_keys == (f'{table}.unrelated_name' if table else 'unrelated_name',)
 
 
-def test_a_retired_parser_option_is_left_out_of_the_options_a_source_applies() -> None:
+def test_an_unknown_parser_option_is_left_out_of_the_options_a_source_applies() -> None:
     doc = parse_authority_document(b'''\
 schema_version = 2
 [[workspace."ws-a".sources]]
@@ -168,31 +150,32 @@ name = "notes"
 path = "notes"
 files = ["*.md"]
 [workspace."ws-a".sources.parser_options]
-labels = ["Fix"]
-chunking = "paragraph"
+unrelated_name = ["Fix"]
 title_field = "name"
 ''', source=None)
 
-    assert doc.unknown_keys == ('workspace."ws-a".sources[0].parser_options.chunking',
-                                'workspace."ws-a".sources[0].parser_options.labels')
+    assert doc.unknown_keys == ('workspace."ws-a".sources[0].parser_options.unrelated_name',)
     assert dict(doc.stanzas['ws-a'].sources[0].parser_options) == {'title_field': 'name'}
 
 
-def test_a_leftover_archive_table_and_sealed_source_are_ignored_and_reported() -> None:
-    # The shapes an earlier release wrote: a whole table and a source flag.
+def test_an_unknown_table_is_ignored_and_reported_once() -> None:
     doc = parse_authority_document(b'''\
 schema_version = 2
-[workspace."ws-a".archive]
+[workspace."ws-a".unrelated]
 patterns = ["docs/old/", "!docs/old/README.md"]
 [[workspace."ws-a".sources]]
 name = "docs"
 path = "docs"
 files = ["*.md"]
-sealed = true
 ''', source=None)
 
-    assert doc.unknown_keys == ('workspace."ws-a".archive', 'workspace."ws-a".sources[0].sealed')
+    assert doc.unknown_keys == ('workspace."ws-a".unrelated',)
     assert [source.path for source in doc.stanzas['ws-a'].sources] == ['docs']
+
+
+def test_a_table_name_close_to_a_real_one_is_refused() -> None:
+    with pytest.raises(AuthorityConfigError, match=r'did you mean updates\?'):
+        parse_authority_document(b'schema_version = 2\n[update]\ncheck = false\n', source=None)
 
 
 def test_the_readers_and_the_parser_read_exactly_the_parser_options_a_source_accepts() -> None:
@@ -223,7 +206,7 @@ def test_every_key_is_long_enough_for_the_near_miss_rule() -> None:
 def test_a_one_character_slip_in_a_real_key_names_the_key_it_resembles(
     table: str, key: str,
 ) -> None:
-    for slip in sorted(_slips(key) - set(CURRENT[table]) - set(RETIRED.get(table, ()))):
+    for slip in sorted(_slips(key) - set(CURRENT[table])):
         with pytest.raises(AuthorityConfigError, match='did you mean') as error:
             _parse(table, f'{slip} = 1')
         guess = str(error.value).rsplit('did you mean ', 1)[1].rstrip('?')
