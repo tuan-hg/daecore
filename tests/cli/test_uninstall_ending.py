@@ -143,7 +143,7 @@ def test_ctrl_c_while_the_program_files_go_says_what_may_stay(launched, capsys):
 
 @pytest.mark.parametrize('purge', [False, True], ids=['keep', 'purge'])
 def test_the_uninstall_leaves_its_ending_to_a_launcher_that_offers_it(tmp_path, monkeypatch, capsys, purge):
-    from daecore.cli.commands import setup as setup_commands
+    from daecore.cli.commands import uninstall as uninstall_command
 
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
@@ -153,7 +153,7 @@ def test_the_uninstall_leaves_its_ending_to_a_launcher_that_offers_it(tmp_path, 
     monkeypatch.setenv('DAECORE_LAUNCHER_REMOVES_COMMAND', '1')
     _run_from_runtime(monkeypatch, home)
 
-    code = setup_commands.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path))
+    code = uninstall_command.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path))
 
     assert code == (environment.END_PURGE_EXIT if purge else environment.END_UNINSTALL_EXIT)
     out = capsys.readouterr().out

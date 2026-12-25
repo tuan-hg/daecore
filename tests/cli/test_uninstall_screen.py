@@ -45,9 +45,9 @@ def home(tmp_path, monkeypatch):
 
 
 def _uninstall(tmp_path, *, purge: bool) -> int:
-    from daecore.cli.commands import setup as setup_commands
+    from daecore.cli.commands import uninstall as uninstall_command
 
-    return setup_commands.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path))
+    return uninstall_command.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path))
 
 
 def test_each_row_names_the_work_that_keeps_your_memory(home, tmp_path, monkeypatch):
@@ -153,13 +153,13 @@ def test_finishing_an_interrupted_uninstall_shows_its_steps(home, tmp_path, monk
 
 
 def test_a_preview_never_names_work_it_does_not_do(home, tmp_path, monkeypatch):
-    from daecore.cli.commands import setup as setup_commands
+    from daecore.cli.commands import uninstall as uninstall_command
     from daecore.setup import uninstall
 
     seen = []
     note_row(monkeypatch, uninstall, 'apply_uninstall', seen)
 
-    assert setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=False, tmp=tmp_path, dry_run=True)) == 0
+    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=False, tmp=tmp_path, dry_run=True)) == 0
 
     assert seen == [('apply_uninstall', 'Checking what would be removed')]
 

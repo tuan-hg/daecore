@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes, term
-from daecore.cli.commands.setup import cmd_uninstall
+from daecore.cli.commands.uninstall import cmd_uninstall
 from daecore.setup.hosts import host_integration
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan, resolve_uninstall_plan
 from daecore.setup.uninstall_types import UninstallItem

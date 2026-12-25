@@ -368,7 +368,7 @@ def test_a_real_purge_removes_the_folder_the_move_left_and_its_record(tmp_path, 
     """Through the uninstall command, so the removal runs with the authority and at the point a purge gives it."""
     import argparse
 
-    from daecore.cli.commands import setup as setup_commands
+    from daecore.cli.commands import uninstall as uninstall_command
     from daecore.daemon import activation
     from daecore.security import key_material
 
@@ -382,7 +382,7 @@ def test_a_real_purge_removes_the_folder_the_move_left_and_its_record(tmp_path, 
                         lambda _plan: key_material.KeyDeletionOutcome((), complete=True))
     monkeypatch.setattr(key_material, 'revalidate_key_deletion_plan', lambda _plan, **_kwargs: None)
 
-    code = setup_commands.cmd_uninstall(argparse.Namespace(
+    code = uninstall_command.cmd_uninstall(argparse.Namespace(
         project_root=str(tmp_path), dry_run=False, purge=True, yes=True, confirm_purge='PURGE'))
 
     said = capsys.readouterr()

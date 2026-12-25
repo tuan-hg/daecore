@@ -39,7 +39,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'forget': LazyHandler('commands.forget', 'cmd_forget'),
         # Install lifecycle & kill-switch
         'setup': LazyHandler('commands.setup', 'cmd_setup'),
-        'uninstall': LazyHandler('commands.setup', 'cmd_uninstall'),
+        'uninstall': LazyHandler('commands.uninstall', 'cmd_uninstall'),
         'relocate': LazyHandler('commands.relocate', 'cmd_relocate_home'),
         'enable': LazyHandler('commands.lifecycle', 'cmd_enable'),
         'disable': LazyHandler('commands.lifecycle', 'cmd_disable'),

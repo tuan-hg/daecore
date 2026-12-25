@@ -730,7 +730,7 @@ def test_two_installations_have_independent_profiles_and_access(installs):
 @pytest.mark.parametrize(('purge', 'deferred'), [(False, False), (True, False), (False, True), (True, True)])
 def test_uninstall_releases_access_before_runtime_disposal(installs, fake_home, monkeypatch, purge, deferred):
     from daecore import exit_codes
-    from daecore.cli.commands.setup import cmd_uninstall
+    from daecore.cli.commands.uninstall import cmd_uninstall
     from daecore.relay_support.environment import REMOVE_HOME_EXIT, REMOVE_RUNTIME_EXIT
     from daecore.setup import uninstall_execution
     from tests._helpers.windows_decoder_profile import has_entry

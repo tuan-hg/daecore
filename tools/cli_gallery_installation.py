@@ -310,18 +310,18 @@ def uninstall():
     receipt, which the Windows launcher ends. Its notices are typed here from the removal step's wording;
     tests/cli/test_uninstall_screen.py checks the live rows, which run beside the real work."""
     import _daecore_entry as launcher
-    from daecore.cli.commands import setup as command
+    from daecore.cli.commands import uninstall as command
     from daecore.setup.uninstall_types import UninstallNotice
 
     home = r'C:\Users\person\.daecore'
     files = [SimpleNamespace(target_path=Path(name), planned_status='removed', planned_detail='')
              for name in ('.claude.json', 'CLAUDE.md', 'config.toml', 'AGENTS.md')]
-    with command._uninstall_flow(home, dry_run=False, purge=False) as flow:
-        command._review_uninstall(files, purge=False, record_count=1204, key_plan=None, moves_left=())
-        command._confirm_uninstall(flow, purge=False, home_path=home, assume_yes=False, confirm_purge=None,
-                                   input_fn=_answer_yes)
+    with command.uninstall_flow(home, dry_run=False, purge=False) as flow:
+        command.review(files, purge=False, record_count=1204, key_plan=None, moves_left=())
+        command.confirm(flow, command.Options(dry_run=False, purge=False, assume_yes=False, confirm_purge=None),
+                        home_path=home, input_fn=_answer_yes)
         flow.stage('apply', 'Checking the result')
-        command._render_uninstall_notice(UninstallNotice(
+        command.render_notice(UninstallNotice(
             'info', 'Memory kept', 'a later `daecore setup` adopts it; other workspaces were de-registered',
             persistent=True))
         flow.hand_over()
