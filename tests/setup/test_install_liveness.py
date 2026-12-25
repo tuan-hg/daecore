@@ -304,6 +304,25 @@ def test_reinstall_with_unfinished_acceleration_lifts_the_block_only_after_the_c
         assert ending.endswith("fix: daecore setup --accelerator auto")
 
 
+@pytest.mark.parametrize("before, ending", [
+    ("cpu.r4", "the device changed, but its setup did not finish"),
+    ("vulkan.r1", "searches use the test GPU"),
+])
+def test_a_failed_gpu_change_says_the_device_changed_only_when_it_did(
+    apply_install_plan, install_commands, monkeypatch, before, ending,
+):
+    """A change that fails can put back an earlier setup's record of the same device."""
+    from daecore.inference import profile
+
+    profile.restore_record(device_record(before, checked_at=EARLIER))
+    monkeypatch.setattr("daecore.setup.bootstrap.words.serving_device", lambda: "test GPU")
+    gpu_change_that_fails(monkeypatch, "the health registration failed", saves=device_record)
+
+    _plan, result = apply_install_plan()
+    assert [step.note for step in result.steps if step.status == "unfinished"] == [
+        f"the health registration failed; {ending}"]
+
+
 @pytest.mark.parametrize("uninstalled", [False, True])
 @pytest.mark.parametrize("fault, alone, behind_the_block", [
     ("doctor", "daecore doctor", "clear the problems above, then run daecore setup --host codex --yes"),

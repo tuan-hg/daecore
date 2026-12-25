@@ -487,8 +487,10 @@ def test_active_acceleration_with_unfinished_registration_repeats_the_recorded_r
     assert result.exit_code == 4, result.readiness
     assert result.readiness.verified
     assert result.readiness.retry_command == expected
-    assert 'health registration failed; the device changed' in next(
-        step.note for step in result.steps if step.name == 'acceleration')
+    # A repeated request for the CPU leaves the device as it was.
+    ending = 'searches use the CPU' if explicit else 'the device changed, but its setup did not finish'
+    assert next(step.note for step in result.steps if step.name == 'acceleration') == (
+        f'acceleration is active, but its health registration failed; {ending}')
 
 
 def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(

@@ -149,12 +149,15 @@ def apply_plan(plan, *, defer_unfinished: list[str] | None = None) -> str | None
     if plan.action == 'unfinished':
         return _unfinished(plan.notice or 'execution-profile resolution failed')
 
+    before = execution_profile.active_profile().profile
     problem = _change_device(plan)
     if problem is None:
         return None if plan_settled(plan) else _unfinished('the chosen device did not become active')
-    if plan_settled(plan):
-        return f'{problem}; the device changed, but its setup did not finish'
-    return _unfinished(problem)
+    if not plan_settled(plan):
+        return _unfinished(problem)
+    if execution_profile.active_profile().profile == before:
+        return _unfinished_note(problem)  # As when the failed change put an earlier record of this device back.
+    return f'{problem}; the device changed, but its setup did not finish'
 
 
 def _change_device(plan) -> str | None:
