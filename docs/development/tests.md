@@ -355,6 +355,9 @@ workflow builds the newest `main` and runs installed checks on all three systems
   before its version;
 - Clippy on Core on each system, and the licenses and sources of Core's Rust
   crates;
+- a comparison of the speed that the last pushes to `main` measured with that of
+  the pushes before them. It fails when a measurement became clearly slower on
+  two systems, and the run's summary has the numbers;
 - the one-line installer and first setup of the newest Daecore on PyPI, in the
   account's own home with the system's own key storage.
 

@@ -35,7 +35,7 @@ def test_the_nightly_run_tests_the_newest_main_with_the_released_core():
     assert re.fullmatch(r'\d+ \d+ \* \* \*', entry['cron'])
     jobs = NIGHTLY['jobs']
     assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'metal-profile', 'published-update',
-                         'core-lint', 'core-crates', 'public-install'}
+                         'core-lint', 'core-crates', 'speed', 'public-install'}
     assert jobs['native-build']['uses'] == _called('native-build.yml')
     for name in ('release-profile', 'metal-profile', 'published-update'):
         assert set(jobs[name]['needs']) == {'native-build', 'locked-core'}, 'both read what this run built and gathered'
@@ -92,6 +92,13 @@ def test_the_cores_crates_are_checked_with_the_pinned_tool_for_its_systems():
     assert 'cargo deny --locked --config ../.github/core-deny.toml check licenses sources' in step['run']
     core, relay = (tomllib.loads((REPO / name).read_text(encoding='utf-8')) for name in ('.github/core-deny.toml', 'relay/deny.toml'))
     assert core['graph'] == relay['graph'] and core['sources'] == relay['sources']
+
+
+def test_the_speed_check_reads_the_receipts_of_pushes():
+    job = NIGHTLY['jobs']['speed']
+    assert job['permissions'] == {'contents': 'read', 'actions': 'read'} and 'needs' not in job
+    (step,) = [step for step in job['steps'] if 'run' in step]
+    assert step['run'] == 'python scripts/compare_speed.py --repo "$GITHUB_REPOSITORY"'
 
 
 # --- the published update ----------------------------------------------------

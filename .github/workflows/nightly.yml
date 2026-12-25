@@ -126,6 +126,24 @@ jobs:
           export PATH="$RUNNER_TEMP/$tool:$PATH"
           cargo deny --locked --config ../.github/core-deny.toml check licenses sources
 
+  speed:
+    name: speed on main
+    # Reads the receipts that pushes to main left. It measures nothing itself.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Daecore did not become slower on two systems
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/compare_speed.py --repo "$GITHUB_REPOSITORY"
+
   public-install:
     name: public install
     uses: ./.github/workflows/public-install.yml
