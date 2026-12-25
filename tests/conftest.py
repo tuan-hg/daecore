@@ -182,6 +182,18 @@ def moves_copy(monkeypatch):
 
 
 @pytest.fixture
+def scanner(monkeypatch):
+    """Another program that opens files, and lets go of them once Daecore waits."""
+    from daecore import lock_wait
+    from tests._helpers.scanner import Scanner
+
+    scanner = Scanner()
+    monkeypatch.setattr(lock_wait, 'time', scanner)
+    yield scanner
+    scanner.close()
+
+
+@pytest.fixture
 def canonical_store_authority():
     """Run a storage-focused test under one admitted direct coordinator."""
     from daecore.operations.contract import Initiator

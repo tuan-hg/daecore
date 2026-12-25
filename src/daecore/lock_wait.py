@@ -8,10 +8,10 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from daecore._exclusive_lock import LockHeldError
 
 
-def pauses(seconds: float) -> Iterator[bool]:
+def pauses(seconds: float, *, first: float = 0.01) -> Iterator[bool]:
     """Pause between tries, yielding after each pause, until ``seconds`` have passed."""
     deadline = time.monotonic() + seconds
-    delay = 0.01
+    delay = first
     while (remaining := deadline - time.monotonic()) > 0:
         time.sleep(min(delay, remaining))
         delay = min(delay * 2, 0.1)

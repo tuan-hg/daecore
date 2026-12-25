@@ -26,6 +26,7 @@ from daecore.backup.checkpoint.contracts import (
     format_timestamp,
     require_aware,
 )
+from daecore.file_replace import LONG_WAIT_S, while_busy
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 from daecore.operation_files.results import WorkError, WorkResult
 from daecore.operation_files.work_area import WorkArea
@@ -383,14 +384,16 @@ class CanonicalCheckpointEngine:
 
     @staticmethod
     def _publish(stage: Path, target: Path) -> None:
-        """Recheck under the home lease. POSIX rename can still replace a newly created empty folder."""
-        _refuse_existing_entry(target)
-        try:
+        """Give the finished checkpoint its place, under the home lease."""
+        def publish() -> None:
+            # POSIX rename can still replace an empty folder that appears after this check.
+            _refuse_existing_entry(target)
             os.rename(stage, target)
+
+        try:
+            while_busy(publish, seconds=LONG_WAIT_S)
         except OSError as exc:
-            raise CheckpointError(
-                f"checkpoint destination was claimed during publication: {exc}"
-            ) from exc
+            raise CheckpointError(f"checkpoint could not be published: {exc}") from exc
 
     def _verify_stage(self, stage, source, trigger):
         # Only pre-mutation creation can reuse a source ledger proof.

@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from daecore._atomic_file import atomic_copy_file
+from daecore.file_replace import LONG_WAIT_S
+from tests._helpers.scanner import only_windows_refuses
 
 
 @pytest.mark.parametrize('mutate', [False, True])
@@ -32,6 +34,20 @@ def test_copy_streams_one_stable_source_and_preserves_previous_destination(tmp_p
     assert reads and max(reads) <= 64 * 1024
     assert sum(reads) == len(expected)
     assert destination.read_bytes() == (b'previous complete file' if mutate else expected)
+
+
+@only_windows_refuses
+@pytest.mark.parametrize('stuck', [False, True])
+def test_a_copy_waits_as_long_as_an_undo_deserves(tmp_path, scanner, stuck):
+    source, destination = tmp_path / 'source', tmp_path / 'destination'
+    source.write_bytes(b'saved')
+    destination.write_bytes(b'previous complete file')
+    scanner.stuck = stuck
+    scanner.open(destination, lets='read write')
+    assert atomic_copy_file(source, destination) is not stuck
+    assert scanner.waited == pytest.approx(LONG_WAIT_S) if stuck else 0 < scanner.waited < 1
+    scanner.close()
+    assert destination.read_bytes() == (b'previous complete file' if stuck else b'saved')
 
 
 def test_created_private_descriptor_cannot_be_redirected_by_a_later_name_swap(tmp_path, monkeypatch):

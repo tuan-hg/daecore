@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore import file_replace
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import pointer as _pointer
 from daecore.storage.index.generations import candidates, publication, retention
@@ -24,6 +23,7 @@ from tests._helpers.index_files import (
     valid_db,
     write_activation_marker,
 )
+from tests._helpers.scanner import only_windows_refuses
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -144,18 +144,11 @@ def test_cleaning_up_fails_no_build_that_is_already_served(unreadable):
     assert retention.prune_generations(unreadable, keep=1) == 0
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='only Windows refuses a file that another program has open')
+@only_windows_refuses
 @pytest.mark.parametrize('control', [pointer_path, _pointer.generation_activation_marker], ids=['pointer', 'marker'])
-def test_a_control_file_that_is_open_elsewhere_for_a_moment_is_read(published, monkeypatch, control):
-    import win32con
-    import win32file
-
-    handle = win32file.CreateFile(str(control(published)), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
-    try:
-        monkeypatch.setattr(file_replace.time, 'sleep', lambda _seconds: handle.Close())
-        assert read_pointer(published).generation == 2
-    finally:
-        handle.Close()
+def test_a_control_file_that_is_open_elsewhere_for_a_moment_is_read(published, scanner, control):
+    scanner.open(control(published), lets='')
+    assert read_pointer(published).generation == 2
 
 
 @pytest.mark.parametrize('content', [

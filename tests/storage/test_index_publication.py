@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -280,7 +279,6 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
         return real_move(src, dst, flags)
 
     monkeypatch.setattr(file_replace, 'move_file_ex', _flaky_move)
-    monkeypatch.setattr(time, 'sleep', lambda _s: None)
 
     ptr = commit_generation(base, g)
 
@@ -290,7 +288,7 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='sharing-violation retry is a Windows path')
-def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monkeypatch):
+def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monkeypatch, scanner):
     """A sharing violation that never clears must raise after the bounded retry.
 
     Fault caught: an unbounded retry loop, or giving up before the envelope is
@@ -310,12 +308,11 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
         return real_move(src, dst, flags)
 
     monkeypatch.setattr(file_replace, 'move_file_ex', _always_busy)
-    monkeypatch.setattr(time, 'sleep', lambda _s: None)
 
     with pytest.raises(publication.PointerDurabilityError) as excinfo:
         commit_generation(base, g)
 
-    assert attempts['pointer'] == file_replace._ATTEMPTS
+    assert attempts['pointer'] > 1 and scanner.waited == pytest.approx(file_replace.LONG_WAIT_S)
     assert isinstance(excinfo.value.__cause__, OSError)
 
 

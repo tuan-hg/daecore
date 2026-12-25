@@ -17,10 +17,12 @@ import zipfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from http.client import HTTPException
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.file_replace import LONG_WAIT_S, while_busy
 
 # What one request brings at most. Large enough that a new connection for each costs little.
 _WINDOW = 8 << 20
@@ -203,7 +205,7 @@ def _bring(remote: _RemoteFile, archive: zipfile.ZipFile, name: str, folder: Pat
     if not _is(part, digest):
         part.unlink()
         raise ValueError(f'{name} does not match its digest')
-    part.replace(target)
+    while_busy(partial(part.replace, target), seconds=LONG_WAIT_S)
 
 
 def _place(package: Package, store: Path, site: Path) -> None:
@@ -216,7 +218,8 @@ def _place(package: Package, store: Path, site: Path) -> None:
     shutil.rmtree(record, ignore_errors=True)
     shutil.copytree(folder / package.info, record)
     (record / 'INSTALLER').write_text('daecore\n', encoding='utf-8')
-    record.rename(site / package.info)
+    # Without this record the whole package is downloaded, so a program that reads the new files gets time to finish.
+    while_busy(partial(record.rename, site / package.info), seconds=LONG_WAIT_S)
 
 
 def _link(source: Path, target: Path) -> None:

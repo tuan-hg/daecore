@@ -61,6 +61,10 @@ LEAF_FOUNDATIONS = {
     # The eligibility survey selects corpus files with the shared walker and the workspace's ignore rules.
     'filesystem_walk': {'_walk_scratch'},
     'eligibility': {'filesystem_walk', 'ignore_policy', 'source_capture', '_walk_scratch', '_windows_directory'},
+    # A wait for a busy file pauses between its tries as a wait for a lock does.
+    'file_replace': {'lock_wait'},
+    # An undo waits for a program that has one of its files open.
+    'tree_copy': {'file_replace'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
     # The fields of exact reads name link kinds, directions and citation conditions.

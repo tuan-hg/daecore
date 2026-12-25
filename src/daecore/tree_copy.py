@@ -8,9 +8,11 @@ import shutil
 import stat
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from daecore.file_read import open_checked_regular
+from daecore.file_replace import LONG_WAIT_S, while_busy
 from daecore.private_files import control_directory, create_private_directory, open_private
 
 _BLOCK_BYTES = 64 * 1024
@@ -199,7 +201,7 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
 def remove_control_file(path: Path) -> None:
     """Remove one selected recovery file under its held parent; an absent file is already gone."""
     with contextlib.suppress(FileNotFoundError), control_directory(path.parent, trusted=True) as parent:
-        os.unlink(path if parent is None else path.name, dir_fd=parent)
+        while_busy(partial(os.unlink, path if parent is None else path.name, dir_fd=parent), seconds=LONG_WAIT_S)
 
 
 def remove_control_tree(path: Path) -> None:
@@ -222,5 +224,5 @@ def _remove_held_tree(folder: Path) -> None:
             else:
                 # A directory link goes with rmdir, which leaves its target alone.
                 remove = path.rmdir if linked and info.st_file_attributes & 0x10 else path.unlink
-                remove()
-    folder.rmdir()
+                while_busy(remove, seconds=LONG_WAIT_S)
+    while_busy(folder.rmdir, seconds=LONG_WAIT_S)

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.storage.index.pointer import pointer_path, resolve_index_path
+from tests._helpers.scanner import only_windows_refuses
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     MASTER_KEY,
     _canonical_mutation,
@@ -90,6 +91,29 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     assert result.replaced_existing is True
     assert result.index_rebuilt is True
     assert result.index_chunk_count == 7
+
+
+@only_windows_refuses
+@pytest.mark.parametrize('live', ['meta.enc', 'projects/*/store.enc'], ids=['settings', 'memories'])
+def test_a_program_that_reads_a_live_store_only_delays_the_restore(tmp_path, monkeypatch, scanner, live):
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    source, destination, checkpoint = (tmp_path / name for name in ('source', 'destination', 'checkpoint'))
+    with _canonical_mutation():
+        _seed_project(source, 'source-record', 'from checkpoint')
+        _seed_governed_state(source)
+        CanonicalCheckpointEngine(source, MASTER_KEY).create_explicit(checkpoint)
+        _share_home_identity(source, destination)
+        _seed_project(destination, 'destination-record', 'replace me')
+        _seed_governed_state(destination)
+    _project_with(monkeypatch, tmp_path, lambda _config: 7)
+    [store] = destination.glob(live)
+    scanner.open(store, lets='read write')
+
+    _restore(CanonicalCheckpointEngine(destination, MASTER_KEY), _config(destination), checkpoint)
+
+    assert scanner.waited > 0
+    assert set(_read_project(destination)) == {seeded_reference('from checkpoint')}
 
 
 def test_restore_leaves_the_checkpoint_unchanged(

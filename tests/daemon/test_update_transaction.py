@@ -29,6 +29,7 @@ from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore.relay_support.runtime_selection import installed_package_root
 from daecore.retrieval import rebuild
+from tests._helpers.scanner import only_windows_refuses
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows legacy console encoding')
@@ -1721,6 +1722,22 @@ def test_update_requires_the_probed_reranker_to_have_its_relevance_mapping(insta
     [(config, require_mapping)] = prepared
     require_mapping("probed reranker")
     assert checked == [("probed reranker", config.embedder_model)]
+
+
+@only_windows_refuses
+def test_a_program_that_reads_the_saved_copy_only_delays_the_update(installation, monkeypatch, scanner):
+    from daecore.storage.index import snapshots
+
+    item, protect = installation, snapshots.protect_snapshot_move
+
+    def scanned(source, target, *, items):
+        scanner.open(source / 'manifest.json')
+        return protect(source, target, items=items)
+
+    monkeypatch.setattr(snapshots, 'protect_snapshot_move', scanned)
+    transaction._execute(item.payload, item.directory)
+    assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
+    assert scanner.waited > 0
 
 
 def test_update_preimage_shortfall_refuses_before_cutover_without_deleting_recovery(installation, monkeypatch):

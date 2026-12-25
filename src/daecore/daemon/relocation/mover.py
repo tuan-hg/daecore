@@ -9,6 +9,7 @@ import os
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from daecore import exception_text, file_probe
@@ -30,6 +31,7 @@ from daecore.daemon.relocation.state import (
     read_final_receipt,
     relocation_staging_path,
 )
+from daecore.file_replace import LONG_WAIT_S, remove_file, while_busy
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.storage.database import invalidate_path
@@ -119,9 +121,9 @@ def _publish_copy(plan: RelocatePlan, staging: Path, *, journal_id: str, digest:
     source, target = plan.source, plan.target
     publish_relocation_marker(staging, source=source, target=target, journal_id=journal_id,
                               state='verified', payload_sha256=digest)
-    os.replace(staging, target)
+    while_busy(partial(os.replace, staging, target), seconds=LONG_WAIT_S)
     receipt = publish_final_receipt(target, source=source, target=target, journal_id=journal_id, payload_sha256=digest)
-    (target / SET_ASIDE_MARKER_NAME).unlink()
+    remove_file(target / SET_ASIDE_MARKER_NAME)
     invalidate_path(target)
     if not file_probe.path_is_file(target / 'relocation.json') or receipt != read_final_receipt(target):
         raise RelocationStateError('relocation receipt was not durably activated')

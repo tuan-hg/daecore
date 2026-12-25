@@ -18,7 +18,7 @@ from ._identity import directory_identity, regular_file, single_file
 from ._layout import GROUP, LEASE_LOCK, STAGED, WITHDRAWN, interrupted_write
 from ._records import read_cursor, read_record, write_cursor
 from ._registry import MAX_REGISTRY_BYTES, read_registry
-from ._removal import Budget, outcome_of
+from ._removal import Budget, outcome_of, unlink
 from .publication import restore_withdrawal
 from .results import WorkError, WorkRemoval, WorkResult
 from .work_area import MAX_GROUPS, WorkArea
@@ -107,7 +107,7 @@ def _remove_unfinished_bookkeeping(folder: WorkFolder, budget: Budget) -> Iterat
             path = folder.path / child.name
             try:
                 info = single_file(path, 'publication registry temporary', max_bytes=MAX_REGISTRY_BYTES)
-                path.unlink()
+                unlink(path, deadline=budget.deadline)
             except (OSError, WorkError) as exc:
                 yield WorkResult(path, 'failed', str(exc))
             else:
@@ -127,7 +127,7 @@ def _collect_staged(area: WorkArea, path: Path, *, deadline: float, previewed: W
         with acquire_lease(path, exclusive=True, create=False):
             if previewed is not None and previewed != _staged_removal(path):
                 return WorkResult(path, 'changed', 'publication changed since preview')
-        path.unlink()
+        unlink(path, deadline=deadline)
         area.folder.retire(deadline=deadline)
         return WorkResult(path, 'removed', _RELEASED_FILE, info.st_size)
 

@@ -21,6 +21,7 @@ from daecore.operation_files.results import WorkError
 from daecore.operation_files.work_area import WorkArea
 from tests._helpers import renames
 from tests._helpers.private_folders import private_mkdir
+from tests._helpers.scanner import only_windows_refuses
 
 
 def _child(home: Path, body: str, *, wait: bool = True):
@@ -765,6 +766,43 @@ def test_a_replaced_external_publication_root_is_preserved(tmp_path):
     assert all(item.status == 'failed' for item in results)
     assert unknown.read_bytes() == b'other files'
     assert (old / group.path.name / 'payload').read_bytes() == b'original snapshot'
+
+
+@only_windows_refuses
+def test_a_file_that_another_program_reads_delays_the_removal_of_its_group(tmp_path, scanner):
+    with WorkArea(tmp_path / 'home').allocate('snapshot', reason='finished') as group:
+        group.payload.mkdir()
+        (group.payload / 'copy').write_bytes(b'new')
+        scanner.open(group.payload / 'copy', lets='read write')
+    assert group.cleanup.status == 'removed' and scanner.waited > 0
+    assert not group.path.exists()
+
+
+@only_windows_refuses
+def test_a_file_that_stays_open_leaves_its_group_for_the_next_cleanup(tmp_path, scanner):
+    scanner.stuck = True
+    area = WorkArea(tmp_path / 'home')
+    with area.allocate('snapshot', reason='finished') as group:
+        group.payload.write_bytes(b'new')
+        scanner.open(group.payload, lets='read write')
+    assert group.cleanup.status == 'failed' and group.payload.exists()
+    scanner.close()
+    assert [result.status for result in collection.collect_area(area)] == ['removed']
+
+
+@only_windows_refuses
+def test_a_finished_file_that_another_program_reads_still_gets_its_new_name_and_can_be_withdrawn(tmp_path, scanner):
+    home, target = tmp_path / 'home', tmp_path / 'export'
+    area = WorkArea.for_publication(home, target, in_destination=True)
+    with publication.staged_file(area) as staged:
+        staged.write(b'export')
+        scanner.open(staged.path, lets='read write')
+        assert staged.publish_new([target]) == target
+        waited = scanner.waited
+        assert waited > 0 and target.read_bytes() == b'export'
+        scanner.open(target, lets='read write')
+        assert staged.withdraw_published(sha256=hashlib.sha256(b'export').hexdigest())
+    assert scanner.waited > waited and not list(tmp_path.glob('export*'))
 
 
 def test_a_group_replaced_since_lease_acquisition_is_rejected(tmp_path):

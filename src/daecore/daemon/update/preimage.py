@@ -6,12 +6,14 @@ checkpoint, and a sealed snapshot of the data a rollback restores.
 from __future__ import annotations
 
 from dataclasses import asdict
+from functools import partial
 
 from daecore import file_probe, paths
 from daecore.daemon.maintenance.events import measure_update_step
 from daecore.daemon.update import journal as update_journal
 from daecore.daemon.update import progress as update_progress
 from daecore.daemon.update import protocol as update_protocol
+from daecore.file_replace import LONG_WAIT_S, while_busy
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 from daecore.tree_copy import remove_control_tree
 
@@ -76,7 +78,7 @@ def capture(config, journal: update_journal.Journal, fence, *, next_phase) -> No
 
     index_items = FAMILY.load_manifest_header(staging, journal_id=journal.id)['index']
     with protect_snapshot_move(staging, directory / "preimage", items=index_items):
-        staging.rename(directory / "preimage")
+        while_busy(partial(staging.rename, directory / "preimage"), seconds=LONG_WAIT_S)
     with measure_update_step('preimage_digest', update_id=journal.id):
         preimage_sha256 = FAMILY.snapshot_sha256(directory / "preimage")
     journal.record(

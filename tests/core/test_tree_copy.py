@@ -5,7 +5,8 @@ import stat
 import pytest
 
 from daecore.private_files import create_private_directory
-from daecore.tree_copy import copy_private_tree, remove_control_tree
+from daecore.tree_copy import copy_private_tree, remove_control_file, remove_control_tree
+from tests._helpers.scanner import only_windows_refuses
 
 
 def test_copy_tree_exclusions_match_exact_relative_paths_at_each_depth(tmp_path):
@@ -76,6 +77,20 @@ def test_remove_tree_does_not_descend_a_directory_alias(tmp_path):
     remove_control_tree(target)
     assert not target.exists()
     assert (outside / 'keep').read_bytes() == b'keep'
+
+
+@only_windows_refuses
+def test_an_undo_waits_for_the_files_that_another_program_reads(tmp_path, scanner):
+    tree, single = tmp_path / 'tree', tmp_path / 'single'
+    (tree / 'nested').mkdir(parents=True)
+    for path in (tree / 'nested' / 'store', single):
+        path.write_bytes(b'to be undone')
+        scanner.open(path, lets='read write')
+    remove_control_tree(tree)
+    assert not tree.exists() and scanner.waited > 0
+    scanner.open(single, lets='read write')
+    remove_control_file(single)
+    assert not single.exists()
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX executable permissions')

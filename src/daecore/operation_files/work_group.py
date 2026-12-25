@@ -13,7 +13,7 @@ from daecore._exclusive_lock import LockHeldError
 from ._identity import directory_identity, single_file
 from ._layout import CONTROL, LEASE_LOCK, OWNER_LOCK, PAYLOAD, interrupted_write
 from ._records import MAX_CONTROL_BYTES, read_record, validate_record, write_record
-from ._removal import Budget, remove_directory, remove_payload
+from ._removal import Budget, remove_directory, remove_payload, unlink
 from .results import Retention, WorkError, WorkResult
 
 if TYPE_CHECKING:
@@ -92,8 +92,8 @@ class WorkGroup:
             self._current()
             for temporary in _unfinished_records(self.path):
                 single_file(temporary, 'control temporary')
-                temporary.unlink()
-            (self.path / CONTROL).unlink()
+                unlink(temporary, deadline=budget.deadline)
+            unlink(self.path / CONTROL, deadline=budget.deadline)
             return outcome('removed', record['reason'])
         except FileNotFoundError:
             return outcome('changed', 'work changed during removal')
@@ -133,13 +133,13 @@ def _drain(area: WorkArea, path: Path, budget: Budget, reference: str | None) ->
     try:
         record = read_record(path, area.home)
     except FileNotFoundError:
-        return _clear_interrupted(path)
+        return _clear_interrupted(path, deadline=budget.deadline)
     if reference is not None and record['reference'] != reference:
         return WorkResult(path, 'changed', 'work belongs to another reference')
     return WorkGroup(area, path, record).drain(budget)
 
 
-def _clear_interrupted(path: Path) -> WorkResult:
+def _clear_interrupted(path: Path, *, deadline: float) -> WorkResult:
     """Remove what a group without a record can hold: locks, and a record that was never finished.
 
     Creation writes the record before any payload, and removal takes it after the last. Anything else needs its owner.
@@ -157,7 +157,7 @@ def _clear_interrupted(path: Path) -> WorkResult:
             else:
                 return WorkResult(path, 'retained', 'payload has no ownership record')
     for temporary in unfinished:
-        temporary.unlink()
+        unlink(temporary, deadline=deadline)
     return WorkResult(path, 'removed', 'empty interrupted allocation')
 
 
@@ -181,9 +181,9 @@ def retire(area: WorkArea, path: Path, identity: tuple[int, int], drained: WorkR
             raise WorkError('group changed before final removal')
         if file_probe.path_exists(path / OWNER_LOCK):
             single_file(path / OWNER_LOCK, 'work owner lock')
-            (path / OWNER_LOCK).unlink()
-        (path / LEASE_LOCK).unlink()
-        remove_directory(path, path.lstat())
+            unlink(path / OWNER_LOCK, deadline=deadline)
+        unlink(path / LEASE_LOCK, deadline=deadline)
+        remove_directory(path, path.lstat(), deadline=deadline)
         area.folder.retire(deadline=deadline)
         return drained
     except LockHeldError as exc:

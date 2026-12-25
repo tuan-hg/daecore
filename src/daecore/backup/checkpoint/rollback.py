@@ -13,7 +13,7 @@ from daecore.backup.checkpoint.contracts import (
     manifest_authentication,
 )
 from daecore.file_read import open_checked_regular
-from daecore.file_replace import sync_parent
+from daecore.file_replace import LONG_WAIT_S, sync_parent
 from daecore.memory.canonical.location import GLOBAL_MEMORY_STORE_ID, memory_store_location_for_home
 from daecore.storage.database import database_family_paths
 from daecore.tree_copy import remove_control_file
@@ -44,7 +44,7 @@ def _replace_store(home, checkpoint, entry, target):
         for sidecar in database_family_paths(target):
             if sidecar != target:
                 remove_control_file(sidecar)
-        stage.replace(target)
+        stage.replace(target, seconds=LONG_WAIT_S)
 
 
 def restore_pinned_store(home, checkpoint: Path, master_key, manifest_digest: str) -> None:

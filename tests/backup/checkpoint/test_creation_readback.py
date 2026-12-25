@@ -5,8 +5,10 @@ import pytest
 
 from daecore.backup.checkpoint import engine, inspection, verify
 from daecore.backup.checkpoint.contracts import CheckpointError
+from daecore.file_replace import LONG_WAIT_S
 from daecore.storage import database
 from tests._helpers.checkpoints import MASTER_KEY, seed_governed_state
+from tests._helpers.scanner import only_windows_refuses
 from tests.backup.checkpoint.test_engine import _seed_project
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -314,6 +316,35 @@ def test_ciphertext_tampered_after_manifest_sealing_refuses_publication(tmp_path
         owner.ensure_pre_mutation()
     assert changed == [True]
     assert not list(owner.managed_root.glob('cp-*'))
+
+
+def _scanned(home, scanner):
+    """An engine whose finished checkpoint another program reads before it gets its place."""
+    _prepared(home)
+
+    def scan():
+        [manifest] = home.glob('work/checkpoint-*/payload/manifest.json')
+        scanner.open(manifest)
+
+    return engine.CanonicalCheckpointEngine(home, MASTER_KEY, on_manifest_sealed=scan)
+
+
+@only_windows_refuses
+def test_a_program_that_reads_the_new_checkpoint_only_delays_it(tmp_path, scanner):
+    owner = _scanned(tmp_path / 'home', scanner)
+    assert owner.ensure_pre_mutation().record_count == 1
+    assert scanner.waited > 0
+
+
+@only_windows_refuses
+def test_a_checkpoint_that_another_program_keeps_open_fails_with_that_reason(tmp_path, scanner):
+    scanner.stuck = True
+    owner = _scanned(tmp_path / 'home', scanner)
+    with pytest.raises(CheckpointError, match='could not be published.*Another program, such as a virus scanner'):
+        owner.ensure_pre_mutation()
+    assert scanner.waited == pytest.approx(LONG_WAIT_S)
+    assert not list(owner.managed_root.glob('cp-*'))
+    assert not list((tmp_path / 'home' / 'work').glob('checkpoint-*'))
 
 
 def test_destination_changed_after_its_readback_is_not_published(tmp_path, monkeypatch):

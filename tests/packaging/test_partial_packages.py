@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from daecore import package_install, partial_packages
 from daecore.subprocesses import no_window_kwargs
 from tests._helpers.package_index import package_index
+from tests._helpers.scanner import only_windows_refuses
 from tests._helpers.wheels import minimal_wheel
 
 NOISE = random.Random(1223).randbytes(200_000).hex()
@@ -93,6 +95,20 @@ def test_only_the_files_a_runtime_keeps_leave_the_index(release, capsys):
     package_install.install_overlay(new.python, 'cuda')
     assert _files(new) == KEPT and not package_install.holds_unused_files(new.runtime)
     assert 'whole packages' not in capsys.readouterr().err
+
+
+@only_windows_refuses
+def test_a_program_that_reads_the_new_install_record_costs_no_whole_download(release, monkeypatch, scanner):
+    copytree = shutil.copytree
+
+    def scanned(source, target, **options):
+        copied = copytree(source, target, **options)
+        scanner.open(Path(target) / 'METADATA')
+        return copied
+
+    monkeypatch.setattr(shutil, 'copytree', scanned)
+    assert _files(release.install('new')) == KEPT
+    assert release.index.sent[release.large.name] < LITTLE and scanner.waited > 0
 
 
 def test_the_next_runtime_takes_the_files_from_the_cache(release):

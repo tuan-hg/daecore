@@ -7,6 +7,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
+from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import IO
@@ -15,11 +16,13 @@ from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.file_read import FileChangedError
 from daecore.file_replace import (
+    FILE_WAIT_S,
     PreimageChanged,
     remove_file,
     replace_file,
     require_preimage,
     sync_parent,
+    while_busy,
 )
 from daecore.private_files import control_directory, open_private
 
@@ -76,11 +79,11 @@ class StagedFile:
                         # busy local registry only defers empty-root cleanup.
                         folder.retire(deadline=time.monotonic())
 
-    def replace(self, destination: Path, *, replaces: str | None = None) -> None:
-        """Publish over ``destination``, or fail and leave it as it was. ``replaces`` as in ``replace_file``."""
+    def replace(self, destination: Path, *, replaces: str | None = None, seconds: float = FILE_WAIT_S) -> None:
+        """Publish over ``destination``, or fail and leave it as it was. The options are those of ``replace_file``."""
         self.flush()
         with self.publication() as path, _dropped_after(path):
-            replace_file(path, destination, replaces=replaces)
+            replace_file(path, destination, replaces=replaces, seconds=seconds)
             sync_parent(destination)
 
     def publish_new(self, destinations: Iterable[Path]) -> Path | None:
@@ -120,7 +123,7 @@ def _give_new_name(path: Path, destination: Path, source_parent: int | None) -> 
     with control_directory(destination.parent) as parent:
         try:
             if os.name == 'nt':
-                os.rename(path, destination)
+                while_busy(partial(os.rename, path, destination))
             else:
                 os.link(path.name, destination.name, src_dir_fd=source_parent, dst_dir_fd=parent, follow_symlinks=False)
         except FileExistsError:
@@ -222,7 +225,7 @@ def withdraw_if_unchanged(home: Path, destination: Path, original: os.stat_resul
             sync_parent(held.parent)
             try:
                 try:
-                    os.rename(name, held, src_dir_fd=parent)
+                    while_busy(partial(os.rename, name, held, src_dir_fd=parent))
                 except FileNotFoundError:
                     return False
                 sync_parent(held)
@@ -242,7 +245,7 @@ def _remove_if_unchanged(held: Path, original: os.stat_result, sha256: str,
         require_preimage(held, sha256, on_bytes=on_bytes)
     except (PreimageChanged, FileChangedError):
         return False
-    held.unlink()
+    remove_file(held)
     return True
 
 
@@ -267,7 +270,7 @@ def _restore(held: Path, destination: Path) -> None:
     try:
         with control_directory(destination.parent) as parent:
             if os.name == 'nt':
-                os.rename(held, destination)
+                while_busy(partial(os.rename, held, destination))
             else:
                 _link_back(held, destination.name, parent)
                 held.unlink()

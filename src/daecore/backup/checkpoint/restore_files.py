@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
 from daecore.file_hash import sha256_file
+from daecore.file_replace import LONG_WAIT_S, while_busy
 from daecore.operations.contract import Authority, Effect
 from daecore.security.key_material import derive_meta_key
 from daecore.storage.encrypted_snapshot import backup_encrypted_store
@@ -107,13 +109,15 @@ def prepare_stage(plan: RestorePlan, stage: Path, manifest: dict[str, Any]) -> N
         )
 
 
+def _patiently(step: Callable[..., object], *args: Path, **options: object) -> None:
+    """Take one step on the live files. A program that has one open gets time to finish, because a step that fails
+    rolls the whole restore back."""
+    while_busy(partial(step, *args, **options), seconds=LONG_WAIT_S)
+
+
 def _remove_database(path: Path) -> None:
-    for candidate in (
-        path,
-        Path(str(path) + "-wal"),
-        Path(str(path) + "-shm"),
-    ):
-        candidate.unlink(missing_ok=True)
+    for suffix in ("", "-wal", "-shm"):
+        _patiently(path.with_name(path.name + suffix).unlink, missing_ok=True)
 
 
 def _require_directory(path, name):
@@ -136,7 +140,7 @@ def _publish_stage(
     _remove_database(live_meta)
     if meta["included"]:
         live_meta.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(stage / "meta.enc", live_meta)
+        _patiently(os.replace, stage / "meta.enc", live_meta)
 
     # The next open must detect mixed generations if the process stops here.
     crashpoint('restore-meta-replaced')
@@ -144,8 +148,8 @@ def _publish_stage(
     live_projects = home / "projects"
     if file_probe.path_exists(live_projects):
         _require_directory(live_projects, 'projects')
-        shutil.rmtree(live_projects)
-    os.replace(stage / "projects", live_projects)
+        _patiently(shutil.rmtree, live_projects)
+    _patiently(os.replace, stage / "projects", live_projects)
 
     _publish_custody(home, stage)
 
@@ -161,11 +165,11 @@ def _publish_custody(home: Path, stage: Path) -> None:
             target = keystore / source.name
             # A recovery copy never replaces a working live platform key.
             if not file_probe.path_exists(target):
-                os.replace(source, target)
+                _patiently(os.replace, source, target)
     staged_identity = stage / "identity" / "home-id.json"
     live_identity = keystore / "home-id.json"
     if file_probe.path_is_file(staged_identity) and not file_probe.path_exists(live_identity):
-        os.replace(staged_identity, live_identity)
+        _patiently(os.replace, staged_identity, live_identity)
 
 
 def _verify_live_meta(home, meta, master_key):

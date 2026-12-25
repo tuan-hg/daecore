@@ -469,6 +469,14 @@ evidence expired. `daecore status -v` names retained files needing attention,
 and `daecore status --json -v` lists what was checked; treat those reports as
 diagnostic guidance, not permission to delete files manually.
 
+On Windows another program, such as a virus scanner, can block a step on a file
+it has open, and always blocks renaming the folder around that file. Daecore
+then [tries again](https://github.com/tuan-hg/daecore/blob/main/src/daecore/file_replace.py)
+for half a second. It tries for five seconds where a failure costs more: putting
+a finished backup, a new index, an update's recovery copy or a copied home in
+place, and putting stored data back in a restore or an undo. Each try repeats
+the step's own checks, and a name that is already taken is an error at once.
+
 ## Related pages
 
 - [Architecture overview](README.md): the running processes and shared owners.

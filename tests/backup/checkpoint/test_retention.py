@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests._helpers.scanner import only_windows_refuses
+
 
 def test_retention_selects_the_newest_the_first_of_the_week_and_an_older_copy() -> None:
     from daecore.backup.checkpoint.contracts import (
@@ -287,3 +289,18 @@ def test_automatic_snapshots_share_retention_only_after_update_recovery_releases
     assert {item.path for item in retained} == set(selected)
     assert all((p / 'manifest.sha256').read_bytes() == before[p] for p in [*selected, explicit.path])
     assert all(not snapshots[index].path.exists() for index in (0, 1, 3, 4))
+
+
+@only_windows_refuses
+def test_a_program_that_reads_the_old_copies_only_delays_their_removal(tmp_path, scanner):
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.security.key_material import resolve_master
+    from tests._helpers.checkpoints import aged_managed_checkpoint
+
+    home, now = tmp_path / 'home', datetime(2026, 8, 14, tzinfo=UTC)
+    copies = [aged_managed_checkpoint(home, now - timedelta(days=age)) for age in (70, 40, 8, 1)]
+    for copy in copies:
+        scanner.open(copy / 'manifest.json')
+    results = CanonicalCheckpointEngine(home, resolve_master(home=home).key)._prune_managed(now=now)
+    assert {row.status for row in results} == {'removed'} and scanner.waited > 0
+    assert sum(copy.exists() for copy in copies) == len(copies) - len(results)

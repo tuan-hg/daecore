@@ -7,6 +7,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from daecore import file_probe
@@ -16,6 +17,7 @@ from daecore.backup.checkpoint.contracts import (
     checkpoint_reference,
     retained_checkpoint_ids,
 )
+from daecore.file_replace import while_busy
 from daecore.operation_files.results import WorkError, WorkResult
 from daecore.operation_files.work_area import WorkArea
 
@@ -110,6 +112,6 @@ class Retention:
             reference=checkpoint_id,
             timeout=0,
         ) as work:
-            os.replace(source, work.payload)
+            while_busy(partial(os.replace, source, work.payload))
             crashpoint('checkpoint-prune-detached')
         return work.cleanup

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore._exclusive_lock import LockHeldError
+from daecore.file_replace import FILE_WAIT_S, remove_file, while_busy
 from daecore.filesystem_walk import physical_path
 
 from ._identity import directory_identity, linked
@@ -79,21 +80,34 @@ def _clear_readonly(path: Path, info: os.stat_result) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def _despite_readonly(remove: Callable[[], None], path: Path, info: os.stat_result, *, readonly: bool) -> None:
-    """Windows refuses to remove a read-only entry. Clear that attribute once, on this same entry."""
-    try:
-        remove()
-    except PermissionError:
-        if os.name != 'nt' or not readonly:
-            raise
-        _clear_readonly(path, info)
-        remove()
+def _moment(deadline: float) -> float:
+    """How long to wait for a program that has an entry open: never past the pass that removes it."""
+    return min(FILE_WAIT_S, max(0.0, deadline - time.monotonic()))
 
 
-def remove_directory(path: Path, info: os.stat_result) -> None:
+def unlink(path: Path, *, deadline: float) -> None:
+    """Remove one of the group's own small files."""
+    remove_file(path, timeout=_moment(deadline))
+
+
+def _despite_readonly(remove: Callable[[], None], path: Path, info: os.stat_result, *, readonly: bool, deadline: float) -> None:
+    """Windows refuses to remove a read-only entry. Clear that attribute, on this same entry only."""
+    def attempt() -> None:
+        try:
+            remove()
+        except PermissionError:
+            if os.name != 'nt' or not readonly:
+                raise
+            _clear_readonly(path, info)
+            remove()
+
+    while_busy(attempt, seconds=_moment(deadline))
+
+
+def remove_directory(path: Path, info: os.stat_result, *, deadline: float) -> None:
     """Remove an owned folder or junction without changing its target."""
     readonly = bool(getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_READONLY)
-    _despite_readonly(path.rmdir, path, info, readonly=readonly)
+    _despite_readonly(path.rmdir, path, info, readonly=readonly, deadline=deadline)
 
 
 def _remove_leaf(path: Path, info: os.stat_result, budget: Budget) -> None:
@@ -101,12 +115,12 @@ def _remove_leaf(path: Path, info: os.stat_result, budget: Budget) -> None:
     if linked(info):
         # Windows removes a directory junction with rmdir, which follows nothing and changes no mode.
         if getattr(info, 'st_file_attributes', 0) & 0x10:
-            remove_directory(path, info)
+            remove_directory(path, info, deadline=budget.deadline)
         else:
-            path.unlink()
+            unlink(path, deadline=budget.deadline)
     elif stat.S_ISREG(info.st_mode):
         single = info.st_nlink == 1  # Another name of the same file would lose the attribute too.
-        _despite_readonly(path.unlink, path, info, readonly=single and not info.st_mode & stat.S_IWRITE)
+        _despite_readonly(path.unlink, path, info, readonly=single and not info.st_mode & stat.S_IWRITE, deadline=budget.deadline)
         budget.bytes_removed += info.st_size
     else:
         raise WorkError(f'unsupported payload file type: {path}')
@@ -176,7 +190,7 @@ def _next_entry(opened: list[_OpenFolder], budget: Budget) -> Path | None:
     child = folder.next_child()
     if child is None:
         folder.close()
-        remove_directory(folder.path, folder.path.lstat())
+        remove_directory(folder.path, folder.path.lstat(), deadline=budget.deadline)
         budget.entries_removed += 1
         opened.pop()
     return child

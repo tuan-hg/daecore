@@ -122,7 +122,7 @@ def write_record(path: Path, record: dict) -> None:
     try:
         write_whole(path / CONTROL, payload)
     except OSError as exc:
-        raise WorkError('work control record could not be published') from exc
+        raise WorkError(f'work control record could not be published: {exc}') from exc
 
 
 def read_cursor(folder: Path) -> str:

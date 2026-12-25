@@ -13,6 +13,7 @@ from daecore import home_pointer
 from daecore.daemon.relocation.outcome import SERVICE_ON_DEMAND
 from daecore.daemon.relocation.planning import plan_relocate_home
 from daecore.relay_support import home_location
+from tests._helpers.scanner import only_windows_refuses
 
 # These tests are about the copy; on one drive a move renames the folder unless told otherwise.
 pytestmark = pytest.mark.usefixtures('moves_copy')
@@ -310,6 +311,26 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     # The original remains an independent copy at its original path, with nothing added to it.
     assert (source / "memory" / "records.jsonl").exists()
     assert sorted(path.name for path in source.iterdir()) == ['daemon.pid', 'memory']
+
+
+@only_windows_refuses
+def test_a_program_that_reads_the_copied_home_only_delays_the_move(tmp_path, monkeypatch, scanner):
+    from daecore.daemon.relocation import mover
+
+    source, target = tmp_path / 'source-home', tmp_path / 'target-home'
+    source.mkdir()
+    (source / 'records.jsonl').write_bytes(b'{"id":"m1"}')
+    publish = mover.publish_relocation_marker
+
+    def scanned(staging, **record):
+        publish(staging, **record)
+        if record['state'] == 'verified':
+            scanner.open(staging / 'records.jsonl')
+
+    monkeypatch.setattr(mover, 'publish_relocation_marker', scanned)
+    result = mover.move_home_payload(plan_relocate_home(source, target))
+    assert result.moved and scanner.waited > 0, result.detail
+    assert (target / 'records.jsonl').read_bytes() == b'{"id":"m1"}'
 
 
 def test_relocation_keeps_both_physical_copies_independent(

@@ -16,9 +16,11 @@ def atomic_copy_file(source: Path, dest: Path, *, owner_home: Path | None = None
     cleanup. The existing destination is left unchanged unless the fully
     written and fsynced temp file reaches the final ``os.replace``.
     ``owner_home`` names the home holding ``dest`` when it may not be the
-    environment's, as in :func:`publication_area`.
+    environment's, as in :func:`publication_area`. Installs, updates and undos
+    use it, so it waits long for a program that has either file open.
     """
     from daecore.file_read import open_checked_regular
+    from daecore.file_replace import LONG_WAIT_S
     from daecore.operation_files.publication import staged_file
 
     try:
@@ -32,7 +34,7 @@ def atomic_copy_file(source: Path, dest: Path, *, owner_home: Path | None = None
                         raise OSError('copy source changed while it was read')
                     staged.handle.write(block)
                     remaining -= len(block)
-            staged.replace(dest)
+            staged.replace(dest, seconds=LONG_WAIT_S)
         return True
     except (OSError, RuntimeError):
         return False

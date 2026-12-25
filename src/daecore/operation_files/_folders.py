@@ -32,7 +32,7 @@ from ._layout import (
 )
 from ._records import read_cursor
 from ._registry import MAX_EXTERNAL_FOLDERS, read_registry, require_owner, write_registry
-from ._removal import remove_directory
+from ._removal import remove_directory, unlink
 from .results import WorkError
 
 LONGEST_WAIT_S = 10.0
@@ -113,7 +113,7 @@ class WorkFolder:
                 if any(pattern.fullmatch(child.name) for pattern in patterns):
                     yield child.name
 
-    def retire(self, *, deadline: float | None = None) -> None:
+    def retire(self, *, deadline: float) -> None:
         """Give up an empty folder. A home keeps its own."""
 
 
@@ -220,7 +220,7 @@ class ExternalFolder(WorkFolder):
         if expected != identity:
             self._record(expected, identity, deadline=deadline)
 
-    def retire(self, *, deadline: float | None = None) -> None:
+    def retire(self, *, deadline: float) -> None:
         """Remove the folder once nothing but its own records is left. The caller holds its lock."""
         with os.scandir(self.path) as children:
             if any(child.name not in {CURSOR, OWNER} for child in children):
@@ -229,11 +229,12 @@ class ExternalFolder(WorkFolder):
         if expected != list(directory_identity(self.path)):
             raise WorkError('publication directory changed before retirement')
         read_cursor(self.path)  # Refuses one that was replaced or linked.
-        (self.path / CURSOR).unlink(missing_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            unlink(self.path / CURSOR, deadline=deadline)
         if file_probe.path_exists(self.path / OWNER):
             require_owner(self.path, self.home)
-            (self.path / OWNER).unlink()
-        remove_directory(self.path, self.path.lstat())
+            unlink(self.path / OWNER, deadline=deadline)
+        remove_directory(self.path, self.path.lstat(), deadline=deadline)
         # A crash before this write leaves an entry without a folder, which the next pass clears.
         self._identity = None
         self._record(expected, _UNREGISTERED, deadline=deadline)

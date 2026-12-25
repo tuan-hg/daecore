@@ -61,7 +61,7 @@ def write_registry(folder: Path, home: Path, folders: Registered) -> None:
     try:
         write_whole(folder / REGISTRY, payload)
     except OSError as exc:
-        raise WorkError('publication registry could not be persisted') from exc
+        raise WorkError(f'publication registry could not be persisted: {exc}') from exc
 
 
 def require_owner(folder: Path, home: Path, *, create: bool = False) -> None:
@@ -83,4 +83,4 @@ def _write_owner(folder: Path, record: dict) -> None:
     try:
         write_whole(folder / OWNER, json.dumps(record, sort_keys=True).encode('utf-8'))
     except OSError as exc:
-        raise WorkError('publication directory ownership could not be persisted') from exc
+        raise WorkError(f'publication directory ownership could not be persisted: {exc}') from exc

@@ -1,4 +1,4 @@
-"""Replace, remove or check one file that other programs may be using at the same time."""
+"""Replace, rename, remove or check files that other programs may be using at the same time."""
 from __future__ import annotations
 
 import errno
@@ -6,17 +6,21 @@ import functools
 import hashlib
 import os
 import stat
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
 from daecore.file_read import open_checked_regular, regular_file_stamp
+from daecore.lock_wait import pauses
 from daecore.private_files import control_directory
 
-_ATTEMPTS = 10
-_FIRST_PAUSE_S = 0.001
+# How long a step waits for the program that has a file open. A scanner reads one file in a moment.
+FILE_WAIT_S = 0.5
+# A folder cannot be renamed while anything in it is open, and a new copy can hold thousands of files to scan. A step
+# whose failure would cost a finished backup or index, or stop an undo, waits as long.
+LONG_WAIT_S = 5.0
+_ERROR_ACCESS_DENIED = 5
 _MOVEFILE_REPLACE_EXISTING = 0x1
 _MOVEFILE_WRITE_THROUGH = 0x8
 _BLOCK_BYTES = 64 * 1024
@@ -24,37 +28,31 @@ _BLOCK_BYTES = 64 * 1024
 
 def held_by_another_program(exc: OSError) -> bool:
     """Whether Windows refused a step because another program has the file open. A missing permission reads the same."""
-    if os.name != 'nt':
-        return False
-    return (
-        exc.errno in {errno.EACCES, errno.EPERM, errno.EBUSY}
-        or getattr(exc, 'winerror', None) in {5, 32, 33}
-    )
+    return os.name == 'nt' and (isinstance(exc, PermissionError) or exc.errno == errno.EBUSY)
 
 
-def _while_busy[T](operation: Callable[[], T]) -> T:
-    """Try again when Windows refuses a file that another program has open. That lasts a moment, so the last of ten
-    tries comes after half a second, and its error stands. Elsewhere a refusal is no matter of time."""
-    for attempt in range(_ATTEMPTS):
-        try:
-            return operation()
-        except PermissionError:
-            if os.name != 'nt' or attempt == _ATTEMPTS - 1:
-                raise
-        time.sleep(_FIRST_PAUSE_S * 2 ** attempt)
+def while_busy[T](operation: Callable[[], T], *, seconds: float = FILE_WAIT_S) -> T:
+    """``operation()``, tried again while Windows refuses it because another program has a file open.
 
-
-def remove_file(path: Path, *, timeout: float) -> None:
-    """Remove a file, retrying Windows sharing errors until ``timeout`` has passed."""
-    deadline = time.monotonic() + timeout
+    Every try starts from the beginning, so ``operation`` holds each check that must be true when it succeeds. After
+    ``seconds`` the last refusal stands.
+    """
+    tries = pauses(seconds, first=0.001)
     while True:
         try:
-            path.unlink()
-            return
+            return operation()
         except OSError as exc:
-            if time.monotonic() >= deadline or not held_by_another_program(exc):
+            if not held_by_another_program(exc):
                 raise
-            time.sleep(0.05)
+            if not next(tries, False):
+                if getattr(exc, 'winerror', None) == _ERROR_ACCESS_DENIED:
+                    # Windows says only "Access is denied", which reads like a missing permission.
+                    exc.strerror = f"{exc.strerror.rstrip('.')}. Another program, such as a virus scanner, may have a file open"
+                raise
+
+
+def remove_file(path: Path, *, timeout: float = FILE_WAIT_S) -> None:
+    while_busy(path.unlink, seconds=timeout)
 
 
 def sync_parent(path: Path) -> None:
@@ -142,8 +140,8 @@ def _require_preimage(path: Path, sha256: str, parent: int | None, *,
         raise PreimageChanged('existence') from None
 
 
-def replace_file(source: Path, destination: Path, *, replaces: str | None = None) -> None:
-    """Replace a prepared file, with bounded retry of Windows sharing errors.
+def replace_file(source: Path, destination: Path, *, replaces: str | None = None, seconds: float = FILE_WAIT_S) -> None:
+    """Put a prepared file in place, waiting for a program that has either one open.
 
     ``replaces`` is the SHA-256 the destination must still hold; it is compared
     before every attempt, so neither staging nor a retry discards a concurrent
@@ -152,20 +150,15 @@ def replace_file(source: Path, destination: Path, *, replaces: str | None = None
     """
     source, destination = Path(source).absolute(), Path(destination).absolute()
     with control_directory(source.parent, trusted=True) as source_parent, control_directory(destination.parent) as destination_parent:
-        delays = (0.01, 0.02, 0.04, 0.08)
-        for attempt in range(len(delays) + 1):
+        def replace() -> None:
             if replaces is not None:
                 _require_preimage(destination, replaces, destination_parent)
-            try:
-                if os.name == 'nt':
-                    os.replace(source, destination)
-                else:
-                    os.replace(source.name, destination.name, src_dir_fd=source_parent, dst_dir_fd=destination_parent)
-                return
-            except OSError as exc:
-                if attempt >= len(delays) or not held_by_another_program(exc):
-                    raise
-                time.sleep(delays[attempt])
+            if os.name == 'nt':
+                os.replace(source, destination)
+            else:
+                os.replace(source.name, destination.name, src_dir_fd=source_parent, dst_dir_fd=destination_parent)
+
+        while_busy(replace, seconds=seconds)
 
 
 def _fsync_directory(path: Path) -> None:
@@ -203,8 +196,8 @@ def durable_replace(src: Path, dst: Path) -> None:
     """Rename *src* over *dst* so the visible result is old-or-new, never torn.
 
     On Windows the rename is issued with ``MOVEFILE_WRITE_THROUGH`` so the
-    directory change is flushed to disk before returning, and it waits a moment
-    for a reader that has *dst* open. Elsewhere a plain ``os.replace`` plus a
+    directory change is flushed to disk before returning, and it waits for a
+    program that has either file open. Elsewhere a plain ``os.replace`` plus a
     parent-directory fsync provides the ordering on filesystems that honor it.
     The caller must flush source bytes first and stage them on the destination
     filesystem. Failure can occur after replacement: callers must not assume
@@ -215,10 +208,10 @@ def durable_replace(src: Path, dst: Path) -> None:
         _fsync_directory(dst.parent)
         return
     flags = _MOVEFILE_REPLACE_EXISTING | _MOVEFILE_WRITE_THROUGH
-    _while_busy(lambda: move_file_ex(str(src), str(dst), flags))
+    while_busy(lambda: move_file_ex(str(src), str(dst), flags), seconds=LONG_WAIT_S)
 
 
 def read_while_replaced(path: Path) -> bytes:
     """Read a file that :func:`durable_replace` may be replacing. Windows refuses to open it for that moment, which
     says nothing about what it holds."""
-    return _while_busy(path.read_bytes)
+    return while_busy(path.read_bytes)

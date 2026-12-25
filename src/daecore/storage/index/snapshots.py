@@ -6,7 +6,7 @@ Callers own the offline operation and its retained rollback directory.
 """
 import shutil
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 
 from daecore import file_probe
@@ -89,7 +89,7 @@ def _is_readable(source: Path) -> bool:
 
 def restore_families(items: list[dict], directory: Path) -> None:
     """Put every index file back as the snapshot in this folder has it."""
-    from daecore.file_replace import durable_replace
+    from daecore.file_replace import LONG_WAIT_S, durable_replace, remove_file
 
     for item in items:
         _check(item)
@@ -105,7 +105,8 @@ def restore_families(items: list[dict], directory: Path) -> None:
             if item['existed']:
                 durable_replace(staged[item['target']], Path(item['target']))
             else:
-                Path(item['target']).unlink(missing_ok=True)
+                with suppress(FileNotFoundError):
+                    remove_file(Path(item['target']), timeout=LONG_WAIT_S)
 
 
 def _by_family(items: list[dict]) -> Iterator[dict]:

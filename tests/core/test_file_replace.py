@@ -1,10 +1,10 @@
-"""Replacing a file as a whole, and reading one that is being replaced."""
-import os
+"""Replacing a file as a whole, and waiting for another program that has it open."""
 from types import SimpleNamespace
 
 import pytest
 
 from daecore import file_replace as files
+from tests._helpers.scanner import only_windows_refuses
 
 
 def test_directory_flush_failure_preserves_replacement_and_closes_descriptor(tmp_path, monkeypatch):
@@ -35,35 +35,61 @@ def test_directory_flush_failure_preserves_replacement_and_closes_descriptor(tmp
     assert destination.read_bytes() == b'verified contents'
 
 
-@pytest.mark.parametrize(('system', 'tries'), [('nt', 10), ('posix', 1)])
-def test_a_refusal_is_waited_out_only_where_it_passes(monkeypatch, system, tries):
-    """Windows refuses a file that another program has open, for half a second at most here. Elsewhere a refusal is a
-    missing permission, which no wait cures."""
-    asked, waited = [], []
+@pytest.mark.parametrize(('system', 'waited'), [('nt', files.FILE_WAIT_S), ('posix', 0)])
+def test_a_refusal_is_waited_out_only_where_it_passes(monkeypatch, scanner, system, waited):
+    """Windows refuses a file that another program has open. Elsewhere a refusal is a missing permission, which no wait
+    cures."""
+    asked = []
 
     def refuse():
         asked.append(1)
         raise PermissionError(13, 'refused')
 
     monkeypatch.setattr(files, 'os', SimpleNamespace(name=system))
-    monkeypatch.setattr(files.time, 'sleep', waited.append)
     with pytest.raises(PermissionError, match='refused'):
-        files.read_while_replaced(SimpleNamespace(read_bytes=refuse))
-    assert len(asked) == tries
-    assert len(waited) == tries - 1
-    assert sum(waited) < 0.6
+        files.while_busy(refuse)
+    assert scanner.waited == pytest.approx(waited)
+    assert (len(asked) > 1) == (waited > 0)
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='only Windows refuses a file that another program has open')
-def test_a_file_that_is_being_replaced_is_read_after_the_moment(tmp_path, monkeypatch):
-    import win32con
-    import win32file
+@only_windows_refuses
+def test_a_folder_that_stays_in_use_is_refused_with_the_likely_cause(tmp_path, scanner):
+    """Windows says only "Access is denied" here, which reads like a missing permission."""
+    folder = tmp_path / 'folder'
+    folder.mkdir()
+    (folder / 'new').write_bytes(b'x')
+    scanner.stuck = True
+    scanner.open(folder / 'new')
+    with pytest.raises(PermissionError, match='Another program, such as a virus scanner, may have a file open') as raised:
+        files.while_busy(lambda: folder.rename(tmp_path / 'renamed'))
+    assert raised.value.winerror == 5
+    assert (raised.value.filename, raised.value.filename2) == (str(folder), str(tmp_path / 'renamed'))
 
-    path = tmp_path / 'published'
+
+def test_a_name_that_is_taken_is_not_waited_for(monkeypatch, scanner):
+    def taken():
+        raise FileExistsError(17, 'taken')
+
+    monkeypatch.setattr(files, 'os', SimpleNamespace(name='nt'))
+    with pytest.raises(FileExistsError):
+        files.while_busy(taken)
+    assert scanner.waited == 0
+
+
+@only_windows_refuses
+def test_a_file_that_another_program_reads_is_read_replaced_and_removed_after_the_moment(tmp_path, scanner):
+    path, staged = tmp_path / 'published', tmp_path / 'staged'
     path.write_bytes(b'whole')
-    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
-    try:
-        monkeypatch.setattr(files.time, 'sleep', lambda _seconds: handle.Close())
-        assert files.read_while_replaced(path) == b'whole'
-    finally:
-        handle.Close()
+    staged.write_bytes(b'new')
+    scanner.open(path, lets='')
+    assert files.read_while_replaced(path) == b'whole'
+    scanner.open(path, lets='read write')
+    files.durable_replace(staged, path)
+    assert path.read_bytes() == b'new'
+    staged.write_bytes(b'newer')
+    scanner.open(staged, lets='read write')
+    files.replace_file(staged, path)
+    assert path.read_bytes() == b'newer'
+    scanner.open(path, lets='read write')
+    files.remove_file(path)
+    assert not path.exists()
