@@ -1,11 +1,14 @@
 """Which index file is served: the pointer, its control files and what a reader compares to notice a new one."""
 from __future__ import annotations
 
+import errno
 import json
 import os
+from pathlib import Path
 
 import pytest
 
+from daecore import _durable_file
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import pointer as _pointer
 from daecore.storage.index.generations import candidates, publication, retention
@@ -15,7 +18,12 @@ from daecore.storage.index.pointer import (
     pointer_path,
     read_pointer,
 )
-from tests._helpers.index_files import touch_generations, valid_db, write_activation_marker
+from tests._helpers.index_files import (
+    surviving_generations,
+    touch_generations,
+    valid_db,
+    write_activation_marker,
+)
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -94,6 +102,71 @@ def test_unknown_activation_marker_schema_preserves_current_pointer_and_generati
         retention.prune_generations(base)
 
     assert target.read_bytes() == b'index'
+
+
+@pytest.fixture
+def published(tmp_path):
+    """An index base with two generations, of which the second is served."""
+    base = tmp_path / 'index.db'
+    for _build in range(2):
+        publication.commit_generation(base, valid_db(candidates.begin_generation(base)))
+    return base
+
+
+@pytest.fixture(params=[pointer_path, _pointer.generation_activation_marker], ids=['pointer', 'marker'])
+def unreadable(published, monkeypatch, request):
+    """The published index while one control file cannot be read, as in a process that ran out of open files."""
+    refused, opened = request.param(published), Path.open
+
+    def refusing(path, *args, **kwargs):
+        if path == refused:
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), str(path))
+        return opened(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'open', refusing)
+        yield published
+    assert surviving_generations(published) == {1, 2}, 'taking the pointer for lost deletes index files'
+    assert read_pointer(published).generation == 2
+
+
+@pytest.mark.parametrize('use', [
+    read_pointer, candidates.begin_generation,
+    lambda base: candidates.adopt_or_begin_generation(base, adopt_probe=lambda _path: True),
+], ids=['read', 'begin', 'adopt'])
+def test_a_control_file_that_cannot_be_read_costs_no_index_file(unreadable, use):
+    with pytest.raises(OSError) as raised:
+        use(unreadable)
+    assert raised.value.errno == errno.EMFILE
+
+
+def test_cleaning_up_fails_no_build_that_is_already_served(unreadable):
+    assert retention.prune_generations(unreadable, keep=1) == 0
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='only Windows refuses a file that another program has open')
+@pytest.mark.parametrize('control', [pointer_path, _pointer.generation_activation_marker], ids=['pointer', 'marker'])
+def test_a_control_file_that_is_open_elsewhere_for_a_moment_is_read(published, monkeypatch, control):
+    import win32con
+    import win32file
+
+    handle = win32file.CreateFile(str(control(published)), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
+    try:
+        monkeypatch.setattr(_durable_file.time, 'sleep', lambda _seconds: handle.Close())
+        assert read_pointer(published).generation == 2
+    finally:
+        handle.Close()
+
+
+@pytest.mark.parametrize('content', [
+    'not json', '[]', '{"schema": 1}', '{"schema": 1, "generation": "x", "filename": "index.db.gen-0002"}',
+    '{"schema": 1, "generation": 2, "filename": "../index.db.gen-0002"}',
+    '{"schema": 1, "generation": 2, "filename": "index.db.gen-0002", "created_at": null}',
+])
+def test_a_malformed_pointer_refuses_every_read(published, content):
+    pointer_path(published).write_text(content, encoding='utf-8')
+    with pytest.raises(_pointer.GenerationActivationError, match='malformed'):
+        read_pointer(published)
 
 
 def test_generation_token_changes_across_flip_despite_colliding_stat(tmp_path):

@@ -11,10 +11,12 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe
+from daecore._durable_file import read_while_replaced
 
 POINTER_SUFFIX = '.pointer.json'
 ACTIVATION_SUFFIX = '.generations-activated.json'
@@ -44,7 +46,7 @@ def catalog_paths(base: Path):
 
 
 class GenerationActivationError(RuntimeError):
-    """Generation activation forbids fallback but the pointer is unusable."""
+    """Generation activation forbids fallback but the pointer is missing, malformed or leads nowhere."""
 
 
 class GenerationSchemaError(RuntimeError):
@@ -87,40 +89,28 @@ def encode_activation(activated_at: float) -> bytes:
     return json.dumps({'schema': _ACTIVATION_MARKER_SCHEMA, 'activated_at': activated_at}, sort_keys=True).encode('utf-8')
 
 
-def is_activated(base: str | Path, *, read_metadata=None) -> bool:
+def _read_text(path: Path) -> str:
+    return read_while_replaced(path).decode('utf-8')
+
+
+def is_activated(base: str | Path, *, read_metadata: Callable[[Path], str] = _read_text) -> bool:
     """Whether a generation was ever published here, so that nothing may open the base file any more."""
     marker = generation_activation_marker(base)
     try:
-        payload = json.loads(marker.read_text(encoding='utf-8') if read_metadata is None else read_metadata(marker))
+        payload = json.loads(read_metadata(marker))
     except FileNotFoundError:
         return False
-    except (OSError, ValueError) as exc:
-        raise GenerationSchemaError(
-            f'generation activation marker at {marker} is unreadable or malformed'
-        ) from exc
-    if (
-        not isinstance(payload, dict)
-        or type(payload.get('schema')) is not int
-        or payload['schema'] != _ACTIVATION_MARKER_SCHEMA
-    ):
+    except ValueError as exc:
+        raise GenerationSchemaError(f'generation activation marker at {marker} is malformed') from exc
+    if not isinstance(payload, dict) or not _is_schema(payload.get('schema'), _ACTIVATION_MARKER_SCHEMA):
         raise GenerationSchemaError(
             f'generation activation marker at {marker} uses an unsupported schema'
         )
     return True
 
 
-def _invalid_pointer(
-    base: str | Path,
-    detail: str,
-    *,
-    activated: bool,
-) -> None:
-    if activated:
-        marker = generation_activation_marker(base)
-        raise GenerationActivationError(
-            f'generations are activated at {marker}, but the generation '
-            f'pointer is {detail}; refusing {Path(base)} base-file fallback.'
-        )
+def _is_schema(value: object, known: int) -> bool:
+    return type(value) is int and value == known
 
 
 def generation_path(base: str | Path, generation: int) -> Path:
@@ -143,52 +133,45 @@ def logical_index_base(path: str | Path) -> Path:
     return path
 
 
-def read_pointer(base: str | Path, *, read_metadata=None) -> Pointer | None:
+def read_pointer(base: str | Path, *, read_metadata: Callable[[Path], str] = _read_text) -> Pointer | None:
     """Return the installed generation or the not-yet-activated ``None`` state.
 
     Once the activation marker exists, an unset, invalid, or dangling pointer
     raises :class:`GenerationActivationError`; base-file fallback is then
-    permanently forbidden.
+    permanently forbidden. A control file that cannot be read raises its own
+    ``OSError``: that proves nothing about the index, and whoever takes the
+    pointer for lost deletes index files.
     """
+    base = Path(base)
     activated = is_activated(base, read_metadata=read_metadata)
-    pp = pointer_path(base)
     try:
-        raw = json.loads(pp.read_text(encoding='utf-8') if read_metadata is None else read_metadata(pp))
-    except FileNotFoundError:
-        _invalid_pointer(base, 'missing', activated=activated)
+        return _selected(base, read_metadata)
+    except GenerationActivationError:
+        if activated:
+            raise
         return None
-    except (OSError, ValueError):
-        _invalid_pointer(base, 'unreadable or malformed', activated=activated)
-        return None
-    if not isinstance(raw, dict):
-        _invalid_pointer(base, 'malformed', activated=activated)
-        return None
-    if 'schema' not in raw:
-        _invalid_pointer(base, 'malformed', activated=activated)
-        return None
-    if type(raw['schema']) is not int or raw['schema'] != _POINTER_SCHEMA:
-        raise GenerationSchemaError(
-            f'generation pointer at {pp} uses an unsupported schema'
-        )
+
+
+def _selected(base: Path, read_metadata: Callable[[Path], str]) -> Pointer:
     try:
-        generation = int(raw['generation'])
-        name = str(raw['filename'])
-    except (KeyError, TypeError, ValueError):
-        _invalid_pointer(base, 'malformed', activated=activated)
-        return None
-    gen_file = Path(base).with_name(name)
-    if not file_probe.path_exists(gen_file):
-        _invalid_pointer(
-            base,
-            f'dangling (missing {gen_file.name})',
-            activated=activated,
-        )
-        return None
-    return Pointer(
-        generation=generation,
-        path=gen_file,
-        created_at=float(raw.get('created_at', 0.0)),
-    )
+        record = json.loads(read_metadata(pointer_path(base)))
+        if not _is_schema(record['schema'], _POINTER_SCHEMA):
+            raise GenerationSchemaError(f'generation pointer at {pointer_path(base)} uses an unsupported schema')
+        selected = Pointer(generation=int(record['generation']), path=base.with_name(str(record['filename'])),
+                           created_at=float(record.get('created_at', 0.0)))
+    except FileNotFoundError as exc:
+        raise _unusable(base, 'missing') from exc
+    except (LookupError, OverflowError, TypeError, ValueError) as exc:
+        raise _unusable(base, 'malformed') from exc
+    if not file_probe.path_exists(selected.path):
+        raise _unusable(base, f'dangling (missing {selected.path.name})')
+    return selected
+
+
+def _unusable(base: Path, problem: str) -> GenerationActivationError:
+    return GenerationActivationError(
+        f'generations are activated at {generation_activation_marker(base)}, but the generation '
+        f'pointer is {problem}; refusing {base} base-file fallback.')
 
 
 def unselect_generation(base: str | Path) -> None:

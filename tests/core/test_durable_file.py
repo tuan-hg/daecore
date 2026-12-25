@@ -1,3 +1,5 @@
+"""Replacing a file as a whole, and reading one that is being replaced."""
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -31,3 +33,37 @@ def test_directory_flush_failure_preserves_replacement_and_closes_descriptor(tmp
         files.durable_replace(source, destination)
     assert observed == [91]
     assert destination.read_bytes() == b'verified contents'
+
+
+@pytest.mark.parametrize(('system', 'tries'), [('nt', 10), ('posix', 1)])
+def test_a_refusal_is_waited_out_only_where_it_passes(monkeypatch, system, tries):
+    """Windows refuses a file that another program has open, for half a second at most here. Elsewhere a refusal is a
+    missing permission, which no wait cures."""
+    asked, waited = [], []
+
+    def refuse():
+        asked.append(1)
+        raise PermissionError(13, 'refused')
+
+    monkeypatch.setattr(files, 'os', SimpleNamespace(name=system))
+    monkeypatch.setattr(files.time, 'sleep', waited.append)
+    with pytest.raises(PermissionError, match='refused'):
+        files.read_while_replaced(SimpleNamespace(read_bytes=refuse))
+    assert len(asked) == tries
+    assert len(waited) == tries - 1
+    assert sum(waited) < 0.6
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='only Windows refuses a file that another program has open')
+def test_a_file_that_is_being_replaced_is_read_after_the_moment(tmp_path, monkeypatch):
+    import win32con
+    import win32file
+
+    path = tmp_path / 'published'
+    path.write_bytes(b'whole')
+    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
+    try:
+        monkeypatch.setattr(files.time, 'sleep', lambda _seconds: handle.Close())
+        assert files.read_while_replaced(path) == b'whole'
+    finally:
+        handle.Close()

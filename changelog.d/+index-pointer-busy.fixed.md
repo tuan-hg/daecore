@@ -1,0 +1,1 @@
+Fixed searches failing, and a refresh deleting a healthy search index, when another program had `index.db.pointer.json` open at that moment. Daecore now waits for the file. If it still cannot read it, it stops and leaves the index alone.

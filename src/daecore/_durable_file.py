@@ -1,14 +1,13 @@
-"""Same-filesystem publication barriers for already-flushed file contents."""
+"""Replace a file so that readers see it whole, and read one that may be replaced right now."""
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 
-_REPLACE_RETRIES = 10
-_REPLACE_BACKOFF_S = 0.05
+_ATTEMPTS = 10
+_FIRST_PAUSE_S = 0.001
 _MOVEFILE_REPLACE_EXISTING = 0x1
 _MOVEFILE_WRITE_THROUGH = 0x8
-_ERROR_ACCESS_DENIED = 5
-_ERROR_SHARING_VIOLATION = 32
 _kernel32_move_file_ex = None
 
 
@@ -19,6 +18,18 @@ def _fsync_directory(path: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _while_busy[T](operation: Callable[[], T]) -> T:
+    """Try again when Windows refuses a file that another program has open. That lasts a moment, so the last of ten
+    tries comes after half a second, and its error stands. Elsewhere a refusal is no matter of time."""
+    for attempt in range(_ATTEMPTS):
+        try:
+            return operation()
+        except PermissionError:
+            if os.name != 'nt' or attempt == _ATTEMPTS - 1:
+                raise
+        time.sleep(_FIRST_PAUSE_S * 2 ** attempt)
 
 
 def _win_move_file_ex(src: str, dst: str, flags: int) -> None:
@@ -47,29 +58,22 @@ def durable_replace(src: Path, dst: Path) -> None:
     """Rename *src* over *dst* so the visible result is old-or-new, never torn.
 
     On Windows the rename is issued with ``MOVEFILE_WRITE_THROUGH`` so the
-    directory change is flushed to disk before returning, and a serving reader's
-    transient sharing violation (error 32; access-denied 5 is treated the same)
-    is retried on the same bounded envelope as other short publication renames.
-    Elsewhere a plain ``os.replace`` plus a parent-directory fsync provides the
-    ordering on filesystems that honor it. The caller must flush source bytes
-    first and stage them on the destination filesystem. Failure can occur after
-    replacement: callers must not assume the old destination remains installed.
+    directory change is flushed to disk before returning, and it waits a moment
+    for a reader that has *dst* open. Elsewhere a plain ``os.replace`` plus a
+    parent-directory fsync provides the ordering on filesystems that honor it.
+    The caller must flush source bytes first and stage them on the destination
+    filesystem. Failure can occur after replacement: callers must not assume
+    the old destination remains installed.
     """
     if os.name != 'nt':
         os.replace(src, dst)
         _fsync_directory(dst.parent)
         return
     flags = _MOVEFILE_REPLACE_EXISTING | _MOVEFILE_WRITE_THROUGH
-    for attempt in range(_REPLACE_RETRIES):
-        try:
-            _win_move_file_ex(str(src), str(dst), flags)
-            return
-        except OSError as exc:
-            transient = getattr(exc, 'winerror', None) in (
-                _ERROR_SHARING_VIOLATION,
-                _ERROR_ACCESS_DENIED,
-            )
-            if transient and attempt < _REPLACE_RETRIES - 1:
-                time.sleep(_REPLACE_BACKOFF_S)
-                continue
-            raise
+    _while_busy(lambda: _win_move_file_ex(str(src), str(dst), flags))
+
+
+def read_while_replaced(path: Path) -> bytes:
+    """Read a file that :func:`durable_replace` may be replacing. Windows refuses to open it for that moment, which
+    says nothing about what it holds."""
+    return _while_busy(path.read_bytes)

@@ -154,7 +154,10 @@ keep file selection separate from building contents.
 Before pointer-based operation is first activated, an absent pointer can fall
 back to the logical base file. Activation records that this fallback is no
 longer allowed. Afterward, a missing, malformed, unsupported or dangling
-pointer refuses serving instead of silently opening an older file.
+pointer refuses serving instead of silently opening an older file. A pointer
+that cannot be read proves nothing about the index, so no index file is removed.
+On Windows another program can have it open, and Daecore first tries again for
+half a second.
 
 ## The index publication boundary
 

@@ -276,7 +276,7 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
         if dst.endswith(_pointer.POINTER_SUFFIX):
             calls['pointer'] += 1
             if calls['pointer'] == 1:
-                raise OSError(13, 'sharing violation', dst, durable_file._ERROR_SHARING_VIOLATION)
+                raise OSError(13, 'sharing violation', dst, 32)
         return real_move(src, dst, flags)
 
     monkeypatch.setattr(durable_file, '_win_move_file_ex', _flaky_move)
@@ -294,10 +294,9 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
     """A sharing violation that never clears must raise after the bounded retry.
 
     Fault caught: an unbounded retry loop, or giving up before the envelope is
-    spent. Kills those mutations: the attempt count is pinned to exactly
-    ``_POINTER_REPLACE_RETRIES`` and the commit must raise. An exhausted retry
-    is a genuine pointer-durability failure, so it surfaces as
-    ``PointerDurabilityError`` (the original OSError chained), not a raw OSError.
+    spent. An exhausted retry is a genuine pointer-durability failure, so it
+    surfaces as ``PointerDurabilityError`` (the original OSError chained), not a
+    raw OSError.
     """
     base = tmp_path / 'index.db'
     g = valid_db(generation_path(base, 1))
@@ -307,7 +306,7 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
     def _always_busy(src, dst, flags):
         if dst.endswith(_pointer.POINTER_SUFFIX):
             attempts['pointer'] += 1
-            raise OSError(13, 'sharing violation', dst, durable_file._ERROR_SHARING_VIOLATION)
+            raise OSError(13, 'sharing violation', dst, 32)
         return real_move(src, dst, flags)
 
     monkeypatch.setattr(durable_file, '_win_move_file_ex', _always_busy)
@@ -316,7 +315,7 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
     with pytest.raises(publication.PointerDurabilityError) as excinfo:
         commit_generation(base, g)
 
-    assert attempts['pointer'] == durable_file._REPLACE_RETRIES
+    assert attempts['pointer'] == durable_file._ATTEMPTS
     assert isinstance(excinfo.value.__cause__, OSError)
 
 

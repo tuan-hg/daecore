@@ -68,7 +68,11 @@ def collect_generation_artifacts(base: Path, *, seconds: float = 2.0) -> Iterato
 
 
 def _prune(base: Path, *, keep: int = DEFAULT_KEEP, deadline: float | None = None) -> Iterator[WorkResult]:
-    selection = _selection(base)
+    try:
+        selection = _selection(base)
+    except OSError as exc:
+        yield WorkResult(base, 'failed', f'numeric generation cleanup: {exc}')
+        return
     if selection is None:
         return
 

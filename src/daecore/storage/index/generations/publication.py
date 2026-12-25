@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore._atomic_file import publication_area
-from daecore._durable_file import durable_replace
+from daecore._durable_file import durable_replace, read_while_replaced
 from daecore.storage.index.pointer import (
     GenerationActivationError,
     Pointer,
@@ -207,7 +207,7 @@ def _install(base: Path, selected: Pointer) -> None:
     # The replacement already ran, so from here every failure is committed:
     # loud, but forbidding the caller to destroy what the pointer may serve.
     try:
-        installed = path.read_bytes()
+        installed = read_while_replaced(path)
     except OSError as exc:
         raise PointerDurabilityError(
             f'could not read back the generation pointer at {path}: {exc}',
