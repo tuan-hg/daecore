@@ -300,12 +300,29 @@ def plan_current(config) -> tuple[ReconcileRule, ...]:
     )
 
 
+def plan_beside_service(config, *, wait_seconds: float = 30.0) -> tuple[ReconcileRule, ...]:
+    """``plan_current`` while the service runs, which may be publishing its first index.
+
+    Between its two writes that publication looks like an index whose pointer is lost. Its lease is free once the
+    index is published, so a pointer still missing then is really lost, and the error stands.
+    """
+    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.pointer import GenerationActivationError
+
+    try:
+        return plan_current(config)
+    except GenerationActivationError:
+        with generation_lease(config.index_path, wait_seconds=wait_seconds):
+            return plan_current(config)
+
+
 __all__ = [
     'RECONCILE_RULES',
     'ReconcileRule',
     'eligible_rules',
     'index_fingerprints',
     'package_fingerprints',
+    'plan_beside_service',
     'plan_current',
     'plan_reconciliations',
     'stored_fingerprints_for',

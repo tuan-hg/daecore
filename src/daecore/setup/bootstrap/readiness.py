@@ -341,9 +341,9 @@ def _check_install_convergence(config) -> tuple[bool, str]:
 
     A pending rebuild is the operator's to approve, so it fails readiness with its commands and never runs here."""
 
-    from daecore.reconcile import plan_current
+    from daecore.reconcile import plan_beside_service
 
-    pending = plan_current(config)
+    pending = plan_beside_service(config)
     if not pending:
         return True, 'stored fingerprints match the installed package'
     names = ', '.join(rule.name for rule in pending)
