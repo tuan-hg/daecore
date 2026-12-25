@@ -767,7 +767,7 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
     'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
-    'DAECORE_LAUNCHER_REMOVES_COMMAND', 'DAECORE_PROGRESS',
+    'DAECORE_LAUNCHER_REMOVES_COMMAND', 'DAECORE_PROGRESS', 'DAECORE_LAUNCHER_ENDS_SCREEN',
 })
 #: Set by a release's install code for the runtime it starts: the install screen's title is
 #: showing, and since when. The runtime's own screen continues under it.
@@ -791,6 +791,12 @@ RENAME_OUTCOME = 'DAECORE_RENAME_OUTCOME'
 #: Set by a launcher that waits outside the runtime for an uninstall: once it has removed the
 #: runtime the uninstall left, it has its installer remove the `daecore` command too.
 LAUNCHER_REMOVES_COMMAND = 'DAECORE_LAUNCHER_REMOVES_COMMAND'
+#: Set by that launcher when it can also close the uninstall's screen, once the runtime is gone.
+LAUNCHER_ENDS_SCREEN = 'DAECORE_LAUNCHER_ENDS_SCREEN'
+# The statuses that ask it to: as the two above, from an uninstall and a purge that printed no verdict.
+# Only a launcher that offered this is sent one.
+END_UNINSTALL_EXIT = 0x44414546
+END_PURGE_EXIT = 0x44414547
 
 _CAPTURED_HANDOFFS = None
 

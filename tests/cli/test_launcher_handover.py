@@ -371,9 +371,11 @@ def test_an_uninstall_that_lost_its_runtime_stages_the_newest_release(tmp_path, 
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows keeps a running runtime from being deleted')
-@pytest.mark.parametrize(('exit_code', 'purge'), [(entry.REMOVE_HOME_EXIT, True), (entry.REMOVE_RUNTIME_EXIT, False)])
+@pytest.mark.parametrize(('exit_code', 'purge', 'ends'), [
+    (entry.REMOVE_HOME_EXIT, True, False), (entry.REMOVE_RUNTIME_EXIT, False, False),
+    (entry.END_PURGE_EXIT, True, True), (entry.END_UNINSTALL_EXIT, False, True)])
 def test_the_launcher_removes_the_runtime_a_staged_release_finished_an_uninstall_from(
-    tmp_path, monkeypatch, launcher, exit_code, purge,
+    tmp_path, monkeypatch, capsys, launcher, exit_code, purge, ends,
 ):
     target = tmp_path / 'home' / 'runtime' / 'daecore-9'
 
@@ -384,6 +386,7 @@ def test_the_launcher_removes_the_runtime_a_staged_release_finished_an_uninstall
             'import json, os, pathlib, sys\n'
             "request = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
             "assert os.environ.get('DAECORE_LAUNCHER_WAITING') == '1'\n"
+            "assert os.environ.get('DAECORE_LAUNCHER_ENDS_SCREEN') == '1'\n"
             f"(pathlib.Path(request['staging']) / {entry.UNINSTALL_RUNTIME_NAME!r}).write_text({str(target)!r})\n"
             f'raise SystemExit({exit_code})\n',
             encoding='utf-8',
@@ -396,6 +399,7 @@ def test_the_launcher_removes_the_runtime_a_staged_release_finished_an_uninstall
 
     assert entry.hand_over(tmp_path / 'home', ['uninstall', '--purge'], 'repair', NEWEST) == 0
     assert removed == [(tmp_path / 'home', target, purge)]
+    assert ('Removed from this device' in capsys.readouterr().out) is ends
 
 
 def test_ctrl_c_while_a_release_downloads_ends_with_the_cancelled_line(tmp_path, capsys, monkeypatch, launcher):

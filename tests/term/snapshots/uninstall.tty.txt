@@ -13,4 +13,4 @@ Remove Daecore from this device? Your memory stays. [y/N] y
       pipx uninstall daecore
 
 ✓ Removed from this device · <t>
-  Only your encrypted memory remains in this folder once this command exits
+  Only your encrypted memory remains in this folder

@@ -12,7 +12,7 @@ import sys
 
 from daecore import term
 from daecore.cli import data
-from daecore.relay_support.environment import REMOVE_HOME_EXIT, REMOVE_RUNTIME_EXIT
+from daecore.relay_support import environment
 from daecore.setup import uninstall_execution, uninstall_types
 
 
@@ -404,14 +404,22 @@ def _cmd_uninstall(args, *, flow, home_pin):
     if result.refusal is not None:
         with term.suspend_live_output(stream=sys.stderr):
             data.emit(json.dumps(result.refusal, sort_keys=True), stream=sys.stderr)
-    apply_rc = exit_codes.OK if result.success else exit_codes.FAILED
     if result.success:
         flow.stage('verify', 'Removing the daecore command')
         _remove_command_last(result, seed, removal_command)
-    flow.finish('complete' if result.success else 'failed', detail=result.detail)
-    if result.runtime_left:
-        return REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT
-    return apply_rc
+    if not result.runtime_left:
+        flow.finish('complete' if result.success else 'failed', detail=result.detail)
+        return exit_codes.OK if result.success else exit_codes.FAILED
+    if _launcher_offers(environment.LAUNCHER_ENDS_SCREEN):
+        flow.hand_over()
+        return environment.END_PURGE_EXIT if purge else environment.END_UNINSTALL_EXIT
+    flow.finish('complete', detail=result.detail)
+    return environment.REMOVE_HOME_EXIT if purge else environment.REMOVE_RUNTIME_EXIT
+
+
+def _launcher_offers(handoff: str) -> bool:
+    """Whether the launcher that waits for this uninstall does what ``handoff`` names."""
+    return environment.handoff_value(handoff) == '1'
 
 
 def _refused(flow, problems, *, stream=None) -> int:
@@ -434,10 +442,11 @@ def _remove_command_last(result, seed, removal_command) -> None:
     happened. Otherwise the row names the installer's command.
     """
     from daecore.daemon import runtime
-    from daecore.relay_support.environment import LAUNCHER_REMOVES_COMMAND, handoff_value
 
     shown = removal_command or 'uv tool uninstall daecore or pipx uninstall daecore, whichever installed it'
-    if result.runtime_left and handoff_value(LAUNCHER_REMOVES_COMMAND) == '1':
+    if result.runtime_left and _launcher_offers(environment.LAUNCHER_REMOVES_COMMAND):
+        if _launcher_offers(environment.LAUNCHER_ENDS_SCREEN):
+            return  # The launcher says so itself, once it has asked the installer.
         notice = uninstall_types.UninstallNotice(
             'info', 'Daecore command', f'removed once this command exits; if it stays, run `{shown}`', persistent=True)
     elif runtime.can_remove_command_in_process() and seed is not None and removal_command is not None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
 import re
 import sys
 import time
@@ -119,6 +120,50 @@ def test_the_launcher_tells_a_failure_as_the_install_screen_does(stream, frozen)
         screen.failed({'mode': mode, 'argv': argv}, reason, server=install.unreachable_server(reason), fix=fix)
         ours.write(launcher.staging_failure(mode, argv, (reason, fix), seconds=3.2, stream=ours))
         assert ours.getvalue() == theirs.getvalue()
+
+
+def _set_width(monkeypatch, stream, columns: int) -> None:
+    """A terminal this wide, for the terminal package and for the launcher, which asks the system."""
+    monkeypatch.setenv('COLUMNS', str(columns))
+    monkeypatch.setattr(os, 'get_terminal_size', lambda *_fd: os.terminal_size((columns, 24)))
+    stream.fileno = lambda: 1
+
+
+@pytest.mark.parametrize('columns', [44, 72, 120])
+@pytest.mark.parametrize(('kind', 'detail', 'fix'), [
+    ('info', 'removed once this command exits; if it stays, run `uv tool uninstall daecore`', None),
+    ('warn', None, 'uv tool uninstall daecore'),
+    ('fail', 'its files are in use', 'close any program using it, then run `daecore uninstall` again'),
+    ('fail', 'its files are in use', 'daecore uninstall'),
+])
+def test_the_launcher_draws_a_row_as_the_terminal_package_does(stream, monkeypatch, columns, kind, detail, fix):
+    _set_width(monkeypatch, stream, columns)
+    stream.write(launcher.result_row(kind, 'Program files remain', detail, stream=stream, fix=fix))
+
+    expected = type(stream)()
+    term.step(kind, 'Program files remain', detail=detail, persistent=True, fix=fix, stream=expected)
+    assert stream.getvalue() == expected.getvalue()
+
+
+@pytest.mark.parametrize('columns', [44, 120])
+@pytest.mark.parametrize(('removed', 'purge', 'status', 'title', 'detail'), [
+    (True, False, 'complete', 'Removed from this device', 'only your encrypted memory remains in this folder'),
+    (True, True, 'complete', 'Removed from this device', 'Daecore home and memory removed'),
+    (False, False, 'failed', 'Uninstall did not finish',
+     'everything else was removed; your encrypted memory is still in this folder'),
+    (False, True, 'failed', 'Uninstall did not finish', 'everything else was removed'),
+])
+def test_the_launcher_ends_an_uninstall_as_a_flow_ends(
+        stream, monkeypatch, columns, removed, purge, status, title, detail):
+    from daecore.term.verdicts import Verdict
+
+    _set_width(monkeypatch, stream, columns)
+    stream.write(launcher.uninstall_verdict(removed, purge=purge, seconds=64.4, stream=stream))
+
+    expected = type(stream)()
+    verdict = Verdict(status, '1m 04s', title=title, detail=detail)
+    expected.write('\n'.join(['', *verdict.lines(expected, beside=False)]) + '\n')
+    assert stream.getvalue() == expected.getvalue()
 
 
 # What uv 0.13 prints for a closed port, for a name that does not exist and for a Python it cannot download.

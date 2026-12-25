@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 
 from daecore.relay_support.environment import (
+    END_PURGE_EXIT,
+    END_UNINSTALL_EXIT,
     REMOVE_HOME_EXIT,
     REMOVE_RUNTIME_EXIT,
 )
@@ -193,7 +195,10 @@ def _uninstall_probe(target: Path, status: int) -> None:
 
 def _run_launcher(python: Path, home: Path, cwd: Path, *, source: Path | None = None) -> subprocess.CompletedProcess:
     wrapper = "import sys, _daecore_entry; sys.argv[0] = 'daecore'; _daecore_entry.main()"
-    env = dict(os.environ, DAECORE_HOME=str(home), DAECORE_LAUNCHER_WAITING='ambient')
+    # A finished uninstall has the installer it finds remove `daecore`. No test may reach the one on this machine,
+    # whose own settings (PIPX_HOME) can name a real installation, so PATH holds none.
+    env = dict(os.environ, DAECORE_HOME=str(home), DAECORE_LAUNCHER_WAITING='ambient',
+               PATH=str(Path(os.environ['SYSTEMROOT']) / 'System32'))
     for name in ('PYTHONPATH', 'PYTHONHOME', 'DAECORE_SEED_VENV', '__PYVENV_LAUNCHER__'):
         env.pop(name, None)
     if source is not None:
@@ -206,12 +211,14 @@ def _run_launcher(python: Path, home: Path, cwd: Path, *, source: Path | None = 
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='POSIX replaces the launcher, and can unlink running files')
+@pytest.mark.parametrize('ends', [False, True], ids=['runtime-ends', 'launcher-ends'])
 @pytest.mark.parametrize('bundle', [False, True], ids=['purged', 'bundle-retained'])
-def test_launcher_removes_the_runtime_a_finished_uninstall_ran_from(tmp_path, bundle):
+def test_launcher_removes_the_runtime_a_finished_uninstall_ran_from(tmp_path, bundle, ends):
     seed_python = _poisoned_seed(tmp_path / 'seed')
     home = tmp_path / 'home'
     target = make_runtime_target(home, 'daecore-selected')
-    _uninstall_probe(target, REMOVE_RUNTIME_EXIT if bundle else REMOVE_HOME_EXIT)
+    keeps, purges = (END_UNINSTALL_EXIT, END_PURGE_EXIT) if ends else (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT)
+    _uninstall_probe(target, keeps if bundle else purges)
     (home / 'runtime/current').write_text(str(target), encoding='utf-8')
     # As the uninstall leaves the home: nothing but the runtime and any bundle.
     (home / 'work/.publication.lock').unlink()
@@ -222,8 +229,13 @@ def test_launcher_removes_the_runtime_a_finished_uninstall_ran_from(tmp_path, bu
     result = _run_launcher(seed_python, home, tmp_path)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    observed = json.loads(result.stdout)
+    probe, *ending = result.stdout.splitlines()
+    observed = json.loads(probe)
     assert Path(observed['prefix']) == target and observed['waiting'] == '1'
+    # A pipe gets the verdict in UTF-8, as the runtime's part of the same output is.
+    assert [row.split(' · ')[0] for row in ending if row] == (
+        ['✓ Removed from this device', '  Only your encrypted memory remains in this folder' if bundle
+         else '  Daecore home and memory removed'] if ends else [])
     assert not (home / 'runtime').exists()
     assert home.exists() is bundle
 
@@ -367,7 +379,7 @@ def test_a_folder_that_will_not_delete_after_the_move_is_named(tmp_path, monkeyp
     assert entry.remove_uninstalled_runtime(home, target, purge=False) == 1
 
     error = capsys.readouterr().err
-    assert '.runtime-removing' in error and 'Delete it once nothing is using it' in error
+    assert '.runtime-removing' in error and 'delete it once nothing is using it' in error
     assert not (home / 'runtime').exists()
 
 

@@ -418,7 +418,7 @@ class RemovalExecution:
             self.notify('fail', 'Uninstall result', detail=verdict, error_stream=False)
         elif not self.dry_run:
             if self.purge:
-                self.notify('info', 'Home removed', detail='a later `daecore setup` starts fresh', persistent=True)
+                self.notify('info', 'Memory deleted', detail='a later `daecore setup` starts fresh', persistent=True)
             else:
                 self.notify('info', 'Memory kept', persistent=True,
                             detail='a later `daecore setup` adopts it; other workspaces were de-registered')

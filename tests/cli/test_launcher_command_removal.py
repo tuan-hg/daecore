@@ -84,8 +84,12 @@ def test_the_command_goes_only_after_the_runtime_is_gone(tmp_path, monkeypatch, 
 def test_a_removal_that_cannot_start_names_the_command_to_run(capsys, monkeypatch):
     monkeypatch.setattr(entry, 'remove_command_after_exit', lambda seed, command: False)
 
-    assert entry.finish_uninstall(0, None, _UNINSTALL) == 0
-    assert 'the daecore command remains; run `uv tool uninstall daecore`' in capsys.readouterr().err
+    monkeypatch.setattr(entry, 'remove_uninstalled_runtime', lambda home, target, *, purge: 0)
+
+    assert entry.finish_uninstall(environment.REMOVE_RUNTIME_EXIT, Path('home'), Path('runtime'), seed=None,
+                                  removal=_UNINSTALL, started=0.0) == 0
+    shown = capsys.readouterr().err
+    assert 'Daecore command remains' in shown and 'fix: uv tool uninstall daecore' in shown
 
 
 def _seed(root: Path) -> Path:
@@ -144,7 +148,9 @@ def main():
     if removal is None:
         print('no removal', file=sys.stderr)
         return 3
-    return entry.finish_uninstall(0, seed, removal)
+    entry.remove_uninstalled_runtime = lambda home, target, *, purge: 0
+    return entry.finish_uninstall(entry.REMOVE_RUNTIME_EXIT, Path('home'), Path('runtime'), seed=seed,
+                                  removal=removal, started=0.0)
 '''
 
 

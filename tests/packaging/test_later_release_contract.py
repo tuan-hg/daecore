@@ -119,6 +119,9 @@ def test_a_later_release_keeps_the_values_a_shipped_launcher_compares():
 
     # A finished uninstall asks the launcher waiting outside the runtime to remove it.
     assert (environment.REMOVE_RUNTIME_EXIT, environment.REMOVE_HOME_EXIT) == (0x44414543, 0x44414544)
+    # A launcher that offers to end the uninstall's screen too is asked for that by statuses of their own.
+    assert (environment.END_UNINSTALL_EXIT, environment.END_PURGE_EXIT) == (0x44414546, 0x44414547)
+    assert 'DAECORE_LAUNCHER_ENDS_SCREEN' in environment.HANDOFF_ENV_VARS
     assert 'DAECORE_LAUNCHER_WAITING' in environment.HANDOFF_ENV_VARS
     assert entry.UNINSTALL_RUNTIME_NAME == 'uninstall-runtime'
     # The launcher reads this journal to tell an unfinished uninstall from a finished one.

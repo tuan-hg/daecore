@@ -58,7 +58,7 @@ suppress_windows_error_dialogs()
 # is a stable handoff point, not a second Daecore runtime; this integer lets a
 # managed runtime tell an older launcher from a current one without importing
 # anything from the seed.
-LAUNCHER_PROTOCOL_VERSION = 13
+LAUNCHER_PROTOCOL_VERSION = 14
 
 # BEGIN GENERATED RUNTIME USE
 def _runtime_control_windows_known_folder(folder_id: str) -> Path:
@@ -632,7 +632,7 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
     'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
-    'DAECORE_LAUNCHER_REMOVES_COMMAND', 'DAECORE_PROGRESS',
+    'DAECORE_LAUNCHER_REMOVES_COMMAND', 'DAECORE_PROGRESS', 'DAECORE_LAUNCHER_ENDS_SCREEN',
 })
 
 SCREEN_HANDOFF = 'DAECORE_SCREEN'
@@ -650,6 +650,12 @@ LAUNCHER_RENAMES = 'DAECORE_LAUNCHER_RENAMES'
 RENAME_OUTCOME = 'DAECORE_RENAME_OUTCOME'
 
 LAUNCHER_REMOVES_COMMAND = 'DAECORE_LAUNCHER_REMOVES_COMMAND'
+
+LAUNCHER_ENDS_SCREEN = 'DAECORE_LAUNCHER_ENDS_SCREEN'
+
+END_UNINSTALL_EXIT = 0x44414546
+
+END_PURGE_EXIT = 0x44414547
 
 _CAPTURED_HANDOFFS = None
 
@@ -1535,77 +1541,97 @@ def forget_home_location(home: Path) -> None:
         pass
 
 
-def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
-    """Finish an uninstall by removing the runtime it ran from.
+class _RuntimeRemoval:
+    """The program files a finished uninstall left, removed step by step. ``left`` is the folder that still has to go.
 
-    Windows refuses to delete a program while it runs, so the uninstall leaves
-    ``runtime/`` to this launcher, which runs from outside it and outlives it.
     The exclusive pin proves that nothing still runs from that runtime and keeps
     new processes out; the move alone proves nothing, because Windows moves a
     folder with a program running from it. The move then takes the pointer and
     every runtime together, once: a runtime in use stays whole and working, and
     one rebuilt after the move is never touched.
     """
-    import shutil
-    import stat
-    import time
 
-    # Read while the runtime is still here: a purge removes the managed Pythons only if it ran on them.
-    ran_on = venv_base_python(target) if purge else None
-    root = home / "runtime"
-    aside = home / f".runtime-removing-{os.getpid()}"
-    text = os.path.abspath(aside)
-    # Retired runtimes can exceed the ordinary Windows path limit.
-    extended = text if text.startswith("\\\\") else "\\\\?\\" + text
+    def __init__(self, home: Path, target: Path, *, purge: bool) -> None:
+        self.home, self.target, self.purge = home, target, purge
+        # Read while the runtime is still here: a purge removes the managed Pythons only if it ran on them.
+        self._ran_on = venv_base_python(target) if purge else None
+        self.root = self.left = home / "runtime"
+        self._aside = home / f".runtime-removing-{os.getpid()}"
+        #: What a purge left outside the home, where the purge itself has finished.
+        self.outside = None
 
-    def clear_read_only(function, path, exc):
-        if function not in (os.unlink, os.rmdir):
-            raise exc
-        os.chmod(path, stat.S_IWRITE)
-        function(path)
+    def run(self) -> str | None:
+        """Remove everything, trying again until the wait is over. Returns what kept ``left`` in place."""
+        deadline = time.monotonic() + RUNTIME_REMOVAL_WAIT_SECONDS
+        while True:
+            try:
+                self._advance()
+                return None
+            except OSError as exc:
+                problem = exception_reason(exc)
+            if time.monotonic() >= deadline:
+                return problem
+            time.sleep(0.1)
 
-    def move_aside():
+    def _advance(self) -> None:
+        if self.left == self.root:
+            self._move_aside()
+            self.left = self._aside
+        if self.left == self._aside:
+            self._delete()
+            self.left = self.home
+        if self.purge:
+            with contextlib.suppress(FileNotFoundError):
+                os.rmdir(self.home)
+            forget_home_location(self.home)
+            self.outside = remove_managed_python(self._ran_on)
+
+    def _move_aside(self) -> None:
         with contextlib.ExitStack() as held:
             pin = None
-            if runtime_use_record(target) is not None:
-                pin = held.enter_context(RuntimeUsePin(target, exclusive=True, home=home))
+            if runtime_use_record(self.target) is not None:
+                pin = held.enter_context(RuntimeUsePin(self.target, exclusive=True, home=self.home))
             with contextlib.suppress(FileNotFoundError):
-                os.replace(root, aside)
+                os.replace(self.root, self._aside)
                 if pin is not None:
-                    pin.retire_gate(aside / target.name)
+                    pin.retire_gate(self._aside / self.target.name)
 
-    left = root
-    deadline = time.monotonic() + RUNTIME_REMOVAL_WAIT_SECONDS
-    while True:
-        try:
-            if left == root:
-                move_aside()
-                left = aside
-            if left == aside:
-                # A file going during the walk raises this too, so only the check below says it finished.
-                with contextlib.suppress(FileNotFoundError):
-                    shutil.rmtree(extended, onexc=clear_read_only)
-                if file_probe.path_exists(aside, follow_symlinks=False):
-                    raise OSError("its files kept changing")
-                left = home
-            if purge:
-                with contextlib.suppress(FileNotFoundError):
-                    os.rmdir(home)
-                forget_home_location(home)
-                left_outside = remove_managed_python(ran_on)
-                if left_outside:
-                    # Outside the home, like leftover lock files: the purge itself has finished.
-                    print(f"daecore: uninstall finished, but {left_outside}. Delete it once nothing is using it.",
-                          file=sys.stderr)
-            return 0
-        except OSError as exc:
-            problem = exception_reason(exc)
-        if time.monotonic() >= deadline:
-            remedy = ("Close any program using it and run `daecore uninstall` again." if left == root
-                      else "Delete it once nothing is using it.")
-            print(f"daecore: uninstall finished, but {left} remains: {problem}. {remedy}", file=sys.stderr)
-            return 1
-        time.sleep(0.1)
+    def _delete(self) -> None:
+        import shutil
+
+        def clear_read_only(function, path, exc):
+            if function not in (os.unlink, os.rmdir):
+                raise exc
+            os.chmod(path, stat.S_IWRITE)
+            function(path)
+
+        text = os.path.abspath(self._aside)
+        # Retired runtimes can exceed the ordinary Windows path limit.
+        extended = text if text.startswith("\\\\") else "\\\\?\\" + text
+        # A file going during the walk raises this too, so only the check below says it finished.
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(extended, onexc=clear_read_only)
+        if file_probe.path_exists(self._aside, follow_symlinks=False):
+            raise OSError("its files kept changing")
+
+
+def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
+    """Finish an uninstall by removing the runtime it ran from, and name what stays.
+
+    Windows refuses to delete a program while it runs, so the uninstall leaves
+    ``runtime/`` to this launcher, which runs from outside it and outlives it.
+    """
+    removal = _RuntimeRemoval(home, target, purge=purge)
+    with Loader(_DELETING):
+        problem = removal.run()
+    if problem is not None:
+        _tell('fail', "Daecore's folder remains" if removal.left == home else _FILES_REMAIN, f'{removal.left}: {problem}',
+              fix='close any program using it, then run `daecore uninstall` again' if removal.left == removal.root
+              else 'delete it once nothing is using it')
+        return 1
+    if removal.outside:
+        _tell('warn', 'Private installation files remain', f'{removal.outside}; delete it once nothing is using it')
+    return 0
 
 
 # How long the removal of the `daecore` command waits for other Daecore commands to finish.
@@ -1705,12 +1731,90 @@ def remove_command_after_exit(seed: Path, command: list[str]) -> bool:
         return waiter.stdout.readline().strip() == b'waiting'
 
 
-def finish_uninstall(code: int, seed: Path | None, removal: list[str] | None) -> int:
-    """After the runtime is gone, the `daecore` command goes last; a failed removal keeps it for the retry."""
-    if code == 0 and removal is not None and not remove_command_after_exit(seed, removal):
-        shown = ' '.join([Path(removal[0]).stem, *removal[1:]])
-        print(f'daecore: uninstall finished, but the daecore command remains; run `{shown}`', file=sys.stderr)
+#: What each exit status of a finished uninstall asks: whether to remove the emptied home too, and
+#: whether to close its screen. An uninstall that closed its own sends one of the first two.
+UNINSTALL_STATUSES = {
+    REMOVE_RUNTIME_EXIT: (False, False), REMOVE_HOME_EXIT: (True, False),
+    END_UNINSTALL_EXIT: (False, True), END_PURGE_EXIT: (True, True),
+}
+_DELETING = 'Deleting the program files'
+_FILES_REMAIN = 'Program files remain'
+
+
+def finish_uninstall(status: int, home: Path, target: Path | None, *, seed: Path | None, removal: list[str] | None,
+                     started: float) -> int:
+    """Remove what a finished uninstall left, then the `daecore` command, and close its screen if it asks for that.
+
+    The command goes last: a removal that failed keeps it for the retry.
+    """
+    purge, ends = UNINSTALL_STATUSES[status]
+    _write_utf8()
+    try:
+        if target is None:
+            _tell('fail', _FILES_REMAIN, 'the release that finished the uninstall did not say where they are',
+                  fix='daecore uninstall')
+            code = 1
+        else:
+            code = remove_uninstalled_runtime(home, target, purge=purge)
+    except KeyboardInterrupt:
+        Loader(_DELETING, started=started).cancelled(f"some of Daecore's program files may remain in {home}")
+        return 130
+    if code == 0 and removal is not None:
+        _hand_over_command(seed, removal, tell=ends)
+    if ends:
+        _put(sys.stdout, uninstall_verdict(code == 0, purge=purge, seconds=time.time() - started, stream=sys.stdout))
     return code
+
+
+def _hand_over_command(seed: Path | None, removal: list[str], *, tell: bool) -> None:
+    """Have the installer remove the `daecore` command. ``tell`` says so when the uninstall did not."""
+    if not remove_command_after_exit(seed, removal):
+        _tell('warn', 'Daecore command remains', fix=_typed(removal))
+    elif tell:
+        _put(sys.stdout, command_row(removal, sys.stdout))
+
+
+def _typed(removal: list[str]) -> str:
+    return ' '.join([Path(removal[0]).stem, *removal[1:]])
+
+
+def command_row(removal: list[str], stream) -> str:
+    return result_row('info', 'Daecore command',
+                      f'removed once this command exits; if it stays, run `{_typed(removal)}`', stream=stream)
+
+
+def uninstall_verdict(removed: bool, *, purge: bool, seconds: float, stream) -> str:
+    """The last lines of an uninstall, as the terminal package closes a command."""
+    if removed:
+        mark, code, words = ('✓', '+'), '32', 'Removed from this device'
+        detail = 'Daecore home and memory removed' if purge else 'Only your encrypted memory remains in this folder'
+    else:
+        mark, code, words = ('✗', 'x'), '1;31', 'Uninstall did not finish'
+        detail = 'Everything else was removed' + ('' if purge else '; your encrypted memory is still in this folder')
+    head = (_styled(_glyph(mark, stream), code, stream) + ' ' + _styled(words, code, stream)
+            + _styled(f' {_glyph(_DOT, stream)} {_fmt_secs(max(0.0, seconds))}', '2', stream))
+    lines = _wrapped(detail, _row_width(stream) - 2) if _isatty(stream) else [detail]
+    return '\n'.join(['', head, *('  ' + _styled(line, '2', stream) for line in lines)]) + '\n'
+
+
+def _put(stream, text: str) -> None:
+    try:
+        stream.write(text)
+        stream.flush()
+    except (OSError, ValueError, UnicodeError):
+        pass
+
+
+def _tell(kind: str, text: str, detail: str | None = None, *, fix: str | None = None) -> None:
+    """One row about a problem, on the error output."""
+    _put(sys.stderr, result_row(kind, text, detail, stream=sys.stderr, fix=fix))
+
+
+def _write_utf8() -> None:
+    """Write as the runtime does: it wrote the first part of this output in UTF-8, on a pipe too."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.reconfigure(encoding='utf-8', errors='replace')
 
 
 _HELP = frozenset({'-h', '--help'})
@@ -1798,10 +1902,10 @@ class Loader:
     FRAME_SECONDS = 0.15
     FRAMES = ('⠐⠔', '⠐⠅', '⠐⠑', '⠀⠕')
 
-    def __init__(self, label: str, *, stream=None) -> None:
+    def __init__(self, label: str, *, stream=None, started: float | None = None) -> None:
         self.label = label
         self.stream = sys.stdout if stream is None else stream
-        self.started = time.time()
+        self.started = time.time() if started is None else started
         tty = _isatty(self.stream)
         self.live = tty and _color(self.stream) and _unicode(self.stream)
         self.plain_tty = tty and not self.live
@@ -1912,6 +2016,56 @@ def _unicode(stream) -> bool:
 
 def _styled(text: str, code: str, stream) -> str:
     return f'\x1b[{code}m{text}\x1b[0m' if _color(stream) else text
+
+
+#: A mark with the plain character that stands for it where the output is not Unicode.
+_DOT, _DASH = ('·', '-'), ('—', '--')
+_ROW_MARKS = {'fail': (('✗', 'x'), '31'), 'warn': (('▲', '!'), '33'), 'info': (_DOT, '2')}
+
+
+def _glyph(pair: tuple[str, str], stream) -> str:
+    return pair[0] if _unicode(stream) else pair[1]
+
+
+def _with_commands(text: str, code: str, stream) -> str:
+    """``text`` in ``code``, with each backticked command bold and without its backticks on a colour terminal."""
+    if '`' not in text or not _color(stream):
+        return _styled(text, code, stream) if code else text
+    parts = re.split('`([^`]+)`', text)
+    return ''.join(_styled(part, '1' if index % 2 else code, stream) if index % 2 or code else part
+                   for index, part in enumerate(parts) if part)
+
+
+def _wrapped(text: str, width: int) -> list[str]:
+    """``text`` in rows of at most ``width``, never broken inside a backticked command."""
+    import textwrap
+
+    held = re.sub('`[^`]+`', lambda command: command[0].replace(' ', '\0'), text)
+    rows = textwrap.wrap(held, max(8, width), break_long_words=False, break_on_hyphens=False)
+    return [row.replace('\0', ' ') for row in rows]
+
+
+def _continued(head: str, reasons: list[str], stream, *, wrap: bool) -> list[str]:
+    """A row with its one reason beside it while both fit, or every reason beneath it."""
+    if len(reasons) == 1:
+        beside = f'{head} ' + _styled(f'{_glyph(_DASH, stream)} ', '2', stream) + _with_commands(reasons[0], '2', stream)
+        if not _isatty(stream) or len(re.sub('\x1b\\[[0-9;]*m', '', beside)) <= _row_width(stream):
+            return [beside]
+    beneath = [row for line in reasons for row in (_wrapped(line, _row_width(stream) - 6) if wrap else [line.rstrip()])]
+    return [head, *('      ' + _with_commands(row, '', stream) for row in beneath)]
+
+
+def _fix_row(fix: str, stream) -> str:
+    lone = fix.startswith('daecore ') and '`' not in fix
+    return f'    {_styled("fix:", "3", stream)} ' + (_styled(fix, '1', stream) if lone else _with_commands(fix, '', stream))
+
+
+def result_row(kind: str, text: str, detail: str | None = None, *, stream, fix: str | None = None) -> str:
+    """One result as the terminal package draws it: its mark, its words, the reason and the fix."""
+    mark, code = _ROW_MARKS[kind]
+    head = f'  {_styled(_glyph(mark, stream), code, stream)} {text}'
+    rows = _continued(head, [detail], stream, wrap=True) if detail else [head]
+    return '\n'.join([*rows, *([_fix_row(fix, stream)] if fix else [])]) + '\n'
 
 
 def _fmt_secs(seconds: float) -> str:
@@ -2040,15 +2194,12 @@ def _run_handover(handover: Path, request: dict, staging: Path, environment: dic
     return wait_for_child([sys.executable, '-I', str(handover), str(path)], env=environment)
 
 
-def _remove_handed_over_runtime(home: Path, staging: Path, *, purge: bool) -> int:
-    """Remove the runtime a staged release built to finish an uninstall, once nothing runs from it."""
+def _handed_over_runtime(staging: Path) -> Path | None:
+    """The runtime a staged release built to finish an uninstall, if it said where."""
     try:
-        target = Path((staging / UNINSTALL_RUNTIME_NAME).read_text(encoding='utf-8'))
+        return Path((staging / UNINSTALL_RUNTIME_NAME).read_text(encoding='utf-8'))
     except OSError:
-        print('daecore: the uninstall finished, but its runtime remains; run `daecore uninstall` again',
-              file=sys.stderr)
-        return 1
-    return remove_uninstalled_runtime(home, target, purge=purge)
+        return None
 
 
 _REINSTALL = 'reinstall the Daecore command'
@@ -2100,18 +2251,11 @@ def staging_failure(mode: str, args: list[str], problem: tuple[str, str | None],
     """The rows for a release that could not be fetched, laid out as the install screen writes a problem."""
     reason, fix = problem
     text, reason, fix = failure_words(mode, args, reason, unreachable_server(reason), fix)
-    mark, dot, dash = ('✗', '·', '—') if _unicode(stream) else ('x', '-', '--')
-    row = f'  {_styled(mark, "31", stream)} {text}' + _styled(f' {dot} {_fmt_secs(seconds)}', '2', stream)
-    reasons = reason.strip().splitlines()
-    if len(reasons) == 1:
-        beside = f'{row} ' + _styled(f'{dash} ', '2', stream) + _styled(reasons[0], '2', stream)
-        if not _isatty(stream) or len(re.sub('\x1b\\[[0-9;]*m', '', beside)) <= _row_width(stream):
-            row, reasons = beside, []
-    lines = [row, *('      ' + line.rstrip() for line in reasons)]
-    if _color(stream):
-        fix = re.sub('`([^`]+)`', lambda command: _styled(command[1], '1', stream), fix) if '`' in fix else (
-            _styled(fix, '1', stream) if fix.startswith('daecore ') else fix)
-    return '\n'.join([*lines, f'    {_styled("fix:", "3", stream)} {fix}']) + '\n'
+    mark, code = _ROW_MARKS['fail']
+    head = (f'  {_styled(_glyph(mark, stream), code, stream)} {text}'
+            + _styled(f' {_glyph(_DOT, stream)} {_fmt_secs(seconds)}', '2', stream))
+    rows = _continued(head, reason.strip().splitlines(), stream, wrap=False)
+    return '\n'.join([*rows, _fix_row(fix, stream)]) + '\n'
 
 
 def hand_over(home: Path, args: list[str], mode: str, artifact: dict) -> int:
@@ -2139,7 +2283,7 @@ def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: L
     waiting = os.name == 'nt' and _verb(args) == 'uninstall'
     removal = command_removal(seed) if waiting else None
     if waiting:
-        environment['DAECORE_LAUNCHER_WAITING'] = '1'
+        environment['DAECORE_LAUNCHER_WAITING'] = environment[LAUNCHER_ENDS_SCREEN] = '1'
     if removal is not None:
         environment[LAUNCHER_REMOVES_COMMAND] = '1'
     with tempfile.TemporaryDirectory(prefix='daecore-stage-', ignore_cleanup_errors=True) as directory:
@@ -2165,9 +2309,9 @@ def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: L
                       end='', file=sys.stderr)
             return 1 if recovered is None else recovered
         code = _run_handover(staging / 'release' / 'daecore' / '_handover.py', request, staging, environment)
-        if waiting and code in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
-            return finish_uninstall(_remove_handed_over_runtime(home, staging, purge=code == REMOVE_HOME_EXIT),
-                                    seed, removal)
+        if waiting and code in UNINSTALL_STATUSES:
+            return finish_uninstall(code, home, _handed_over_runtime(staging), seed=seed, removal=removal,
+                                    started=loader.started)
         return code
 
 
@@ -2314,7 +2458,10 @@ def main() -> None:
             if _verb(args) == 'relocate':
                 # A runtime cannot rename the home it runs from; this launcher, waiting outside it, can.
                 forwarded['DAECORE_LAUNCHER_RENAMES'] = '1'
-            if _verb(args) == 'uninstall' and (removal := command_removal(own_seed)) is not None:
+            if _verb(args) == 'uninstall':
+                forwarded[LAUNCHER_ENDS_SCREEN] = '1'
+                removal = command_removal(own_seed)
+            if removal is not None:
                 # Once this launcher has removed the runtime, the `daecore` command goes too.
                 forwarded[LAUNCHER_REMOVES_COMMAND] = '1'
     env = child_environment(handoff=forwarded)
@@ -2332,10 +2479,9 @@ def main() -> None:
         started = time.time()
         try:
             proc = runtime_run(argv, env=env, **console_handoff_kwargs())
-            if waiting and proc.returncode in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
-                sys.exit(finish_uninstall(
-                    remove_uninstalled_runtime(home, target, purge=proc.returncode == REMOVE_HOME_EXIT),
-                    own_seed, removal))
+            if waiting and proc.returncode in UNINSTALL_STATUSES:
+                sys.exit(finish_uninstall(proc.returncode, home, target, seed=own_seed, removal=removal,
+                                          started=started))
             if waiting and proc.returncode == RENAME_HOME_EXIT:
                 sys.exit(rename_handed_over_home(command, env, started=started))
         except KeyboardInterrupt:

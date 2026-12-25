@@ -307,8 +307,9 @@ def disable():
 
 def uninstall():
     """`daecore uninstall`, which keeps memory: what goes and what stays, its one question answered, then the
-    receipt. Its notices are typed here from the removal step's wording; tests/cli/test_uninstall_screen.py
-    checks the live rows, which run beside the real work."""
+    receipt, which the Windows launcher ends. Its notices are typed here from the removal step's wording;
+    tests/cli/test_uninstall_screen.py checks the live rows, which run beside the real work."""
+    import _daecore_entry as launcher
     from daecore.cli.commands import setup as command
     from daecore.setup.uninstall_types import UninstallNotice
 
@@ -323,7 +324,6 @@ def uninstall():
         command._render_uninstall_notice(UninstallNotice(
             'info', 'Memory kept', 'a later `daecore setup` adopts it; other workspaces were de-registered',
             persistent=True))
-        command._render_uninstall_notice(UninstallNotice(
-            'info', 'Daecore command', 'removed once this command exits; if it stays, run `pipx uninstall daecore`',
-            persistent=True))
-        flow.finish('complete', detail='only your encrypted memory remains in this folder once this command exits')
+        flow.hand_over()
+    sys.stdout.write(launcher.command_row(['pipx', 'uninstall', 'daecore'], sys.stdout)
+                     + launcher.uninstall_verdict(True, purge=False, seconds=24, stream=sys.stdout))
