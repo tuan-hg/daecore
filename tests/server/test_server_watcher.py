@@ -91,11 +91,11 @@ def test_unowned_and_excluded_paths_never_gain_a_row(watched_corpus, key):
 def test_a_declared_file_of_any_suffix_is_updated_live(watched_corpus):
     path = write_document(watched_corpus, 'module.py', b'# One\n\nProse in a declared Python file.')
     watched_corpus.emit(FileCreatedEvent(str(path)))
-    wait_for(lambda: watched_corpus.file('docs/module.py') is not None)
-    before = watched_corpus.file('docs/module.py')
+    # The row exists before its first read. A rewrite then could leave the file empty for that read, which withdraws it.
+    wait_for_bytes(watched_corpus, path)
     path.write_bytes(b'# Two\n\nThe declared file changed.')
     watched_corpus.emit(FileModifiedEvent(str(path)))
-    wait_for(lambda: watched_corpus.file('docs/module.py').verdict_fingerprint != before.verdict_fingerprint)
+    wait_for_bytes(watched_corpus, path)
     assert watched_corpus.file('docs/module.py').source_name == 'docs'
 
 
