@@ -109,7 +109,7 @@ runtime = [
     "markdown-it-py==4.4.0",
     # Native document extraction is part of the default installation. Versions
     # participate in the parser contract and are qualified together.
-    "pypdfium2==5.15.2",
+    "pypdfium2==5.16.0",
     "lxml==6.2.1",
     # tomlkit preserves shared-index workspace config during withdrawal.
     # Setup uses pyyaml for `--plan setup.yaml`; questionary
