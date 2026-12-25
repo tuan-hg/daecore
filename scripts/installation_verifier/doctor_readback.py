@@ -188,6 +188,35 @@ def _checks_with_verdict(checks: tuple | None, verdict: str) -> list[str]:
     )
 
 
+def _refused_for_now(payload: dict | None) -> bool:
+    """Whether nothing failed but a model test that could not run for now, the rule that setup's last check has."""
+    if payload is None or payload.get('evidence_persisted') is not True:
+        return False
+    failed = [check for area in payload.get('areas') or () for check in area.get('checks') or ()
+              if check.get('verdict') == 'failed']
+    return bool(failed) and all(
+        check.get('available') is False and check.get('reason_code') == 'model_probe_unavailable' for check in failed)
+
+
+def doctor_when_models_can_run(drive: runner.Runner) -> tuple[runner.Outcome, dict[str, object]]:
+    """Full diagnostics, once more after setup's own wait when only a model test was refused, as when memory was short.
+
+    The evidence names the refusal and the wait, and is empty when the first answer stands."""
+    first = drive.run('doctor', '--json', timeout=2400)
+    if first.accepted or not _refused_for_now(runner.json_object(first)):
+        return first, {}
+    waited = drive.probe_python(
+        'from daecore.assurance_runtime.model_wait import wait_until_models_run\n'
+        'from daecore.config import load_config\n'
+        'wait_until_models_run(load_config())\n',
+        timeout=900,
+    )
+    return drive.run('doctor', '--json', timeout=2400), {
+        'refused_for_now': first.receipt_evidence(operation='doctor'),
+        'model_wait': waited.receipt_evidence(operation='wait_until_models_run'),
+    }
+
+
 def doctor_campaign_readback(
     drive: runner.Runner,
     *,

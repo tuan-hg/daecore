@@ -274,11 +274,13 @@ def _doctor_on_the_provisioned_installation(
 ) -> None:
     if index_published and daemon_ready:
         # Check the live provisioned installation after its daemon lifecycle succeeds.
+        doctor, evidence = doctor_readback.doctor_when_models_can_run(drive)
         drive.step(
             'doctor_provisioned',
-            drive.run('doctor', timeout=2400),
+            doctor,
             required=False,
             proof='full diagnostics passed against a live provisioned installation',
+            data=evidence,
         )
     else:
         drive.receipt.open_claim(
@@ -318,12 +320,13 @@ def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace, *, candid
     # Before intake: what Doctor says about a home that has been created but
     # holds no index yet. The provisioned reading is taken further down, once
     # there is something for it to diagnose.
-    doctor = drive.run('doctor', timeout=2400)
+    doctor, evidence = doctor_readback.doctor_when_models_can_run(drive)
     drive.step(
         'doctor_before_intake',
         doctor,
         required=False,
         proof='full diagnostics completed against a home with no index',
+        data=evidence,
     )
 
     if not _exercise_isolated_update(drive, candidate_wheel, memory_reference):

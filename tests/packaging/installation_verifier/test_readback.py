@@ -419,6 +419,59 @@ def test_lifecycle_runs_doctor_before_intake_and_after_daemon_readiness_when_upd
     ]
 
 
+_MODEL_TEST, _STORAGE = 'models.inference.health', 'storage.integrity-signals.health'
+_REFUSED = {'available': False, 'reason_code': 'model_probe_unavailable', 'evidence_digest': None, 'observed_at': None}
+
+
+def _doctor_json(failed, *, persisted=True) -> str:
+    """What Doctor prints with ``--json`` when only the ``failed`` checks failed."""
+    from dataclasses import replace
+
+    from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
+    from tests._helpers.doctor import doctor_result
+
+    healthy = [check for area in doctor_result().areas for check in area.checks]
+    assert failed.keys() <= {check.check_id for check in healthy}
+    checks = tuple(replace(check, verdict=DoctorVerdict.FAILED, **failed[check.check_id])
+                   if check.check_id in failed else check for check in healthy)
+    complete = all(check.available for check in checks)
+    return json.dumps(doctor_result(
+        checks=checks, evidence_persisted=persisted,
+        completeness=ScanCompleteness.COMPLETE if complete else ScanCompleteness.PARTIAL).as_dict())
+
+
+@pytest.mark.parametrize('failed, persisted, repeats', [
+    pytest.param({_MODEL_TEST: _REFUSED}, True, True, id='refused-for-now'),
+    pytest.param({_MODEL_TEST: _REFUSED, _STORAGE: {'reason_code': 'damaged'}}, True, False, id='something-else-failed-too'),
+    pytest.param({_MODEL_TEST: {'reason_code': 'model_functional_probe_failed'}}, True, False, id='the-model-is-broken'),
+    pytest.param({_MODEL_TEST: _REFUSED}, False, False, id='a-check-that-does-not-count'),
+    pytest.param({}, True, False, id='no-check-says-why'),
+])
+def test_doctor_runs_once_more_only_when_a_model_test_was_refused_for_now(failed, persisted, repeats) -> None:
+    from installation_verifier import doctor_readback
+
+    calls = []
+
+    class Drive:
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                return runner.Outcome(args, 1, _doctor_json(failed, persisted=persisted), '', 1.0)
+            return runner.Outcome(args, 0, _doctor_json({}), '', 1.0)
+
+        def probe_python(self, script, **_kwargs):
+            calls.append('wait')
+            assert 'wait_until_models_run' in script
+            return runner.Outcome(('python',), 0, '', '', 1.0)
+
+    outcome, evidence = doctor_readback.doctor_when_models_can_run(Drive())
+    doctor = ('doctor', '--json')
+    assert calls == ([doctor, 'wait', doctor] if repeats else [doctor])
+    assert outcome.accepted is repeats
+    # The receipt keeps the refusal, so a run that had to wait never looks like one that did not.
+    assert set(evidence) == ({'refused_for_now', 'model_wait'} if repeats else set())
+
+
 def test_release_stops_when_the_runtime_and_memory_cannot_be_verified(
     verify_installation, monkeypatch, tmp_path,
 ) -> None:

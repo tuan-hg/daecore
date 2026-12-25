@@ -334,6 +334,9 @@ external migration into product code, or assume it happened.
   sandbox's key sealed with DPAPI, Windows' per-user data protection.
 - `--accelerator` selects the runtime it expects. The Metal lane checks both
   automatic and explicit selection through public setup and status.
+- It runs Doctor once more, after the same wait that setup uses, when nothing
+  failed but a model test that could not run yet, such as when memory was
+  short. The receipt keeps the refusal and the wait.
 
 On `main`, CI runs this profile on Windows x64, macOS on Apple silicon and
 Linux x64. Each machine installs the platform wheel through pipx with the Core
