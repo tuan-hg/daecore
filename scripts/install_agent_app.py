@@ -23,27 +23,29 @@ NPM = {
     'copilot': ('@github/copilot', '@github/copilot-linux-x64', 'copilot'),
     'opencode': ('opencode-ai', 'opencode-linux-x64', 'opencode'),
 }
-#: An installer, and where it puts the app below its home folder.
+#: An installer, its options, and where it puts the app below its home folder.
 INSTALLERS = {
-    'cursor': ('https://cursor.com/install', '.local/share/cursor-agent/versions/*/index.js'),
-    'devin': ('https://cli.devin.ai/install.sh', '.local/bin/devin'),
-    'antigravity': ('https://antigravity.google/cli/install.sh', '.local/bin/agy'),
+    'cursor': ('https://cursor.com/install', (), '.local/share/cursor-agent/versions/*/index.js'),
+    'devin': ('https://cli.devin.ai/install.sh', (), '.local/bin/devin'),
+    'antigravity': ('https://antigravity.google/cli/install.sh', (), '.local/bin/agy'),
+    # Its makers refuse a build as a Python package, and the one on PyPI is old.
+    'hermes': ('https://hermes-agent.nousresearch.com/install.sh',
+               ('--non-interactive', '--skip-browser', '--skip-computer-use'), '.hermes/hermes-agent/.hermes/bin/hermes'),
 }
-HERMES = 'https://github.com/NousResearch/hermes-agent'
-APPS = (*NPM, *INSTALLERS, 'hermes')
+APPS = (*NPM, *INSTALLERS)
 
 
 def _run(command: list[str], home: Path, *, check: bool = True) -> None:
     """Run an installer with an empty home folder and none of the runner's own settings."""
     home.mkdir(parents=True, exist_ok=True)
     env = {'PATH': os.environ['PATH'], 'HOME': str(home), 'LANG': 'C.UTF-8', 'CI': '1', 'NO_COLOR': '1'}
-    subprocess.run(command, env=env, cwd=home, check=check, timeout=600, stdin=subprocess.DEVNULL)
+    subprocess.run(command, env=env, cwd=home, check=check, timeout=1500, stdin=subprocess.DEVNULL)
 
 
 def _only(found: list[Path], what: str) -> Path:
     if len(found) != 1:
         raise SystemExit(f'expected one {what}, found {len(found)}: {", ".join(map(str, found)) or "none"}')
-    return found[0].resolve()
+    return found[0]
 
 
 def program(package: Path, name: str) -> Path:
@@ -66,31 +68,20 @@ def _from_npm(app: str, directory: Path) -> list[Path]:
 
 
 def _from_installer(app: str, directory: Path) -> list[Path]:
-    url, place = INSTALLERS[app]
+    url, options, place = INSTALLERS[app]
     home, script = directory / 'home', directory / 'install.sh'
     request = urllib.request.Request(url, headers={'User-Agent': 'curl/8'})
     with urllib.request.urlopen(request, timeout=60) as response:
         script.write_bytes(response.read())
     # An installer can end by asking for a sign-in and fail there. The program it left decides.
-    _run(['bash', str(script)], home, check=False)
+    _run(['bash', str(script), *options], home, check=False)
     found = _only(sorted(home.glob(place)), f'{app} at {place}')
     return [found.with_name('node'), found] if app == 'cursor' else [found]
 
 
-def _hermes(directory: Path) -> list[Path]:
-    # The latest release redirects to its tag. Its package on PyPI is older.
-    with urllib.request.urlopen(f'{HERMES}/releases/latest', timeout=60) as response:
-        tag = response.url.rsplit('/', 1)[-1]
-    venv, home = directory / 'venv', directory / 'home'
-    _run(['uv', 'venv', '--python', '3.13', str(venv)], home)
-    _run(['uv', 'pip', 'install', '--python', str(venv / 'bin/python'), f'hermes-agent[mcp] @ git+{HERMES}@{tag}'], home)
-    return [venv / 'bin/hermes']
-
-
 def install(app: str, directory: Path) -> list[Path]:
     directory.mkdir(parents=True)
-    source = _from_npm if app in NPM else _from_installer if app in INSTALLERS else lambda _app, where: _hermes(where)
-    found = source(app, directory)
+    found = (_from_npm if app in NPM else _from_installer)(app, directory)
     if missing := [path for path in found if not path.is_file()]:
         raise SystemExit(f'{app} was installed without {", ".join(map(str, missing))}')
     return found
