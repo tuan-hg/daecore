@@ -75,13 +75,13 @@ def die(name):
         os._exit(97)
 crashpoints.crashpoint = die
 with generations.generation_lease(Path(sys.argv[1])):
-    generations.quarantine_next_generation_candidate(Path(sys.argv[1]))
+    generations.adopt_or_begin_generation(Path(sys.argv[1]), adopt_probe=lambda _path: False)
 '''
         crashed = subprocess.run([sys.executable, '-c', PROCESS_START + mover, str(base)], capture_output=True, timeout=30)
         assert crashed.returncode == 97, crashed.stderr
     else:
         with generations.generation_lease(base):
-            generations.quarantine_next_generation_candidate(base)
+            diagnostics.quarantine(base, source, reason='rejected')
     [record] = list(diagnostics.records(base))
     assert record.value['state'] == ('moving' if partial_move else 'retained')
     if not partial_move:
@@ -196,7 +196,7 @@ def die(source, target):
 _durable_file.durable_replace = die
 with generations.generation_lease(base):
     if phase == 'retained':
-        generations.quarantine_next_generation_candidate(base)
+        generations.adopt_or_begin_generation(base, adopt_probe=lambda _path: False)
     else:
         [record] = list(diagnostics.records(base))
         for path, _identity in record.members:
@@ -245,7 +245,7 @@ def test_verified_batch_cannot_qualify_a_future_failure_or_reset_its_first_time(
     base = tmp_path / 'index.db'
     source = pointer.generation_path(base, 1)
     source.write_bytes(b'first rejected candidate')
-    generations.quarantine_next_generation_candidate(base)
+    diagnostics.quarantine(base, source, reason='rejected')
     [first] = list(diagnostics.records(base))
     _candidate(source)
     generations.commit_generation(base, source, encryption_key=KEY)
@@ -254,7 +254,7 @@ def test_verified_batch_cannot_qualify_a_future_failure_or_reset_its_first_time(
     clock.restart(wall=clock.wall + 86400)
     next_source = pointer.generation_path(base, 2)
     next_source.write_bytes(b'later rejected candidate')
-    [moved] = generations.quarantine_next_generation_candidate(base)
+    [moved] = diagnostics.quarantine(base, next_source, reason='rejected')
     later = diagnostics.record_for_primary(base, moved)
     assert later.value['replacement_epoch'] != first.value['replacement_epoch']
     assert later.replacement is None

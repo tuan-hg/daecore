@@ -26,14 +26,14 @@ KEY = b'g' * 32
 
 @pytest.mark.parametrize('residue', [b'', b'SQLite format 3\x00' + bytes(4096)])
 def test_rejected_plain_candidate_cannot_block_cold_recovery(tmp_path, monkeypatch, residue):
-    from daecore.storage.index.generations import quarantine_next_generation_candidate
+    from daecore.storage.index.generations import adopt_or_begin_generation
     from daecore.storage.index.pointer import generation_path
 
     base = tmp_path / 'index.db'
     candidate = generation_path(base, 1)
     candidate.write_bytes(residue)
     monkeypatch.setattr(index_key, 'resolve_index_key', lambda **kw: KEY)
-    moved = quarantine_next_generation_candidate(base)
+    moved = adopt_or_begin_generation(base, adopt_probe=lambda _path: False).quarantined
     assert not candidate.exists()
     assert len(moved) == 1
     assert moved[0].read_bytes() == residue

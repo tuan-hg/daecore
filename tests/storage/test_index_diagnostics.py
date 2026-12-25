@@ -22,7 +22,7 @@ def test_filename_age_and_pointer_presence_cannot_release_diagnostic_data(tmp_pa
     base = tmp_path / 'index.db'
     candidate = pointer.generation_path(base, 1)
     candidate.write_bytes(b'rejected unserved index bytes')
-    quarantined = generations.quarantine_next_generation_candidate(base)
+    quarantined = diagnostics.quarantine(base, candidate, reason='rejected')
     assert quarantined and not candidate.exists()
     if pointer_present:
         other = pointer.generation_path(base, 2)
@@ -88,7 +88,7 @@ def _rejected(base):
     source = pointer.generation_path(base, 1)
     source.write_bytes(b'failed candidate')
     with generations.generation_lease(base):
-        generations.quarantine_next_generation_candidate(base)
+        diagnostics.quarantine(base, source, reason='rejected')
     [record] = list(diagnostics.records(base))
     return record
 
@@ -204,7 +204,7 @@ def die(name):
             os._exit(97)
 crashpoints.crashpoint = die
 with generations.generation_lease(Path(sys.argv[1])):
-    generations.quarantine_next_generation_candidate(Path(sys.argv[1]))
+    generations.adopt_or_begin_generation(Path(sys.argv[1]), adopt_probe=lambda _path: False)
 '''
     result = subprocess.run([sys.executable, '-c', code, str(base), str(after_members)],
                             capture_output=True, timeout=30)
@@ -252,7 +252,7 @@ def test_failed_move_keeps_the_source_and_adoption_resumes_before_reuse(tmp_path
     with monkeypatch.context() as fault:
         fault.setattr(_durable_file, 'durable_replace', refused)
         with pytest.raises(PermissionError, match='held diagnostic rename'):
-            generations.quarantine_next_generation_candidate(base)
+            diagnostics.quarantine(base, source, reason='rejected')
     assert source.read_bytes() == b'failed source'
     [record] = list(diagnostics.records(base))
     assert record.value['state'] == 'moving'
@@ -386,7 +386,7 @@ def test_diagnostic_expiry_waits_for_actual_reader_and_preserves_snapshot(tmp_pa
     snapshot = tmp_path / 'independent-snapshot.db'
     connections.snapshot_index_copy(candidate, snapshot)
     with generations.generation_lease(base):
-        generations.quarantine_next_generation_candidate(base)
+        diagnostics.quarantine(base, candidate, reason='rejected')
     [record] = list(diagnostics.records(base))
     _candidate(candidate)
     generations.commit_generation(base, candidate, encryption_key=KEY)

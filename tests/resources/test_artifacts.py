@@ -243,7 +243,7 @@ def test_external_index_counts_current_quarantine_and_nested_diagnostic_evidence
     source.write_bytes(b'failed index bytes' * 1000)
     Path(str(source) + '-wal').write_bytes(b'failed write log' * 1000)
     with generations.generation_lease(base):
-        generations.quarantine_next_generation_candidate(base)
+        diagnostics.quarantine(base, source, reason='rejected')
     [produced] = list(diagnostics.records(base))
     compact = write_diagnostic(base)
     compact.primary.unlink()

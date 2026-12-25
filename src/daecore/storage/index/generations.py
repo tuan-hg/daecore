@@ -547,14 +547,6 @@ def refuse_next_generation_candidate(base: str | Path) -> None:
     )
 
 
-def quarantine_next_generation_candidate(base: str | Path) -> tuple[Path, ...]:
-    """Retire an older candidate before an authoritative replacement build."""
-    candidate = _next_generation_target(Path(base))
-    return () if candidate is None else _quarantine_generation(
-        candidate, reason='Unserved candidate retired before an authoritative replacement build.',
-    )
-
-
 def adopt_or_begin_generation(
     base: str | Path,
     *,
@@ -580,7 +572,7 @@ def adopt_or_begin_generation(
             quarantined=(),
         )
 
-    from daecore.storage.index.diagnostics import resume_source
+    from daecore.storage.index.diagnostics import quarantine, resume_source
 
     resumed = resume_source(base_path, candidate)
     if not file_probe.path_exists(candidate):
@@ -596,19 +588,12 @@ def adopt_or_begin_generation(
             quarantined=resumed,
         )
 
-    quarantined = _quarantine_generation(candidate)
+    quarantined = quarantine(base_path, candidate, reason='Candidate did not pass the current build adoption check.')
     return CandidateAdoption(
         target=begin_generation(base_path),
         adopted=False,
         quarantined=(*resumed, *quarantined),
     )
-
-
-def _quarantine_generation(target: Path, *, reason: str = 'Candidate did not pass the current build adoption check.') -> tuple[Path, ...]:
-    """Move a rejected candidate out of the numeric generation namespace."""
-    from daecore.storage.index.diagnostics import quarantine
-
-    return quarantine(_pointer.logical_index_base(target), target, reason=reason)
 
 
 def verify_index_file(
@@ -979,10 +964,8 @@ def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
     return out
 
 
-def observed_index_base(config=None) -> Path:
-    """Resolve the index base used by config-free status/health surfaces."""
-    if config is not None and getattr(config, 'index_path', None) is not None:
-        return Path(config.index_path)
+def observed_index_base() -> Path:
+    """The index base that status and health read without a configuration."""
     from daecore.paths import home
 
     return home() / 'index.db'
@@ -1046,29 +1029,6 @@ def capture_generation_snapshot(
     raise GenerationSnapshotChangedError(
         f'active index changed repeatedly while capturing {base_path}'
     )
-
-
-_POINTER_REPLACE_RETRIES = 10
-_POINTER_REPLACE_BACKOFF_S = 0.05
-
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    """``os.replace`` with a bounded retry on Windows sharing violations.
-
-    A serving reader holding *dst* open without ``FILE_SHARE_DELETE`` (CPython's
-    default on Windows) makes ``os.replace`` raise ``PermissionError``; that
-    handle is short-lived, so a brief retry wins. On POSIX the first attempt
-    succeeds (rename over an open file is allowed), so the loop is inert. The
-    pre-generation in-place swap carried this retry; it was dropped in the
-    rewrite and is restored here.
-    """
-    for attempt in range(_POINTER_REPLACE_RETRIES):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == _POINTER_REPLACE_RETRIES - 1:
-                raise
-            time.sleep(_POINTER_REPLACE_BACKOFF_S)
 
 
 def _wal(p: Path) -> Path:

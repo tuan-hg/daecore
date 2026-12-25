@@ -75,9 +75,9 @@ def snapshot_family(source: Path, directory: Path) -> list[dict]:
 
 
 def restore_families(items: list[dict], directory: Path) -> None:
+    from daecore._durable_file import durable_replace
     from daecore.operation_files import WorkArea
     from daecore.paths import home
-    from daecore.storage.index.generations import _replace_with_retry
     from daecore.storage.index.shared_generations import protect_index_move
 
     for item in items:
@@ -113,6 +113,6 @@ def restore_families(items: list[dict], directory: Path) -> None:
             for item in sorted(family, key=lambda row: not row['name'].endswith(('-wal', '-shm'))):
                 target = Path(item['target'])
                 if item['existed']:
-                    _replace_with_retry(replacements[item['target']], target)
+                    durable_replace(replacements[item['target']], target)
                 else:
                     target.unlink(missing_ok=True)
