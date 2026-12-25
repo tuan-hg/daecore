@@ -101,6 +101,17 @@ def _pinned_calendar(monkeypatch):
     monkeypatch.setattr(time_utils, 'calendar', lambda: pinned)
 
 
+@pytest.fixture
+def set_clock():
+    """Set the date and time Daecore reads until the test ends: ``set_clock(at)``."""
+    from contextlib import ExitStack
+
+    from tests._helpers.clock import fixed_clock
+
+    with ExitStack() as clocks:
+        yield lambda at: clocks.enter_context(fixed_clock(at))
+
+
 @pytest.fixture(autouse=True)
 def _immediate_loader(monkeypatch):
     """Live rows and bars draw at once, so a test reads them without waiting.

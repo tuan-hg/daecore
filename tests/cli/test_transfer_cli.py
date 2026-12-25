@@ -302,13 +302,12 @@ with store_access(home, operation='memory backup'):
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
-def test_import_shows_both_clock_refusal_times_locally(import_command, monkeypatch, json_mode):
+def test_import_shows_both_clock_refusal_times_locally(import_command, set_clock, json_mode):
     from datetime import UTC, datetime, timedelta
 
-    from daecore import time_utils
 
     homes, run = import_command
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 10, 22, 2, 52, tzinfo=UTC))
+    set_clock(datetime(2026, 10, 22, 2, 52, tzinfo=UTC))
     homes.skew_source_clock_forward(ahead=timedelta(days=2))
     detail = run(json_mode, 'source_clock_skew')
     exported = '2026-10-23T21:52:00-05:00' if json_mode else '23 Oct 21:52'

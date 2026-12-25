@@ -78,7 +78,7 @@ def test_record_opening_uses_retained_parser_order_without_search_passages(conn,
     assert documents.read_record_opening(conn, doc_id, maximum=maximum) == expected
 
 
-def test_document_date_stays_bound_to_the_input_revision(conn, monkeypatch):
+def test_document_date_stays_bound_to_the_input_revision(conn, set_clock):
     from datetime import UTC, datetime
 
     from daecore.time_utils import parse_time
@@ -91,7 +91,7 @@ def test_document_date_stays_bound_to_the_input_revision(conn, monkeypatch):
     assert not _write(conn, replace(document, recorded_at=None, time_basis='first_indexed'))
     assert documents.read_document_by_id(conn, document.id).recorded_at == '2026-09-03'
     observed = datetime(2026, 10, 31, 12, tzinfo=UTC)
-    monkeypatch.setattr('daecore.time_utils.utc_now', lambda: observed)
+    set_clock(observed)
     changed = _document(MARKDOWN + '\nA new revision.\n')
     assert _write(conn, changed)
     after = documents.read_document_by_id(conn, changed.id)

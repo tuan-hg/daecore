@@ -118,7 +118,7 @@ def test_counts_match_what_fetch_stats_gives_agents(served):
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_health_counts_saved_memories_once_at_the_report_instant(served, monkeypatch, capsys):
+def test_health_counts_saved_memories_once_at_the_report_instant(served, monkeypatch, set_clock, capsys):
     from argparse import Namespace
     from datetime import UTC, datetime
 
@@ -129,7 +129,7 @@ def test_health_counts_saved_memories_once_at_the_report_instant(served, monkeyp
 
     now = datetime(2026, 10, 1, 12, 0, 0, 1, tzinfo=UTC)
     cutoff = now - timedelta(days=30)
-    monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
+    set_clock(now)
     # Each entry is one current saved memory. The CLI names describe known command-line use.
     rows = [
         ('cursor', 'cursor-vscode', cutoff), ('cursor-vscode', 'cursor', cutoff - timedelta(microseconds=1)),

@@ -167,7 +167,7 @@ def test_names_inconclusive_or_missing_under_a_day_are_shown_and_leave_health_gr
                                                                   verbose=True))
 
 
-def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list(monkeypatch):
+def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list(monkeypatch, set_clock):
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -175,7 +175,7 @@ def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list(
 
     monkeypatch.setattr(time_utils, 'calendar',
                         lambda: time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-6)))))
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     quiet = {'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
     countdowns = [{'id': mem_ref(f'counting-{index:02}'), 'reference': f'module_{index:02}.py',
                    'since': f'2026-11-12T09:{index:02}:00-06:00'} for index in range(23)]

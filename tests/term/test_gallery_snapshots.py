@@ -19,8 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import time_utils
-from tests.term.clock import fixed_clock
+from tests._helpers.clock import fixed_clock
 from tests.term.shape import strip_ansi, terminal_screen
 from tests.term.streams import ColorTTY, Utf8Pipe
 
@@ -48,7 +47,10 @@ _SCREEN_TIME = datetime(2026, 10, 24, 14, tzinfo=UTC)
 
 @pytest.fixture(autouse=True)
 def _gallery_clock():
-    with fixed_clock(_SCREEN_TIME):
+    from daecore import resources
+    from daecore.resources import artifacts
+
+    with fixed_clock(_SCREEN_TIME, resources, artifacts):
         yield
 
 
@@ -101,15 +103,6 @@ def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
         # The snapshots hold the Windows wording, and the status screen names Task Manager only there.
         expected = expected.replace('Private memory, as Task Manager shows it', 'Private memory')
     assert text == expected, f'{path.name} changed: review the diff, then regenerate'
-
-
-def test_a_clock_a_screen_leaves_behind_reads_the_real_time_once_the_screen_is_done():
-    """A module a screen imports first keeps the clock function it imported. Pinned for good, it would date
-    everything later tests in this process do weeks in the past, and a transfer refuses such memory."""
-    kept = time_utils.utc_now
-    with fixed_clock(_SCREEN_TIME):
-        assert kept() == _SCREEN_TIME
-    assert abs((kept() - datetime.now(UTC)).total_seconds()) < 60
 
 
 def test_screens_show_dates_as_people_read_them_and_close_each_problem_with_one_fix():

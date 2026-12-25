@@ -344,15 +344,14 @@ def test_retained_files_needing_attention_read_plainly_on_any_terminal(tmp_path,
     assert 'current' not in text and 'reader still holds' not in text
 
 
-def test_an_observation_reads_stale_once_two_refreshes_pass(monkeypatch):
+def test_an_observation_reads_stale_once_two_refreshes_pass(set_clock):
     from datetime import timedelta
 
-    from daecore import time_utils
     from daecore.artifact_observation import REFRESH_SECONDS
     from daecore.resources.artifacts import observed_ago
 
     instant = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: instant)
+    set_clock(instant)
     two_refreshes = timedelta(seconds=2 * REFRESH_SECONDS)
     assert observed_ago((instant - timedelta(minutes=5)).isoformat()) == '5 min ago'
     assert observed_ago((instant - two_refreshes).isoformat()) == '2 h ago'

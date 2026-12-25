@@ -62,7 +62,7 @@ def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
         assert value == summaries[0]
 
 
-def test_the_same_saved_memories_have_the_same_returns_on_every_read(served, monkeypatch):
+def test_the_same_saved_memories_have_the_same_returns_on_every_read(served, set_clock):
     from datetime import timedelta
 
     from daecore.status.memory_health import build_memory_health
@@ -73,7 +73,7 @@ def test_the_same_saved_memories_have_the_same_returns_on_every_read(served, mon
 
     tools, _, store = served
     now = utc_now().replace(microsecond=0)
-    monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
+    set_clock(now)
     source = store.remember('The installation guide requires two runs.', now=now - timedelta(days=7)).record
     citation = CitationInput(source.id)
     first, second = (store.remember(f'Run `{name}.py` when installing.', citations=(citation,),

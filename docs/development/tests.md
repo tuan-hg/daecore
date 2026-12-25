@@ -176,6 +176,11 @@ during teardown. A refusal the code catches still fails the test, so
 best-effort telemetry cannot hide a write that escaped. This guards home
 resolution only; it is not an operating-system sandbox.
 
+To give Daecore a fixed date, call the `set_clock` fixture with it. A module
+first imported while the clock is replaced keeps the replacement, so replacing
+`utc_now` with a plain `monkeypatch.setattr` could leave later tests in the same
+process on that date. `tests/architecture/test_clock_owner.py` refuses that.
+
 ## Before you push
 
 A pull request needs at least the checks [CONTRIBUTING.md](../../CONTRIBUTING.md)

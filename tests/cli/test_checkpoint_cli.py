@@ -174,7 +174,7 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit", "artifact_census"])
-def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypatch, tmp_path, capsys, member):
+def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypatch, set_clock, tmp_path, capsys, member):
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -185,7 +185,7 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, "calendar", lambda: local)
-    monkeypatch.setattr(time_utils, "utc_now", lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         "waited 1 s for the store lease",
         LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory import"),
@@ -456,7 +456,7 @@ def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
-def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypatch, tmp_path, capsys, json_mode):
+def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypatch, set_clock, tmp_path, capsys, json_mode):
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -465,7 +465,7 @@ def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypat
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     path = tmp_path / 'checkpoint'
     path.mkdir()
     plan = RestorePlan(

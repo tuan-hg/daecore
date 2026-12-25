@@ -249,7 +249,7 @@ def test_every_machine_surface_keeps_its_schema_before_admission(
         assert payload['action'] == 'list' and 'checkpoint' not in payload
 
 
-def test_a_clock_refusal_reaching_the_boundary_is_designed_and_local(crash_home, monkeypatch, capsys):
+def test_a_clock_refusal_reaching_the_boundary_is_designed_and_local(crash_home, monkeypatch, set_clock, capsys):
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -263,7 +263,7 @@ def test_a_clock_refusal_reaching_the_boundary_is_designed_and_local(crash_home,
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     code = _run_main_with(refuse, ['daecore', 'memory', 'backup', 'fixture'], monkeypatch, command='memory')
     error = capsys.readouterr().err
     assert code == 1 and 'Clock behind saved memory' in error and 'unexpected' not in error.lower()

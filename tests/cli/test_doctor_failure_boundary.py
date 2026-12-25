@@ -66,7 +66,7 @@ def test_a_failed_coordination_lock_names_the_operator_and_the_repair(monkeypatc
 
 
 @pytest.mark.parametrize("machine", [True, False])
-def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, capsys, machine) -> None:
+def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, set_clock, capsys, machine) -> None:
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -76,7 +76,7 @@ def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, capsys
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, "calendar", lambda: local)
-    monkeypatch.setattr(time_utils, "utc_now", lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         "waited 1 s for the store lease", LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory import"))
     monkeypatch.setattr("daecore.status.snapshot.setup_absent", lambda: False)

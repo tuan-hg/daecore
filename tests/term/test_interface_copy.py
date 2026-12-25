@@ -118,7 +118,7 @@ def test_a_wrapped_fix_never_splits_a_command():
 
 
 @pytest.fixture
-def local_clock(monkeypatch):
+def local_clock(monkeypatch, set_clock):
     """A machine five hours behind UTC, in 2026."""
     from datetime import UTC, datetime, timedelta, timezone
 
@@ -127,7 +127,7 @@ def local_clock(monkeypatch):
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
 
 
 @pytest.mark.parametrize(('value', 'shown'), [

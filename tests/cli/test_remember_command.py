@@ -306,7 +306,7 @@ def test_an_unacquired_store_is_a_typed_failure(
     assert ('nothing was saved' in captured.out) is (failure == 'fault')
 
 
-def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatch) -> None:
+def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatch, set_clock) -> None:
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -318,7 +318,7 @@ def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatc
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory import'))
     with pytest.raises(CheckpointError) as raised:

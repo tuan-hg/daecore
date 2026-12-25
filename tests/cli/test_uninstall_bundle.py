@@ -904,7 +904,7 @@ def test_custody_cleanup_gates_foreign_shaped_keystore_and_manifest(tmp_path):
     assert (target / 'orphaned.json').read_text(encoding='utf-8') == '{"note": "not daecore"}'
 
 
-def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypatch, capsys):
+def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypatch, set_clock, capsys):
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -912,7 +912,7 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     home = tmp_path / '.daecore'
     home.mkdir()
     uninstall_manifest.write_orphaned_manifest(

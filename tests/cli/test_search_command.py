@@ -765,14 +765,14 @@ def test_a_card_is_named_by_its_nearest_heading(monkeypatch, capsys, stored, sho
     ({'recorded_at': None, 'time_basis': 'unknown'}, 'date unknown'),
     ({'recorded_at': 'not a date', 'time_basis': 'recorded'}, 'recorded not a date'),
 ])
-def test_a_card_labels_its_date_by_what_the_date_is(monkeypatch, fields, shown):
+def test_a_card_labels_its_date_by_what_the_date_is(monkeypatch, set_clock, fields, shown):
     from datetime import UTC, datetime
 
     from daecore import term, time_utils
     from daecore.evidence_dates import date_label
 
     monkeypatch.setattr(time_utils, 'calendar', lambda: time_utils.UTC_CALENDAR)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     assert date_label(fields, term.format_when) == shown
 
 

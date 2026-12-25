@@ -480,8 +480,7 @@ def _without_durations(value):
 
 
 @pytest.mark.parametrize('tool', ['browse', 'browse_words', 'health'])
-def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monkeypatch, tool):
-    from daecore import time_utils
+def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monkeypatch, set_clock, tool):
     from daecore.memory.records import schema
     from daecore.server.reads import execution as read_execution
 
@@ -495,7 +494,7 @@ def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monk
     if _tool(tool) == 'browse':
         assert any(item['id'] == world.record.id for item in internal_packet(reply)['items'])
     later = world.at + timedelta(days=400)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
+    set_clock(later)
     monkeypatch.setattr(schema, 'utc_now', lambda: later)
     monkeypatch.setattr(read_execution, 'utc_now', lambda: later)
     after = rendered(world.view.call(_tool(tool), **query))
@@ -645,7 +644,7 @@ def test_frozen_health_keeps_the_agent_memory_failure_count_at_capture(frozen_wo
         assert notice['count'] == 3 and packet['outcome'] == 'degraded'
 
 
-def test_health_counts_at_the_updates_grant_in_its_pinned_store(frozen_world, monkeypatch):
+def test_health_counts_at_the_updates_grant_in_its_pinned_store(frozen_world, set_clock):
     from daecore.time_utils import format_time
     from tests._helpers.recall_returns import deliver
 
@@ -655,7 +654,7 @@ def test_health_counts_at_the_updates_grant_in_its_pinned_store(frozen_world, mo
     capability = FrozenReadCapability('return-test', 'b' * 64, world.at, world.at + timedelta(hours=1), 20)
     with FrozenReads.open(world.serving, capability) as view:
         # The live clock has moved past the window; delivery evidence belongs to the grant.
-        monkeypatch.setattr('daecore.time_utils.utc_now', lambda: world.at + timedelta(days=31))
+        set_clock(world.at + timedelta(days=31))
         packet = internal_packet(view.call('health', include=['telemetry']))
         assert packet['recall_returns']['returned_in_last_30_days'] == 1
 
@@ -964,15 +963,14 @@ def test_inspection_links_share_the_pinned_canonical_attachment(frozen_world):
     assert packet['ok'], packet
 
 
-def test_frozen_recall_uses_the_captured_instant_and_history(frozen_world, monkeypatch):
-    from daecore import time_utils
+def test_frozen_recall_uses_the_captured_instant_and_history(frozen_world, monkeypatch, set_clock):
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.reads import execution as read_execution
     from daecore.storage.index import connections
 
     world = frozen_world
     later = world.at + timedelta(days=400)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
+    set_clock(later)
     monkeypatch.setattr(read_execution, 'utc_now', lambda: later)
     execution = world.view.submit('recall', lambda: read_execution.execute_search(
         RetrievalRequest.search('cache', workspaces='all'))).result()

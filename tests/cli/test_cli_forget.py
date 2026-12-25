@@ -192,7 +192,7 @@ def test_yes_approves_the_same_sealed_plan_without_shortening_the_wait(
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
-def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch, capsys, json_mode):
+def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch, set_clock, capsys, json_mode):
     from datetime import timezone
 
     from daecore import time_utils
@@ -201,7 +201,7 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))
     at = datetime(2026, 10, 22, 2, 52, 0, 123456, tzinfo=UTC)
 
     monkeypatch.setattr(forget, 'utc_now', lambda: at)
