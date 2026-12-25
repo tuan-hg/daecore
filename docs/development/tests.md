@@ -367,8 +367,9 @@ process, by `scripts/ci_pytest.py`:
   warning on the run and a line in the job's summary, and the job's log keeps
   its first failure.
 - Nothing is run again when pytest was interrupted, when a module could not be
-  imported, when a worker process crashed, or when more than ten tests failed.
-  The relay job calls pytest directly, so it runs nothing again either.
+  imported, when a worker process crashed, or when more than three tests failed,
+  since that many in one job usually share one cause. The relay job calls pytest
+  directly, so it runs nothing again either.
 
 A green run can therefore carry warnings: read them after every push. A flaky
 test is still a defect, so fix it rather than leaving it to repeat; some earlier

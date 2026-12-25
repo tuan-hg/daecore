@@ -21,8 +21,8 @@ import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
-# More failures than this is a broken change, not a few timing-sensitive tests.
-RERUN_LIMIT = 10
+# More failures than this in one selection usually share a cause, such as state one test left behind.
+RERUN_LIMIT = 3
 # Options whose value is the next argument, in the selections this runner is given.
 _VALUE_OPTIONS = frozenset({'-m', '-p', '-o', '-k', '-n', '--dist', '--basetemp'})
 _PARALLEL_OPTIONS = frozenset({'-n', '--dist'})

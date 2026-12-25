@@ -88,8 +88,8 @@ def test_a_test_that_passes_alone_is_recorded_as_flaky_and_the_run_succeeds(tmp_
     ('import pytest\ndef test_once():\n    if not once("a"):\n        pytest.skip("gone")\n    assert False\n', []),
     # One of two fails again.
     ('def test_once():\n    assert not once("a")\ndef test_never():\n    assert False\n', []),
-    # Too many failures to be a few timing-sensitive tests.
-    ('import pytest\n@pytest.mark.parametrize("n", range(11))\ndef test_once(n):\n    assert not once(str(n))\n', []),
+    # Too many failures to be chance.
+    ('import pytest\n@pytest.mark.parametrize("n", range(4))\ndef test_once(n):\n    assert not once(str(n))\n', []),
     # Without pytest's record of the failed tests, nothing is known to run again.
     ('def test_once():\n    assert not once("a")\n', ['-p', 'no:cacheprovider']),
     # A module that cannot be imported is not a test that failed.
@@ -104,6 +104,13 @@ def test_a_test_that_passes_alone_is_recorded_as_flaky_and_the_run_succeeds(tmp_
 def test_a_run_stays_failed_unless_every_failure_passes_alone(tmp_path, source, options):
     run, _report, _flaky = _run(tmp_path, FIRST_RUN_FAILS + source, *options)
     assert run.returncode != 0
+
+
+def test_three_failures_that_each_pass_alone_are_still_flaky(tmp_path):
+    source = 'import pytest\n@pytest.mark.parametrize("n", range(3))\ndef test_once(n):\n    assert not once(str(n))\n'
+    run, _report, flaky = _run(tmp_path, FIRST_RUN_FAILS + source)
+    assert run.returncode == 0, run.stdout.decode(errors='replace')
+    assert [record['nodeid'] for record in flaky] == [f'test_example.py::test_once[{n}]' for n in range(3)]
 
 
 def test_a_failure_in_the_test_and_in_its_teardown_are_both_on_record(tmp_path):
