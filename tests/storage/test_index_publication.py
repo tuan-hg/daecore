@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import _durable_file as durable_file
+from daecore import file_replace
 from daecore.storage.index import connections
 from daecore.storage.index import pointer as _pointer
 from daecore.storage.index.generations import publication
@@ -238,20 +238,20 @@ def test_pointer_commit_requests_write_through_replace(tmp_path, monkeypatch):
     """
     base = tmp_path / 'index.db'
     g = valid_db(generation_path(base, 1))
-    real_move = durable_file._win_move_file_ex
+    real_move = file_replace.move_file_ex
     seen = []
 
     def _spy(src, dst, flags):
         seen.append((dst, flags))
         return real_move(src, dst, flags)
 
-    monkeypatch.setattr(durable_file, '_win_move_file_ex', _spy)
+    monkeypatch.setattr(file_replace, 'move_file_ex', _spy)
 
     commit_generation(base, g)
 
     pointer_flags = [flags for dst, flags in seen if dst.endswith(_pointer.POINTER_SUFFIX)]
     assert pointer_flags, 'the pointer commit did not use the write-through rename primitive'
-    expected = durable_file._MOVEFILE_REPLACE_EXISTING | durable_file._MOVEFILE_WRITE_THROUGH
+    expected = file_replace._MOVEFILE_REPLACE_EXISTING | file_replace._MOVEFILE_WRITE_THROUGH
     assert all(flags == expected for flags in pointer_flags)
 
 
@@ -269,7 +269,7 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
     """
     base = tmp_path / 'index.db'
     g = valid_db(generation_path(base, 1))
-    real_move = durable_file._win_move_file_ex
+    real_move = file_replace.move_file_ex
     calls = {'pointer': 0}
 
     def _flaky_move(src, dst, flags):
@@ -279,7 +279,7 @@ def test_pointer_commit_retries_transient_sharing_violation(tmp_path, monkeypatc
                 raise OSError(13, 'sharing violation', dst, 32)
         return real_move(src, dst, flags)
 
-    monkeypatch.setattr(durable_file, '_win_move_file_ex', _flaky_move)
+    monkeypatch.setattr(file_replace, 'move_file_ex', _flaky_move)
     monkeypatch.setattr(time, 'sleep', lambda _s: None)
 
     ptr = commit_generation(base, g)
@@ -300,7 +300,7 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
     """
     base = tmp_path / 'index.db'
     g = valid_db(generation_path(base, 1))
-    real_move = durable_file._win_move_file_ex
+    real_move = file_replace.move_file_ex
     attempts = {'pointer': 0}
 
     def _always_busy(src, dst, flags):
@@ -309,13 +309,13 @@ def test_pointer_commit_raises_after_persistent_sharing_violation(tmp_path, monk
             raise OSError(13, 'sharing violation', dst, 32)
         return real_move(src, dst, flags)
 
-    monkeypatch.setattr(durable_file, '_win_move_file_ex', _always_busy)
+    monkeypatch.setattr(file_replace, 'move_file_ex', _always_busy)
     monkeypatch.setattr(time, 'sleep', lambda _s: None)
 
     with pytest.raises(publication.PointerDurabilityError) as excinfo:
         commit_generation(base, g)
 
-    assert attempts['pointer'] == durable_file._ATTEMPTS
+    assert attempts['pointer'] == file_replace._ATTEMPTS
     assert isinstance(excinfo.value.__cause__, OSError)
 
 

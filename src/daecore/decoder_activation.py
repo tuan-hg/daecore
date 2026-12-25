@@ -66,9 +66,9 @@ def activate_selected(*, daemon, runtime=None, first=False):
             except _FAILURES as error:
                 if store is not None and (first or daemon):
                     store.check(None, force=True)
-                from daecore.operation_files import windows_sharing_error
+                from daecore.file_replace import held_by_another_program
 
-                if isinstance(error, OSError) and windows_sharing_error(error):
+                if isinstance(error, OSError) and held_by_another_program(error):
                     note = f'{_PAUSED}; Daecore will try again on its next start ({error})'
                 else:
                     note = f'{_PAUSED} ({error}); {_DETAILS}'

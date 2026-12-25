@@ -1,10 +1,6 @@
 {
  "daecore": [
-  "_atomic_file",
-  "_durable_file"
- ],
- "daecore._durable_file": [
-  "_win_move_file_ex"
+  "_atomic_file"
  ],
  "daecore.cli.commands.memory.backup": [
   "_checkpoint_engine",

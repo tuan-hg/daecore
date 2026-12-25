@@ -23,9 +23,10 @@ from daecore.daemon.relocation.state import (
     relocation_paths_equal,
     seal_relocation_marker,
 )
+from daecore.file_replace import replace_file, sync_parent
 from daecore.lifecycle_gate import lifecycle_state_dir
 from daecore.lock_wait import entered_when_free
-from daecore.operation_files import WorkArea, replace_file, sync_parent
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.tree_snapshot import (
     TreeSnapshotEntry,
     tree_snapshot_entries,

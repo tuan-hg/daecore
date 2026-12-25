@@ -40,11 +40,13 @@ def server_config(app, *, host: str, port: int, certificate: str, private_key: b
     import uvicorn
 
     from daecore._exclusive_lock import LockHeldError
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.publication import staged_file
+    from daecore.operation_files.results import WorkError
+    from daecore.operation_files.work_area import WorkArea
     from daecore.paths import home
 
     area = WorkArea(home())
-    with area.atomic_file() as cert, area.atomic_file() as key:
+    with staged_file(area) as cert, staged_file(area) as key:
         cert.write(certificate.encode('ascii'))
         key.write(private_key)
         config = uvicorn.Config(

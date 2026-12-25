@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe
-from daecore._durable_file import read_while_replaced
+from daecore.file_replace import read_while_replaced
 
 POINTER_SUFFIX = '.pointer.json'
 ACTIVATION_SUFFIX = '.generations-activated.json'

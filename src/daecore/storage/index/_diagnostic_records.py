@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore import _atomic_file
 from daecore.file_read import read_bounded_regular
-from daecore.operation_files import WorkError
+from daecore.operation_files.results import WorkError
 from daecore.private_files import control_directory
 
 SCHEMA = 1

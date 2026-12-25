@@ -13,8 +13,8 @@ from daecore.backup.checkpoint.contracts import (
     manifest_authentication,
 )
 from daecore.file_read import open_checked_regular
+from daecore.file_replace import sync_parent
 from daecore.memory.canonical.location import GLOBAL_MEMORY_STORE_ID, memory_store_location_for_home
-from daecore.operation_files import replace_file, sync_parent
 from daecore.storage.database import database_family_paths
 from daecore.tree_copy import remove_control_file
 
@@ -31,22 +31,20 @@ def _copy_verified_store(checkpoint: Path, entry, stage):
             stage.handle.write(block)
     if observed.hexdigest() != entry['ciphertext_sha256']:
         raise CheckpointError('the pinned memory database failed its content check')
-    stage.handle.flush()
-    os.fsync(stage.handle.fileno())
+    stage.flush()  # Before the live store loses its sidecars.
 
 
 def _replace_store(home, checkpoint, entry, target):
     from daecore._atomic_file import publication_area
+    from daecore.operation_files.publication import staged_file
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    with publication_area(target, owner_home=home).atomic_file() as stage:
+    with staged_file(publication_area(target, owner_home=home)) as stage:
         _copy_verified_store(checkpoint, entry, stage)
-        with stage.publication() as source:
-            for sidecar in database_family_paths(target):
-                if sidecar != target:
-                    remove_control_file(sidecar)
-            replace_file(source, target)
-            sync_parent(target)
+        for sidecar in database_family_paths(target):
+            if sidecar != target:
+                remove_control_file(sidecar)
+        stage.replace(target)
 
 
 def restore_pinned_store(home, checkpoint: Path, master_key, manifest_digest: str) -> None:

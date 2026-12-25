@@ -311,7 +311,7 @@ def test_an_edit_saved_while_the_payload_is_staged_is_refused_and_kept(
     No filesystem offers a compare-and-swap rename, so the comparison narrows
     the window to the rename itself; it does not close it.
     """
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import publication
     from daecore.setup.execute import apply_plans
     from daecore.setup.plan import HostPlan, PlanItem
 
@@ -335,15 +335,15 @@ def test_an_edit_saved_while_the_payload_is_staged_is_refused_and_kept(
         expected_content_hash=hashlib.sha256(target.read_bytes()).hexdigest() if predecessor else None,
     )
     saved = b'// saved by an editor while setup was staging\n'
-    staging = WorkArea.atomic_file
+    staging = publication.staged_file
 
     @contextlib.contextmanager
-    def saved_while_staging(self, **options):
-        with staging(self, **options) as staged:
+    def saved_while_staging(area, **options):
+        with staging(area, **options) as staged:
             target.write_bytes(saved)
             yield staged
 
-    monkeypatch.setattr(WorkArea, 'atomic_file', saved_while_staging)
+    monkeypatch.setattr(publication, 'staged_file', saved_while_staging)
 
     report = apply_plans([HostPlan(host='cursor', enabled=True, items=[item])])
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from daecore import _atomic_file, file_probe
 from daecore.file_read import read_bounded_regular
-from daecore.operation_files import WorkError, WorkResult
+from daecore.operation_files.results import WorkError, WorkResult
 from daecore.private_files import control_directory
 
 from ._diagnostic_moves import (

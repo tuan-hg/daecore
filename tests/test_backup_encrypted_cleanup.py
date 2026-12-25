@@ -55,7 +55,7 @@ def test_interrupted_snapshot_pin_closes_its_read_transaction(tmp_path, monkeypa
 
 @pytest.mark.skipif(os.name != 'nt', reason='requires the real Windows publication primitive')
 def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
-    from daecore import _durable_file
+    from daecore import file_replace
     from daecore.storage.database import open_encrypted_db
     from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
@@ -67,14 +67,14 @@ def test_backup_requests_write_through_publication(tmp_path, monkeypatch):
     connection.commit()
     connection.close()
     seen = []
-    move = _durable_file._win_move_file_ex
+    move = file_replace.move_file_ex
 
     def observe(source, target, flags):
         if Path(target) == destination:
             seen.append(flags)
         move(source, target, flags)
 
-    monkeypatch.setattr(_durable_file, '_win_move_file_ex', observe)
+    monkeypatch.setattr(file_replace, 'move_file_ex', observe)
     assert backup_encrypted_store(source, destination, key, owner_home=tmp_path) == destination
     assert seen == [0x1 | 0x8]
     connection = open_encrypted_db(destination, key, mode='recovery-ro')
@@ -153,7 +153,7 @@ def test_published_backup_survives_sidecar_cleanup_failure(
 
 
 def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
     from daecore.storage.database import open_encrypted_db
     from daecore.storage.encrypted_snapshot import backup_encrypted_store
 
@@ -168,7 +168,7 @@ def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_pa
     monkeypatch.setattr('daecore._atomic_file.publication_area', lambda *_a, **_k: pytest.fail('ambient publication owner was consulted'))
     assert backup_encrypted_store(source, destination, key, owner_home=owner) == destination
     assert (owner / 'work').is_dir()
-    assert WorkArea(owner).collect() == ()
+    assert collection.collect(owner) == ()
 
 
 def test_snapshot_publication_owner_failure_preserves_the_backup_error_contract(tmp_path, monkeypatch):
@@ -239,7 +239,8 @@ def test_process_death_before_backup_publication_preserves_target_and_reclaims_s
     import subprocess
     import sys
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
+    from daecore.operation_files.work_area import WorkArea
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     destination = tmp_path / 'backup.enc'
@@ -271,7 +272,7 @@ backup_encrypted_store(source, home() / 'backup.enc', key)
     area = WorkArea(tmp_path)
     (group,) = area.root.glob('encrypted-snapshot-*')
     assert (group / 'payload' / 'snapshot.enc').is_file()
-    assert any(result.path == group and result.status == 'removed' for result in area.collect())
+    assert any(result.path == group and result.status == 'removed' for result in collection.collect_area(area))
     assert not group.exists()
     assert destination.read_bytes() == b'previous verified backup'
 

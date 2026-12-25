@@ -187,7 +187,7 @@ def test_failure_output_does_not_wait_for_operation_allocation(tmp_path, monkeyp
     import io
 
     from daecore._exclusive_lock import acquire_lease
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.subprocesses import failure_output
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -203,7 +203,7 @@ def test_failure_output_does_not_wait_for_operation_allocation(tmp_path, monkeyp
 def test_interrupted_diagnostic_copy_is_owned_and_reclaimed(tmp_path, monkeypatch):
     import os
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
     from daecore.subprocesses import failure_output
 
     code = '''import io, os, shutil
@@ -220,7 +220,7 @@ failure_output(io.BytesIO(b'unfinished diagnostic'))
     assert child.returncode == 79, child.stderr
     assert not list((tmp_path / 'update-errors').glob('*.log'))
     assert len(list((tmp_path / 'work').glob('atomic-file-*.tmp'))) == 1
-    results = WorkArea(tmp_path).collect()
+    results = collection.collect(tmp_path)
     assert any(item.status == 'removed' and item.bytes_removed == 5 for item in results)
     assert not list((tmp_path / 'work').glob('atomic-file-*.tmp'))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

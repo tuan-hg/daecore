@@ -60,8 +60,8 @@ from daecore.daemon.runtime._seed_launcher import (
     remove_launcher_package,
     seed_launcher_from_path,
 )
+from daecore.file_replace import replace_file, sync_parent
 from daecore.filesystem_walk import logical_path
-from daecore.operation_files import replace_file, sync_parent
 from daecore.paths import home
 from daecore.relay_support import runtime_selection
 from daecore.runtime_enrollment import (
@@ -491,7 +491,7 @@ def _flip_pointer(link: Path, target: Path) -> None:
     overwrite a directory symlink there, and reading one back spells its
     target with a ``\\\\?\\`` prefix that ordinary path comparisons reject.
     """
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
 

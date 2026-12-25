@@ -291,7 +291,8 @@ def test_changed_completion_proof_cannot_release_a_retained_snapshot(
 def test_reopen_needs_no_new_work_allocation_after_mutation(
     isolated_control, tmp_path, monkeypatch,
 ):
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.results import WorkError
+    from daecore.operation_files.work_area import WorkArea
 
     _home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
     def full(*_args, **_kwargs):
@@ -312,7 +313,8 @@ def test_reopen_needs_no_new_work_allocation_after_mutation(
 def test_completion_capacity_refusal_happens_before_mutation_and_clears_entry(
     isolated_control, tmp_path, monkeypatch,
 ):
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.results import WorkError
+    from daecore.operation_files.work_area import WorkArea
 
     _home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
     def full(*_args, **_kwargs):

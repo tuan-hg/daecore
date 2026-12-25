@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import UpdatesConfig
-from daecore.operation_files import WorkResult
+from daecore.operation_files.results import WorkResult
 from tests._helpers.scheduler import recorded_task
 
 

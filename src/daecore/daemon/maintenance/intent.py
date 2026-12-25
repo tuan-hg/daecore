@@ -11,6 +11,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
+from daecore.file_replace import remove_file, sync_parent
 from daecore.lifecycle_gate import (
     LifecycleLease,
     LifecycleMode,
@@ -18,7 +19,6 @@ from daecore.lifecycle_gate import (
     lifecycle_state_dir,
     process_start_identity,
 )
-from daecore.operation_files import remove_file, sync_parent
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (

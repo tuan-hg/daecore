@@ -27,7 +27,8 @@ from daecore.backup.checkpoint.contracts import (
     require_aware,
 )
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
-from daecore.operation_files import WorkArea, WorkError, WorkResult
+from daecore.operation_files.results import WorkError, WorkResult
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope

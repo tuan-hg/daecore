@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.operation_files import WorkResult
+from daecore.operation_files.results import WorkResult
 from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
 from daecore.storage.index.pointer import (
     GenerationActivationError,

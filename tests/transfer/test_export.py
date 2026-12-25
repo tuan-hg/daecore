@@ -268,7 +268,8 @@ def test_unreadable_enablement_at_admission_preserves_the_undo_window(homes, mon
 
 
 def test_successful_export_leaves_only_the_file_and_allows_relocation(homes):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import observation
+    from daecore.operation_files.work_area import WorkArea
 
     homes.seed_source()
     exported, _ = homes.export()
@@ -276,9 +277,8 @@ def test_successful_export_leaves_only_the_file_and_allows_relocation(homes):
     assert exported.ok, exported.detail
     assert list(homes.exchange.iterdir()) == [exported.path]
     assert exported.path.is_file()
-    work = WorkArea(homes.source)
-    assert work.publication_areas() == ()
-    work.require_relocation_ready()
+    assert WorkArea(homes.source).external_areas() == ()
+    observation.require_no_work(homes.source)
 
 
 def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> None:
@@ -439,7 +439,7 @@ def test_next_export_collects_an_interrupted_stream_in_its_destination_folder(ho
     import subprocess
     import sys
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from tests.transfer._harness import ROOT, SOURCE_USER
 
     homes.seed_source()
@@ -447,11 +447,12 @@ def test_next_export_collects_an_interrupted_stream_in_its_destination_folder(ho
     program = """
 import os, sys
 from pathlib import Path
-from daecore.operation_files import WorkArea
+from daecore.operation_files import publication
+from daecore.operation_files.work_area import WorkArea
 from daecore.transfer.export_file import ExportCode, ExportFileWriter, KdfCost
 home, folder = map(Path, sys.argv[1:])
 area = WorkArea.for_publication(home, folder / 'move.daecore', in_destination=True)
-with area.atomic_file() as staged:
+with publication.staged_file(area) as staged:
     writer = ExportFileWriter(staged.handle, ExportCode.generate(), cost=KdfCost(64, 1, 1), chunk_bytes=1024)
     writer.write(b'x' * 2048)
     staged.handle.flush()

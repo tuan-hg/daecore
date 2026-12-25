@@ -384,7 +384,7 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
     from daecore.memory.correction_dependencies import dependency_scope
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.security.key_material import derive_memory_key
 
     key = derive_memory_key(master_key)

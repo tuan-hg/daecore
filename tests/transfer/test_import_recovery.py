@@ -28,7 +28,7 @@ def test_interrupted_publication_recovers_at_every_boundary(homes, crash_at) -> 
 
         from daecore.backup.checkpoint.contracts import checkpoint_reference
         from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-        from daecore.operation_files import WorkArea
+        from daecore.operation_files.work_area import WorkArea
 
         with homes.as_destination():
             engine = CanonicalCheckpointEngine(homes.destination, homes.destination_master())

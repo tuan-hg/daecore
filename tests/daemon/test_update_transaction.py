@@ -534,7 +534,7 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
     import contextlib
     import time
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     item = installation
@@ -545,7 +545,7 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
         def contended(config, journal, **kwargs):
             result = verify(config, journal, **kwargs)
             if kwargs.get('check_data') is False:
-                held.enter_context(WorkArea(item.home)._guard())
+                held.enter_context(WorkArea(item.home).folder.allocating())
                 started.append(time.monotonic())
             return result
 
@@ -613,7 +613,7 @@ def test_update_inventory_reports_root_inspection_failure(installation, monkeypa
 def test_receipt_replacement_after_inspection_is_preserved(installation, monkeypatch):
     import contextlib
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     item = installation

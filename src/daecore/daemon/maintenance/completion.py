@@ -14,7 +14,8 @@ from daecore._atomic_file import publish_bytes
 from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.maintenance.manifest import MaintenanceManifestError, read_maintenance_manifest
 from daecore.daemon.maintenance.records import MaintenancePhase
-from daecore.operation_files import WorkArea, WorkError, WorkResult
+from daecore.operation_files.results import WorkError, WorkResult
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.recovery import recovery_work_releaser
@@ -51,7 +52,7 @@ def open_completed_work(home: Path, *, operation_id: str, journal_id: str):
         raise WorkError('completed maintenance identity is invalid')
     owner = WorkArea(home)
     candidates = [(area, area.root / f'{MAINTENANCE_RELEASE_KIND}-{operation_id}')
-                  for area in (owner, *owner.publication_areas())]
+                  for area in (owner, *owner.external_areas())]
     found = [(area, path) for area, path in candidates if file_probe.path_exists(path, follow_symlinks=False)]
     if len(found) != 1:
         raise WorkError('the exact maintenance completion proof is unavailable or ambiguous')
@@ -153,7 +154,7 @@ class _CompletedWorkPass:
 
     def _areas(self) -> tuple[WorkArea, ...]:
         try:
-            return (self.owner, *self.owner.publication_areas())
+            return (self.owner, *self.owner.external_areas())
         except (OSError, WorkError) as exc:
             self.results.append(
                 WorkResult(self.owner.root, 'failed', f'external maintenance work could not be inspected: {exc}'),

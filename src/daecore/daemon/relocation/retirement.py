@@ -22,7 +22,9 @@ from daecore.daemon.relocation.copy import (
     relocation_work_home,
 )
 from daecore.daemon.relocation.state import relocation_paths_equal
-from daecore.operation_files import WorkArea, WorkError, WorkResult
+from daecore.operation_files import collection, observation
+from daecore.operation_files.results import WorkError, WorkResult
+from daecore.operation_files.work_area import WorkArea
 from daecore.private_files import create_private_directory
 from daecore.relay_support.protocol import is_lower_hex
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
@@ -70,7 +72,7 @@ def _dependencies(root: Path, record: dict) -> None:
 
 def _job_area(path: Path, root: Path) -> WorkArea:
     owner = WorkArea(relocation_work_home())
-    for area in (owner, *owner.publication_areas()):
+    for area in (owner, *owner.external_areas()):
         if path.parent == area.root:
             return area
     expected = WorkArea.for_publication(relocation_work_home(), root.parent / '.relocation-disposal')
@@ -190,8 +192,7 @@ def collect_relocation_artifacts(*, forget_last_move: bool = False) -> tuple[Wor
                         results.append(group.cleanup)
         except (OSError, RuntimeError, ValueError) as exc:
             results.append(WorkResult(path, 'retained', str(exc)))
-    results.extend(area.collect())
-    results.extend(area.collect_publications())
+    results.extend(collection.collect(home))
     return tuple(results)
 
 
@@ -264,10 +265,10 @@ def observe_relocation_artifacts(budget):
     owner = WorkArea(relocation_work_home())
     roots = [('Relocation work', owner.root)]
     items = []
-    for area in (owner, *owner.publication_areas(budget=budget)):
+    for area in (owner, *observation.external_areas(owner.home, budget)):
         if area != owner:
             roots.append(('Relocation work', area.root))
-        items.extend(area.observe_artifacts(budget))
+        items.extend(observation.observe(area, budget))
     for path in budget.children(owner.root):
         suffix = path.name.removeprefix('relocation-')
         if len(suffix) != 32 or any(char not in '0123456789abcdef' for char in suffix):

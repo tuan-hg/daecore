@@ -101,7 +101,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/core/test_operation_files.py', rows={
             'src/daecore/operation_files/_records.py:_WORK_SCHEMA_VERSION': 'work.retention-record',
-            'src/daecore/operation_files/_records.py:_PUBLICATION_SCHEMA_VERSION': 'work.publication-registry',
+            'src/daecore/operation_files/_registry.py:_PUBLICATION_SCHEMA_VERSION': 'work.publication-registry',
         },
     ),
     **_group(

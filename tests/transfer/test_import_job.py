@@ -3,7 +3,8 @@ from contextlib import ExitStack, closing
 
 import pytest
 
-from daecore.operation_files import WorkArea, WorkError
+from daecore.operation_files.results import WorkError
+from daecore.operation_files.work_area import WorkArea
 from daecore.paths import import_job_directory
 from daecore.storage.database import open_encrypted_db
 from daecore.transfer.contracts import TransferRefusal

@@ -520,7 +520,7 @@ def test_a_left_out_file_that_changes_and_is_then_locked_waits_its_turn(tmp_path
 
 @pytest.mark.usefixtures('held_decoder')
 def test_a_run_copies_its_text_files_into_one_file_and_gives_a_document_its_own(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     root = tmp_path / 'ws-a'
     (root / 'docs').mkdir(parents=True)

@@ -24,7 +24,8 @@ from daecore.daemon.pidfile import running_record, write_pidfile
 from daecore.daemon.status import build_snapshot
 from daecore.daemon.ticket_auth import DaemonIdentityError, daemon_http_client
 from daecore.daemon.tls import generate_identity, server_config
-from daecore.operation_files import WorkArea
+from daecore.operation_files import publication
+from daecore.operation_files.work_area import WorkArea
 from daecore.paths import home
 from daecore.relay_support import identity, protocol
 
@@ -277,7 +278,7 @@ def test_a_busy_work_folder_delays_startup_instead_of_stopping_it(monkeypatch):
     holding, release = threading.Event(), threading.Event()
 
     def hold():
-        with area.atomic_file() as other, other.publication() as path:
+        with publication.staged_file(area) as other, other.publication() as path:
             holding.set()
             release.wait(30)
             path.unlink()

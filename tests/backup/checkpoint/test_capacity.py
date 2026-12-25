@@ -8,7 +8,7 @@ from daecore import disk_capacity
 from daecore.backup.checkpoint.contracts import CheckpointError, CheckpointScratchUnavailable
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.verify import verify_checkpoint
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope

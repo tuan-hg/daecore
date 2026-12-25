@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.operation_files import WorkError, WorkResult
+from daecore.operation_files.results import WorkError, WorkResult
 
 _AUDIT_SCHEMA_VERSION = 2
 _MAX_AUDIT_BYTES = 1024 * 1024
@@ -268,7 +268,7 @@ class _AuditLog:
         self.path = path
 
     def _ensure_sink(self):
-        from daecore.operation_files import sync_parent
+        from daecore.file_replace import sync_parent
 
         if file_probe.path_exists(self.path, follow_symlinks=False):
             info = self.path.lstat()

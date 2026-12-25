@@ -801,7 +801,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
     from pathlib import Path
 
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     managed_root = tmp_path / "managed"
@@ -835,7 +835,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
     assert all(item.manifest_digest == before[item.checkpoint_id] for item in retained)
     assert {item.checkpoint_id for item in retained} == {'cp-0', 'cp-1', 'cp-2'}
     assert all(item.path.exists() for item in outcomes)
-    removed = WorkArea(engine.home).collect()
+    removed = collection.collect(engine.home)
     assert {item.status for item in removed} == {'removed'}
     assert all(not item.path.exists() for item in outcomes)
     assert retained == engine.managed_inventory()
@@ -926,7 +926,7 @@ def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
 def test_rollback_work_pins_the_exact_checkpoint_until_its_release(tmp_path):
     from daecore.backup.checkpoint.contracts import checkpoint_reference
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     home = tmp_path / 'home'
     seed_governed_state(home)

@@ -345,7 +345,7 @@ def _revalidate_plan(plan: RestorePlan) -> dict[str, Any]:
 
 def _cutover(fence, plan: RestorePlan) -> None:
     from daecore.daemon.maintenance.completion import settle_retained_imports
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
 
     home = plan.destination_home
     fence.mark_cutover()
@@ -413,7 +413,7 @@ def _restore_checkpoint_owned(
 ) -> CheckpointRestoreResult:
     with checkpoint_access(plan.path):
         from daecore.memory.publication import exclusive_publication
-        from daecore.operation_files import WorkArea
+        from daecore.operation_files.work_area import WorkArea
         from daecore.storage.database import ensure_active_store_fs, read_virtualization_ack
 
         home = plan.destination_home

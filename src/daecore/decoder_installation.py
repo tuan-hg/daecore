@@ -12,8 +12,8 @@ from daecore._atomic_file import publish_bytes
 from daecore.decoder_tree import DecoderTree
 from daecore.document_extraction import windows_access as access
 from daecore.document_extraction import windows_launcher as profiles
+from daecore.file_replace import held_by_another_program
 from daecore.held_lock import acquire_held_lock
-from daecore.operation_files import windows_sharing_error
 from daecore.private_files import control_directory, read_control_bytes
 from daecore.relay_support.runtime_selection import (
     installed_package_root,
@@ -36,7 +36,7 @@ def _move_tree(source, destination, expected):
             return source.rename(destination)
         except OSError as exc:
             delay = next(delays, None)
-            if delay is None or not windows_sharing_error(exc):
+            if delay is None or not held_by_another_program(exc):
                 raise
             time.sleep(delay)
 

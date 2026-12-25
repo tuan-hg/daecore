@@ -183,11 +183,11 @@ def test_record_phase_publication_resumes_after_process_death(tmp_path, phase, b
     code = '''
 import os, sys
 from pathlib import Path
-from daecore import _durable_file
+from daecore import file_replace
 from daecore.storage.index import diagnostics
 from daecore.storage.index.generations import candidates, lease
 base, phase, boundary = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-replace = _durable_file.durable_replace
+replace = file_replace.durable_replace
 def die(source, target):
     selected = source.name.endswith('.pending.json') if phase == 'retained' else target.name.endswith('.closed.json')
     if selected and boundary == 'before':
@@ -196,7 +196,7 @@ def die(source, target):
     if selected:
         os._exit(97)
     return result
-_durable_file.durable_replace = die
+file_replace.durable_replace = die
 with lease.generation_lease(base):
     if phase == 'retained':
         candidates.adopt_or_begin_generation(base, adopt_probe=lambda _path: False)

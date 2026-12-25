@@ -17,7 +17,7 @@ from daecore.daemon.relocation.copy import (
     relocation_record_path,
     relocation_work_home,
 )
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from daecore.relay_support import environment, home_location, identity
 from daecore.relay_support.home_rename import (
     encode_rename_note,

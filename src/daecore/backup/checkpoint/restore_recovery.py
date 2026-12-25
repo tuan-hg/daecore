@@ -39,7 +39,7 @@ def keep_damaged_aside(
     """Keep a durable, byte-checked copy of damaged stores before releasing rollback."""
     if not damaged:
         return None
-    from daecore.operation_files import sync_parent
+    from daecore.file_replace import sync_parent
     from daecore.private_files import control_directory, create_private_directory, open_private
 
     kept = home / 'recovery' / f'damaged-{journal_id}'

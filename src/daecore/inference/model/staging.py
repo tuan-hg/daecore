@@ -9,6 +9,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+from daecore.file_replace import replace_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model.assets import (
@@ -31,7 +32,6 @@ from daecore.inference.model.bundle_state import (
 )
 from daecore.inference.model.hub_transfer import Transfer
 from daecore.inference.model.stage_lock import bundle_staging_dir, model_stage_lock
-from daecore.operation_files import replace_file
 
 
 def cleanup_bundle_staging(dest: Path) -> None:

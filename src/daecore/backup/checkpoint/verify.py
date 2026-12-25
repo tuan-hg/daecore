@@ -28,7 +28,9 @@ from daecore.backup.checkpoint.contracts import (
     digest_json,
 )
 from daecore.file_hash import sha256_file
-from daecore.operation_files import WorkArea, WorkError, WorkResult
+from daecore.operation_files import collection
+from daecore.operation_files.results import WorkError, WorkResult
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -566,7 +568,7 @@ def collect_verification_scratch(
     parent = _scratch_parent(scratch_root)
     if not file_probe.path_exists(parent):
         return ()
-    return WorkArea(parent).collect()
+    return collection.collect(parent)
 
 
 __all__ = [

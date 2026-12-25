@@ -284,11 +284,12 @@ def test_a_folder_on_another_filesystem_or_holding_this_program_is_copied(tmp_pa
 
 
 def test_work_bookkeeping_outside_the_home_survives_a_rename(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
+    from daecore.operation_files.work_area import WorkArea
 
     source = _home(tmp_path, monkeypatch)
     target = tmp_path / 'target-home'
-    area = WorkArea(source, root=tmp_path / 'export' / WorkArea._publication_name(source))
+    area = WorkArea.for_publication(source, tmp_path / 'export' / 'x', in_destination=True)
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
 
@@ -296,8 +297,8 @@ def test_work_bookkeeping_outside_the_home_survives_a_rename(tmp_path, monkeypat
 
     assert result.successful and result.plan.method == 'rename', result.detail
     moved = WorkArea(target)
-    assert moved.publication_areas() == ()
-    assert all(item.status not in {'failed', 'deferred'} for item in moved.collect_publications())
+    assert moved.external_areas() == ()
+    assert all(item.status not in {'failed', 'deferred'} for item in collection.collect_external(target))
     with moved.allocate('snapshot', reason='work in the new home') as group:
         group.payload.write_bytes(b'new')
     assert group.cleanup.status == 'removed'

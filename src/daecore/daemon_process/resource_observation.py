@@ -154,7 +154,8 @@ def collect_artifacts(config, home: Path, *,
     from daecore.daemon.runtime import observe_runtime_artifacts
     from daecore.daemon.update.artifacts import observe_update_artifacts
     from daecore.inference.model.cache import observe_model_artifacts
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import observation
+    from daecore.operation_files.work_area import WorkArea
     from daecore.resources.artifacts import build_observation
     from daecore.storage.index.generations.artifacts import observe_generation_artifacts
 
@@ -168,12 +169,11 @@ def collect_artifacts(config, home: Path, *,
         return census.artifacts
 
     def work():
-        coordinator = WorkArea(home)
-        yield from coordinator.observe_artifacts(budget)
-        areas = coordinator.publication_areas(budget=budget)
+        yield from observation.observe(WorkArea(home), budget)
+        areas = observation.external_areas(home, budget)
         measurement_roots.extend(('Temporary work', area.root) for area in areas)
         for area in areas:
-            yield from area.observe_artifacts(budget)
+            yield from observation.observe(area, budget)
 
     def relocations():
         from daecore.daemon.relocation.retirement import observe_relocation_artifacts
@@ -202,5 +202,5 @@ def collect_artifacts(config, home: Path, *,
             except Exception as exc:  # noqa: BLE001 - independent diagnostic owners must not hide each other
                 budget.note(f'{owner}: observation unavailable ({exc})')
 
-    observation = build_observation(observed(), budget=budget)
-    return ArtifactCollection(observation, tuple(measurement_roots))
+    # Building the observation is what fills the roots.
+    return ArtifactCollection(build_observation(observed(), budget=budget), tuple(measurement_roots))

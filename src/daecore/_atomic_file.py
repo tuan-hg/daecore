@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+from itertools import takewhile
 from pathlib import Path
 
 from daecore import file_probe
@@ -18,11 +19,11 @@ def atomic_copy_file(source: Path, dest: Path, *, owner_home: Path | None = None
     environment's, as in :func:`publication_area`.
     """
     from daecore.file_read import open_checked_regular
-    from daecore.operation_files import replace_file, sync_parent
+    from daecore.operation_files.publication import staged_file
 
     try:
         dest = Path(dest).absolute()
-        with publication_area(dest, owner_home=owner_home).atomic_file() as staged:
+        with staged_file(publication_area(dest, owner_home=owner_home)) as staged:
             with open_checked_regular(source) as fd:
                 remaining = os.fstat(fd).st_size
                 while remaining:
@@ -31,11 +32,7 @@ def atomic_copy_file(source: Path, dest: Path, *, owner_home: Path | None = None
                         raise OSError('copy source changed while it was read')
                     staged.handle.write(block)
                     remaining -= len(block)
-                staged.handle.flush()
-                os.fsync(staged.handle.fileno())
-            with staged.publication() as path:
-                replace_file(path, dest)
-                sync_parent(dest)
+            staged.replace(dest)
         return True
     except (OSError, RuntimeError):
         return False
@@ -61,13 +58,16 @@ def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: i
     Failures raise OSError. The caller chooses the required creation mode;
     ordinary configuration and private custody records keep their own policy.
     ``replaces`` publishes only over a destination still holding bytes with
-    that SHA-256, raising ``daecore.operation_files.PreimageChanged`` otherwise.
+    that SHA-256, raising ``daecore.file_replace.PreimageChanged`` otherwise.
     """
+    from daecore.operation_files import publication
+
     try:
         # Keep the selected namespace; publication refuses directory aliases.
         dest = Path(dest).absolute()
-        return publication_area(dest, owner_home=owner_home).publish_bytes(
-            dest, payload, overwrite=overwrite, mode=mode, replaces=replaces, readers=readers,
+        return publication.publish_bytes(
+            publication_area(dest, owner_home=owner_home), dest, payload,
+            overwrite=overwrite, mode=mode, replaces=replaces, readers=readers,
         )
     except RuntimeError as exc:
         raise OSError(str(exc)) from exc
@@ -75,66 +75,74 @@ def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: i
 
 def publication_area(destination: Path, *, owner_home: Path | None = None):
     """Choose the same-volume work owner for a file's publication policy."""
-    from daecore.operation_files import WorkArea
-    from daecore.paths import home
+    from daecore.operation_files.work_area import WorkArea
 
     destination = Path(destination)
     destination = destination.parent.resolve() / destination.name
-    if owner_home is not None:
+    if owner_home is None:
+        owner = _owner_of(destination)
+    else:
         owner = Path(owner_home).resolve()
         if not destination.is_relative_to(owner):
             raise OSError('publication destination is outside its explicit home')
-    else:
-        try:
-            owner = home().resolve()
-        except RuntimeError:
-            # A supplied external destination does not depend on discovering a
-            # login home (for example in a service's scrubbed environment).
-            owner = None
-    if owner is None or not destination.is_relative_to(owner):
-        owner = _external_owner(create=True, removable_home=owner)
     return WorkArea.for_publication(owner, destination)
+
+
+def _owner_of(destination: Path) -> Path:
+    """The active home when it holds ``destination``, otherwise a private folder of this OS user."""
+    from daecore.paths import home
+
+    try:
+        active = home().resolve()
+    except RuntimeError:
+        # A supplied external destination does not depend on discovering a
+        # login home (for example in a service's scrubbed environment).
+        active = None
+    if active is not None and destination.is_relative_to(active):
+        return active
+    return _external_owner(create=True, removable_home=active)
 
 
 def _check_user_directory(path: Path, uid: int | None, *, private: bool) -> None:
     info = path.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
-            or (uid is not None and (info.st_uid != uid or info.st_mode & (0o077 if private else 0o022)))):
+    real = stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
+    others = 0o077 if private else 0o022
+    owned = uid is None or info.st_uid == uid and not info.st_mode & others
+    if not real or not owned:
         raise OSError(f'external publication directory is not private and owned by this user: {path}')
 
 
-def _user_base(path: Path, uid: int | None, *, create: bool) -> None:
+def _user_base(uid: int | None) -> Path:
+    if uid is None:
+        local = os.environ.get('LOCALAPPDATA')
+        return Path(local) if local else Path.home() / 'AppData' / 'Local'
+    # Registration must survive logout/reboot, unlike XDG_RUNTIME_DIR.
+    state = os.environ.get('XDG_STATE_HOME')
+    return Path(state) if state and Path(state).is_absolute() else Path.home() / '.local' / 'state'
+
+
+def _require_user_base(path: Path, uid: int | None, *, create: bool) -> None:
     """Create missing descendants only beneath an existing user-controlled base."""
-    missing = []
-    ancestor = path
-    while not file_probe.path_exists(ancestor, follow_symlinks=False):
-        if ancestor.parent == ancestor:
-            raise OSError(f'external publication volume is unavailable: {path}')
-        missing.append(ancestor)
-        ancestor = ancestor.parent
-    _check_user_directory(ancestor, uid, private=False)
-    if create:
-        for directory in reversed(missing):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            _check_user_directory(directory, uid, private=False)
+    chain = (path, *path.parents)
+    missing = list(takewhile(lambda folder: not file_probe.path_exists(folder, follow_symlinks=False), chain))
+    if len(missing) == len(chain):
+        raise OSError(f'external publication volume is unavailable: {path}')
+    _check_user_directory(chain[len(missing)], uid, private=False)
+    for directory in reversed(missing) if create else ():
+        directory.mkdir(mode=0o700, exist_ok=True)
+        _check_user_directory(directory, uid, private=False)
 
 
 def _external_owner(*, create: bool = False, removable_home: Path | None = None) -> Path:
     """Anchor publication where another OS user cannot reserve its directory."""
     uid = os.getuid() if hasattr(os, 'getuid') else None
-    if uid is None:
-        local = os.environ.get('LOCALAPPDATA')
-        base = Path(local) if local else Path.home() / 'AppData' / 'Local'
-    else:
-        # Registration must survive logout/reboot, unlike XDG_RUNTIME_DIR.
-        state = os.environ.get('XDG_STATE_HOME')
-        base = Path(state) if state and Path(state).is_absolute() else Path.home() / '.local' / 'state'
+    base = _user_base(uid)
     if not base.is_absolute():
         raise OSError('external publication base must be absolute')
     owner = base / 'daecore-atomic'
     if removable_home is not None and (base.resolve() / owner.name).is_relative_to(removable_home.resolve()):
         raise OSError('external publication directory is inside the removable home')
-    _user_base(base, uid, create=create)
+    _require_user_base(base, uid, create=create)
     if create:
         owner.mkdir(mode=0o700, exist_ok=True)
     if file_probe.path_exists(owner, follow_symlinks=False):
@@ -144,10 +152,9 @@ def _external_owner(*, create: bool = False, removable_home: Path | None = None)
 
 def collect_publication_work():
     """Retry publication outside the home through the existing scheduler."""
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
 
-    area = WorkArea(_external_owner())
-    return (*area.collect(), *area.collect_publications())
+    return collection.collect(_external_owner())
 
 
 __all__ = ['atomic_copy_file', 'atomic_write_bytes', 'collect_publication_work', 'publication_area', 'publish_bytes']

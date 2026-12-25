@@ -241,7 +241,7 @@ with lease.generation_lease(Path(sys.argv[1])):
 
 
 def test_failed_move_keeps_the_source_and_adoption_resumes_before_reuse(tmp_path, monkeypatch):
-    from daecore import _durable_file
+    from daecore import file_replace
 
     base = tmp_path / 'index.db'
     source = pointer.generation_path(base, 1)
@@ -251,7 +251,7 @@ def test_failed_move_keeps_the_source_and_adoption_resumes_before_reuse(tmp_path
         raise PermissionError('held diagnostic rename')
 
     with monkeypatch.context() as fault:
-        fault.setattr(_durable_file, 'durable_replace', refused)
+        fault.setattr(file_replace, 'durable_replace', refused)
         with pytest.raises(PermissionError, match='held diagnostic rename'):
             diagnostics.quarantine(base, source, reason='rejected')
     assert source.read_bytes() == b'failed source'
@@ -310,7 +310,7 @@ def test_uncertain_ownership_preserves_family_but_not_unrelated_cleanup(tmp_path
 
 
 def test_a_quarantine_log_that_grows_during_inspection_is_preserved(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
 
     record = write_diagnostic(tmp_path / 'index.db')
     wal = Path(str(record.primary) + '-wal')

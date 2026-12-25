@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from daecore._exclusive_lock import LockHeldError
 from daecore.file_read import read_bounded_regular
 from daecore.lock_wait import entered_when_free, pauses
-from daecore.operation_files import WorkError
+from daecore.operation_files.results import WorkError
 from daecore.private_files import control_directory
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,

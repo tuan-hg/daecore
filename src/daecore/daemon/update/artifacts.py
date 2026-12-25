@@ -67,7 +67,7 @@ def _in_this_format(request) -> bool:
 
 def _update_directory_identity(home, directory):
     """Bind removal to this home's physical update record directory."""
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
 
     root = Path(home).resolve() / 'recovery' / 'updates'
     directory = Path(directory).absolute()
@@ -84,7 +84,8 @@ def _update_directory_identity(home, directory):
 
 def _release_copy(home, directory, identity, path, deadline):
     """Remove one recovery copy of an update, unless it or its folder is no longer what was inspected."""
-    from daecore.operation_files import WorkArea, WorkError, WorkResult
+    from daecore.operation_files.results import WorkError, WorkResult
+    from daecore.operation_files.work_area import WorkArea
 
     info = path.lstat()
     if not _is_plain_directory(info):
@@ -104,7 +105,7 @@ def _release_copy(home, directory, identity, path, deadline):
 
 def release_preimages(home, directory, *, deadline=None, names=('preimage', '.preimage-stage', 'kit')):
     from daecore._exclusive_lock import LockHeldError
-    from daecore.operation_files import WorkError, WorkResult
+    from daecore.operation_files.results import WorkError, WorkResult
 
     identity = _update_directory_identity(home, directory)
     deadline = time.monotonic() + 2.0 if deadline is None else deadline
@@ -278,7 +279,7 @@ class _Inspection:
         A receipt in another request format goes to ``other_formats`` with no observation: this
         release can neither read nor recover it, so it holds nothing back.
         """
-        from daecore.operation_files import WorkResult
+        from daecore.operation_files.results import WorkResult
 
         try:
             if _written_in_another_format(directory, self.read_metadata):
@@ -295,7 +296,7 @@ class _Inspection:
         return None
 
     def _inspected(self, directory) -> _Completed | None:
-        from daecore.operation_files import WorkResult
+        from daecore.operation_files.results import WorkResult
 
         identity = _update_result_identity(self.home, directory, checkpoint_only=self.checkpoint_only)
         records = _read_records(directory, identity, self.read_metadata)
@@ -434,7 +435,7 @@ def observe_update_artifacts(home: Path, budget: ObservationBudget) -> UpdateArt
 
 def _receipt_names(root, children, observations, deadline):
     """The update folders among CHILDREN, within this pass's count and time; what stops the pass early is noted."""
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     count = 0
     while True:
@@ -464,7 +465,7 @@ def _scan_updates(root):
 
 def _completed_results(home, *, checkpoint_only=False, other_formats=None, moved_from=None):
     """Inspect only this protocol's bounded, verified terminal receipts."""
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     root = home / 'recovery' / 'updates'
     completed, observations = [], []
@@ -615,7 +616,7 @@ def _order_from_receipts(home):
 def _highest_recorded_order(home, path):
     """The highest completion order given out so far: the small record's value or, before the first record is
     written, the highest the receipts hold. None when those receipts could not all be read."""
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
 
     try:
         info = path.lstat()
@@ -636,7 +637,7 @@ def next_completed_order(home, directory):
     success. Bootstrap from older receipts only when the record is absent.
     Failure protects the new receipt from pruning and cannot revoke success.
     """
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
 
     try:
         identity = _update_directory_identity(home, directory)
@@ -655,7 +656,7 @@ def next_completed_order(home, directory):
 
 def checkpoint_retention_blockers(home: Path):
     """Keep recovery snapshots while an update's release cannot be proved."""
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     try:
         (home / 'runtime-update.json').lstat()
@@ -684,7 +685,7 @@ class _RetentionRun:
 
     def _out_of_time(self) -> bool:
         """Whether the budget is spent, noting once that the rest waits for the next run."""
-        from daecore.operation_files import WorkResult
+        from daecore.operation_files.results import WorkResult
 
         if time.monotonic() < self.deadline:
             return False
@@ -695,7 +696,7 @@ class _RetentionRun:
     def _noting_refusals(self, directory):
         """Record a removal that could not happen: deferred behind a held lock, failed otherwise."""
         from daecore._exclusive_lock import LockHeldError
-        from daecore.operation_files import WorkResult
+        from daecore.operation_files.results import WorkResult
 
         try:
             yield
@@ -707,7 +708,8 @@ class _RetentionRun:
     def _retire(self, directory, *, reason, unchanged, changed) -> None:
         """Move one receipt folder out and collect it, refused with CHANGED unless UNCHANGED still holds once the
         work area is held."""
-        from daecore.operation_files import WorkArea, WorkError
+        from daecore.operation_files.results import WorkError
+        from daecore.operation_files.work_area import WorkArea
 
         area = WorkArea.for_publication(self.home, directory)
         with area.allocate('update-result', reason=reason, reference=directory.name,
@@ -719,7 +721,7 @@ class _RetentionRun:
 
     def release_snapshots(self, recoveries) -> None:
         from daecore._exclusive_lock import LockHeldError
-        from daecore.operation_files import WorkError, WorkResult
+        from daecore.operation_files.results import WorkError, WorkResult
 
         for item in recoveries:
             if self._out_of_time():
@@ -751,7 +753,7 @@ class _RetentionRun:
                 )
 
     def retire_receipts(self, completed) -> None:
-        from daecore.operation_files import WorkError
+        from daecore.operation_files.results import WorkError
 
         for index, item in enumerate(completed):
             if self._out_of_time():
@@ -778,7 +780,7 @@ def collect_update_artifacts(home: Path):
     """
     from daecore.daemon.update.ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
 

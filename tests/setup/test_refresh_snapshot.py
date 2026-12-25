@@ -9,7 +9,8 @@ import sys
 
 import pytest
 
-from daecore.operation_files import WorkArea
+from daecore.operation_files import collection
+from daecore.operation_files.work_area import WorkArea
 from daecore.paths import home
 from daecore.setup import refresh_snapshot
 from daecore.storage.index import model_policy
@@ -151,7 +152,7 @@ def test_resolved_install_inputs_survive_their_producer_and_close_once():
     root = frozen.root
     try:
         assert frozen.manifest_path.is_file()
-        results = WorkArea(home()).collect()
+        results = collection.collect(home())
         assert any(result.path == root.parent and result.status == 'deferred' for result in results)
         assert root.is_dir()
     finally:
@@ -171,7 +172,7 @@ os._exit(57)
     result = subprocess.run([sys.executable, '-c', script],
                             env=os.environ.copy(), capture_output=True, text=True, timeout=30)
     assert result.returncode == 57, result.stderr
-    results = WorkArea(home()).collect()
+    results = collection.collect(home())
     assert any(result.status == 'removed' for result in results), results
     assert not tuple((home() / 'work').glob('install-refresh-*/payload'))
 
@@ -200,7 +201,7 @@ raise SystemExit(refresh_snapshot.main(sys.argv[1:]))
             )
             assert child.stdout.readline().strip() == 'ready'
         assert request.is_file()
-        assert any(row.path == work.path and row.status == 'deferred' for row in WorkArea(home()).collect())
+        assert any(row.path == work.path and row.status == 'deferred' for row in collection.collect(home()))
         _, error = child.communicate('\n', timeout=15)
         assert child.returncode == 0, error
         assert not work.path.exists()

@@ -5,7 +5,8 @@ import stat
 import uuid
 from contextlib import ExitStack
 
-from daecore.operation_files import WorkArea, WorkError
+from daecore.operation_files.results import WorkError
+from daecore.operation_files.work_area import WorkArea
 from daecore.paths import home
 
 

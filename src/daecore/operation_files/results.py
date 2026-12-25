@@ -1,20 +1,21 @@
-"""Public outcomes and retention vocabulary for disposable operation files."""
+"""What work areas report: outcomes, previews and their one error."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-Retention = Literal["resumable", "retained", "ready"]
+Retention = Literal['resumable', 'retained', 'ready']
+
 
 class WorkError(RuntimeError):
-    """A work group cannot prove its ownership or retention state."""
+    """Work cannot prove its ownership or retention state."""
 
 
 @dataclass(frozen=True)
 class WorkResult:
     path: Path
-    status: Literal["absent", "retained", "deferred", "changed", "removed", "failed"]
+    status: Literal['absent', 'retained', 'deferred', 'changed', 'removed', 'failed']
     reason: str
     bytes_removed: int = 0
     kind: str = 'artifact'
@@ -28,3 +29,6 @@ class WorkRemoval:
     path: Path
     reason: str
     identity: tuple[int, int, str]
+
+
+__all__ = ['Retention', 'WorkError', 'WorkRemoval', 'WorkResult']

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import _durable_file as files
+from daecore import file_replace as files
 
 
 def test_directory_flush_failure_preserves_replacement_and_closes_descriptor(tmp_path, monkeypatch):

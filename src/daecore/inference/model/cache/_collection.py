@@ -234,7 +234,7 @@ def collect_model_cache(
 
 def collect_model_artifacts(*, runtime_targets: RuntimeTargets):
     """Return actual removals to the shared collector's durable audit owner."""
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     root = paths.models_home()
     if not file_probe.path_exists(root):

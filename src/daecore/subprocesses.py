@@ -134,7 +134,7 @@ def _failure_logs(directory: Path) -> tuple[list[tuple[int, Path]], bool]:
 
 
 def _remove_failure_logs(logs):
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     results = []
     deadline = time.monotonic() + _FAILURE_CENSUS_SECONDS
@@ -158,7 +158,7 @@ def _remove_failure_logs(logs):
 
 def collect_failure_logs(home: Path):
     """Retry completed diagnostic retention without another failing command."""
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     directory = Path(home) / 'update-errors'
     try:
@@ -188,7 +188,9 @@ def failure_output(transcript) -> str:
     import shutil
 
     from daecore import paths
-    from daecore.operation_files import WorkArea, sync_parent
+    from daecore.file_replace import sync_parent
+    from daecore.operation_files.publication import staged_file
+    from daecore.operation_files.work_area import WorkArea
 
     length = transcript.seek(0, os.SEEK_END)
     if not length:
@@ -200,10 +202,9 @@ def failure_output(transcript) -> str:
         directory = task_home / 'update-errors'
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         transcript.seek(0)
-        with WorkArea.for_publication(task_home, directory / 'failure.log').atomic_file() as staged:
+        with staged_file(WorkArea.for_publication(task_home, directory / 'failure.log')) as staged:
             shutil.copyfileobj(transcript, staged.handle)
-            staged.handle.flush()
-            os.fsync(staged.handle.fileno())
+            staged.flush()
             with _failure_log_guard(directory):
                 logs, complete = _failure_logs(directory)
                 if not complete:

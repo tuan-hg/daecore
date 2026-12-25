@@ -33,8 +33,8 @@ from daecore.daemon.maintenance.records import (
     MaintenancePhase,
     RecoveryAdoption,
 )
+from daecore.file_replace import remove_file, replace_file, sync_parent
 from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
-from daecore.operation_files import remove_file, replace_file, sync_parent
 from daecore.operations.contract import OperationPolicyBinding
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol

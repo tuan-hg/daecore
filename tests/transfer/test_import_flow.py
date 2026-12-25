@@ -68,7 +68,7 @@ def test_delete_offer_only_removes_the_authenticated_export(homes, choice, monke
     import os
     from pathlib import Path
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     homes.seed_source(owned=1, imported=False)
     homes.prepare_destination()
@@ -106,7 +106,7 @@ def test_delete_offer_only_removes_the_authenticated_export(homes, choice, monke
     else:
         assert path.read_bytes() == expected
     assert set(path.parent.iterdir()) == (set() if choice == 'delete' else {path})
-    assert not WorkArea(homes.destination).publication_areas()
+    assert not WorkArea(homes.destination).external_areas()
 
 
 @pytest.mark.parametrize('damage', ['binding_only', 'unverified', 'missing_digest', 'invalid_count',

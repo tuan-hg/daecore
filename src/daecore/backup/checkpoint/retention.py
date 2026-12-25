@@ -16,7 +16,8 @@ from daecore.backup.checkpoint.contracts import (
     checkpoint_reference,
     retained_checkpoint_ids,
 )
-from daecore.operation_files import WorkArea, WorkError, WorkResult
+from daecore.operation_files.results import WorkError, WorkResult
+from daecore.operation_files.work_area import WorkArea
 
 from .verify import (
     CheckpointInUse,

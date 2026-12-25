@@ -149,16 +149,16 @@ def test_a_staging_reader_defers_release_after_the_result_is_sealed(homes):
 
 def test_an_unwritable_import_record_keeps_the_job_for_retry(homes, monkeypatch):
     exported, code, _, _, _, state, proof = _published(homes)
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import publication
 
-    original = WorkArea.publish_bytes
+    original = publication.publish_bytes
     def interrupted(area, path, data, **options):
         if path == result_path(homes.destination, exported.export_id):
             raise OSError('simulated unavailable result folder')
         return original(area, path, data, **options)
 
     with monkeypatch.context() as fault:
-        fault.setattr(WorkArea, 'publish_bytes', interrupted)
+        fault.setattr(publication, 'publish_bytes', interrupted)
         assert not homes.import_file(exported.path, code).ok
     assert state.exists() and proof.exists()
     assert homes.import_file(exported.path, code).verified
@@ -166,19 +166,19 @@ def test_an_unwritable_import_record_keeps_the_job_for_retry(homes, monkeypatch)
 
 
 def test_result_readback_failure_keeps_the_verified_job(homes, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import publication
 
     exported, code, _, _, _, state, proof = _published(homes)
     homes.seed_destination_record('A later save must survive an unreadable result.')
     before, staged = _population(homes), state.read_bytes()
-    original = WorkArea.publish_bytes
+    original = publication.publish_bytes
 
     def lost_write(area, path, data, **options):
         if path != result_path(homes.destination, exported.export_id):
             return original(area, path, data, **options)
 
     with monkeypatch.context() as fault:
-        fault.setattr(WorkArea, 'publish_bytes', lost_write)
+        fault.setattr(publication, 'publish_bytes', lost_write)
         outcome = homes.import_file(exported.path, code)
     assert outcome.refusal_code == 'result_unsealed'
     assert state.read_bytes() == staged and proof.exists()

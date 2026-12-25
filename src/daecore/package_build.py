@@ -224,7 +224,7 @@ def store_core_wheel(identity: str, wheel: Path) -> str | None:
 
 def _prune(cache: Path, *, keep: int):
     """Keep the entries most recently published or reused; remove the rest."""
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     try:
         children = list(cache.iterdir())

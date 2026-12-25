@@ -421,7 +421,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
     lengths. Physical allocation is measured by resource observations.
     """
     from daecore.disk_capacity import logical_file_bytes
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.storage.database import (

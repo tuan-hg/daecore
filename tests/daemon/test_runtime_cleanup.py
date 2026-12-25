@@ -12,7 +12,7 @@ from daecore.daemon import runtime_retirement
 from daecore.daemon.runtime import restore_current_target
 from daecore.daemon.runtime_retirement import collect_runtime_artifacts, gc_runtimes
 from daecore.daemon.update import ownership as update_ownership
-from daecore.operation_files import WorkArea
+from daecore.operation_files import collection
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
@@ -143,7 +143,7 @@ gc_runtimes(Path(sys.argv[1]), keep={Path(sys.argv[2])})
     assert not stale.exists()
     assert lease.exists(), 'crash after detachment precedes model lease release'
     assert len(list((tmp_path / 'work').glob('runtime-prune-*'))) == 1
-    assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['retained']
+    assert [outcome.status for outcome in collection.collect(tmp_path)] == ['retained']
     assert any(outcome.status == 'removed' for outcome in collect_runtime_artifacts(tmp_path))
     assert (current / 'package.bin').read_bytes() == b'3.0'
     assert not previous.exists(), 'scheduled cleanup must not require another update'
@@ -173,7 +173,7 @@ def test_shared_lifetime_batches_retirements_and_retries_read_only_files(tmp_pat
     assert all(not path.exists() for path in stale)
     pending = jobs[0] / 'payload' / stale[1].name / blocked.name
     pending.chmod(stat.S_IREAD)
-    assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['removed']
+    assert [outcome.status for outcome in collection.collect(tmp_path)] == ['removed']
     assert (current / 'package.bin').read_bytes() == b'current-version'
 
 
@@ -291,7 +291,7 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         fault.setattr(Path, 'rename', busy)
         assert gc_runtimes(current.parent, keep={current})
     assert stale.exists()
-    assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['retained']
+    assert [outcome.status for outcome in collection.collect(tmp_path)] == ['retained']
     if after_failure == 'replacement':
         stale.rename(tmp_path / 'preserved-original')
         runtime(tmp_path, '1.0')
@@ -319,7 +319,7 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         assert list((tmp_path / 'work').glob('runtime-prune-*'))
     # Retirement has a bounded pass. A detached payload remains collectible
     # when that budget expires before its physical removal.
-    outcomes += tuple(WorkArea(tmp_path).collect())
+    outcomes += tuple(collection.collect(tmp_path))
     assert not any(outcome.status == 'failed' for outcome in outcomes), outcomes
     assert not list((tmp_path / 'work').glob('runtime-prune-*'))
     if after_failure == 'retry':
@@ -469,7 +469,7 @@ def test_quick_maintenance_pass_retires_the_runtime_an_update_left_busy(tmp_path
         assert any('still exiting' in note for note in gc_runtimes(current.parent, keep={current}))
     # Status shows a retained plan's reason, so the blocker must be in it.
     assert ['the old daemon is still exiting' in outcome.reason
-            for outcome in WorkArea(tmp_path).collect()] == [True]
+            for outcome in collection.collect(tmp_path)] == [True]
     assert predecessor.exists()
 
     report = collect_released_work(tmp_path, owner_collections=incremental_cleanup_owners(tmp_path))

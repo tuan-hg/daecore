@@ -33,7 +33,7 @@ def test_template_probe_runs_the_selected_runtime_without_temporary_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
-    monkeypatch.setattr('daecore.operation_files.WorkArea.allocate', lambda *_a, **_kw: pytest.fail('setup needs no temporary project'))
+    monkeypatch.setattr('daecore.operation_files.work_area.WorkArea.allocate', lambda *_a, **_kw: pytest.fail('setup needs no temporary project'))
 
     def capture_run(command, **kwargs):
         assert command == ['C:/runtime/daecore.exe', 'setup', '--check']

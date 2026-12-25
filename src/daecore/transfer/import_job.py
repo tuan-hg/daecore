@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from daecore import file_probe
-from daecore.operation_files import WorkArea, WorkGroup
+from daecore.operation_files.work_area import WorkArea
+from daecore.operation_files.work_group import WorkGroup
 from daecore.paths import (
     IMPORT_WORK_KIND,
     import_job_directory,

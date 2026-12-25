@@ -228,7 +228,7 @@ def _installed_receipt(predecessor: Path, snapshot):
 def same_release_request(current: Path | None, device: DeviceChoice, *, restart_daemon: bool, before_journal):
     """Keep this installation's exact packages and source receipt for a change of provider alone."""
     from daecore import package_build
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.package_install import install_runtime, runtime_executable
     from daecore.paths import home
 

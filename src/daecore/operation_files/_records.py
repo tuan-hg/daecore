@@ -1,204 +1,143 @@
-"""The bounded work and publication record formats, with one reader and writer."""
+"""The small records of a work folder: who owns a group, when its payload may go, and where cleanup stopped."""
 from __future__ import annotations
 
-import hashlib
+import contextlib
 import json
 import math
 import os
-import re
-import stat
+import tempfile
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
-from ._files import _directory_identity, _linked, _write_bytes
-from ._types import WorkError
+from daecore.file_replace import replace_file, sync_parent
+
+from ._identity import directory_identity, single_file
+from ._layout import CONTROL, CURSOR, GROUP, PAYLOAD, STAGED
+from .results import WorkError
 
 _WORK_SCHEMA_VERSION = 1
-_PUBLICATION_SCHEMA_VERSION = 1
-_GROUP = re.compile(r"([a-z][a-z0-9-]{0,31})-([0-9a-f]{32}|[0-9a-f]{64})\Z")
-_ATOMIC = re.compile(r'(?:atomic-file|publication-lock)-[0-9a-f]{32}\.tmp\Z')
-_CONTROL = "control.json"
-_STATES = {"resumable", "retained", "ready"}
-# Every kind of work this release creates. Work of any other kind was left by a
-# one-time tool or another release, so nothing here will resume or release it.
-# tests/architecture/test_work_kinds.py keeps this list equal to what the source creates.
-WORK_KINDS = frozenset({
-    "checkpoint", "checkpoint-prune", "checkpoint-read", "checkpoint-source", "checkpoint-verify",
-    "decoder-tree", "export", "encrypted-snapshot", "index-rollback",
-    "import", "install-refresh", "maintenance-release", "package-files", "parser-input", "profile-packages", "relocation",
-    "relocation-metadata", "relocation-prune", "restore-rollback", "restore-stage", "runtime-pointer",
-    "runtime-prune", "runtime-update-rollback", "transfer-candidate",
-    "transfer-rollback", "update-preimage",
-    "update-result",
-})
-_MAX_CONTROL_BYTES = 8192
-_MAX_GROUPS = 4096
-_PUBLICATIONS = '.publication-roots.json'
-_PUBLICATION_OWNER = '.publication-owner.json'
-_MAX_PUBLICATION_ROOTS = 64
+_STATES = frozenset({'resumable', 'retained', 'ready'})
+MAX_CONTROL_BYTES = 8192
 
 
-def _control_temporary(path: Path) -> bool:
-    return path.name.startswith(f".{_CONTROL}.") and path.name.endswith(".tmp")
-
-
-def publication_name(home: Path) -> str:
-    identity = os.path.normcase(str(home.resolve())).encode('utf-8')
-    return '.daecore-work-' + hashlib.sha256(identity).hexdigest()[:16]
-
-
-def read_publications(root: Path, home: Path, *, read_metadata=None) -> dict[str, list[int] | None]:
-    """Read the bounded directory registry, never a payload-supplied path."""
-    path = root / _PUBLICATIONS
+def write_whole(path: Path, payload: bytes) -> None:
+    """Replace a small record through a temporary beside it, whose name cleanup recognizes."""
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.', suffix='.tmp')
+    temporary = Path(name)
     try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return {}
-    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536:
-        raise WorkError('publication registry was replaced or is oversized')
+        try:
+            stream = os.fdopen(descriptor, 'wb')
+        except OSError:
+            os.close(descriptor)
+            raise
+        with stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        replace_file(temporary, path)
+        sync_parent(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+def read_json(path: Path, what: str, *, max_bytes: int, read: Callable[[Path], bytes] | None = None) -> Any:
+    """Read one bounded record. ``read`` replaces the plain read for an observer with a budget of its own."""
+    single_file(path, what, max_bytes=max_bytes)
     try:
-        record = json.loads(path.read_bytes() if read_metadata is None else read_metadata(path))
-    except (ValueError, UnicodeError) as exc:
-        raise WorkError('publication registry is unreadable') from exc
-    _require_registry(record, home)
-    for name, identity in record['roots'].items():
-        _require_registered_root(name, identity, home)
-    return record['roots']
+        return json.loads(path.read_bytes() if read is None else read(path))
+    except (ValueError, RecursionError) as exc:
+        raise WorkError(f'{what} is unreadable') from exc
 
 
-def _require_registry(record, home: Path) -> None:
-    """An empty registry is portable; recorded external authority stays home-bound."""
-    if (
-        not isinstance(record, dict) or set(record) != {'schema', 'home', 'roots'}
-        or type(record['schema']) is not int or record['schema'] != _PUBLICATION_SCHEMA_VERSION
-        or not isinstance(record['home'], str) or not Path(record['home']).is_absolute()
-        or not isinstance(record['roots'], dict)
-        or len(record['roots']) > _MAX_PUBLICATION_ROOTS
-        # An empty registry carries no external authority and can move
-        # with an idle home. Any recorded root remains home-bound.
-        or record['roots'] and Path(record['home']) != home
-    ):
-        raise WorkError('publication registry does not belong to this home')
+def require_fields(record: Any, fields: Mapping[str, Callable[[Any], bool]], refusal: str) -> None:
+    """Refuse a record that lacks a field, holds another one, or a value that its field does not allow."""
+    if not isinstance(record, dict) or record.keys() != fields.keys():
+        raise WorkError(refusal)
+    if not all(allows(record[name]) for name, allows in fields.items()):
+        raise WorkError(refusal)
 
 
-def _require_registered_root(name, identity, home: Path) -> None:
-    root = Path(name)
-    if (
-        not root.is_absolute() or root.name != publication_name(home)
-        or root != root.absolute() or '..' in root.parts
-        or (identity is not None and (
-            not isinstance(identity, list) or len(identity) != 2
-            or any(type(value) is not int or value < 0 for value in identity)
-        ))
-    ):
-        raise WorkError('publication registry contains an invalid boundary')
+def exactly(expected: Any) -> Callable[[Any], bool]:
+    """The same value of the same type; JSON's ``true`` is no 1."""
+    return lambda value: type(value) is type(expected) and value == expected
 
 
-def write_publications(root: Path, home: Path, roots: dict[str, list[int] | None]) -> None:
-    payload = json.dumps({'schema': _PUBLICATION_SCHEMA_VERSION, 'home': str(home), 'roots': roots}, sort_keys=True).encode('utf-8')
-    if len(payload) > 65536 or not _write_bytes(root / _PUBLICATIONS, payload):
-        raise WorkError('publication registry could not be persisted')
+def path_of(expected: Path) -> Callable[[Any], bool]:
+    """The same path in any spelling that the system treats as one."""
+    return lambda value: isinstance(value, str) and Path(value) == expected
 
 
-def require_publication_owner(root: Path, home: Path, *, create: bool = False) -> None:
-    """Bind a known publication directory independently of its lookup index."""
-    path = root / _PUBLICATION_OWNER
-    expected = {'schema': _PUBLICATION_SCHEMA_VERSION, 'home': str(home),
-                'identity': list(_directory_identity(root))}
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        if not create:
-            raise WorkError('unregistered publication directory needs its owner') from None
-        if not _write_bytes(path, json.dumps(expected, sort_keys=True).encode('utf-8')):
-            raise WorkError('publication directory ownership could not be persisted') from None
-        return
-    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_CONTROL_BYTES:
-        raise WorkError('publication directory ownership was replaced')
-    try:
-        record = json.loads(path.read_bytes())
-    except (ValueError, UnicodeError) as exc:
-        raise WorkError('publication directory ownership is unreadable') from exc
-    _require_owner_record(record, expected, home)
+def _is_reason(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
-def _require_owner_record(record, expected, home: Path) -> None:
-    if (not isinstance(record, dict) or set(record) != set(expected)
-            or type(record['schema']) is not int or record['schema'] != expected['schema']
-            or not isinstance(record['home'], str) or Path(record['home']) != home
-            or not isinstance(record['identity'], list) or len(record['identity']) != 2
-            or any(type(value) is not int for value in record['identity'])
-            or record['identity'] != expected['identity']):
-        raise WorkError('publication directory ownership does not match its identity')
+def _is_reference(value: Any) -> bool:
+    return value is None or isinstance(value, str)
 
 
-def validate_record(path: Path, record: dict, home: Path) -> None:
-    match = _GROUP.fullmatch(path.name)
-    expected = {
-        "schema",
-        "home",
-        "kind",
-        "id",
-        "payload",
-        "state",
-        "reason",
-        "reference",
-        "deadline",
+def _is_deadline(value: Any) -> bool:
+    return value is None or isinstance(value, float | int) and math.isfinite(value)
+
+
+def new_record(path: Path, home: Path, *, state: str, reason: str, reference: str | None) -> dict:
+    """The first control record of the group at ``path``."""
+    name = GROUP.fullmatch(path.name)
+    if name is None:
+        raise WorkError('invalid work ownership or retention record')
+    record = {
+        'schema': _WORK_SCHEMA_VERSION, 'home': str(home), 'kind': name[1], 'id': name[2], 'payload': PAYLOAD,
+        'state': state, 'reason': reason, 'reference': reference,
+        'deadline': None,  # Never set and never obeyed: age releases nothing. The stored format still has it.
     }
-    if (
-        match is None
-        or not isinstance(record, dict)
-        or set(record) != expected
-        or type(record["schema"]) is not int
-        or record["schema"] != _WORK_SCHEMA_VERSION
-        or not isinstance(record["home"], str) or Path(record["home"]) != home
-        or record["kind"] != match[1]
-        or record["id"] != match[2]
-        or record["payload"] != "payload"
-    ):
-        raise WorkError("invalid work ownership or retention record")
-    _require_retention(record)
+    validate_record(path, record, home)
+    return record
 
 
-def _require_retention(record: dict) -> None:
-    if (
-        not isinstance(record["state"], str)
-        or record["state"] not in _STATES
-        or not isinstance(record["reason"], str)
-        or not record["reason"].strip()
-        or (record["reference"] is not None and not isinstance(record["reference"], str))
-        or (
-            record["deadline"] is not None
-            and (
-                not isinstance(record["deadline"], float | int)
-                or not math.isfinite(record["deadline"])
-            )
-        )
-    ):
-        raise WorkError("invalid work ownership or retention record")
+def validate_record(path: Path, record: Any, home: Path) -> None:
+    name = GROUP.fullmatch(path.name)
+    if name is None:
+        raise WorkError('invalid work ownership or retention record')
+    require_fields(record, {
+        'schema': exactly(_WORK_SCHEMA_VERSION), 'home': path_of(home), 'kind': exactly(name[1]), 'id': exactly(name[2]),
+        'payload': exactly(PAYLOAD), 'state': lambda state: isinstance(state, str) and state in _STATES,
+        'reason': _is_reason, 'reference': _is_reference, 'deadline': _is_deadline,
+    }, 'invalid work ownership or retention record')
 
 
-def read_record(path: Path, home: Path, *, read_metadata=None) -> dict:
-    _directory_identity(path)
-    control = path / _CONTROL
-    info = control.lstat()
-    if (
-        _linked(info)
-        or not stat.S_ISREG(info.st_mode)
-        or info.st_nlink != 1
-        or info.st_size > _MAX_CONTROL_BYTES
-    ):
-        raise WorkError("work control record is linked, replaced, or oversized")
-    try:
-        record = json.loads(control.read_bytes() if read_metadata is None else read_metadata(control))
-    except (ValueError, UnicodeError) as exc:
-        raise WorkError("work control record is unreadable") from exc
+def read_record(path: Path, home: Path, *, read: Callable[[Path], bytes] | None = None) -> dict:
+    """The control record of the group at ``path``; FileNotFoundError without a group or a record."""
+    directory_identity(path)
+    record = read_json(path / CONTROL, 'work control record', max_bytes=MAX_CONTROL_BYTES, read=read)
     validate_record(path, record, home)
     return record
 
 
 def write_record(path: Path, record: dict) -> None:
-    payload = json.dumps(record, sort_keys=True, allow_nan=False).encode("utf-8")
-    if len(payload) > _MAX_CONTROL_BYTES:
-        raise WorkError("work control record is oversized")
-    if not _write_bytes(path / _CONTROL, payload):
-        raise WorkError("work control record could not be published")
+    payload = json.dumps(record, sort_keys=True, allow_nan=False).encode('utf-8')
+    if len(payload) > MAX_CONTROL_BYTES:
+        raise WorkError('work control record is oversized')
+    try:
+        write_whole(path / CONTROL, payload)
+    except OSError as exc:
+        raise WorkError('work control record could not be published') from exc
+
+
+def read_cursor(folder: Path) -> str:
+    """The name that the last cleanup pass reached. Losing it only makes a pass start over."""
+    path = folder / CURSOR
+    try:
+        single_file(path, 'collection cursor', max_bytes=128)
+        name = path.read_text(encoding='ascii').strip()
+    except (OSError, UnicodeError):
+        return ''
+    return name if GROUP.fullmatch(name) or STAGED.fullmatch(name) else ''
+
+
+def write_cursor(folder: Path, name: str) -> None:
+    path = folder / CURSOR
+    with contextlib.suppress(FileNotFoundError):
+        single_file(path, 'collection cursor', max_bytes=128)
+    path.write_text(name, encoding='ascii')

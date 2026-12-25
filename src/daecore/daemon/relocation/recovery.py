@@ -32,7 +32,7 @@ from daecore.daemon.relocation.state import (
     relocation_paths_equal,
     relocation_staging_path,
 )
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryPlan
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 

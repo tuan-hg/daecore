@@ -175,7 +175,8 @@ class _TransferPublicationRecoveryAdapter:
 
 def _release_completed_transfer(home: Path, completion):
     """Settle the encrypted job and then its rollback preimage under terminal proof."""
-    from daecore.operation_files import WorkArea, WorkResult
+    from daecore.operation_files.results import WorkResult
+    from daecore.operation_files.work_area import WorkArea
     from daecore.operations.context import current_operation_context
     from daecore.paths import import_job_directory
     from daecore.security.key_material import derive_transfer_key, resolve_master

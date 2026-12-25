@@ -9,7 +9,8 @@ import pytest
 from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.maintenance import completion
 from daecore.daemon.maintenance.completion import collect_completed_operation_work
-from daecore.operation_files import WorkArea, WorkResult
+from daecore.operation_files.results import WorkResult
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations.errors import OperationAuthorityError
 from tests._helpers.private_folders import private_mkdir
 
@@ -165,7 +166,7 @@ def test_a_broken_external_area_leaves_the_others_to_run(home, tmp_path, monkeyp
     (broken / 'work').write_text('not a folder', encoding='utf-8')
     external = _completed(healthy, 1)
     areas = tuple(WorkArea(root) for root in (broken, vanished, healthy))
-    monkeypatch.setattr(WorkArea, 'publication_areas', lambda _area, **_options: areas)
+    monkeypatch.setattr(WorkArea, 'external_areas', lambda _area, **_options: areas)
 
     outcomes = collect_completed_operation_work(home)
 
@@ -179,7 +180,7 @@ def test_an_unreadable_list_of_external_areas_leaves_the_local_work_to_run(home,
     def unreadable(_area, **_options):
         raise OSError('the list of external areas is unreadable')
 
-    monkeypatch.setattr(WorkArea, 'publication_areas', unreadable)
+    monkeypatch.setattr(WorkArea, 'external_areas', unreadable)
 
     outcomes = collect_completed_operation_work(home)
 

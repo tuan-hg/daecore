@@ -58,7 +58,7 @@ def test_due_fixture_only_removes_saved_scheduler_and_resource_observations(tmp_
 
 
 def test_renamed_runtime_is_still_reported_until_physically_removed(tmp_path, artifact_prune_authority):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     home = tmp_path / 'home'
     original = home / 'runtime' / 'daecore-old'
@@ -80,7 +80,7 @@ def test_renamed_runtime_is_still_reported_until_physically_removed(tmp_path, ar
 
 
 def test_unreadable_disposal_is_not_a_physical_removal_pass(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     home = tmp_path / 'home'
     home.mkdir()
@@ -88,7 +88,7 @@ def test_unreadable_disposal_is_not_a_physical_removal_pass(tmp_path, monkeypatc
     def unreadable(_self):
         raise PermissionError('unreadable publication registry')
 
-    monkeypatch.setattr(WorkArea, 'publication_areas', unreadable)
+    monkeypatch.setattr(WorkArea, 'external_areas', unreadable)
     with pytest.raises(PermissionError):
         storage_probe.inspect_retirement(home, tmp_path, home / 'runtime' / 'old', (1, 2))
 

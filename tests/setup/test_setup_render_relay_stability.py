@@ -93,15 +93,15 @@ class AtomicCopyTests:
         dest.write_bytes(b'known bytes')
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import operation_files
-        create = operation_files.open_private
+        from daecore.operation_files import publication
+        create = publication.open_private
 
         def fail_allocation(path, *args, **kwargs):
             if path.name.startswith('atomic-file-'):
                 raise OSError('quota exhausted')
             return create(path, *args, **kwargs)
 
-        monkeypatch.setattr(operation_files, 'open_private', fail_allocation)
+        monkeypatch.setattr(publication, 'open_private', fail_allocation)
 
         assert atomic_copy_file(source, dest) is False
         assert dest.read_bytes() == b'known bytes'
@@ -116,8 +116,8 @@ class AtomicCopyTests:
         source.write_bytes(b'new bytes')
         dest.write_bytes(b'known bytes')
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore import operation_files
-        real_open = operation_files.open_private
+        from daecore.operation_files import publication
+        real_open = publication.open_private
         real_fdopen = os.fdopen
         real_close = os.close
         captured = {}
@@ -140,7 +140,7 @@ class AtomicCopyTests:
                 captured['active'] = False
             real_close(fd)
 
-        monkeypatch.setattr(operation_files, 'open_private', capture_open)
+        monkeypatch.setattr(publication, 'open_private', capture_open)
         monkeypatch.setattr(os, 'fdopen', fail_fdopen)
         monkeypatch.setattr(os, 'close', _track_close)
 

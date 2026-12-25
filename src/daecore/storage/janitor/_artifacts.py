@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.file_hash import sha256_file
-from daecore.operation_files import WorkError, WorkRemoval, WorkResult
+from daecore.operation_files.results import WorkError, WorkRemoval, WorkResult
 
 _CENSUS_SECONDS = 2.0
 _MAX_FAMILY_SETS = 4096

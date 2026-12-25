@@ -8,7 +8,7 @@ import stat
 
 import pytest
 
-from daecore.operation_files import WorkArea
+from daecore.operation_files import collection
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     SnapshotLayout,
@@ -365,7 +365,7 @@ def test_release_preserves_an_active_reader_and_finishes_after_it_drains(tmp_pat
 
     with family.read(tmp_path, journal_id) as reader:
         assert family.release(tmp_path, journal_id).status == 'deferred'
-        WorkArea(tmp_path).collect()
+        collection.collect(tmp_path)
         assert reader == snapshot
         assert (reader / 'store.enc').read_bytes() == b'original encrypted snapshot'
 

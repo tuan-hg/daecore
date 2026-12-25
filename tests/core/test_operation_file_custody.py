@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.operation_files import PreimageChanged, WorkArea, replace_file, require_preimage
+from daecore.file_replace import PreimageChanged, replace_file, require_preimage
+from daecore.operation_files import collection, publication
+from daecore.operation_files.work_area import WorkArea
 from daecore.private_files import control_descriptor
 
 
@@ -43,7 +45,7 @@ def test_withdrawal_proves_the_held_bytes_when_a_move_changes_the_file_index(tmp
 
     monkeypatch.setattr(os, 'rename', rename_entry)
     monkeypatch.setattr(os, 'link', link_entry)
-    with area.atomic_file() as staged:
+    with publication.staged_file(area) as staged:
         staged.handle.write(original)
         assert staged.publish_new([path]) == path
         approved = path.stat()
@@ -67,27 +69,27 @@ def test_collection_restores_a_file_after_a_process_dies_during_its_deletion_has
     child = subprocess.run([sys.executable, '-c', """
 import os, sys
 from pathlib import Path
-from daecore.operation_files import WorkArea
+from daecore.operation_files.publication import withdraw_if_unchanged
 home, path = map(Path, sys.argv[1:3])
 def interrupt(done, total):
     if 0 < done < total:
         os._exit(97)
-WorkArea(home).withdraw_if_unchanged(path, path.stat(), sha256=sys.argv[3], on_bytes=interrupt)
+withdraw_if_unchanged(home, path, path.stat(), sha256=sys.argv[3], on_bytes=interrupt)
 """, str(home), str(path), hashlib.sha256(original).hexdigest()], capture_output=True, timeout=30)
     assert child.returncode == 97, child.stderr
     assert not path.exists()
     coordinator = WorkArea(home)
-    area, = coordinator.publication_areas()
+    area, = coordinator.external_areas()
     held = area.root / '.withdrawn' / path.name
     assert held.read_bytes() == original
     if name_reused:
         path.write_bytes(b'another file')
-        assert any(r.status == 'failed' for r in coordinator.collect_publications())
+        assert any(r.status == 'failed' for r in collection.collect_external(coordinator.home))
         assert path.read_bytes() == b'another file' and held.read_bytes() == original
         path.rename(tmp_path / 'other file')
-    assert all(r.status != 'failed' for r in coordinator.collect_publications())
+    assert all(r.status != 'failed' for r in collection.collect_external(coordinator.home))
     assert path.read_bytes() == original
-    assert not area.root.exists() and not coordinator.publication_areas()
+    assert not area.root.exists() and not coordinator.external_areas()
 
 
 @pytest.mark.parametrize('overwrite', [False, True])
@@ -101,13 +103,13 @@ def test_both_publication_modes_refuse_a_redirected_destination_parent(tmp_path,
         alias.symlink_to(outside, target_is_directory=True)
     area = WorkArea(tmp_path / 'home')
     with pytest.raises(OSError):
-        area.publish_bytes(alias / 'published', b'private bytes', overwrite=overwrite)
+        publication.publish_bytes(area, alias / 'published', b'private bytes', overwrite=overwrite)
     assert list(outside.iterdir()) == []
 
 
 def test_existing_external_group_refuses_a_root_with_untrusted_write_access(tmp_path):
     home = tmp_path / 'home'
-    area = WorkArea(home, root=tmp_path / WorkArea._publication_name(home))
+    area = WorkArea.for_publication(home, tmp_path / 'x', in_destination=True)
     with area.allocate('snapshot', state='retained', reason='retained recovery copy') as group:
         group.payload.write_bytes(b'approved recovery bytes')
     with area.open(group.path) as reopened:
@@ -128,7 +130,7 @@ def test_existing_external_group_refuses_a_root_with_untrusted_write_access(tmp_
         area.root.chmod(0o777)
     try:
         with pytest.raises(OSError, match='untrusted'):
-            with WorkArea(home, root=area.root).open(group.path):
+            with WorkArea.for_publication(home, tmp_path / 'x', in_destination=True).open(group.path):
                 pass
         assert group.payload.read_bytes() == b'approved recovery bytes'
     finally:

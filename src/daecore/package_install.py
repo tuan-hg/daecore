@@ -241,7 +241,7 @@ def restore_unused_files(runtime: Path) -> bool:
     True when the managed runtime gained any. They come from the locked packages, checked by hash.
     uv links them from its cache, or downloads a package again when cleanup trimmed its cached copy.
     """
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     runtime = Path(runtime)
     missing = [row for row in _unused_in_runtime(runtime) if not file_probe.path_exists(row[1] / row[2])]
@@ -582,7 +582,7 @@ def collect_package_cache(home: Path, *, lost_mode: str | None = None):
     ``lost_mode`` is the accelerator mode that was slower than the CPU on this device. The next
     update will not link its packages, so they go without waiting for the budget.
     """
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     cache = Path(home) / 'runtime' / PACKAGE_CACHE_NAME
     if not _is_own_folder(cache) or file_probe.path_exists(Path(home) / 'runtime-update.json'):

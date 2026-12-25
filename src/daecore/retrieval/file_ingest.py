@@ -239,7 +239,7 @@ class FileRun:
     def text_copy(self) -> Path:
         """The private file this run's text files are copied into, one file at a time."""
         if self._text_copy is None:
-            from daecore.operation_files import WorkArea
+            from daecore.operation_files.work_area import WorkArea
             from daecore.paths import home
 
             work = self._resources.enter_context(WorkArea(home()).allocate(

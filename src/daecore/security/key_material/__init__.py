@@ -437,7 +437,8 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None, *, deadline: f
         if fingerprint in _proved:
             return True
     from daecore._exclusive_lock import LockHeldError
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.results import WorkError
+    from daecore.operation_files.work_area import WorkArea
     from daecore.storage.database import (
         EncryptedDbUnavailable,
         is_database_interruption,

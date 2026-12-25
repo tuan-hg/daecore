@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from daecore import exception_text, file_probe
-from daecore._durable_file import durable_replace
+from daecore.file_replace import durable_replace
 from daecore.sqlite_identity import semantic_database_digest
 
 _LOG = logging.getLogger(__name__)
@@ -190,7 +190,8 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
 
     from daecore._atomic_file import publication_area
     from daecore._exclusive_lock import LockHeldError
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.results import WorkError
+    from daecore.operation_files.work_area import WorkArea
 
     if source_path.resolve() == dest_path.resolve() or (
         file_probe.path_exists(dest_path) and source_path.samefile(dest_path)

@@ -167,7 +167,7 @@ def test_stale_forget_authority_cannot_classify_against_a_newer_store_view(homes
 def test_a_scratch_proof_cannot_seed_the_installations_store(homes):
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.location import resolve_memory_store_location
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     key = derive_memory_key(homes.destination_master())
     with homes.receiving() as config, cli_operation('memory import'):
@@ -184,7 +184,8 @@ def test_candidate_writer_only_converges_its_own_open_database(homes):
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.location import memory_store_location_for_home
     from daecore.memory.records.exclusions import Exclusions
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.results import WorkError
+    from daecore.operation_files.work_area import WorkArea
     from daecore.operations.errors import OperationAuthorityError
 
     key = derive_memory_key(homes.destination_master())

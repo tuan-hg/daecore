@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore._atomic_file import publication_area
-from daecore._durable_file import durable_replace, read_while_replaced
+from daecore.file_replace import durable_replace, read_while_replaced
+from daecore.operation_files.publication import staged_file
 from daecore.storage.index.pointer import (
     GenerationActivationError,
     Pointer,
@@ -162,7 +163,7 @@ def commit_generation(
     # stale base-file index. A subsequent retry can finish the pointer commit.
     if not is_activated(base):
         marker = generation_activation_marker(base)
-        with publication_area(marker).atomic_file() as staged:
+        with staged_file(publication_area(marker)) as staged:
             staged.write(encode_activation(time.time()))
             with staged.publication() as temp:
                 durable_replace(temp, marker)
@@ -186,7 +187,7 @@ def _install(base: Path, selected: Pointer) -> None:
     # must fail closed, not silently install.
     replacement_attempted = False
     try:
-        with publication_area(path).atomic_file() as staged:
+        with staged_file(publication_area(path)) as staged:
             crashpoint('pointer-stage-open')
             staged.write(data)
             crashpoint('pointer-tmp-fsynced')

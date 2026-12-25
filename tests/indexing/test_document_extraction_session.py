@@ -331,7 +331,8 @@ def test_cleanup_reclaims_a_checked_parser_input_after_its_process_is_killed(tmp
     import subprocess
     import sys
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
+    from daecore.operation_files.work_area import WorkArea
     from tests._helpers.processes import kill_process_tree
     from tests._helpers.watching import wait_for
 
@@ -371,18 +372,19 @@ with patch.object(ExtractionSession, 'extract', reading), decoder_copy(session) 
             if shared:
                 [copy] = copy.iterdir()
             assert copy.read_bytes() == guide.read_bytes()
-            assert {r.path: r.status for r in area.collect()}[group] == 'deferred'
+            assert {r.path: r.status for r in collection.collect_area(area)}[group] == 'deferred'
         finally:
             # The interpreter that holds the lease is the launcher's child and outlives it for a moment.
             kill_process_tree(child)
 
     assert copy.is_file()
-    assert {r.path: r.status for r in WorkArea(home).collect()}[group] == 'removed'
+    assert {r.path: r.status for r in collection.collect(home)}[group] == 'removed'
     assert not group.exists() and guide.is_file()
 
 
 def test_sessions_keep_separate_leases_across_worker_recycling(tmp_path, monkeypatch, isolated_daecore_home):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
+    from daecore.operation_files.work_area import WorkArea
     from daecore.paths import home
 
     path = fixtures.html(tmp_path / 'guide.html')
@@ -395,7 +397,7 @@ def test_sessions_keep_separate_leases_across_worker_recycling(tmp_path, monkeyp
             assert result.document is not None and first._resources.worker.child is None
         assert not copy.exists()
         group = copy.parent.parent
-        assert {r.path: r.status for r in area.collect()}[group] == 'deferred'
+        assert {r.path: r.status for r in collection.collect_area(area)}[group] == 'deferred'
         with decoder_copy(first) as later, decoder_copy(second) as other:
             assert copy.parent == later.parent != other.parent
             assert copy != later and not later.exists()
@@ -419,7 +421,7 @@ def test_active_copy_survives_session_close_until_the_reader_exits(isolated_daec
 def test_a_failed_unlink_retires_the_group_and_cleanup_can_retry(monkeypatch, isolated_daecore_home):
     from pathlib import Path
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
     from daecore.paths import home
 
     unlink = Path.unlink
@@ -437,13 +439,13 @@ def test_a_failed_unlink_retires_the_group_and_cleanup_can_retry(monkeypatch, is
         with decoder_copy(session) as later:
             assert later.parent != copy.parent
             later.write_bytes(b'new')
-            WorkArea(home()).collect()
+            collection.collect(home())
             assert not copy.exists()
             assert later.read_bytes() == b'new'
 
 
 def test_replaced_payload_cannot_supply_another_capture(tmp_path, isolated_daecore_home):
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
 
     with extraction.ExtractionSession() as session:
         with decoder_copy(session) as copy:

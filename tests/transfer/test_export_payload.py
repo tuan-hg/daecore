@@ -11,7 +11,8 @@ from itertools import islice
 import pytest
 
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
-from daecore.operation_files import WorkArea
+from daecore.operation_files import publication
+from daecore.operation_files.work_area import WorkArea
 from daecore.transfer import contracts, members
 from daecore.transfer.contracts import TransferRefusal
 from daecore.transfer.export_file import (
@@ -230,7 +231,7 @@ def test_stream_publication_reuses_complete_file_on_collisions(tmp_path):
     names[0].write_bytes(b'first')
     names[1].write_bytes(b'second')
     area = WorkArea.for_publication(tmp_path / 'home', names[0], in_destination=True)
-    with area.atomic_file() as staged:
+    with publication.staged_file(area) as staged:
         assert staged.path.parent.parent == folder
         assert staged.path.stat().st_dev == folder.stat().st_dev
         staged.handle.write(b'complete ')
@@ -279,7 +280,7 @@ def test_failure_mid_export_leaves_no_final_file(tmp_path):
         yield lines[0]
         raise OSError('source stream interrupted')
 
-    with pytest.raises(OSError, match='source stream interrupted'), area.atomic_file() as staged:
+    with pytest.raises(OSError, match='source stream interrupted'), publication.staged_file(area) as staged:
         write_export_payload(writer_for(staged.handle, code), manifest, interrupted())
         staged.publish_new([path])
     assert not path.exists()

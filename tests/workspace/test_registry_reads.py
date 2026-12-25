@@ -41,7 +41,7 @@ def test_registry_reader_shares_the_native_rename_handle(registered):
 
 
 def test_registry_replacement_preserves_the_open_snapshot_and_refreshes_cache(registered, monkeypatch):
-    from daecore.operation_files import replace_file
+    from daecore.file_replace import replace_file
 
     replacement = registered.with_name('replacement.toml')
     replacement.write_text(registered.read_text(encoding='utf-8').replace('display_name = "old"',

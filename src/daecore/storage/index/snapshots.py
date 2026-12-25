@@ -89,7 +89,7 @@ def _is_readable(source: Path) -> bool:
 
 def restore_families(items: list[dict], directory: Path) -> None:
     """Put every index file back as the snapshot in this folder has it."""
-    from daecore._durable_file import durable_replace
+    from daecore.file_replace import durable_replace
 
     for item in items:
         _check(item)
@@ -119,7 +119,7 @@ def _by_family(items: list[dict]) -> Iterator[dict]:
 @contextmanager
 def _staged(item: dict, directory: Path):
     """A copy of one snapshot member on its destination's volume, protected until it has replaced the old file."""
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.paths import home
     from daecore.storage.index.shared_generations import protect_index_move
 

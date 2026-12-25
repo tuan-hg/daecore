@@ -5,7 +5,8 @@ import pytest
 import daecore.storage.database as database
 from daecore import home_pointer
 from daecore.daemon.relocation import mover, planning
-from daecore.operation_files import WorkArea
+from daecore.operation_files import collection
+from daecore.operation_files.work_area import WorkArea
 from daecore.storage.database import FsSafetyVerdict
 
 # These tests are about the copy; on one drive a move renames the folder unless told otherwise.
@@ -27,7 +28,7 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
     source, target = tmp_path / 'source', tmp_path / 'target'
     area = WorkArea(source)
     if state == 'external':
-        area = WorkArea(source, root=tmp_path / 'export' / WorkArea._publication_name(source))
+        area = WorkArea.for_publication(source, tmp_path / 'export' / 'x', in_destination=True)
     if state == 'unknown':
         area.root.mkdir(parents=True)
         payload = area.root / 'unknown'
@@ -78,17 +79,17 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
 def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe_local_target):
     source, target = tmp_path / 'source', tmp_path / 'target'
     home_pointer.record_home(source)
-    area = WorkArea(source, root=tmp_path / 'export' / WorkArea._publication_name(source))
+    area = WorkArea.for_publication(source, tmp_path / 'export' / 'x', in_destination=True)
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
-    assert WorkArea(source).publication_areas() == ()
+    assert WorkArea(source).external_areas() == ()
     result = mover.move_home_payload(
         planning.plan_relocate_home(source, target),
     )
     assert result.moved, result.detail
     moved = WorkArea(target)
-    assert moved.publication_areas() == ()
-    assert all(item.status not in {'failed', 'deferred'} for item in moved.collect_publications())
+    assert moved.external_areas() == ()
+    assert all(item.status not in {'failed', 'deferred'} for item in collection.collect_external(target))
     with moved.allocate('snapshot', reason='work in the new home') as group:
         group.payload.write_bytes(b'new')
     assert group.cleanup.status == 'removed'

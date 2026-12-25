@@ -21,7 +21,7 @@ from daecore.daemon.relocation.copy import (
 )
 from daecore.daemon.relocation.state import relocation_paths_equal
 from daecore.lock_wait import entered_when_free
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 REMEMBERED = 'Kept so Doctor and status can name the folder the last move left; released by the next move.'

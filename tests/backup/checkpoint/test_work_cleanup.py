@@ -11,7 +11,7 @@ import pytest
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.verify import verify_checkpoint
-from daecore.operation_files import WorkArea
+from daecore.operation_files import collection
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 from tests._helpers.processes import PROCESS_START
 
@@ -40,7 +40,7 @@ def test_checkpoint_crash_cleanup_preserves_published_artifacts(tmp_path, bounda
     assert child.returncode == CRASH_EXIT_CODE, child.stdout + child.stderr
     groups = [p for p in (home / 'work').iterdir() if p.is_dir()]
     assert len(groups) == 2
-    results = WorkArea(home).collect()
+    results = collection.collect(home)
     assert [result.status for result in results] == ['removed', 'removed']
     assert all(not group.exists() for group in groups)
     assert before == {p.relative_to(first): hashlib.sha256(p.read_bytes()).digest()
@@ -108,7 +108,7 @@ with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], in
     }, capture_output=True, text=True, timeout=30)
     assert child.returncode == CRASH_EXIT_CODE, child.stdout + child.stderr
     assert list((home / 'work').glob('checkpoint-prune-*'))
-    assert [r.status for r in WorkArea(home).collect()] == ['removed']
+    assert [r.status for r in collection.collect(home)] == ['removed']
     retained = engine.managed_inventory()
     assert retained and len(retained) < len(before)
     assert all(item.manifest_digest == before[item.checkpoint_id] for item in retained)

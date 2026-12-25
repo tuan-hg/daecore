@@ -20,7 +20,7 @@ def _cleanup_committed(journal: update_journal.Journal):
     from daecore.daemon.runtime_retirement import gc_runtimes
     from daecore.daemon.runtime_switch import emit_flip_event as _emit_flip_event
     from daecore.daemon.runtime_switch import emit_rollback_event as _emit_rollback_event
-    from daecore.operation_files import WorkError
+    from daecore.operation_files.results import WorkError
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect, Initiator
     from daecore.operations.runtime import operation_scope

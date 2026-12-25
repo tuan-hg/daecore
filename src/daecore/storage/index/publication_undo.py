@@ -97,10 +97,11 @@ class _ProjectionCapture:
         # Publish the file first. Until its digest is selected, recovery still
         # owns the previous immutable image. Only the last image contains rows.
         from daecore.file_hash import sha256_file
+        from daecore.operation_files.publication import publish_bytes, staged_file
 
         self.conn.commit()
         digest = hashlib.sha256()
-        with self.group.area.atomic_file() as staged, self.path.open('rb') as source:
+        with staged_file(self.group.area) as staged, self.path.open('rb') as source:
             while block := source.read(1 << 20):
                 digest.update(block)
                 staged.handle.write(block)
@@ -108,7 +109,7 @@ class _ProjectionCapture:
             destination = self.group.payload / f'projection-{name}.enc'
             if staged.publish_new((destination,)) is None and sha256_file(destination) != name:
                 raise ValueError('the existing index rollback image differs from its content identity')
-        self.group.area.publish_bytes(self.group.payload / 'projection.sha256', name.encode('ascii'))
+        publish_bytes(self.group.area, self.group.payload / 'projection.sha256', name.encode('ascii'))
 
     def select_target(self, target, *, first):
         changed = self.conn.execute('UPDATE binding SET target=?,first=? WHERE target IS NULL',

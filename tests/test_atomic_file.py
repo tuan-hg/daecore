@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import _atomic_file, operation_files
+from daecore import _atomic_file
+from daecore.operation_files import work_area
 from daecore.relay_support import home_location
 
 
@@ -86,12 +87,10 @@ _atomic_file.atomic_write_bytes(dest, b'new unpublished value')
 
 @pytest.mark.parametrize('orphan_publications', [0, 16])
 def test_full_operation_capacity_still_allows_a_durable_release_write(tmp_path, monkeypatch, orphan_publications):
-    from daecore import operation_files
-
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(operation_files, '_MAX_GROUPS', 3)
+    monkeypatch.setattr(work_area, 'MAX_GROUPS', 3)
     for _ in range(3):
-        with operation_files.WorkArea(tmp_path).allocate('receive', state='resumable', reason='approved receive') as group:
+        with work_area.WorkArea(tmp_path).allocate('receive', state='resumable', reason='approved receive') as group:
             group.payload.write_bytes(b'encrypted input')
     for number in range(orphan_publications):
         (tmp_path / 'work' / f'atomic-file-{number:032x}.tmp').write_bytes(b'interrupted')
@@ -102,14 +101,14 @@ def test_full_operation_capacity_still_allows_a_durable_release_write(tmp_path, 
 
 
 def test_atomic_publication_does_not_wait_for_operation_collection(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     area = WorkArea(tmp_path)
     with area.allocate('snapshot', state='retained', reason='another operation owns this work'):
         pass
     with ThreadPoolExecutor(max_workers=1) as executor:
-        with area._guard():
+        with area.folder.allocating():
             result = executor.submit(_atomic_file.atomic_write_bytes, tmp_path / 'state.json', b'new')
             assert result.result(timeout=1), 'unrelated collection blocked state publication'
     assert (tmp_path / 'state.json').read_bytes() == b'new'
@@ -225,8 +224,8 @@ def test_posix_publication_state_is_private_and_survives_runtime_directory_chang
 
 
 def test_interrupted_publications_do_not_consume_operation_slots(tmp_path, monkeypatch):
-    monkeypatch.setattr(operation_files, '_MAX_GROUPS', 2)
-    area = operation_files.WorkArea(tmp_path)
+    monkeypatch.setattr(work_area, 'MAX_GROUPS', 2)
+    area = work_area.WorkArea(tmp_path)
     area.root.mkdir()
     for number in range(5):
         (area.root / f'atomic-file-{number:032x}.tmp').write_bytes(b'interrupted')

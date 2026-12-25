@@ -81,7 +81,7 @@ ALLOWED: dict[str, set[str]] = {
     # Serving and installation both activate the selected runtime's measured document reader.
     "(root):decoder_activation": {"document_extraction"},
     # Runtime access enrollment journals its grants and operates the native decoder profile.
-    "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction", "operation_files"},
+    "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction"},
     "(root):decoder_tree": {"operation_files"},
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
@@ -178,7 +178,7 @@ ALLOWED: dict[str, set[str]] = {
     "doctor": {"assurance", "assurance_runtime", "backup"},
     # Native decoders run in bounded child processes with managed projection files.
     "document_extraction": {"_atomic_file", "subprocesses", "operation_files"},
-    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "operation_files",
+    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses",
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     "memory": {

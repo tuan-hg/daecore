@@ -171,7 +171,7 @@ class RollbackSnapshotFamily:
 
     def allocate(self, root: Path, journal_id: str):
         """Create work before snapshot bytes; retain before the first mutation."""
-        from daecore.operation_files import WorkArea
+        from daecore.operation_files.work_area import WorkArea
 
         path = self.rollback_dir_path(root, journal_id)
         if file_probe.path_exists(path):
@@ -185,7 +185,8 @@ class RollbackSnapshotFamily:
     def read(self, root: Path, journal_id: str):
         """Join the snapshot lifetime before reading its immutable payload."""
         from daecore._exclusive_lock import LockHeldError
-        from daecore.operation_files import WorkArea, WorkError
+        from daecore.operation_files.results import WorkError
+        from daecore.operation_files.work_area import WorkArea
 
         path = self.rollback_dir_path(root, journal_id)
         context = WorkArea(root).read_payload(path.parent)
@@ -199,7 +200,8 @@ class RollbackSnapshotFamily:
     def release(self, root: Path, journal_id: str):
         """Release a proved completion; busy readers leave a retryable result."""
         from daecore._exclusive_lock import LockHeldError
-        from daecore.operation_files import WorkArea, WorkError, WorkResult
+        from daecore.operation_files.results import WorkError, WorkResult
+        from daecore.operation_files.work_area import WorkArea
 
         area = WorkArea(root)
         path = self.rollback_dir_path(root, journal_id)

@@ -62,7 +62,7 @@ def test_index_inspection_failure_does_not_suppress_other_index_cleanup(tmp_path
 
 def test_external_collection_failure_preserves_completed_home_cleanup_receipts(tmp_path, monkeypatch):
     from daecore import _atomic_file
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     with WorkArea(tmp_path).allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
         group.payload.write_bytes(b'disposable')
@@ -147,7 +147,7 @@ def test_preview_refuses_an_identical_replacement_file(tmp_path):
 
 
 def test_malformed_work_is_an_incomplete_plan_and_never_a_clean_home(tmp_path):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     with WorkArea(tmp_path).allocate('snapshot', state='retained', reason='keep recovery bytes') as group:
         group.payload.write_bytes(b'keep')
@@ -374,7 +374,7 @@ def test_execute_prune_skips_on_permission_error_and_continues(tmp_path, monkeyp
 
 
 def test_interrupted_work_removal_keeps_its_release_record_for_retry(tmp_path, monkeypatch):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     with WorkArea(tmp_path).allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
         group.payload.mkdir()
@@ -577,10 +577,10 @@ def test_an_audit_that_cannot_be_made_durable_prevents_removal(tmp_path, monkeyp
 
 
 def test_cleanup_can_release_a_full_work_area_without_another_operation_slot(tmp_path, monkeypatch):
-    from daecore import operation_files
+    from daecore.operation_files import work_area
 
-    monkeypatch.setattr(operation_files, '_MAX_GROUPS', 3)
-    area = operation_files.WorkArea(tmp_path)
+    monkeypatch.setattr(work_area, 'MAX_GROUPS', 3)
+    area = work_area.WorkArea(tmp_path)
     groups = []
     for _ in range(3):
         with area.allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
@@ -826,7 +826,8 @@ def test_a_replaced_audit_log_is_searched_with_persisted_progress_in_small_pages
 
 @pytest.mark.parametrize('change', ['replace', 'truncate'])
 def test_audit_relocation_or_truncation_cannot_strand_independent_cleanup(tmp_path, monkeypatch, change):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import collection
+    from daecore.operation_files.work_area import WorkArea
 
     audit = tmp_path / 'prune_audit.jsonl'
     history = (json.dumps({'kind': 'earlier', 'reason': 'x' * 1024}) + '\n').encode()
@@ -859,7 +860,7 @@ def test_audit_relocation_or_truncation_cannot_strand_independent_cleanup(tmp_pa
     with area.allocate('snapshot', reason='independent disposable copy', cleanup_on_exit=False) as group:
         group.payload.write_bytes(b'disposable')
     for _ in range(2):
-        report = janitor.execute_prune([], audit_path=audit, owner_collections=((area.root, area.collect),))
+        report = janitor.execute_prune([], audit_path=audit, owner_collections=((area.root, lambda: collection.collect_area(area)),))
         assert not report['errors'] and report['deferred'] == 0, report
         assert not group.path.exists(), 'pending audit work blocked the independent owner'
     events = [json.loads(line) for line in audit.read_bytes().splitlines()]
@@ -871,7 +872,7 @@ def test_audit_relocation_or_truncation_cannot_strand_independent_cleanup(tmp_pa
 
 
 def test_audit_writer_and_reader_accept_the_same_bounded_owner_batch(tmp_path):
-    from daecore.operation_files import WorkResult
+    from daecore.operation_files.results import WorkResult
 
     count = 4097
     audit = tmp_path / 'prune_audit.jsonl'

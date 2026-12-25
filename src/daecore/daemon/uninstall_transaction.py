@@ -22,13 +22,13 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockFault, lock_fault
+from daecore.file_replace import sync_parent
 from daecore.lifecycle_gate import (
     LifecycleMode,
     acquire_host_config_lease,
     acquire_lifecycle_lease,
     lifecycle_state_dir,
 )
-from daecore.operation_files import sync_parent
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (

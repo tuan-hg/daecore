@@ -1718,7 +1718,7 @@ def _held_open(path: Path):
 def test_reading_more_files_starts_no_more_git_processes_or_copies(tmp_path, monkeypatch, route):
     import subprocess
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.server.lifecycle import ServingContext
     from tests._helpers.git import run_git
 

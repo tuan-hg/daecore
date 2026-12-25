@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from daecore._exclusive_lock import LockHeldError
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 
 
 @contextmanager

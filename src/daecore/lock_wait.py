@@ -18,21 +18,24 @@ def pauses(seconds: float) -> Iterator[bool]:
         yield True
 
 
+def when_free[Result](operation: Callable[[], Result], *, seconds: float) -> Result:
+    """``operation()``, tried again while a lock it needs is held; after ``seconds`` the last LockHeldError is raised."""
+    tries = pauses(seconds)
+    while True:
+        try:
+            return operation()
+        except LockHeldError:
+            if not next(tries, False):
+                raise
+
+
 @contextmanager
 def entered_when_free[Held](
     enter: Callable[[], AbstractContextManager[Held]], *, seconds: float,
 ) -> Iterator[Held]:
-    """Enter ``enter()``, trying again while its lock is held; after ``seconds`` the last LockHeldError is raised."""
-    tries = pauses(seconds)
+    """Enter ``enter()`` as :func:`when_free` calls it, and leave it at the end."""
     with ExitStack() as held:
-        while True:
-            try:
-                value = held.enter_context(enter())
-                break
-            except LockHeldError:
-                if not next(tries, False):
-                    raise
-        yield value
+        yield when_free(lambda: held.enter_context(enter()), seconds=seconds)
 
 
-__all__ = ['entered_when_free', 'pauses']
+__all__ = ['entered_when_free', 'pauses', 'when_free']

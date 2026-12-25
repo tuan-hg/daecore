@@ -28,7 +28,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def publish_checked(homes):
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
     from daecore.security.key_material import derive_index_key
     from daecore.storage.index.snapshots import ProjectionUndo
     from daecore.transfer.journal import ROLLBACK_FAMILY

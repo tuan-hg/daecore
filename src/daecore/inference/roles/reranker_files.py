@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from daecore.file_replace import replace_file
 from daecore.inference.model.assets import (
     ArtifactFile,
     ModelAssetsReadOnly,
@@ -21,7 +22,6 @@ from daecore.inference.sequence_budget import (
     tokenizer_identity_fingerprints,
     tokenizer_post_processor_fingerprint,
 )
-from daecore.operation_files import replace_file
 
 # Passage sizes ask for the tokenizer often, and fingerprinting a multi-MB JSON each time is avoidable. The file
 # identity guards only this process's memory of it: a fresh process always fingerprints once.

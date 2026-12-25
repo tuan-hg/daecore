@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from daecore.operation_files import WorkError
+from daecore.operation_files.results import WorkError
 from daecore.private_files import control_directory
 
 from ._diagnostic_records import (
@@ -23,7 +23,7 @@ def phase_name(record: Diagnostic, *, closed: bool = False) -> Path:
 
 
 def publish_phase(record: Diagnostic, *, closed: bool = False) -> Diagnostic:
-    from daecore._durable_file import durable_replace
+    from daecore.file_replace import durable_replace
 
     target = phase_name(record, closed=closed)
     if record.path == target:
@@ -47,7 +47,7 @@ def resume_record(record: Diagnostic) -> Diagnostic:
 def move_members(record: Diagnostic) -> Diagnostic:
     from contextlib import ExitStack
 
-    from daecore._durable_file import durable_replace
+    from daecore.file_replace import durable_replace
     from daecore.storage.index.key import resolve_index_key
     from daecore.storage.index.pointer import catalog_paths
     from daecore.storage.index.shared_objects import SharedObjects

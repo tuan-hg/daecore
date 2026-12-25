@@ -143,10 +143,11 @@ def _source_refusal(source: Path) -> tuple[str, str] | None:
 
 def work_refusal(source: Path) -> tuple[str, str] | None:
     """Why unfinished work in ``source`` stops the move, if any does."""
-    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operation_files.observation import require_no_work
+    from daecore.operation_files.results import WorkError
 
     try:
-        WorkArea(source).require_relocation_ready()
+        require_no_work(source)
     except (OSError, WorkError) as exc:
         return (f'operation work prevents relocation: {exc}',
                 'Finish pending operations and allow automatic cleanup to complete, then retry. '

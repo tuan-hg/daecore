@@ -1071,7 +1071,7 @@ class TransferHomes:
 
     def capture_snapshot(self, export_id, created_at):
         from daecore.config import load_config
-        from daecore.operation_files import WorkArea
+        from daecore.operation_files.work_area import WorkArea
         from daecore.security.key_material import derive_transfer_key, resolve_master
         from daecore.transfer.export_payload import ExportManifest
         from daecore.transfer.snapshot import capture_source_snapshot

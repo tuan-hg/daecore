@@ -10,7 +10,7 @@ from pathlib import Path
 from daecore import file_probe, held_lock, private_files, relay_payload
 from daecore.daemon.runtime import _relay_link
 from daecore.daemon.runtime._custody import RuntimeCustodyError
-from daecore.operation_files import sync_parent
+from daecore.file_replace import sync_parent
 from daecore.relay_payload import MANIFEST
 from daecore.relay_support.runtime_selection import (
     installed_distribution_evidence,

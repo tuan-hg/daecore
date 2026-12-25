@@ -9,7 +9,7 @@ from daecore import home_pointer
 from daecore.daemon.relocation import coordinator, mover, planning
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from tests._helpers.work_records import held_until_found_busy
 
 # These tests are about the copy; on one drive a move renames the folder unless told otherwise.

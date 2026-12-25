@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore.document_formats import READER_PACKAGES
 from daecore.file_read import open_checked_regular
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from daecore.private_files import control_directory, create_private_directory
 
 _OPEN_TOGETHER = 8

@@ -718,20 +718,20 @@ def test_a_write_that_loses_its_file_to_another_program_tries_again_on_the_newer
     was saved and tries again, and stops with the file as that program left it when it never holds still."""
     import json
 
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files import publication
 
     wired.claude_mcp.write_text('{"numStartups": 0}', encoding='utf-8')
     resolved = _reviewed('claude')
-    publish = WorkArea.publish_bytes
+    publish = publication.publish_bytes
     saves = []
 
-    def saved_first(self, destination, payload, **options):
+    def saved_first(area, destination, payload, **options):
         if Path(destination).resolve() == wired.claude_mcp.resolve() and len(saves) < losses:
             saves.append(destination)
             wired.claude_mcp.write_text(json.dumps({'numStartups': len(saves)}), encoding='utf-8')
-        return publish(self, destination, payload, **options)
+        return publish(area, destination, payload, **options)
 
-    monkeypatch.setattr(WorkArea, 'publish_bytes', saved_first)
+    monkeypatch.setattr(publication, 'publish_bytes', saved_first)
 
     assert cli.apply_setup_plan(resolved) == (0 if losses == 1 else 1)
 

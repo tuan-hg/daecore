@@ -108,7 +108,7 @@ def forget_home(home: Path) -> bool:
 
 def _publish(record: bytes | None) -> None:
     from daecore._atomic_file import publish_bytes
-    from daecore.operation_files import sync_parent
+    from daecore.file_replace import sync_parent
     from daecore.private_files import control_directory
 
     pointer = home_location.home_pointer_path()

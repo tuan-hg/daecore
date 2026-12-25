@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import disk_capacity, file_probe, term
 from daecore.file_read import open_checked_regular
-from daecore.operation_files import WorkError
+from daecore.operation_files.publication import withdraw_if_unchanged
+from daecore.operation_files.results import WorkError
 from daecore.transfer.capacity import check_import_space
 from daecore.transfer.completion import (
     finish_job,
@@ -147,7 +148,7 @@ class _Attempt:
                 outcome = _cleanup(self.home, group, terminal, outcome)
         if not outcome.verified or outcome.cleanup_incomplete:
             return outcome
-        return _dispose(self, area, (original, digest), outcome)
+        return _dispose(self, (original, digest), outcome)
 
     def failure(self, reason, code, repair=None):
         if code == 'reopen_failed':
@@ -285,7 +286,7 @@ def _cleanup(home, group, terminal, outcome):
     return replace(outcome, cleanup_incomplete=cleanup)
 
 
-def _dispose(attempt, area, authenticated, outcome):
+def _dispose(attempt, authenticated, outcome):
     original, file_sha256 = authenticated
     offer_delete, file, report, progress = attempt.offer_delete, attempt.file, attempt.report, attempt.progress
     try:
@@ -297,8 +298,8 @@ def _dispose(attempt, area, authenticated, outcome):
         if file_sha256 is None:
             raise RuntimeError('completed import has no authenticated file digest')
         report('Checking the file before deletion', None)
-        removed = area.withdraw_if_unchanged(
-            file, original, sha256=file_sha256,
+        removed = withdraw_if_unchanged(
+            attempt.home, file, original, sha256=file_sha256,
             on_bytes=(lambda done, total: report('Checking the file before deletion', (done, total))) if progress else None,
         )
     except (OSError, WorkError, RuntimeError) as exc:

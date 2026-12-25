@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import disk_capacity, file_probe, term
 from daecore._exclusive_lock import LockHeldError
-from daecore.operation_files import PublicationUnsupportedError, WorkArea, WorkError
+from daecore.operation_files import collection
+from daecore.operation_files.publication import PublicationUnsupportedError, staged_file
+from daecore.operation_files.results import WorkError
+from daecore.operation_files.work_area import WorkArea
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
     ExportOutcome,
@@ -89,9 +92,9 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
         candidate = next(export_destinations(folder, utc_now().astimezone().date()))
         area = WorkArea.for_publication(home, candidate, in_destination=True)
         if file_probe.path_exists(area.root):
-            for registered in WorkArea(home).publication_areas():
+            for registered in WorkArea(home).external_areas():
                 if registered.root == area.root:
-                    registered.collect()
+                    collection.collect_area(registered)
                     break
         _require_folder_space(folder, 0)
         try:
@@ -129,7 +132,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                     report('Writing the export file', (done, size))
 
                 wrote(0)
-                with area.atomic_file() as staged:
+                with staged_file(area) as staged:
                     writer = ExportFileWriter(staged.handle, code, cost=kdf_cost, on_bytes=wrote if progress else None)
                     file_sha256 = write_export_payload(writer, manifest, snapshot.member_lines())
                     report('Saving the export file', None)

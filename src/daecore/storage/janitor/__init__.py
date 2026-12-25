@@ -10,7 +10,8 @@ import dataclasses
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-from daecore.operation_files import WorkArea, WorkError, WorkResult
+from daecore.operation_files import collection
+from daecore.operation_files.results import WorkResult
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
@@ -29,21 +30,10 @@ def plan_prune(
         dataclasses.replace(action, preimage=_artifacts.preimage(action.path))
         for action in planned
     ), outcomes=planned.outcomes)
-    primary = WorkArea(home)
-    areas = [primary]
-    try:
-        areas.extend(primary.publication_areas())
-    except (OSError, WorkError) as exc:
-        actions.outcomes.append(WorkResult(primary.root, 'failed', f'publication inspection: {exc}'))
-    for area in areas:
-        try:
-            actions.extend(PruneAction(candidate.path, 'work_group', candidate.reason, 0,
-                                      owner_home=home, work=candidate, size_known=False)
-                           for candidate in area.planned_removals())
-        except TimeoutError as exc:
-            actions.outcomes.append(WorkResult(area.root, 'deferred', f'work inspection: {exc}'))
-        except (OSError, WorkError) as exc:
-            actions.outcomes.append(WorkResult(area.root, 'failed', f'work inspection: {exc}'))
+    removals, uninspected = collection.preview(home)
+    actions.extend(PruneAction(removal.path, 'work_group', removal.reason, 0,
+                               owner_home=home, work=removal, size_known=False) for removal in removals)
+    actions.outcomes.extend(uninspected)
     return actions
 
 
@@ -58,24 +48,10 @@ def execute_prune(
 
 
 def _execute_actions(actions, owner_collections):
-    from daecore._exclusive_lock import LockHeldError
-
     results = list(actions.outcomes) if isinstance(actions, PrunePlan) else []
     results.extend(_artifacts.remove_owned([action for action in actions if action.work is None]))
-    for action in actions:
-        if action.work is not None and action.owner_home is not None:
-            try:
-                primary = WorkArea(action.owner_home)
-                area = primary if action.work.path.parent == primary.root else next(
-                    (area for area in primary.publication_areas() if area.root == action.work.path.parent), None,
-                )
-                result = (area.remove(action.work) if area is not None else
-                          WorkResult(action.path, 'changed', 'publication boundary is no longer registered'))
-            except LockHeldError:
-                result = WorkResult(action.path, 'deferred', 'the work owner or a reader is active')
-            except (OSError, WorkError) as exc:
-                result = WorkResult(action.path, 'failed', str(exc))
-            results.append(result)
+    results.extend(collection.remove(action.owner_home, action.work) for action in actions
+                   if action.work is not None and action.owner_home is not None)
     results.extend(_collect_owners(owner_collections))
     return results, {action.path: action for action in actions}
 
@@ -102,11 +78,10 @@ def released_work(home: Path) -> tuple[WorkResult, ...]:
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     from daecore._atomic_file import collect_publication_work
 
-    area = WorkArea(home)
+    work = Path(home) / 'work'
     return tuple(_collect_owners((
-        (area.root, area.collect),
-        (area.root, area.collect_publications),
-        (area.root, collect_publication_work),
+        (work, lambda: collection.collect(home)),
+        (work, collect_publication_work),
     )))
 
 

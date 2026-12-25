@@ -123,19 +123,19 @@ def test_a_deferred_retry_keeps_the_real_failure_on_record(tmp_path):
 
 
 def test_an_unsaved_task_outcome_does_not_skip_other_reserved_callbacks(tmp_path, monkeypatch):
-    from daecore import operation_files
+    from daecore.operation_files import publication
 
     path = tmp_path / 'scheduler_state.json'
     scheduler = Scheduler(path)
     ran = []
-    replace_file = operation_files.replace_file
+    replace_file = publication.replace_file
 
     def refuse_outcome(source, destination, **options):
         if destination == path and path.exists():
             raise PermissionError('outcome write unavailable')
         return replace_file(source, destination, **options)
 
-    monkeypatch.setattr(operation_files, 'replace_file', refuse_outcome)
+    monkeypatch.setattr(publication, 'replace_file', refuse_outcome)
 
     def fail():
         raise OSError('first owner failed')

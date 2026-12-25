@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import runtime
-from daecore.operation_files import WorkArea
+from daecore.operation_files.work_area import WorkArea
 from daecore.setup.assurance_provider import inspect_host_integrations
 from daecore.setup.hosts import HOST_KEYS
 from tests._helpers.setup import run_host_setup

@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore._atomic_file import atomic_write_bytes
-from daecore.operation_files import sync_parent
+from daecore.file_replace import sync_parent
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 

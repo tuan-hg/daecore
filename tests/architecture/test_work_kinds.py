@@ -8,11 +8,11 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 
-from daecore.operation_files import WORK_KINDS
+from daecore.operation_files.work_area import WORK_KINDS
 from tests.architecture import _census
 
 # Calls whose kind is a parameter, filled in by callers this census reads directly.
-_KIND_FORWARDERS = frozenset({'operation_files/__init__.py', 'operations/rollback_snapshot.py'})
+_KIND_FORWARDERS = frozenset({'operation_files/work_area.py', 'operations/rollback_snapshot.py'})
 
 
 def _module_strings(tree: ast.Module) -> dict[str, str]:
@@ -59,5 +59,5 @@ def _created_kinds() -> tuple[set[str], set[str]]:
 def test_registered_work_kinds_match_what_the_source_creates():
     kinds, dynamic = _created_kinds()
     assert dynamic == _KIND_FORWARDERS
-    assert sorted(kinds - WORK_KINDS) == [], 'register these kinds in operation_files/_records.py'
+    assert sorted(kinds - WORK_KINDS) == [], 'register these kinds in operation_files/work_area.py'
     assert sorted(WORK_KINDS - kinds) == [], 'no source creates these registered kinds any more'

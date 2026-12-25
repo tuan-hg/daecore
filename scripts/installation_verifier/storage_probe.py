@@ -87,7 +87,7 @@ def checkpoint_digest(path: Path) -> str:
 
 def inspect_retirement(home: Path, root: Path, predecessor: Path, identity) -> dict:
     """A renamed runtime is still retained until its detached directory is gone."""
-    from daecore.operation_files import WorkArea
+    from daecore.operation_files.work_area import WorkArea
 
     locations = []
 
@@ -102,7 +102,7 @@ def inspect_retirement(home: Path, root: Path, predecessor: Path, identity) -> d
 
     inspect(predecessor)
     area = WorkArea(home)
-    for work in (area, *area.publication_areas()):
+    for work in (area, *area.external_areas()):
         _inside(work.root, root)
         if not work.root.exists():
             continue

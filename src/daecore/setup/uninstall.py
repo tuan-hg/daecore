@@ -21,7 +21,7 @@ from typing import Any
 from daecore import exception_text
 from daecore._atomic_file import publish_bytes
 from daecore.exception_text import SINCE_REVIEW
-from daecore.operation_files import PreimageChanged, require_preimage
+from daecore.file_replace import PreimageChanged, require_preimage
 from daecore.sentinel.header import parse_header_ownership
 from daecore.sentinel.types import SentinelKey
 from daecore.setup.hosts import shares_file

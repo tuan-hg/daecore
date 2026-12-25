@@ -462,7 +462,7 @@ incompatible or invalid evidence leaves the installation blocked with an action
 rather than letting generic lock deletion reopen partially replaced data.
 
 Temporary operation files live in
-[leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/__init__.py).
+[leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/work_area.py).
 The owning operation decides when a dependency ends, and bounded restartable
 cleanup runs only inside that area without assuming a dead process's recovery
 evidence expired. `daecore status -v` names retained files needing attention,

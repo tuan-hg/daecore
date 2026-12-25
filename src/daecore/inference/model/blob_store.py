@@ -19,9 +19,9 @@ from daecore import file_probe
 from daecore._exclusive_lock import acquire_lease
 from daecore.digests import is_sha256
 from daecore.file_read import copy_bounded_regular
+from daecore.file_replace import replace_file
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
-from daecore.operation_files import replace_file
 from daecore.paths import models_home
 from daecore.private_files import control_directory
 
