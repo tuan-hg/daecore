@@ -2,122 +2,58 @@
 
 The generation lease fails fast. That is right between two automatic builders,
 whose work runs again on its own, but wrong for a manual `daecore refresh` that
-meets one. This record is the operator's signal to other processes: automatic
+meets one. The command holds this lock for as long as it works. Automatic
 builds see it at their cancellation points and give up the lease, keeping their
-candidate, and the daemon starts no new index work while it is there. Its
-removal is the signal to resume. A dead owner's record is inactive, so a crash
-can never switch automatic synchronization off.
+candidate, and the service starts no new index work until the lock is free. The
+system frees it with its process, so a crash never leaves automatic work off.
 """
 from __future__ import annotations
 
-import json
-import os
-import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from daecore._exclusive_lock import LockHeldError, acquire_lease, read_holder, record_holder
+from daecore.lock_wait import entered_when_free
 from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
-_BUILD_PRIORITY_SCHEMA = 1
-BUILD_PRIORITY_FILENAME = 'build-priority.json'
-
-
-class BuildPriorityFenceError(RuntimeError):
-    """The operator-priority fence cannot be interpreted safely."""
+_CLAIM_SECONDS = 1.0
+_held_here = False
 
 
 def build_priority_path() -> Path:
     from daecore.paths import home
 
-    return home() / BUILD_PRIORITY_FILENAME
-
-
-def _read_build_priority_owner() -> int | None:
-    """The fence owner's pid, or ``None`` when no fence exists.
-
-    A present fence that this runtime cannot interpret is a hard refusal. It
-    may belong to a live side-by-side runtime, so treating it as absent would
-    allow two builders to mutate the index concurrently.
-    """
-    path = build_priority_path()
-    try:
-        text = path.read_text(encoding='utf-8')
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError) as exc:
-        raise BuildPriorityFenceError(
-            f'cannot read manual build-priority fence at {path}'
-        ) from exc
-    try:
-        payload = json.loads(text)
-    except (TypeError, ValueError) as exc:
-        raise BuildPriorityFenceError(
-            f'manual build-priority fence at {path} is malformed'
-        ) from exc
-    if (
-        not isinstance(payload, dict)
-        or type(payload.get('schema')) is not int
-        or payload['schema'] != _BUILD_PRIORITY_SCHEMA
-    ):
-        raise BuildPriorityFenceError(
-            f'manual build-priority fence at {path} uses an unsupported schema'
-        )
-    if type(payload.get('pid')) is not int or payload['pid'] <= 0:
-        raise BuildPriorityFenceError(
-            f'manual build-priority fence at {path} has no valid owner pid'
-        )
-    return payload['pid']
+    return home() / 'build-priority.lock'
 
 
 def manual_build_priority_requested_by_other() -> bool:
-    """True while a LIVE process other than this one holds the fence.
-
-    The probe every automatic builder consults — at cooperative cancellation
-    boundaries and at daemon admission. A dead owner's fence is inactive (the
-    stale file is reclaimed by the next fence writer), and a process never
-    observes its own fence, so the prioritized build runs the same pipeline
-    without self-cancelling.
-    """
-    owner = _read_build_priority_owner()
-    if owner is None or owner == os.getpid():
+    """Whether another process has priority now. The one that has it asks too, and never stops its own build."""
+    if _held_here:
         return False
-    from daecore.relay_support.processes import pid_is_alive
-
-    return pid_is_alive(owner)
+    try:
+        with acquire_lease(build_priority_path(), exclusive=False, create=False):
+            return False
+    except FileNotFoundError:
+        return False
+    except LockHeldError:
+        return True
 
 
 @contextmanager
 def manual_build_priority(reason: str = 'manual refresh'):
-    """Hold the operator-priority fence for the duration of a manual build.
-
-    Refuses when another LIVE process already holds it (two simultaneous
-    manual refreshes still serialize on the generation lease; the second one
-    keeping its own fence up would deadlock both against the daemon).
-    A stale fence (dead owner) is silently reclaimed.
-    """
-    if manual_build_priority_requested_by_other():
-        raise GenerationLeaseHeldError(
-            'another process already holds manual build priority '
-            f'({build_priority_path()})'
-        )
+    """Go before automatic builds for as long as this lasts. Refused while another process has priority."""
+    global _held_here
     path = build_priority_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    from daecore._atomic_file import atomic_write_bytes
-
-    payload = json.dumps({
-            'schema': _BUILD_PRIORITY_SCHEMA,
-            'pid': os.getpid(),
-            'reason': str(reason),
-            'created_at': time.time(),
-    }, sort_keys=True).encode('utf-8') + b'\n'
-    if not atomic_write_bytes(path, payload):
-        raise BuildPriorityFenceError(
-            f'could not publish manual build-priority fence at {path}'
-        )
-    try:
-        yield
-    finally:
+    with ExitStack() as held:
         try:
-            path.unlink()
-        except OSError:
-            pass
+            # A check has the lock for an instant, so the first refusal does not mean that a command holds it.
+            lock = held.enter_context(entered_when_free(lambda: acquire_lease(path, exclusive=True), seconds=_CLAIM_SECONDS))
+        except LockHeldError as exc:
+            raise GenerationLeaseHeldError(f'{read_holder(path) or "another process"} has build priority') from exc
+        record_holder(lock, reason)
+        _held_here = True
+        try:
+            yield
+        finally:
+            _held_here = False

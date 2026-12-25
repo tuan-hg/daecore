@@ -46,12 +46,9 @@ _INDEX_MUTATION_UNITS = frozenset({
 def _manual_priority_blocks(name: str) -> bool:
     """True when a live manual refresh holds build priority over ``name``.
 
-    Refusal here rides the existing maintenance-refusal retry semantics: the
-    deferred work retries after the fence clears — automatic synchronization
-    resumes by itself, nothing is toggled. A failed check raises, and the
-    caller keeps admission closed: an unreadable or future-schema fence may
-    belong to a side-by-side runtime, so uncertainty cannot authorize a
-    competing mutation.
+    The deferred work retries once the command ends, so automatic
+    synchronization resumes by itself. A check that fails raises, and the
+    caller keeps admission closed.
     """
     if name not in _INDEX_MUTATION_UNITS:
         return False

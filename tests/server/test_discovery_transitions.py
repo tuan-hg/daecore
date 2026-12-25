@@ -376,6 +376,7 @@ def _contend_during_sync(monkeypatch, phase, release):
 def test_sync_asks_daecore_to_pause_then_checks_once_the_index_is_free(monkeypatch, phase):
     import threading
 
+    from daecore._exclusive_lock import exclusive_lock_held
     from daecore.storage.index.generations.build_priority import build_priority_path
     from daecore.sync.catchup import catch_up_all
 
@@ -392,7 +393,7 @@ def test_sync_asks_daecore_to_pause_then_checks_once_the_index_is_free(monkeypat
 
         def waiting(limit):
             # Sync holds operator priority while it waits; the update lets go at its next save point.
-            waits.append(build_priority_path().exists())
+            waits.append(exclusive_lock_held(build_priority_path()))
             if phase == 'file':
                 assert closed
             release.set()

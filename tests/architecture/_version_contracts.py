@@ -191,13 +191,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='rebuild', disposition='current',
-        test_owner='tests/storage/test_index_build_priority.py', rows={
-            'src/daecore/storage/index/generations/build_priority.py:_BUILD_PRIORITY_SCHEMA':
-                'retrieval.manual-build-priority',
-        },
-    ),
-    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/storage/test_index_diagnostics.py', rows={
             'src/daecore/storage/index/_diagnostic_records.py:SCHEMA': 'retrieval.failed-index-evidence',

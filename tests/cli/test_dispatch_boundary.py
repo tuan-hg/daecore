@@ -402,37 +402,17 @@ def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     assert candidate.read_bytes() == b'unfinished candidate evidence'
 
 
-@pytest.mark.parametrize(
-    ('error_name', 'heading'),
-    [
-        ('generation', 'Index control file uses an unsupported format'),
-        ('priority', 'Index build priority could not be verified'),
-    ],
-)
-def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
-    crash_home,
-    monkeypatch,
-    capsys,
-    error_name,
-    heading,
-):
-    from daecore.storage.index.generations.build_priority import BuildPriorityFenceError
+def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(crash_home, monkeypatch, capsys):
     from daecore.storage.index.pointer import GenerationSchemaError
 
-    error = (
-        GenerationSchemaError('future pointer schema')
-        if error_name == 'generation'
-        else BuildPriorityFenceError('future fence schema')
-    )
-
     def _refuse(_args):
-        raise error
+        raise GenerationSchemaError('future pointer schema')
 
     code = _run_main_with(_refuse, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
 
     assert code == 1
-    assert heading in err
+    assert 'Index control file uses an unsupported format' in err
     assert 'daecore doctor' in err
     assert 'daecore refresh' not in err
     assert 'unexpected error' not in err

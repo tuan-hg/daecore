@@ -159,6 +159,7 @@ def test_add_registers_and_builds(tmp_path, capsys):
 def test_add_waits_for_daecore_to_let_go_of_the_index_then_builds(tmp_path, monkeypatch, capsys):
     import threading
 
+    from daecore._exclusive_lock import exclusive_lock_held
     from daecore.cli.commands.retrieval import refresh_reporting
     from daecore.config import load_config
     from daecore.storage.index.generations.build_priority import build_priority_path
@@ -180,7 +181,7 @@ def test_add_waits_for_daecore_to_let_go_of_the_index_then_builds(tmp_path, monk
 
     def waiting(_limit):
         # add holds operator priority while it waits; the update lets go at its next save point.
-        waits.append(build_priority_path().exists())
+        waits.append(exclusive_lock_held(build_priority_path()))
         release.set()
 
     monkeypatch.setattr(refresh_reporting, 'announce_build_wait', waiting)

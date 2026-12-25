@@ -1,112 +1,58 @@
-"""A build that a person starts goes before Daecore's own."""
+"""A build that a person starts goes before Daecore's own, for as long as its process works."""
 from __future__ import annotations
 
-import json
 import os
+import signal
 import subprocess
 import sys
 
 import pytest
 
-from daecore.storage.index.generations import build_priority
+from daecore import lock_wait
+from daecore._exclusive_lock import acquire_lease, exclusive_lock_held
+from daecore.storage.index.generations.build_priority import (
+    build_priority_path,
+    manual_build_priority,
+    manual_build_priority_requested_by_other,
+)
+from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 
-pytestmark = pytest.mark.usefixtures('generation_publication_authority')
-
-
-def test_manual_build_priority_fence_lifecycle(monkeypatch, tmp_path):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.storage.index.generations import build_priority
-
-    assert build_priority.manual_build_priority_requested_by_other() is False
-    with build_priority.manual_build_priority('manual refresh'):
-        assert build_priority.build_priority_path().exists()
-        # The holder itself never observes its own fence: the prioritized
-        # build runs the same pipeline without self-cancelling.
-        assert build_priority.manual_build_priority_requested_by_other() is False
-    assert not build_priority.build_priority_path().exists()
+pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'generation_publication_authority')
 
 
-def _build_fence_owned_by(monkeypatch, tmp_path, pid):
-    import json as _json
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.storage.index.generations import build_priority
-
-    build_priority.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
-    build_priority.build_priority_path().write_text(
-        _json.dumps({'schema': 1, 'pid': pid, 'reason': 'x', 'created_at': 0}), encoding='utf-8',
-    )
+def test_the_command_that_has_priority_does_not_stop_its_own_build():
+    assert not manual_build_priority_requested_by_other()
+    with manual_build_priority():
+        assert exclusive_lock_held(build_priority_path())
+        assert not manual_build_priority_requested_by_other()
+    assert not exclusive_lock_held(build_priority_path())
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='a Windows process object outlives its exit')
-def test_a_build_fence_whose_owner_exited_is_inactive_while_a_handle_keeps_its_pid(monkeypatch, tmp_path):
-    owner = subprocess.Popen([sys.executable, '-c', 'pass'])
-    owner.wait(timeout=60)
-    _build_fence_owned_by(monkeypatch, tmp_path, owner.pid)
-    assert build_priority.manual_build_priority_requested_by_other() is False
+def test_priority_ends_with_the_process_that_has_it():
+    """The other process is killed, so it cleans nothing up. Its number may soon belong to a program that runs for days."""
+    program = ('import os, sys\n'
+               'from daecore.storage.index.generations.build_priority import manual_build_priority\n'
+               "with manual_build_priority('manual refresh'):\n"
+               '    print(os.getpid(), flush=True)\n'
+               '    sys.stdin.read()\n')
+    other = subprocess.Popen([sys.executable, '-c', program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    with other:
+        holder = int(other.stdout.readline())
+        assert manual_build_priority_requested_by_other()
+        with pytest.raises(GenerationLeaseHeldError, match=f'manual refresh in process {holder} since .* has build priority'):
+            with manual_build_priority():
+                pytest.fail('two commands had priority at once')
+        os.kill(holder, signal.SIGTERM)
+    assert not manual_build_priority_requested_by_other()
+    with manual_build_priority():
+        pass
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='the System process refuses inspection')
-def test_a_build_fence_whose_owner_cannot_be_inspected_stays_active(monkeypatch, tmp_path):
-    _build_fence_owned_by(monkeypatch, tmp_path, 4)
-    assert build_priority.manual_build_priority_requested_by_other() is True
-
-
-def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
-    import json as _json
-    import os as _os
-
-    import pytest as _pytest
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.relay_support import processes
-    from daecore.storage.index.generations import build_priority, lease
-
-    build_priority.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
-    build_priority.build_priority_path().write_text(
-        _json.dumps({'schema': 1, 'pid': 999999, 'reason': 'x', 'created_at': 0}),
-        encoding='utf-8',
-    )
-
-    # A LIVE foreign owner is observed and refuses a second fence.
-    monkeypatch.setattr(processes, 'pid_is_alive', lambda pid: True)
-    assert build_priority.manual_build_priority_requested_by_other() is True
-    with _pytest.raises(lease.GenerationLeaseHeldError):
-        with build_priority.manual_build_priority():
-            pass
-
-    # A DEAD owner's fence is inactive and reclaimed by the next holder —
-    # a crashed refresh can never wedge automatic synchronization off.
-    monkeypatch.setattr(processes, 'pid_is_alive', lambda pid: False)
-    assert build_priority.manual_build_priority_requested_by_other() is False
-    with build_priority.manual_build_priority():
-        payload = _json.loads(
-            build_priority.build_priority_path().read_text(encoding='utf-8')
-        )
-        assert payload['pid'] == _os.getpid()
-
-
-@pytest.mark.parametrize('payload', [
-    {'schema': 2, 'pid': 123, 'reason': 'future'},
-    {'schema': build_priority._BUILD_PRIORITY_SCHEMA, 'pid': 0},
-    'malformed',
-])
-def test_manual_build_priority_refuses_an_unreadable_fence(
-    monkeypatch,
-    tmp_path,
-    payload,
-):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.storage.index.generations import build_priority
-
-    build_priority.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
-    build_priority.build_priority_path().write_text(
-        json.dumps(payload) if isinstance(payload, dict) else payload,
-        encoding='utf-8',
-    )
-
-    with pytest.raises(build_priority.BuildPriorityFenceError):
-        build_priority.manual_build_priority_requested_by_other()
-    with pytest.raises(build_priority.BuildPriorityFenceError):
-        with build_priority.manual_build_priority():
-            pass
+def test_a_check_at_the_same_moment_does_not_refuse_the_command(monkeypatch):
+    with manual_build_priority():
+        pass
+    check = acquire_lease(build_priority_path(), exclusive=False, create=False)
+    check.__enter__()
+    monkeypatch.setattr(lock_wait.time, 'sleep', lambda _seconds: check.__exit__(None, None, None))
+    with manual_build_priority():
+        assert exclusive_lock_held(build_priority_path())

@@ -218,30 +218,6 @@ def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
         assert admitted is True
 
 
-@pytest.mark.parametrize("failure", ["schema", "unreadable"])
-def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(monkeypatch, failure):
-    from daecore.daemon import quiescence
-    from daecore.storage.index.generations import build_priority
-
-    def _unknown_fence():
-        if failure == "unreadable":
-            raise OSError('priority check unavailable')
-        raise build_priority.BuildPriorityFenceError('unsupported fence schema')
-
-    monkeypatch.setattr(
-        build_priority,
-        'manual_build_priority_requested_by_other',
-        _unknown_fence,
-    )
-    controller = quiescence.MaintenanceQuiescenceController()
-
-    with controller.mutation_unit('automatic-index-build') as admitted:
-        assert admitted is False
-    monkeypatch.setattr(build_priority, 'manual_build_priority_requested_by_other', lambda: False)
-    with controller.mutation_unit('automatic-index-build') as admitted:
-        assert admitted is True
-
-
 def test_a_failing_priority_check_is_reported_once_per_failure(monkeypatch, caplog):
     from daecore.daemon import quiescence
     from daecore.storage.index.generations import build_priority
@@ -273,20 +249,19 @@ def test_a_failing_priority_check_is_reported_once_per_failure(monkeypatch, capl
         assert len(warnings()) == 2
 
 
-def test_unreadable_priority_file_defers_only_index_writes_until_recovery(isolated_daecore_home):
+def test_a_priority_lock_that_cannot_be_checked_defers_only_index_writes(isolated_daecore_home):
     from daecore.daemon import quiescence
     from daecore.storage.index.generations import build_priority
 
     path = build_priority.build_priority_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b'\xff')
-    with pytest.raises(build_priority.BuildPriorityFenceError):
+    path.mkdir(parents=True)
+    with pytest.raises(OSError):
         build_priority.manual_build_priority_requested_by_other()
     controller = quiescence.MaintenanceQuiescenceController()
     with controller.mutation_unit('automatic-index-build') as admitted:
         assert not admitted
     with controller.mutation_unit('native-memory-sync') as admitted:
         assert admitted
-    path.unlink()
+    path.rmdir()
     with controller.mutation_unit('automatic-index-build') as admitted:
         assert admitted

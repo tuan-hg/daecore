@@ -1,13 +1,12 @@
 """Manual refresh takes the generation lease between automatic file commits."""
 from __future__ import annotations
 
-import json
-import os
 import sys
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 
 import pytest
 
+from daecore._exclusive_lock import acquire_exclusive
 from daecore.retrieval import embedders
 from daecore.retrieval.build import state
 from daecore.retrieval.build.candidate_start import CandidateRequest
@@ -23,14 +22,10 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolate
 
 @contextmanager
 def _foreign_request():
-    # The pytest worker's parent is a live process distinct from this builder.
-    fence = build_priority.build_priority_path()
-    fence.write_text(json.dumps({'schema': 1, 'pid': os.getppid(), 'reason': 'manual refresh', 'created_at': 0}))
-    try:
+    # The build cannot tell this lock from another process's, because the command's own function did not take it.
+    with acquire_exclusive(build_priority.build_priority_path()):
         assert build_priority.manual_build_priority_requested_by_other()
         yield
-    finally:
-        fence.unlink()
 
 
 def test_private_build_checkpoints_share_the_same_priority_probe(tmp_path, monkeypatch):

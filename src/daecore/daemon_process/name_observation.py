@@ -118,7 +118,7 @@ def _cancellation_probe(stop_event):
             blocked = snapshot.requested or snapshot.durable_blocked
             try:
                 blocked = blocked or build_priority.manual_build_priority_requested_by_other()
-            except build_priority.BuildPriorityFenceError:
+            except OSError:
                 blocked = True
             next_check = now + 0.25
         return blocked

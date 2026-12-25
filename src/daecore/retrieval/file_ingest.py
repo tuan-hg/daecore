@@ -50,7 +50,6 @@ from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
 from daecore.storage.index import file_ledger
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 from daecore.storage.index.file_ledger import LedgerFile
-from daecore.storage.index.generations.build_priority import BuildPriorityFenceError
 from daecore.storage.index.generations.lease import GenerationLeaseHeldError
 from daecore.storage.index.generations.publication import (
     IndexIntegrityError,
@@ -68,7 +67,7 @@ class _PublicationRefused(RuntimeError):
 # After capture these failures stop the operation, even if they occurred on a single file.
 _OPERATION_FAILURES = (OSError, *DB_ERRORS, _PublicationRefused, EncryptedDbUnavailable, IndexKeyUnavailable, SchemaMismatchError,
                        EmbedderMismatchError, IndexIntegrityError, GenerationLeaseHeldError,
-                       GenerationSnapshotChangedError, BuildPriorityFenceError, PointerDurabilityError)
+                       GenerationSnapshotChangedError, PointerDurabilityError)
 # Limit only the extra work in flight. Larger files still take their ordinary turn.
 _PREPARE_BYTES = 256 * 1024
 

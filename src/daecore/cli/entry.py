@@ -83,7 +83,6 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.security.key_material import KeyMaterialUnavailableError
         from daecore.security.lock_state import StoreLockedError
         from daecore.storage.database import StoreFsUnsafeError
-        from daecore.storage.index.generations.build_priority import BuildPriorityFenceError
         from daecore.storage.index.generations.candidates import GenerationCandidateExistsError
         from daecore.storage.index.generations.lease import GenerationLeaseHeldError
         from daecore.storage.index.key import IndexKeyUnavailable
@@ -163,17 +162,6 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             detail=(
                 f'{exc}; no index files were changed. Run `daecore doctor`, '
                 'which says how to repair the index'
-            ),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore doctor', stream=sys.stderr)
-    elif isinstance(exc, BuildPriorityFenceError):
-        term.step(
-            'fail',
-            'Index build priority could not be verified',
-            detail=(
-                f'{exc}; the build did not start because another runtime may '
-                'own the index. Run `daecore doctor` before retrying'
             ),
             stream=sys.stderr,
         )
