@@ -352,6 +352,8 @@ workflow builds the newest `main` and runs installed checks on all three systems
 - a [published update](installed-verification.md#published-update) to this build,
   from the oldest release that updates start from and from the newest release
   before its version;
+- Clippy on Core on each system, and the licenses and sources of Core's Rust
+  crates;
 - the one-line installer and first setup of the newest Daecore on PyPI, in the
   account's own home with the system's own key storage.
 

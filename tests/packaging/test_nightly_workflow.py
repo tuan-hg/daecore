@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import tomllib
 
 import relay_matrix
 import release_run
@@ -10,6 +11,7 @@ from installation_verifier import profiles
 
 from tests.packaging.test_ci_workflow_policy import (
     PUBLISH_WORKFLOW,
+    REPO,
     TEST_WORKFLOW,
     WORKFLOWS,
     _index,
@@ -31,7 +33,8 @@ def test_the_nightly_run_tests_the_newest_main_with_the_released_core():
     (entry,) = NIGHTLY['on']['schedule']
     assert re.fullmatch(r'\d+ \d+ \* \* \*', entry['cron'])
     jobs = NIGHTLY['jobs']
-    assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'published-update', 'public-install'}
+    assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'published-update',
+                         'core-lint', 'core-crates', 'public-install'}
     assert jobs['native-build']['uses'] == _called('native-build.yml')
     for name in ('release-profile', 'published-update'):
         assert set(jobs[name]['needs']) == {'native-build', 'locked-core'}, 'both read what this run built and gathered'
@@ -53,6 +56,25 @@ def test_the_full_installation_is_verified_with_each_installer_people_use():
     steps = profile['jobs']['release-profile']['steps']
     run = steps[_index(steps, run='verify_installation.py')]
     assert run['env']['INSTALLER'] == '${{ inputs.installer }}' and '--installer "$INSTALLER"' in run['run']
+
+
+def test_the_core_is_linted_where_each_part_compiles():
+    job = NIGHTLY['jobs']['core-lint']
+    assert set(job['strategy']['matrix']['os']) == set(release_run.PROFILE_RUNNERS)
+    (step,) = [step for step in job['steps'] if 'run' in step]
+    assert step['working-directory'] == 'core'
+    assert step['run'].rstrip().endswith(
+        'cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious -D clippy::perf')
+
+
+def test_the_cores_crates_are_checked_with_the_pinned_tool_for_its_systems():
+    (step,) = [step for step in NIGHTLY['jobs']['core-crates']['steps'] if 'run' in step]
+    source = next(step for step in _load(WORKFLOWS / 'native-build.yml')['jobs']['source']['steps']
+                  if 'cargo deny' in step.get('run', ''))
+    assert step['env'] == source['env'], 'one version of cargo-deny'
+    assert 'cargo deny --locked --config ../.github/core-deny.toml check licenses sources' in step['run']
+    core, relay = (tomllib.loads((REPO / name).read_text(encoding='utf-8')) for name in ('.github/core-deny.toml', 'relay/deny.toml'))
+    assert core['graph'] == relay['graph'] and core['sources'] == relay['sources']
 
 
 # --- the published update ----------------------------------------------------

@@ -140,6 +140,7 @@ lockfiles. Use the cargo-deny version in `.github/workflows/native-build.yml`.
 
 - In `relay/`, run `cargo deny --locked check advisories licenses sources`.
 - In `filesystem/`, run `cargo deny --locked --config ../relay/deny.toml check advisories licenses sources`.
+- In `core/`, run `cargo deny --locked --config ../.github/core-deny.toml check licenses sources`.
 
 Review new dependencies and their license texts, including bundled native
 libraries. Keep the Core lock unchanged for Relay-only updates.
@@ -192,8 +193,8 @@ The change reaches an installation only with a core release.
   version and the Linux archive's SHA-256 from the release's checksums file.
   Then run the [before-push checks](tests.md#before-you-push) with the same
   releases.
-- **Native build tools.** In `.github/workflows/native-build.yml`, update cargo-deny with
-  the SHA-256 of its Linux x64 musl archive. Pin the manylinux 2.28 x64
+- **Native build tools.** In `native-build.yml` and `nightly.yml` under `.github/workflows`,
+  update cargo-deny with the SHA-256 of its Linux x64 musl archive. Pin the manylinux 2.28 x64
   image by manifest digest. Recheck the dependency policy, imported glibc
   symbols and execution in the pinned image when either changes.
   The app wheel rehearsal uses the release tools and the Hatchling packages

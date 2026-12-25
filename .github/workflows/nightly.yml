@@ -67,6 +67,54 @@ jobs:
       actions: read
     uses: ./.github/workflows/published-update.yml
 
+  core-lint:
+    name: core lint (${{ matrix.os }})
+    # Each system compiles its own part of the core. Style suggestions show in
+    # the log and never fail the job.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Clippy finds no wrong, suspicious or slow core code
+        working-directory: core
+        shell: bash
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/core-lint
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --component clippy --no-self-update
+          cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
+
+  core-crates:
+    name: core crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: The core's crates have allowed licenses and sources
+        # GitHub's own alerts cover security notices for these crates.
+        working-directory: core
+        env:
+          DENY_VERSION: '0.22.3'
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          tool="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$tool.tar.gz"
+          printf '%s  %s\n' "$DENY_SHA256" "$RUNNER_TEMP/deny.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
+          export PATH="$RUNNER_TEMP/$tool:$PATH"
+          cargo deny --locked --config ../.github/core-deny.toml check licenses sources
+
   public-install:
     name: public install
     uses: ./.github/workflows/public-install.yml
