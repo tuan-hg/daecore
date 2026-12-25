@@ -11,9 +11,6 @@ from types import SimpleNamespace
 import anyio
 
 ROOT = Path(__file__).resolve().parents[2]
-# `installation_verifier` is a package under `scripts/`, which is not itself a package.
-if str(ROOT / 'scripts') not in sys.path:
-    sys.path.insert(0, str(ROOT / 'scripts'))
 
 
 def _harness():
