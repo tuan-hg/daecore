@@ -82,34 +82,27 @@ def _private_interpreter(tmp_path):
     return python
 
 
-def test_only_the_managed_entry_accepts_the_exact_interpreter_pair(installed, tmp_path):
+def test_an_interpreter_with_a_second_name_is_refused(installed, tmp_path):
     relay, launcher = installed
     python = _private_interpreter(tmp_path)
-    alias = python.with_name(relay_payload.PROGRAM)
-    alias.hardlink_to(python)
     app = bundled_runtime(tmp_path / 'app', program=Path(relay.command[0]).read_bytes(),
                           helper=launcher.read_bytes(), notices=b'notices')
     (app / 'pyvenv.cfg').write_text(f'home = {python.parent}\nversion = {sys.version.split()[0]}\n', encoding='utf-8')
+    alias = python.with_name(relay_payload.PROGRAM)
+    alias.hardlink_to(python)
+    with pytest.raises(runtime.RuntimeCustodyError, match='more than one name'):
+        runtime.publish_relay(app)
+    alias.unlink()
     runtime.publish_relay(app)
     managed = runtime.native_relay_command()
+    alias.hardlink_to(python)
     with serving(relay) as peer:
-        # A direct command cannot opt into the managed exception.
         direct = list(relay.command)
         direct[2] = str(python)
-        _refused(relay, direct, peer.url)
-        extra = tmp_path / 'third'
-        extra.hardlink_to(python)
-        _refused(relay, managed, peer.url)
-        alias.unlink()
-        shutil.copyfile(python, alias)
-        _refused(relay, managed, peer.url)
-        alias.unlink()
-        if os.name != 'nt':
-            alias.symlink_to(python.name)
-            _refused(relay, managed, peer.url)
-            alias.unlink()
-        extra.rename(alias)
+        for command in (direct, managed):
+            _refused(relay, command, peer.url)
         assert not peer.requests
+        alias.unlink()
         with relay.connect(url=peer.url, command=managed) as host:
             assert host.call('tools/list', 1) == result(1, {'echo': 1})
 

@@ -84,41 +84,22 @@ def test_damaged_relay_metadata_postpones_python_cleanup(apps, tmp_path):
     assert python.is_file()
 
 
-def test_only_the_enrolled_interpreter_pair_is_eligible(apps, tmp_path):
+def test_an_interpreter_with_a_second_name_is_not_eligible(apps, tmp_path):
     app, _, program = apps
-    folder, python = _private_python(app, tmp_path)
-    binary = python.parent
-    alias = binary / relay_payload.PROGRAM
-    # Windows normally labels a copy. A signed interpreter uses a hard link.
-    alias.hardlink_to(python)
+    _, python = _private_python(app, tmp_path)
     runtime.publish_relay(app)
-    assert runtime.artifact_currency(app).relay.current
     original = program.resolve(strict=True)
 
-    other = tmp_path / 'extra-link'
-    other.hardlink_to(python)
-    for extra in (True, False):
-        if not extra:
-            alias.unlink()
-            alias.write_bytes(python.read_bytes())
-        with pytest.raises(runtime.RuntimeCustodyError, match='multiple links'):
+    for other in (python.with_name(relay_payload.PROGRAM), tmp_path / 'elsewhere'):
+        other.hardlink_to(python)
+        with pytest.raises(runtime.RuntimeCustodyError, match='more than one name'):
             runtime.publish_relay(app)
         assert not runtime.artifact_currency(app).relay.current
         assert program.resolve(strict=True) == original
-    if os.name != 'nt':
-        alias.unlink()
-        alias.symlink_to(python.name)
-        with pytest.raises(runtime.RuntimeCustodyError, match='multiple links'):
-            runtime.publish_relay(app)
-    alias.unlink()
-    other.unlink()
-    alias.hardlink_to(python)
-    moved = tmp_path / 'unmanaged'
-    folder.rename(moved)
-    binary = moved / binary.relative_to(folder)
-    (app / 'pyvenv.cfg').write_text(f'home = {binary}\nversion = 3.14.10\n', encoding='utf-8')
-    with pytest.raises(runtime.RuntimeCustodyError, match='multiple links'):
-        runtime.publish_relay(app)
+        other.unlink()
+    # A copy is another file.
+    python.with_name(relay_payload.PROGRAM).write_bytes(python.read_bytes())
+    assert runtime.artifact_currency(app).relay.current
 
 
 def test_switches_complete_pairs_and_reuses_the_original_on_rollback(apps):

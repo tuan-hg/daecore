@@ -2793,7 +2793,7 @@ def _bounded_http_opener(attempt, context, before_send):
 
 
 WINDOWS_SERVICE = 'Daecore'
-WINDOWS_CONNECTION = 'Daecore Agent Connection'
+WINDOWS_CONNECTION = 'Daecore Agent Connection'  # The relay's build reads it.
 _MAX_IMAGE_BYTES = 1024 * 1024
 
 
@@ -2888,14 +2888,13 @@ PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
 # Short enough for Linux's 15-byte task name. A name identifies a role
 # to the operator. It is never proof of process ownership.
 HOST_IMAGE = 'Daecore.exe' if os.name == 'nt' else 'daecore-host'
-RELAY_IMAGE = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
 CPU_WORKER = 'daecore-cpu'
 GPU_WORKER = 'daecore-gpu'
 
 
-def _interpreter_info(python, alias, relay):
+def _interpreter_info(python, alias):
     info = alias.lstat()
-    if os.name != 'nt' and not relay:
+    if os.name != 'nt':
         if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
             return None
         info = alias.stat()
@@ -2914,24 +2913,23 @@ def _has_path_override(python, alias):
     return any(path_exists(path, follow_symlinks=False) for path in overrides)
 
 
-def _matches_label(python, alias, relay):
-    if os.name != 'nt' or python.name.lower() != ('pythonw.exe' if relay else 'python.exe'):
+def _matches_label(python, alias):
+    if os.name != 'nt' or python.name.lower() != 'python.exe':
         return False
-    title = WINDOWS_CONNECTION if relay else WINDOWS_SERVICE
-    expected = labeled_interpreter(python, title)
+    expected = labeled_interpreter(python, WINDOWS_SERVICE)
     return bool(expected and matches_image(alias, expected))
 
 
-def named_interpreter(python: Path, *, relay: bool = False) -> Path:
+def named_interpreter(python: Path) -> Path:
     """Use only an alias or a verified labeled copy of the selected interpreter."""
     if not python.is_absolute() or not python.name:
         return python
-    alias = python.with_name(RELAY_IMAGE if relay else HOST_IMAGE)
+    alias = python.with_name(HOST_IMAGE)
     try:
-        info = _interpreter_info(python, alias, relay)
+        info = _interpreter_info(python, alias)
         if info is None or _has_path_override(python, alias):
             return python
-        if os.path.samestat(info, python.stat()) or _matches_label(python, alias, relay):
+        if os.path.samestat(info, python.stat()) or _matches_label(python, alias):
             return alias
     except OSError:
         pass
@@ -5245,7 +5243,7 @@ def _broker_python() -> Path:
         Path(base) if isinstance(base, str) and _optional_executable(Path(base))
         else Path(sys.executable)
     )
-    if executable.name.lower() == "pythonw.exe" or (os.name == 'nt' and executable.name.lower() == RELAY_IMAGE):
+    if executable.name.lower() == "pythonw.exe":
         executable = executable.with_name("python.exe")
     return executable.absolute()
 

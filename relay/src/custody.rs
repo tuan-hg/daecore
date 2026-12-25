@@ -10,40 +10,7 @@ pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
     if !path.is_absolute() {
         return None;
     }
-    platform::installation_file(path, false)
-}
-
-// The old host command is a second name for the managed Python on Unix
-// and for some signed Windows builds. No other installation file can use it.
-pub fn interpreter_file(path: &Path, root: Option<&Path>) -> Option<(Vec<File>, File)> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let paired = root.is_some_and(|root| private_interpreter(path, root) == Some(true));
-    platform::installation_file(path, paired)
-}
-
-fn private_interpreter(path: &Path, root: &Path) -> Option<bool> {
-    if !root.ends_with("relay/native") {
-        return None;
-    }
-    let private = root.parent()?.parent()?.join("python");
-    let folder = if cfg!(windows) {
-        path.parent()?
-    } else {
-        let bin = path.parent()?;
-        if bin.file_name()? != "bin" || !path.file_name()?.to_str()?.starts_with("python") {
-            return None;
-        }
-        bin.parent()?
-    };
-    let version = folder.file_name()?.to_str()?.strip_prefix("cpython-")?;
-    let (number, platform) = version.split_once('-')?;
-    Some(
-        folder.parent()? == private
-            && number.split('.').count() == 3
-            && platform.split('-').count() == 3,
-    )
+    platform::installation_file(path)
 }
 
 // The managed manifest introduces the interpreter and its digest, so it
@@ -138,24 +105,15 @@ mod platform {
     pub fn open(path: &Path, _: &Value) -> Option<(Vec<File>, File)> {
         anchored(path, false)
     }
-    pub fn installation_file(path: &Path, paired: bool) -> Option<(Vec<File>, File)> {
+    pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
         let (held, file) = anchored(path, true)?;
         let m = file.metadata().ok()?;
         if !m.is_file()
+            || m.nlink() != 1
             || m.mode() & 0o022 != 0
             || (m.uid() != 0 && m.uid() != unsafe { libc::getuid() })
         {
             return None;
-        }
-        if m.nlink() != 1 {
-            if !paired || m.nlink() != 2 || m.uid() != unsafe { libc::getuid() } {
-                return None;
-            }
-            let alias = child(held.last()?, "daecore-relay".as_ref(), libc::O_NONBLOCK)?;
-            let other = alias.metadata().ok()?;
-            if other.nlink() != 2 || (m.dev(), m.ino()) != (other.dev(), other.ino()) {
-                return None;
-            }
         }
         Some((held, file))
     }
@@ -264,22 +222,6 @@ mod platform {
         }
         Some(held)
     }
-    fn file_identity(file: &File) -> Option<(u64, [u8; 16])> {
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
-        };
-        let mut info = FILE_ID_INFO::default();
-        // SAFETY: the output size and type match FileIdInfo and the handle stays open.
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileIdInfo,
-                (&raw mut info).cast(),
-                size_of::<FILE_ID_INFO>() as u32,
-            )
-        };
-        (ok != 0).then_some((info.VolumeSerialNumber, info.FileId.Identifier))
-    }
     fn regular(path: &Path) -> Option<File> {
         let file = File::options()
             .read(true)
@@ -290,21 +232,10 @@ mod platform {
         let m = file.metadata().ok()?;
         (m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(file)
     }
-    pub fn installation_file(path: &Path, paired: bool) -> Option<(Vec<File>, File)> {
-        let mut held = directories(path)?;
+    pub fn installation_file(path: &Path) -> Option<(Vec<File>, File)> {
+        let held = directories(path)?;
         let file = regular(path)?;
-        match link_count(&file)? {
-            1 => (),
-            2 if paired => {
-                let alias = regular(&path.with_file_name("daecore-relay.exe"))?;
-                if link_count(&alias)? != 2 || file_identity(&alias)? != file_identity(&file)? {
-                    return None;
-                }
-                held.push(alias);
-            }
-            _ => return None,
-        }
-        Some((held, file))
+        (link_count(&file)? == 1).then_some((held, file))
     }
     pub fn open(path: &Path, plan: &Value) -> Option<(Vec<File>, File)> {
         let held = directories(path)?;

@@ -11,7 +11,7 @@ import struct
 from pathlib import Path
 
 WINDOWS_SERVICE = 'Daecore'
-WINDOWS_CONNECTION = 'Daecore Agent Connection'
+WINDOWS_CONNECTION = 'Daecore Agent Connection'  # The relay's build reads it.
 _MAX_IMAGE_BYTES = 1024 * 1024
 
 

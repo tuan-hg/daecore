@@ -12,7 +12,7 @@ import psutil
 import pytest
 
 import _daecore_entry
-from daecore import runtime_enrollment
+from daecore import relay_payload, runtime_enrollment
 from daecore.daemon import runtime, spawning
 from daecore.relay_support import processes, startup
 from daecore.setup import render
@@ -46,7 +46,7 @@ def test_enrollment_names_only_the_selected_interpreters(layout):
     assert startup.service_command(_serve(python), {}) == _serve(python)
     params = render.build_render_params(daecore_version='test')
     assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
-    assert not relay.with_name(processes.RELAY_IMAGE).exists()
+    assert not relay.with_name(relay_payload.PROGRAM).exists()
     for _ in range(2):
         runtime_enrollment.prepare_process_names(target)
     params = render.build_render_params(daecore_version='test')
@@ -73,7 +73,7 @@ def test_enrollment_names_only_the_selected_interpreters(layout):
 def test_unrelated_interpreters_and_conflicting_names_are_left_alone(layout, monkeypatch, tmp_path):
     target, python, base = layout
     host = (base if os.name == 'nt' else python).with_name(processes.HOST_IMAGE)
-    relay = base.with_name(processes.RELAY_IMAGE)
+    relay = base.with_name(relay_payload.PROGRAM)
     with monkeypatch.context() as patch:
         patch.setattr(_daecore_entry, 'managed_python_root', lambda: tmp_path / 'different')
         runtime_enrollment.prepare_process_names(target)
@@ -101,7 +101,7 @@ def test_a_volume_without_links_keeps_the_original_commands(layout, monkeypatch)
         patch.setattr(os, 'symlink', unavailable)
         runtime_enrollment.prepare_process_names(target)
     assert startup.service_command(_serve(python), {}) == _serve(python)
-    assert not base.with_name(processes.RELAY_IMAGE).exists()
+    assert not base.with_name(relay_payload.PROGRAM).exists()
 
 
 def _copy_windows_python(base):
@@ -154,7 +154,7 @@ def test_the_operating_system_sees_the_named_service(layout):
         python.unlink()
         python.symlink_to(sys.executable)
     runtime_enrollment.prepare_process_names(target)
-    assert not base.with_name(processes.RELAY_IMAGE).exists()
+    assert not base.with_name(relay_payload.PROGRAM).exists()
     env = dict(os.environ)
     env.pop('__PYVENV_LAUNCHER__', None)
     env.pop('PYTHONHOME', None)
@@ -163,7 +163,7 @@ def test_the_operating_system_sees_the_named_service(layout):
     params = render.build_render_params(daecore_version='test')
     relay = Path(params.mcp_command)
     assert host.name == processes.HOST_IMAGE
-    assert relay.name == processes.RELAY_IMAGE
+    assert relay.name == relay_payload.PROGRAM
     if os.name == 'nt':
         # Task Manager groups a background tree by executable name. It
         # reads each expanded label from the file's version resource.

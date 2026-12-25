@@ -233,7 +233,7 @@ def _broker_python() -> Path:
         Path(base) if isinstance(base, str) and _optional_executable(Path(base))
         else Path(sys.executable)
     )
-    if executable.name.lower() == "pythonw.exe" or (os.name == 'nt' and executable.name.lower() == processes.RELAY_IMAGE):
+    if executable.name.lower() == "pythonw.exe":
         executable = executable.with_name("python.exe")
     return executable.absolute()
 

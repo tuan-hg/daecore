@@ -15,13 +15,14 @@ from typing import Any
 from daecore.observability.event_log import append_mcp_event
 from daecore.path_lock import serialized_path
 from daecore.paths import home
+from daecore.relay_payload import PROGRAM
 from daecore.relay_support import processes
 from daecore.time_utils import utc_now
 
 _STATE_FILE = 'mcp_connections.json'
 _RECENT_LIMIT = 100
 # The programs that open a connection on Windows.
-_LAUNCHER_PROGRAMS = frozenset({'daecore-mcp.exe', 'daecore.exe', 'python.exe', 'pythonw.exe', processes.RELAY_IMAGE})
+_LAUNCHER_PROGRAMS = frozenset({'daecore-mcp.exe', 'daecore.exe', 'python.exe', 'pythonw.exe', PROGRAM})
 
 
 class ContinuityKind(str, Enum):

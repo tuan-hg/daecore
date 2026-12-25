@@ -18,14 +18,13 @@ PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
 # Short enough for Linux's 15-byte task name. A name identifies a role
 # to the operator. It is never proof of process ownership.
 HOST_IMAGE = 'Daecore.exe' if os.name == 'nt' else 'daecore-host'
-RELAY_IMAGE = 'daecore-relay.exe' if os.name == 'nt' else 'daecore-relay'
 CPU_WORKER = 'daecore-cpu'
 GPU_WORKER = 'daecore-gpu'
 
 
-def _interpreter_info(python, alias, relay):
+def _interpreter_info(python, alias):
     info = alias.lstat()
-    if os.name != 'nt' and not relay:
+    if os.name != 'nt':
         if not stat.S_ISLNK(info.st_mode) or os.readlink(alias) != python.name:
             return None
         info = alias.stat()
@@ -44,24 +43,23 @@ def _has_path_override(python, alias):
     return any(file_probe.path_exists(path, follow_symlinks=False) for path in overrides)
 
 
-def _matches_label(python, alias, relay):
-    if os.name != 'nt' or python.name.lower() != ('pythonw.exe' if relay else 'python.exe'):
+def _matches_label(python, alias):
+    if os.name != 'nt' or python.name.lower() != 'python.exe':
         return False
-    title = windows_images.WINDOWS_CONNECTION if relay else windows_images.WINDOWS_SERVICE
-    expected = windows_images.labeled_interpreter(python, title)
+    expected = windows_images.labeled_interpreter(python, windows_images.WINDOWS_SERVICE)
     return bool(expected and windows_images.matches_image(alias, expected))
 
 
-def named_interpreter(python: Path, *, relay: bool = False) -> Path:
+def named_interpreter(python: Path) -> Path:
     """Use only an alias or a verified labeled copy of the selected interpreter."""
     if not python.is_absolute() or not python.name:
         return python
-    alias = python.with_name(RELAY_IMAGE if relay else HOST_IMAGE)
+    alias = python.with_name(HOST_IMAGE)
     try:
-        info = _interpreter_info(python, alias, relay)
+        info = _interpreter_info(python, alias)
         if info is None or _has_path_override(python, alias):
             return python
-        if os.path.samestat(info, python.stat()) or _matches_label(python, alias, relay):
+        if os.path.samestat(info, python.stat()) or _matches_label(python, alias):
             return alias
     except OSError:
         pass

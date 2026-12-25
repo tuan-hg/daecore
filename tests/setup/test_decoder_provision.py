@@ -352,9 +352,8 @@ def test_signed_interpreter_aliases_allow_grant_and_revoke(tmp_path):
     sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
     base = tmp_path / 'base'
     base.mkdir()
-    for original, alias in [('python.exe', 'Daecore.exe'), ('pythonw.exe', 'daecore-relay.exe')]:
-        (base / original).write_bytes(b'interpreter')
-        os.link(base / original, base / alias)
+    (base / 'python.exe').write_bytes(b'interpreter')
+    os.link(base / 'python.exe', base / 'Daecore.exe')
     for remove in (False, True):
         provision.access.apply_entry(base, provision.access.identity(base), sid, interpreter=True, remove=remove)
         assert all(has_entry(path, sid) == (not remove) for path in base.iterdir())
