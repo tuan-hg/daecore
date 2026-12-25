@@ -292,6 +292,10 @@ must report a connection. Copilot must open a session and request
 the tool list. The test reports when Antigravity requests the tool
 list but requires sign-in to open the conversation.
 
+CI runs this check every Monday on Linux, with the
+[newest release of each client](../.github/workflows/agent-apps.yml). Each runs
+on its own disposable machine.
+
 These checks cover fresh launches. Test signed-in conversations and
 clients that reuse a background process separately.
 

@@ -10,7 +10,9 @@ name: nightly
 on:
   schedule:
     # Off the hour, when GitHub starts fewer scheduled runs.
-    - cron: '23 7 * * *'
+    - cron: '23 7 * * 0,2-6'
+    # Mondays also check the agent apps.
+    - cron: '23 7 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -77,6 +79,14 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/published-update.yml
+
+  agent-apps:
+    name: agent apps
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 7 * * 1'
+    needs: [native-build, locked-core]
+    uses: ./.github/workflows/agent-apps.yml
+    with:
+      linux: ${{ needs.native-build.outputs.linux }}
 
   core-lint:
     name: core lint (${{ matrix.os }})

@@ -353,6 +353,9 @@ workflow builds the newest `main` and runs installed checks on all three systems
 - a [published update](installed-verification.md#published-update) to this build,
   from the oldest release that updates start from and from the newest release
   before its version;
+- on Mondays and on request, the newest release of each of the eight agent apps,
+  which must start Daecore from the settings that setup writes
+  ([how it works](../../relay/README.md#test-installed-clients));
 - Clippy on Core on each system, and the licenses and sources of Core's Rust
   crates;
 - a comparison of the speed that the last pushes to `main` measured with that of

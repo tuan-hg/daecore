@@ -1,0 +1,81 @@
+name: agent apps
+
+# Does the newest release of each agent app still start Daecore from the settings
+# that `daecore setup` writes? The apps are third-party programs and come unpinned,
+# so each runs alone on its own machine, without an account or a model prompt, and
+# the job has no secret and no permission beyond reading this public repository.
+on:
+  workflow_call:
+    inputs:
+      linux:
+        description: SHA-256 of the Linux wheel, then of its native build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: ${{ matrix.app }}
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [antigravity, claude, codex, copilot, cursor, devin, hermes, opencode]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Download the Linux wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: native-build-ubuntu-latest
+          path: ${{ runner.temp }}/package
+      - name: Check the wheel against its build job
+        env:
+          BUILD: ${{ inputs.linux }}
+          RUNNER: ubuntu-latest
+        run: |
+          read -r sha native <<< "$BUILD"
+          [[ "$sha" =~ ^[0-9a-f]{64}$ && "$native" =~ ^[0-9a-f]{64}$ ]]
+          wheel=$(python scripts/release_run.py app-wheel --runner "$RUNNER" --dist "$RUNNER_TEMP/package" | tr -d '\r')
+          actual=$(python -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$wheel" | tr -d '\r')
+          [[ "$actual" == "$sha" ]]
+          {
+            echo "RELAY_WHEEL=$wheel"
+            echo "WHEEL_SHA=$sha"
+            echo "NATIVE_SHA=$native"
+          } >> "$GITHUB_ENV"
+      - name: Download the gathered core wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locked-core-wheels
+          path: locked-core
+      - name: Download the locked installation dependencies
+        run: |
+          # Use the same verified Core for the offline installer and the
+          # comparison, including rehearsed wheels still absent from PyPI.
+          python -m pip download --no-deps --only-binary=:all: --require-hashes \
+            -r src/daecore/_release/runtime.lock -d "$RUNNER_TEMP/tools"
+      - name: Add the locked core to those dependencies
+        run: >-
+          python -m pip download --no-deps --only-binary=:all: --require-hashes --no-index
+          --find-links locked-core -r src/daecore/_release/core.lock -d "$RUNNER_TEMP/tools"
+      - name: Create the test environment
+        run: bash scripts/create_ci_venv.sh
+      - name: Install the released core and the test dependencies
+        run: python scripts/install_ci_tests.py --core locked
+      - name: Install the newest release of the app
+        env:
+          APP: ${{ matrix.app }}
+        run: python scripts/install_agent_app.py "$APP" "$RUNNER_TEMP/app" "$RUNNER_TEMP/readers.json"
+      - name: The app starts Daecore from the settings that setup wrote
+        run: >-
+          python -m pytest -s -p no:xdist tests/relay/contract/host_readers.py
+          --host-readers="$RUNNER_TEMP/readers.json" --relay-wheel="$RELAY_WHEEL"
+          --relay-wheel-sha256="$WHEEL_SHA" --relay-tools="$RUNNER_TEMP/tools"
