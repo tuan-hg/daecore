@@ -220,15 +220,16 @@ def _cmd_uninstall(args, *, flow, home_pin):
         inspect_uninstall_transaction,
     )
 
+    notices = _uninstall_notices(flow)
+    flow.stage('preflight', 'Checking for an unfinished uninstall')
     recovery = (
         inspect_uninstall_transaction()
         if dry_run
-        else uninstall_execution.recover_before_uninstall(system_home)
+        else uninstall_execution.recover_before_uninstall(system_home, on_notice=notices)
     )
     if recovery.fault is not None:
         raise recovery.fault  # Retrying cannot cure it; the command boundary names the operator's repair.
     if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-        flow.stage('preflight', 'Checking for an earlier uninstall', detail='refused')
         with term.suspend_live_output(stream=sys.stderr):
             data.emit(json.dumps(recovery.as_dict(), sort_keys=True), stream=sys.stderr)
         flow.finish(
@@ -240,11 +241,6 @@ def _cmd_uninstall(args, *, flow, home_pin):
         recovery.applied
         and recovery.status is RecoveryStatus.ROLLED_BACK
     ):
-        flow.stage(
-            'preflight',
-            'Checking for an earlier uninstall',
-            detail=recovery.reason,
-        )
         term.step(
             'ok',
             'Undid an earlier uninstall that did not finish',
@@ -253,16 +249,17 @@ def _cmd_uninstall(args, *, flow, home_pin):
             stream=sys.stdout,
         )
 
+    flow.stage('resolved', 'Reading agent files')
     try:
         items = resolve_uninstall_plan(build_uninstall_plan())
     except (SetupError, ValueError) as exc:
         return _refused(flow, [('Uninstall refused', str(exc))], stream=sys.stderr)
-    flow.stage('resolved', 'Planning the removal')
     planning_failures = validate_uninstall_plan(items)
     if planning_failures:
         return _refused(flow, [(str(failure.item.target_path), failure.detail) for failure in planning_failures],
                         stream=sys.stderr)
 
+    flow.stage('preflight', 'Checking what will be deleted' if purge else 'Checking your memory')
     frozen_key_plan = plan_key_deletion(home=system_home) if purge else None
     if frozen_key_plan is not None and frozen_key_plan.refused:
         return _refused(flow, [('Key custody', frozen_key_plan.refusal)])
@@ -352,7 +349,6 @@ def _cmd_uninstall(args, *, flow, home_pin):
         ),
     )
     # Every read-only check has passed: show what goes and what stays, then ask.
-    flow.stage('preflight', 'Checking what is safe to remove')
     moves_left = _left_by_moves() if purge else ()
     _review_uninstall(items, purge=purge, record_count=frozen_record_count, key_plan=frozen_key_plan,
                       moves_left=moves_left)
@@ -370,6 +366,7 @@ def _cmd_uninstall(args, *, flow, home_pin):
         if not decision.approved:
             close_unapproved(flow, decision, unchanged='nothing was removed')
             return decision.exit_code
+        flow.stage('apply', uninstall_execution.RECHECKING)
 
     stale_targets = validate_uninstall_plan(items)
     if stale_targets:
@@ -388,13 +385,12 @@ def _cmd_uninstall(args, *, flow, home_pin):
     if dry_run:
         flow.stage('apply', 'Checking what would be removed')
         applied = uninstall_execution.execute_uninstall(
-            apply_plan, on_notice=_render_uninstall_notice,
+            apply_plan, on_notice=notices,
         )
         apply_rc = exit_codes.OK if applied.success else exit_codes.FAILED
         flow.finish('complete' if apply_rc == 0 else 'failed', detail='nothing was removed')
         return apply_rc
 
-    flow.stage('apply', 'Removing Daecore', detail='Daecore stays stopped until this finishes')
     from daecore.daemon import runtime
 
     # Read while the runtime that names the command's tool environment is still here.
@@ -403,14 +399,14 @@ def _cmd_uninstall(args, *, flow, home_pin):
         apply_plan, transaction_intent,
         home_safety=frozen_system_home_safety,
         bundle_proof=frozen_bundle_proof,
-        on_notice=_render_uninstall_notice,
+        on_notice=notices,
     )
     if result.refusal is not None:
         with term.suspend_live_output(stream=sys.stderr):
             data.emit(json.dumps(result.refusal, sort_keys=True), stream=sys.stderr)
     apply_rc = exit_codes.OK if result.success else exit_codes.FAILED
     if result.success:
-        flow.stage('verify', 'Checking nothing was left behind')
+        flow.stage('verify', 'Removing the daecore command')
         _remove_command_last(result, seed, removal_command)
     flow.finish('complete' if result.success else 'failed', detail=result.detail)
     if result.runtime_left:
@@ -463,6 +459,17 @@ def _left_by_moves():
         return left_by_moves()
     except (OSError, RuntimeError, ValueError):
         return ()
+
+
+def _uninstall_notices(flow):
+    """Show the removal on ``flow``: the work that starts on its live row, and each result as a row."""
+    def show(notice: uninstall_types.UninstallNotice) -> None:
+        if notice.level == 'now':
+            flow.stage('apply', notice.label)
+        else:
+            _render_uninstall_notice(notice)
+
+    return show
 
 
 def _render_uninstall_notice(notice: uninstall_types.UninstallNotice) -> None:

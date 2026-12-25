@@ -93,7 +93,8 @@ def test_a_purge_warns_about_a_private_python_it_could_not_finish_removing(monke
     monkeypatch.setattr(entry, 'remove_managed_python', lambda _ran_on: 'files a program still uses remain in X')
     monkeypatch.setattr(uninstall_execution, 'remove_lock_files_after_purge', lambda **_kwargs: None)
     uninstall_execution.finish_purge(runtime_left=False, on_notice=notices.append)
-    assert [(notice.level, notice.label) for notice in notices] == [('warn', 'Private installation files remain')]
+    assert [(notice.level, notice.label) for notice in notices] == [
+        ('now', 'Deleting the program files'), ('warn', 'Private installation files remain')]
 
 
 def test_finishing_an_update_with_nothing_interrupted_is_quiet(monkeypatch, capsys):

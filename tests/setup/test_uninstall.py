@@ -680,7 +680,7 @@ def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
     original_step = __import__('daecore.term', fromlist=['step']).step
 
     def _step(status, label, **kwargs):
-        if label == 'Uninstall result':
+        if label == 'Memory kept':
             decision = read_lifecycle_decision()
             assert decision.active is True
             assert decision.mode is LifecycleMode.MAINTENANCE

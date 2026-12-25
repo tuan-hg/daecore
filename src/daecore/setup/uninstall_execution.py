@@ -14,6 +14,8 @@ from . import uninstall_types as types
 from ._uninstall_removal import RemovalExecution
 from ._uninstall_runtime import launcher_removes_runtime, remove_root
 
+RECHECKING = 'Checking that nothing changed'
+
 
 def execute_uninstall(
     plan: types.ApprovedUninstallPlan, *,
@@ -30,7 +32,7 @@ def execute_uninstall(
     return RemovalExecution(plan, checkpoint, completed_steps, on_notice, leave_runtime).run()
 
 
-def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
+def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False, on_notice=None):
     """Apply and verify one committed external uninstall journal.
 
     Recovery is intentionally quiet: guarded callers such as ``serve`` emit
@@ -105,7 +107,8 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
             frozen_manifest_created_at=str(manifest.get('created_at') or ''),
             frozen_key_plan=frozen_key_plan, frozen_store_targets=frozen_store_targets,
         ),
-        checkpoint=checkpoint, completed_steps=record.completed_steps, leave_runtime=leave_runtime,
+        checkpoint=checkpoint, completed_steps=record.completed_steps, on_notice=on_notice,
+        leave_runtime=leave_runtime,
     )
     if not result.success:
         if purge:
@@ -117,16 +120,23 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
     return _verify_recovery_postconditions(intent, system_home, purge, manifest, leave_runtime)
 
 
-def recover_before_uninstall(system_home: Path):
+def recover_before_uninstall(system_home: Path, *, on_notice=None):
     """Converge an interrupted uninstall from the uninstall command itself.
 
     Unlike a recovery inside another command, this one can leave the runtime to
     its launcher, so a retry does not delete the code it is still running.
+    ``on_notice`` learns only which work starts; the recovery's result says the rest.
     """
+
+    def starting(notice: types.UninstallNotice) -> None:
+        if on_notice is not None and notice.level == 'now':
+            on_notice(notice)
+
     from daecore.daemon.uninstall_transaction import recover_uninstall_transaction
 
     return recover_uninstall_transaction(executor=partial(
         recover_committed_uninstall, leave_runtime=launcher_removes_runtime(system_home / 'runtime'),
+        on_notice=starting,
     ))
 
 
@@ -223,6 +233,8 @@ def finish_purge(*, runtime_left: bool, on_notice=None) -> None:
         _forget_location(on_notice)
         from _daecore_entry import remove_managed_python
 
+        if on_notice is not None:
+            on_notice(types.starting('Deleting the program files'))
         left = remove_managed_python(Path(sys.base_prefix))
         if left and on_notice is not None:
             on_notice(types.UninstallNotice(
@@ -298,6 +310,10 @@ def _run_under_exclusion(
         if on_notice is not None:
             on_notice(types.UninstallNotice(level, label, detail, error_stream, persistent))
 
+    def starting(label):
+        if on_notice is not None:
+            on_notice(types.starting(label))
+
     from daecore.daemon.uninstall_transaction import (
         begin_uninstall_transaction,
         commit_uninstall_transaction,
@@ -309,6 +325,7 @@ def _run_under_exclusion(
     )
 
     operation = 'purge' if purge else 'uninstall'
+    starting(RECHECKING)
     with ExitStack() as resources:
         refused = _acquire_exclusion(resources, operation)
         if refused is not None:
@@ -338,7 +355,9 @@ def _run_under_exclusion(
             held_admission_lease = acquire_operation_admission_lease(
                 exclusive=True,
                 timeout_sec=30.0,
+                on_wait=lambda: starting('Waiting for active Daecore work to finish'),
             )
+            starting(RECHECKING)
             if held_admission_lease is None:
                 result_detail = 'active installation operations did not release admission for uninstall'
                 return types.UninstallResult(False, result_detail)
@@ -379,6 +398,7 @@ def _run_under_exclusion(
                 leave_runtime=launcher_removes_runtime(apply_plan.system_home / 'runtime'),
             )
             apply_rc = exit_codes.OK if applied.success else exit_codes.FAILED
+            starting('Checking the result')
             if apply_rc == 0:
                 hosts_ok, hosts_detail = verify_host_postimages(transaction_intent)
                 if not hosts_ok:

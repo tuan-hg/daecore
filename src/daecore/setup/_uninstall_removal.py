@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import os
 
-from daecore import file_probe, term
+from daecore import file_probe
 from daecore.term import reason
 
 from . import uninstall_types as types
 from ._uninstall_runtime import remove_root, stop_daemon
+
+_DELETING_REST = 'Deleting the index, models and backups'
 
 
 class RemovalExecution:
@@ -31,6 +33,11 @@ class RemovalExecution:
         if self.on_notice is not None:
             self.on_notice(types.UninstallNotice(level, label, detail, error_stream, persistent, fix))
 
+    def starting(self, label: str) -> None:
+        """Name the work that starts. A preview does none of it."""
+        if self.on_notice is not None and not self.dry_run:
+            self.on_notice(types.starting(label))
+
     def complete_step(self, step: str) -> None:
         if self.checkpoint is not None:
             self.checkpoint(step)
@@ -46,6 +53,7 @@ class RemovalExecution:
         if os.name == 'nt' and not self.dry_run:
             from daecore.decoder_installation import Installation
 
+            self.starting('Removing the document reader')
             try:
                 Installation(self.system_home).uninstall()
             except (OSError, RuntimeError) as error:
@@ -83,6 +91,7 @@ class RemovalExecution:
     def _stop_daemon(self):
         if self.dry_run:
             return None  # A preview stops nothing; its review says what uninstall would do.
+        self.starting('Stopping Daecore')
         if 'daemon-stopped' in self.completed:
             self.notify('skip', 'Stop Daecore', detail='already completed', error_stream=False)
         else:
@@ -92,10 +101,8 @@ class RemovalExecution:
                     'fail', 'Stop Daecore', detail=stop_detail, error_stream=True,
                 )
                 return types.UninstallResult(False, 'approved uninstall did not complete')
-            self.notify(
-                'ok' if stop_status == 'stopped' else 'skip', 'Stop Daecore',
-                detail=stop_detail, error_stream=False,
-            )
+            if stop_status != 'stopped':
+                self.notify('skip', 'Stop Daecore', detail=stop_detail, error_stream=False)
             self.complete_step('daemon-stopped')
 
     def _remove_moved_from_folders(self):
@@ -109,6 +116,7 @@ class RemovalExecution:
 
         if self.dry_run or 'moves-finished' in self.completed:
             return
+        self.starting('Deleting old folders')
         try:
             before = left_by_moves()
             left = remove_for_purge()
@@ -136,6 +144,7 @@ class RemovalExecution:
         self.record_count = self.frozen_record_count
 
         # 3. Host-config cleanup — the sentinel-preserving contract.
+        self.starting('Disconnecting your agents')
         self.host_reports = apply_uninstall(self.items, dry_run=self.dry_run)
         self.host_errors = any(report.status == 'error' for report in self.host_reports)
         if not self.dry_run and not self.host_errors:
@@ -147,10 +156,9 @@ class RemovalExecution:
         if not self.dry_run and 'home-reduced' in self.completed:
             self.system_reports = []
         else:
+            self.starting(_DELETING_REST)
             self.system_reports = reduce_home_to_bundle(
-                self.system_home, dry_run=self.dry_run,
-                remove_runtime=lambda p: remove_root(p, dry_run=self.dry_run, leave_for_launcher=self.leave_runtime),
-            )
+                self.system_home, dry_run=self.dry_run, remove_runtime=self._remove_runtime)
             # A runtime left for the launcher is not gone yet, so a recovery must still see this step as open.
             if not self.dry_run and not any(r.status in {'error', 'deferred'} for r in self.system_reports):
                 self.complete_step('home-reduced')
@@ -160,6 +168,13 @@ class RemovalExecution:
         self.reduction_refused = any(
             r.item.kind == 'refuse-home-reduction' for r in self.system_reports
         )
+
+    def _remove_runtime(self, runtime_root):
+        if not self.leave_runtime:
+            self.starting('Deleting the program files')
+        report = remove_root(runtime_root, dry_run=self.dry_run, leave_for_launcher=self.leave_runtime)
+        self.starting(_DELETING_REST)
+        return report
 
     def _initialize_outcomes(self):
         self.key_outcomes: dict[str, str] = {}
@@ -196,6 +211,7 @@ class RemovalExecution:
                 remove_bundle_payload(self.system_home, dry_run=True)
             )
         elif 'payload-removed' not in self.completed:
+            self.starting('Deleting your memory')
             payload_reports = remove_bundle_payload(self.system_home, dry_run=False)
             self.system_reports.extend(payload_reports)
             self.payload_failed = any(
@@ -257,6 +273,7 @@ class RemovalExecution:
                     domain_authority_scope,
                 )
 
+                self.starting('Deleting its encryption keys')
                 with domain_authority_scope(
                     internal_operation_type=INTERNAL_OPERATION_TYPES[
                         'key-material-management'
@@ -310,35 +327,12 @@ class RemovalExecution:
                 self.complete_step('manifest-written')
 
     def _report_removals(self):
-        # Receipt — summarised (the reduce sweeps dozens of files); anomalies loud:
-        # errors fail, and every skip (a refusal to delete — sentinel missing, a
-        # linked path) renders its own line so nothing left behind goes unsaid.
+        # Only what stayed gets a row: errors fail, and every skip (a refusal to delete, such as a
+        # linked path) says why.
         all_reports = self.host_reports + self.system_reports
         self.errors = [r for r in all_reports if r.status == 'error']
         warns = [r for r in all_reports if r.status == 'warn']
         skips = [r for r in all_reports if r.status == 'skip']
-        host_removed = sum(1 for r in self.host_reports if r.status == 'removed')
-        sys_removed = sum(1 for r in self.system_reports if r.status == 'removed')
-
-        self.notify(
-            'info' if self.dry_run else 'ok', 'Host wiring',
-            detail=(
-                f'would unwire {term.count(host_removed, "artifact")}'
-                if self.dry_run
-                else f'{term.count(host_removed, "artifact")} unwired'
-            ),
-            error_stream=False,
-        )
-        if not self.reduction_refused:
-            self.notify(
-                'info' if self.dry_run else 'ok',
-                'System removal' if self.dry_run else 'System removed',
-                detail=(
-                    f'{"would remove " if self.dry_run else ""}{term.count(sys_removed, "path")} — '
-                    'runtime, index, model caches, config/registry, backups'
-                ),
-                error_stream=False,
-            )
         for r in skips:
             self.notify('skip', r.item.target_path.name, detail=r.detail, error_stream=False)
         for r in warns:
@@ -347,12 +341,7 @@ class RemovalExecution:
             self.notify('fail', r.item.target_path.name, detail=r.detail, error_stream=False)
 
     def _report_purge(self):
-        if self.dry_run:
-            self.notify(
-                'info', 'Memory bundle',
-                detail='would purge store, keys, and manifest', error_stream=False,
-            )
-        elif self.payload_failed:
+        if self.payload_failed:
             self.notify(
                 'fail', 'Encrypted payload',
                 detail=(
@@ -384,53 +373,14 @@ class RemovalExecution:
                 ),
                 error_stream=False,
             )
-        else:
-            self.notify(
-                'ok', 'Memory bundle',
-                detail='purged — store, keys, and manifest removed', error_stream=False,
-            )
-            removed = sum(state == 'removed' for state in self.key_outcomes.values())
-            self.notify(
-                'ok', 'Key material',
-                detail=(
-                    f'{term.count(removed, "planned item")} removed'
-                    if self.key_outcomes
-                    else 'no persistent key material was present'
-                ),
-                error_stream=False,
-            )
 
     def _report_preserved_bundle(self):
-        count_txt = (
-            term.count(self.record_count, 'record') if self.record_count is not None
-            else 'record count unavailable'
-        )
-        if self.manifest_ok:
-            self.notify(
-                'info' if self.dry_run else 'ok', 'Memory bundle',
-                detail=(
-                    f'would preserve {count_txt} at {self.system_home / "projects"}'
-                    if self.dry_run
-                    else f'preserved — {count_txt} at {self.system_home / "projects"}'
-                ),
-                error_stream=False,
-            )
-        else:
+        if not self.manifest_ok:
             self.notify(
                 'warn', 'Memory bundle',
                 detail=f'store preserved but manifest not written ({self.manifest_detail})',
                 error_stream=False,
             )
-        self.notify(
-            'info' if self.dry_run else 'ok',
-            'Keychain',
-            detail=(
-                'would preserve; bundle remains decryptable'
-                if self.dry_run
-                else 'preserved — bundle stays decryptable'
-            ),
-            error_stream=False,
-        )
 
     def _finish(self):
         # Honest exit: every irreversible boundary has its own failure bit. A
@@ -464,13 +414,9 @@ class RemovalExecution:
             )
         else:
             verdict = 'uninstalled' if ok else 'uninstall incomplete'
-        self.notify(
-            'ok' if ok else 'fail',
-            'Uninstall result',
-            detail=verdict,
-            error_stream=False,
-        )
-        if not self.dry_run and ok:
+        if not ok:
+            self.notify('fail', 'Uninstall result', detail=verdict, error_stream=False)
+        elif not self.dry_run:
             if self.purge:
                 self.notify('info', 'Home removed', detail='a later `daecore setup` starts fresh', persistent=True)
             else:

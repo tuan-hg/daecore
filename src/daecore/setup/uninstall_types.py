@@ -68,12 +68,17 @@ class ApprovedUninstallPlan:
 
 @dataclass(frozen=True)
 class UninstallNotice:
+    # A row's status, or ``now`` for work that starts, whose label the live row shows until the next.
     level: str
     label: str
     detail: str
     error_stream: bool = False
     persistent: bool = False
     fix: str | None = None
+
+
+def starting(label: str) -> UninstallNotice:
+    return UninstallNotice('now', label, '')
 
 
 @dataclass(frozen=True)
