@@ -84,6 +84,21 @@ def probe_entry(tmp_path, mode, secret):
     return entry
 
 
+def test_sealed_pdf_keeps_its_web_links(program, tmp_path):
+    # PDFium dates the empty document that resolves an address, which asks the system for its time zone.
+    requests = io.BytesIO()
+    frames.send(requests, b'.pdf', 1,
+                extracted_documents.linked_pdf(tmp_path / 'linked.pdf', ['https://example.com/guide']).read_bytes())
+    base, libraries = program
+    with spawn_decoder(base, ENTRY, libraries) as decoder:
+        output, _ = decoder.communicate(requests.getvalue(), timeout=limits.WORKER_SECONDS)
+    assert decoder.returncode == 0
+    wire = io.BytesIO(output)
+    frames.receive(wire, frames.READY, 0)
+    reply = json.loads(frames.receive(wire, frames.RESULT, 1))
+    assert reply['disposition'] == 'parsed' and 'https://example.com/guide' in json.dumps(reply['document']['links'])
+
+
 def test_four_formats_identical_in_one_confined_process(program, tmp_path):
     requests = io.BytesIO()
     for n, suffix in enumerate(('pdf', 'html', 'docx', 'pptx'), 1):

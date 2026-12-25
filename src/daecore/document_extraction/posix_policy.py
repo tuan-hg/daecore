@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+import time
 import warnings
 from encodings.aliases import aliases
 from pathlib import Path
@@ -108,6 +109,10 @@ def warm_and_seal():
     from daecore.document_extraction.worker import extract
 
     if sys.platform == 'linux':
+        # PDFium dates a document it creates. Without a zone set, the C library looks up the system's zone
+        # file each time, which the seal answers by ending the process.
+        os.environ['TZ'] = 'UTC0'
+        time.tzset()
         _load_reader_modules()
         for encoding in sorted(set(aliases.values())):
             try:
