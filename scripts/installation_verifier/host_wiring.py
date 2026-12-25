@@ -1,13 +1,11 @@
 """What setup writes into a host configuration, and what it must leave alone."""
 from __future__ import annotations
 
-import os
 import tomllib
 from pathlib import Path
 
 from installation_verifier import (
     runner,
-    sandbox,
 )
 
 
@@ -23,32 +21,6 @@ def _codex_mcp_server(drive) -> dict:
     return server if isinstance(server, dict) else {}
 
 
-def _python_transport(drive, command: str, args: list[str]) -> bool:
-    from daecore.relay_support.processes import RELAY_IMAGE, named_interpreter
-    from daecore.relay_support.runtime_selection import venv_base_python
-    from daecore.subprocesses import WINDOWS_RELAY_LOADER
-
-    relay = sandbox.stable_relay(drive.box)
-    image = Path(command)
-    active = drive.active_runtime_python()
-    base = venv_base_python(active.parent.parent) if active else None
-    if base is None:
-        return False
-    if os.name == 'nt':
-        base = base.with_name('pythonw.exe')
-    # Older releases run the script directly. The only inline loader we
-    # accept is the one used with the named Windows interpreter.
-    return bool(
-        image.is_absolute() and image.is_file()
-        and (image == base or image == named_interpreter(base, relay=True))
-        and (len(args) == 1 or (
-            os.name == 'nt' and image.name.casefold() == RELAY_IMAGE
-            and tuple(args[:-1]) == WINDOWS_RELAY_LOADER
-        ))
-        and Path(args[-1]) == relay and relay.is_file() and not relay.is_symlink()
-    )
-
-
 def _connection(drive, server: dict) -> tuple[tuple[tuple[str, ...], dict[str, str]] | None, dict[str, bool]]:
     """Check and return one read of the host registration, before starting any process."""
     command, args, env = server.get('command'), server.get('args'), server.get('env')
@@ -58,14 +30,12 @@ def _connection(drive, server: dict) -> tuple[tuple[tuple[str, ...], dict[str, s
     args_ok = isinstance(args, list) and all(isinstance(arg, str) for arg in args)
     cli = env.get('DAECORE_CLI')
     try:
-        managed = getattr(drive, 'managed_relay', None)
-        if managed is None:
-            matches = command_ok and args_ok and _python_transport(drive, command, args)
-        else:
-            matches = command_ok and args_ok and (command, *args) == managed.command(drive.box)
-            if matches:
-                active = drive.active_runtime_python()
-                matches = active is not None and bool(managed.verify(drive.box, active))
+        managed = drive.managed_relay
+        matches = (managed is not None and command_ok and args_ok
+                   and (command, *args) == managed.command(drive.box))
+        if matches:
+            active = drive.active_runtime_python()
+            matches = active is not None and bool(managed.verify(drive.box, active))
     except (OSError, RuntimeError, ValueError):
         matches = False
     checks = {

@@ -33,13 +33,10 @@ def test_change_identity_matches_the_existing_digest_recipe(tmp_path, interleave
                 timestamp='2026-10-17T00:00:00Z',
             )
         _decision(ledger, 'second')
-        connection = store._connection()
-        connection.execute("UPDATE daecore_meta SET value='5' WHERE key='encrypted_meta_schema_version'")
-        connection.commit()
         identity = inspection.inspect_meta(store.store_path, MASTER_KEY)
         assert identity.governed_row_count == 2
-        # Frozen from the buffered implementation, through the same encrypted store in the format it had then.
-        assert identity.change_sha256 == '74ea5bbbe80b381f678b9bd691719fbf3d4f10ccb65d5c15ea40017ae9376269'
+        # Frozen from the buffered implementation. The digest covers the store's format number.
+        assert identity.change_sha256 == '5858272c4248004c18f04eb19ed570eef52aedbf2f7a5a454f01395e6057de9a'
 
         reverse = open_meta_store(tmp_path / 'reverse', MASTER_KEY)
         try:

@@ -24,12 +24,12 @@ from daecore.backup.checkpoint.contracts import (
 from daecore.backup.checkpoint.inventory import read_managed
 from daecore.daemon.runtime import observe_runtime_artifacts
 from daecore.resources import encode_resources
-from daecore.schema_versions import READABLE_META_SCHEMA_VERSIONS
+from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION
 from tests._helpers.checkpoints import MASTER_KEY, write_empty_managed_checkpoint
 
 OBSERVED_AT = datetime(2026, 10, 20, 10, tzinfo=UTC)
-# Older than every integrity format this version reads, so that backup stays incompatible as formats rise.
-OLDER_META_FORMAT = str(min(map(int, READABLE_META_SCHEMA_VERSIONS)) - 1)
+# Older than the integrity format this version reads, so that backup stays incompatible as formats rise.
+OLDER_META_FORMAT = str(ENCRYPTED_META_SCHEMA_VERSION - 1)
 # Equally wide prefixes keep wrapping identical before snapshots normalize them.
 DISPLAY_HOME = Path('C:/state/daecore') if os.name == 'nt' else Path('/_/state/daecore')
 

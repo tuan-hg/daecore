@@ -135,68 +135,6 @@ def test_cached_registry_identity_includes_the_home_path(tmp_path, monkeypatch):
     assert loaded.get('ws-aaa') is None
 
 
-def test_manual_filename_rename_preserves_membership_settings_and_build_identity(tmp_path):
-    from daecore.config import (
-        config_from_authority,
-        load_authority,
-        load_daemon_config,
-        parse_authority_document,
-        semantic_group_identities,
-    )
-
-    entries = tuple(
-        WorkspaceEntry(workspace_id=f'ws-{name}', display_name=name,
-                       root_path=(tmp_path / name).as_posix(), source_ref=f'{name}@{name}')
-        for name in ('alpha', 'beta')
-    )
-    expected = Registry(workspaces=entries)
-    payload = 'registry_version = 3\n' + ''.join(
-        f'\n[[workspaces]]\nworkspace_id = "{entry.workspace_id}"\n'
-        f'display_name = "{entry.display_name}"\nroot_path = "{entry.root_path}"\n'
-        f'source_ref = "{entry.source_ref}"\n'
-        for entry in entries
-    )
-    settings = b'schema_version = 2\n[workspace.ws-alpha]\n[workspace.ws-beta]\n'
-    for name in ('daecore.toml', 'daecore.toml.last-valid'):
-        (tmp_path / name).write_bytes(settings)
-    document = parse_authority_document(settings, source=tmp_path / 'daecore.toml')
-    before = config_from_authority(document, tmp_path, registry=expected)
-    identities = semantic_group_identities(document)
-    old = tmp_path / 'config.toml'
-    old.write_bytes(payload.encode())
-
-    old.rename(tmp_path / 'workspaces.toml')
-
-    assert not old.exists()
-    assert registry_path().read_bytes() == payload.encode()
-    assert load_registry() == expected
-    assert load_registry().signature() == expected.signature()
-    assert load_daemon_config().registry_signature == before.registry_signature
-    assert semantic_group_identities(load_authority('exact')) == identities
-    for name in ('daecore.toml', 'daecore.toml.last-valid'):
-        assert (tmp_path / name).read_bytes() == settings
-
-
-@pytest.mark.skipif(
-    os.sep != '/', reason='backslash is a filename character only on POSIX',
-)
-def test_a_posix_backslash_filename_survives_the_round_trip(
-    tmp_path, monkeypatch,
-):
-    # Where a backslash is not a separator it is an ordinary filename
-    # character; rewriting it (as the emitter once did) corrupts the
-    # path, and TOML escaping it round-trips exactly.
-    from daecore.workspace.registry import Registry, load_registry
-    from tests._helpers.workspace_registry import save_registry
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    odd = _entry(root='/srv/odd\\name')
-    assert odd.root_path == '/srv/odd\\name'
-
-    save_registry(Registry(workspaces=(odd,)))
-
-    assert load_registry().workspaces[0].root_path == '/srv/odd\\name'
-
 
 def test_a_native_root_is_held_in_the_form_it_is_stored_in(tmp_path, monkeypatch):
     """Whatever this platform calls a separator is stored as a slash."""

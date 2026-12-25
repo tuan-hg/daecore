@@ -38,7 +38,7 @@ class RelayWheel:
         if archive_identity(self.path)[1] != self.sha256:
             raise ValueError('the source update wheel changed')
         with zipfile.ZipFile(self.path) as wheel:
-            for name in relay_wheel.bundled_files(self.members):
+            for name in relay_wheel.native_files():
                 path = f'{relay_wheel.DIRECTORY}/{name}'
                 data = wheel.read(path)
                 if hashlib.sha256(data).hexdigest() != self.members[path]:
@@ -76,10 +76,10 @@ class RelayWheel:
         program = folder / relay_wheel.program_name()
         launcher = site / 'daecore' / 'relay.py'
         _check_directories(folder, venv)
-        if {p.name for p in folder.iterdir()} != set(relay_wheel.bundled_files(self.members)):
+        if {p.name for p in folder.iterdir()} != set(relay_wheel.native_files()):
             raise ValueError('unexpected contents of the installed Relay directory')
         _check_copy(launcher)
-        for name in relay_wheel.bundled_files(self.members):
+        for name in relay_wheel.native_files():
             path = folder / name
             _check_copy(path)
             if name != relay_wheel.NOTICES and not os.access(path, os.X_OK):

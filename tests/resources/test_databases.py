@@ -169,7 +169,6 @@ def test_unknown_database_allocation_is_never_recorded_as_zero(tmp_path):
 
 
 def test_a_memory_store_is_reported_as_the_layout_it_has(tmp_path, monkeypatch):
-    """A store an earlier version made names what will let it shrink."""
     from contextlib import closing
 
     from daecore.security.key_material import derive_project_key
@@ -190,4 +189,4 @@ def test_a_memory_store_is_reported_as_the_layout_it_has(tmp_path, monkeypatch):
 
     assert observed('INCREMENTAL')[0] == 'incremental'
     reclamation, detail = observed('NONE')
-    assert reclamation == 'reuse-only' and 'the next update rewrites this database once' in detail
+    assert reclamation == 'reuse-only' and 'does not automatically rewrite' in detail

@@ -40,14 +40,7 @@ _GENERIC_EVENT_OPTIONAL = {
     'causality_parent_event_id': STR,
 }
 
-_COUNT_FIELDS = {
-    'inserted': INT,
-    'deleted': INT,
-    'unchanged': INT,
-    'chunk_count': INT,
-}
-
-# Audit argument names only. Earlier runtimes wrote a subset of these fields.
+# Audit argument names only.
 _TOOL_CALL_AUDIT = {
     'call_stages': DICT,
     'tool': STR,
@@ -62,8 +55,6 @@ _TOOL_CALL_AUDIT = {
     'rejected_arguments': LIST,
     'query_keys': LIST,
     'filter_keys': LIST,
-    # Retained rows from before rotation can still include the retired time filter.
-    'as_of': BOOL,
     # annotate_memory and correct_memory: the operation the call named, or `invalid`.
     'operation': STR,
 }
@@ -152,12 +143,6 @@ _MCP_EVENTS = {
         'client_id': STR,
         'error_type': STR,
         'detail': STR,
-    }),
-    # Retained rows need this retired schema until rotation or conversion.
-    'mcp_tool_busy': _schema({
-        'tool': STR,
-        'client_id': STR,
-        'active_timed_workers': INT,
     }),
     'mcp_tool_late_finished': _schema({
         'tool': STR,
@@ -346,48 +331,16 @@ _DAEMON_EVENTS = {
     }),
 }
 
-# Replay distinguishes the startup sweep from live edits.
-_REPLAY_FIELDS = {
-    'replay': BOOL,
-    'content_unchanged': BOOL,
-}
-# Every applied file update reports timings, including failures.
-_STAGE_FIELDS = {
-    'stage_ms': DICT,
-}
-_REINDEX_FILE_EVENT = _schema({
-    'source_path': STR,
-    'duration_ms': INT,
-    **_COUNT_FIELDS,
-}, {
-    'inserted_ids': LIST,
-    'deleted_ids': LIST,
-    **_STAGE_FIELDS,
-    **_REPLAY_FIELDS,
-})
-_REINDEX_NO_INDEX_EVENT = _schema({
-    'source_path': STR,
-    **_COUNT_FIELDS,
-}, {
-    'duration_ms': INT,
-    'inserted_ids': LIST,
-    'deleted_ids': LIST,
-    **_STAGE_FIELDS,
-    **_REPLAY_FIELDS,
-})
 _REINDEX_EVENTS = {
     'file_turn': _schema({'source_path': STR, 'action': STR, 'duration_ms': INT, 'stage_ms': DICT, 'replay': BOOL},
                          {'open_detail_ms': DICT}),
-    'created': _REINDEX_FILE_EVENT,
-    'modified': _REINDEX_FILE_EVENT,
-    'deleted': _REINDEX_FILE_EVENT,
-    'no_chunks': _REINDEX_FILE_EVENT,
-    'no_match': _REINDEX_NO_INDEX_EVENT,
-    'no_index': _REINDEX_NO_INDEX_EVENT,
     'error': _schema({
         'source_path': STR,
         'error': STR,
-        **_COUNT_FIELDS,
+        'inserted': INT,
+        'deleted': INT,
+        'unchanged': INT,
+        'chunk_count': INT,
     }),
     'native_memory_sync': _schema({
         'source_path': STR,
@@ -518,10 +471,6 @@ _REINDEX_EVENTS = {
         {'scope': STR},
         optional={'trigger': STR},
     ),
-    'config_rebuild_paused': _schema({
-        'scope': STR,
-        'attempts': INT,
-    }),
     'config_rebuild_staged': _schema({
         'scope': STR,
         'required_action': STR,

@@ -11,7 +11,7 @@ import pytest
 import _daecore_entry
 from daecore import held_lock, managed_pythons, relay_payload
 from daecore.daemon import runtime
-from daecore.paths import relay_script_path
+from daecore.paths import native_relay_folder
 from tests._helpers.relay_install import bundled_runtime
 
 
@@ -23,7 +23,7 @@ def apps(tmp_path, runtime_replacement_authority, monkeypatch):
                             notices=b'notices') for name in ('first', 'second')]
     binary, flag, folder = runtime.native_relay_command()
     assert Path(binary).is_relative_to(tmp_path) and flag == '--managed'
-    assert Path(folder).parent == relay_script_path().parent
+    assert Path(folder) == native_relay_folder()
     assert not Path(folder).exists()
     runtime.publish_relay(a)
     return a, b, Path(binary)
@@ -231,20 +231,6 @@ def test_collection_preserves_unknown_directories_links_and_hardlinked_files(app
     runtime.publish_relay(b)
     assert first.samefile(alias) and marker.read_bytes() == b'sentinel'
     assert (root / ('b' * 64) / 'other').is_file()
-
-
-def test_rolling_back_to_python_retires_only_the_command(apps, tmp_path):
-    a, _, program = apps
-    first = program.resolve(strict=True)
-    old = tmp_path / 'old'
-    script = old / 'Lib/site-packages/daecore/relay.py'
-    script.parent.mkdir(parents=True)
-    script.write_bytes(b'old')
-    runtime.publish_relay(old)
-    assert not program.parent.exists()
-    assert first.exists() and relay_script_path().read_bytes() == b'old'
-    runtime.publish_relay(a)
-    assert program.samefile(first)
 
 
 def test_managed_python_purge_never_descends_into_a_substituted_relay_target(apps, tmp_path):

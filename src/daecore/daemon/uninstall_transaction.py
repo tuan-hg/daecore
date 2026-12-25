@@ -545,7 +545,9 @@ def fail_uninstall_transaction(
 def _descriptor_item(value: dict[str, Any]) -> Any:
     from daecore.setup.uninstall_types import UninstallItem
 
-    reviewed = value.get('reviewed_entry')
+    if 'reviewed_entry' not in value:
+        raise TransactionIntegrityError('uninstall journal lacks the reviewed entry')
+    reviewed = value['reviewed_entry']
     if reviewed is not None and (
         not protocol.is_lower_hex(reviewed, 64) or value.get('planned_status') != 'removed'
     ):
@@ -635,15 +637,13 @@ def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
             computed['postimage_exists'] is not value.get('postimage_exists')
             or computed['postimage_hash'] != value.get('postimage_hash')
             or computed['planned_status'] != value.get('planned_status')
-            or ('reviewed_entry' in value and computed['reviewed_entry'] != item.reviewed_entry)
+            or computed['reviewed_entry'] != item.reviewed_entry
         ):
             raise TransactionIntegrityError(
                 f'uninstall host action no longer reproduces committed intent: '
                 f'{item.target_path}',
             )
-        # An older journal proves the original file only. Do not give a later save authority
-        # by carrying forward a fingerprint computed during recovery.
-        plan.append(replace(resolved, reviewed_entry=item.reviewed_entry))
+        plan.append(resolved)
     return plan
 
 

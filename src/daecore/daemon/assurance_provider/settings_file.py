@@ -62,11 +62,7 @@ def _unreadable(path: Path) -> tuple[str, int] | None:
 
 
 class SettingsFileProvider(Check):
-    """The settings file: present, readable, valid, and holding only keys this release reads.
-
-    The workspace list's file name is checked first: a list still under its retired name needs a manual rename
-    before settings are read.
-    """
+    """The settings file: present, readable, valid, and holding only keys this release reads."""
 
     provider_id = "runtime.settings.provider"
     provider_version = "2"
@@ -83,15 +79,6 @@ class SettingsFileProvider(Check):
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_own(health)
         self._watch.look((self._path, self._workspace_list))
-        from daecore.workspace.registry import (
-            RegistryRenameRequiredError,
-            require_current_registry_name,
-        )
-
-        try:
-            require_current_registry_name(self._path.parent)
-        except RegistryRenameRequiredError:
-            return self._failed("workspace_registry_rename_required", 0)
         if (refused := _unreadable(self._path)) is not None:
             return self._failed(*refused)
         try:

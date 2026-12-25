@@ -23,6 +23,7 @@ import daecore.daemon_process.services as daemon_services
 import daecore.daemon_process.watch as daemon_watch
 import daecore.security.key_material as key_material
 import daecore.storage.database as database
+from tests._helpers.relay_install import bundled_runtime, publish_bundled
 from tests._helpers.runtime_targets import make_runtime_target
 
 
@@ -336,7 +337,7 @@ class LockContractIntegrationTests:
         fake_target = make_runtime_target(tmp_path, 'daecore-test')
         from daecore.relay_support.spawn_broker import relay_artifact_path
 
-        next(fake_target.rglob('__init__.py')).with_name('relay.py').write_bytes(relay_artifact_path().read_bytes())
+        publish_bundled(bundled_runtime(fake_target, helper=relay_artifact_path().read_bytes()))
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
         from daecore.daemon import runtime

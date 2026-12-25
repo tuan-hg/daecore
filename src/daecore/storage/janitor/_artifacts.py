@@ -146,7 +146,6 @@ _NEVER_TOUCH_NAMES = frozenset({
     'update.lock',
     'spawn.lock',
     'workspaces.toml',
-    'config.toml',  # Preserve a retired registry until its rename is resolved.
     'scheduler_state.json',
     'resource-usage.json',
     # This module's own audit trail -- append-only, never rotated.

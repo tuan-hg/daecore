@@ -191,9 +191,6 @@ def test_nothing_newer_lets_the_current_runtime_answer(handed, monkeypatch, inst
 
     current = bundled_runtime(handed.home / 'daecore-now', program=b'binary', notices=b'notices', helper=b'helper')
     package = site_packages(current) / 'daecore'
-    info = package.parent / 'daecore-1.0.0.dist-info'
-    (info / 'METADATA').write_text(f'Version: {release_install.__version__}\n', encoding='utf-8')
-    info.rename(info.with_name(f'daecore-{release_install.__version__}.dist-info'))
     monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
     monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (current, installed))
     assert release_install.update(handed.request) == 0
@@ -207,7 +204,7 @@ def test_an_incomplete_release_never_replaces_a_verified_connection(tmp_path, mo
     info.mkdir()
     (info / 'RECORD').write_text('daecore/a.py,sha256=one,1\n', encoding='utf-8')
     monkeypatch.setattr(release_install, '__file__', str(package / 'release_install.py'))
-    with pytest.raises(release_install.InstallFailed, match='the program that connects agents is missing'):
+    with pytest.raises(release_install.InstallFailed, match='the downloaded release is incomplete'):
         release_install.published_runtime({})
 
 
@@ -240,7 +237,6 @@ def test_the_installed_files_must_match_what_was_staged(tmp_path, monkeypatch, s
     staged_app = bundled_runtime(tmp_path / 'release', program=b'binary', notices=b'notices', helper=b'helper')
     module = site_packages(staged_app) / 'daecore' / 'release_install.py'
     staged = module.parent.parent / f'daecore-{version}.dist-info' / 'RECORD'
-    (module.parent.parent / 'daecore-1.0.0.dist-info').rename(staged.parent)
     relay = staged.read_text(encoding='utf-8')
     staged.write_text(relay + _record('daecore/a.py,sha256=one,1', '../../bin/daecore,sha256=x,1'), encoding='utf-8')
     monkeypatch.setattr(release_install, '__file__', str(module))

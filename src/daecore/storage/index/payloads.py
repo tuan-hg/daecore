@@ -99,15 +99,7 @@ def retention_schema_faults(conn) -> list[str]:
 
 
 def require_current_references(conn) -> None:
-    """Recovery and reclamation must not guess an unsupported reference layout.
-
-    An index from before 2026-12-02, such as a predecessor an update keeps for rollback, holds payload references in
-    parent rows that this runtime does not enumerate: it is refused, so a snapshot keeps its bytes whole and cleanup
-    stops instead of treating what only those rows hold as unused.
-    """
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_parents'").fetchone():
-        raise SchemaMismatchError('Index is not the current layout: it keeps parent rows whose payload references are '
-                                  'not read.')
+    """Recovery and reclamation must not guess an unsupported reference layout."""
     for table, name in (('search_atoms', 'text_sha256'), ('documents', 'text_sha256'),
                         ('documents', 'record_units_ref')):
         columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}

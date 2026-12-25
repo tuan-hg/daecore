@@ -20,7 +20,7 @@ from typing import Any
 
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
-from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION, READABLE_META_SCHEMA_VERSIONS
+from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION
 
 # Signed checkpoint records for local transparency-log mechanics. Each
 # checkpoint commits a set of
@@ -204,7 +204,7 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
             "WHERE key = 'encrypted_meta_schema_version'"
         ).fetchone()
         actual_version = None if row is None else str(row[0]).strip()
-        if actual_version not in READABLE_META_SCHEMA_VERSIONS:
+        if actual_version != str(ENCRYPTED_META_SCHEMA_VERSION):
             raise EncryptedMetaSchemaMismatchError(
                 'encrypted meta-store schema version mismatch: '
                 f"runtime={ENCRYPTED_META_SCHEMA_VERSION}, store={actual_version or 'missing'}"

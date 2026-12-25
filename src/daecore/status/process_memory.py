@@ -1,7 +1,6 @@
 """Memory held by Daecore's own processes: the service, its workers and agent connections."""
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -98,46 +97,28 @@ def _workers(service) -> list | None:
 
 
 def _connections() -> tuple[list, bool]:
-    """The relay each agent app starts, found by this account's script or managed executable.
+    """The relay each agent app starts, found by this account's managed executable.
 
     Relays are children of the agent apps, not of the service, which keeps no
-    record of them. Read only Python and named relay command lines. A
-    recognizable name alone cannot prove which script the process runs.
+    record of them. A recognizable name alone cannot prove which program runs.
     """
     import psutil
 
-    from daecore.paths import relay_script_path
-    from daecore.relay_support.processes import RELAY_IMAGE
-    from daecore.subprocesses import WINDOWS_RELAY_LOADER
+    from daecore.daemon import runtime
+    from daecore.relay_payload import PROGRAM
 
-    script = os.path.normcase(os.path.abspath(relay_script_path()))
     found = []
     inspected = True
     for process in psutil.process_iter(['name']):
-        name = (process.info.get('name') or '').casefold()
-        if name != RELAY_IMAGE and not name.startswith('python'):
+        if (process.info.get('name') or '').casefold() != PROGRAM:
             continue
         try:
-            arguments = process.cmdline()[1:]
-            if name == RELAY_IMAGE and arguments[:1] == ['--managed']:
-                from daecore.daemon import runtime
-
-                if runtime.matches_native_relay(process.exe(), arguments):
-                    found.append(process)
-                continue
+            if runtime.matches_native_relay(process.exe(), process.cmdline()[1:]):
+                found.append(process)
         except psutil.NoSuchProcess:
             continue
         except (psutil.Error, OSError):
-            if name == RELAY_IMAGE:
-                inspected = False
-            continue
-        # A script mentioned as data (e.g. by a test or editor) is not a relay.
-        if tuple(arguments[:-1]) == WINDOWS_RELAY_LOADER:
-            arguments = arguments[-1:]
-        elif arguments and arguments[0] == '-I':
-            arguments = arguments[1:]
-        if arguments and os.path.isabs(arguments[0]) and os.path.normcase(os.path.abspath(arguments[0])) == script:
-            found.append(process)
+            inspected = False
     return found, inspected
 
 

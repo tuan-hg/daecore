@@ -328,25 +328,6 @@ class CanonicalDatabase(CorrectionWrites, NameWrites, TransferWrites):
     # ------------------------------------------------------------------
 
     @requires_store_effect(Effect.MUTATE)
-    def compact(self, *, on_start) -> tuple[int, int] | None:
-        """Rewrite the store file once without its empty pages: its bytes before and after, None when already done.
-
-        The caller holds the store's lease. Before a rewrite ``on_start`` runs and this owner's connections
-        close; the next read reopens them.
-        """
-        from daecore.memory.canonical.store_schema import validate_encrypted_schema
-        from daecore.sqlite_space import observe_pages
-        from daecore.storage.database import store_home_for_db
-        from daecore.storage.encrypted_snapshot import compact_encrypted_store
-
-        if observe_pages(self._connection()).auto_vacuum == 2:
-            return None
-        on_start()
-        self.close()
-        return compact_encrypted_store(self.store_path, self._key, owner_home=store_home_for_db(self.store_path),
-                                       validate=validate_encrypted_schema)
-
-    @requires_store_effect(Effect.MUTATE)
     def reclaim_space(self):
         """Return empty pages to the disk for at most about 100 ms, keeping what ordinary growth reuses."""
         from daecore.sqlite_space import reclaim_for_owner

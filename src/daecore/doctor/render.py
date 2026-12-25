@@ -31,7 +31,6 @@ _CHANGED_LABELS = {
     'runtime': ("the installed program", False),
     'configuration': ("Daecore's settings file (daecore.toml)", False),
     'workspace_registry': ("the workspace list (workspaces.toml)", False),
-    'retired_workspace_registry': ("the old settings file (config.toml)", False),
     'key': ("the encryption key", False),
     'meta_store': ("Daecore's metadata store (meta.enc)", False),
     'project_stores': ("the memory store", False),

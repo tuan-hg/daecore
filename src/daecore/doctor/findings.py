@@ -164,10 +164,6 @@ FINDINGS: dict[str, Finding] = {
         "The record of which installed program to run names one that is not installed.",
         fix="Run `daecore update`.",
     ),
-    "workspace_registry_rename_required": Finding(
-        "The workspace list still uses its old file name.",
-        fix="With Daecore stopped, rename <home>/config.toml to workspaces.toml.",
-    ),
 
     # Models & hardware
     "acceleration_declined": Finding("You chose the CPU profile, so no accelerator is used."),

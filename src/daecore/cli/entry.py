@@ -90,7 +90,6 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         )
         from daecore.storage.index.key import IndexKeyUnavailable
         from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
-        from daecore.workspace.registry import RegistryRenameRequiredError
     except Exception:  # noqa: BLE001 - never replace the original exception
         return False
     if (fault := lock_fault(exc)) is not None:
@@ -116,8 +115,6 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             stream=sys.stderr,
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
-    elif isinstance(exc, RegistryRenameRequiredError):
-        term.step('fail', 'Workspace registry needs a rename', detail=str(exc), stream=sys.stderr)
     elif isinstance(exc, StoreFsUnsafeError):
         term.step(
             'fail', 'Store filesystem unsafe', detail=str(exc), stream=sys.stderr,

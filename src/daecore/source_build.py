@@ -83,7 +83,7 @@ def _timings(path: Path, events: list[dict]) -> None:
 
 def _binding(key: str, payload: relay_payload.RelayPayload) -> bytes:
     """Bind the source inputs to both programs, the notices and the startup helper."""
-    digests = (key, payload.program[0], payload.notices[0], payload.helper[0], payload.require_checker()[0])
+    digests = (key, payload.program[0], payload.notices[0], payload.helper[0], payload.checker[0])
     return hashlib.sha256(''.join(digests).encode('ascii')).hexdigest().encode('ascii')
 
 
@@ -135,9 +135,6 @@ def inherit_relay_receipt(original: Path, target: Path) -> None:
     if source is None or installed is None:
         raise RuntimeError('cannot verify the source relay in the alternate runtime')
     expected = relay_payload.installed(*source)
-    if expected is None:
-        raise RuntimeError('the source runtime has no relay')
-    expected.require_checker()
     relay_payload.installed(*installed, expected=expected)
     atomic_write_bytes(target / 'relay-identity.sha256', receipt)
 
@@ -153,8 +150,8 @@ def reusable_relay(current: Path | None, key: str, *, tree: Path | None = None) 
         evidence = installed_distribution_evidence(current)
         if evidence is None:
             return None
-        payload = relay_payload.from_record(evidence[2], required=True)
-        if payload is None or receipt != _binding(key, payload):
+        payload = relay_payload.from_record(evidence[2])
+        if receipt != _binding(key, payload):
             return None
         program, notices, _ = payload.read(evidence[0])
         if tree is not None:

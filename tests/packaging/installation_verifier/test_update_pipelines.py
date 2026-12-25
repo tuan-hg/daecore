@@ -9,9 +9,9 @@ from installation_verifier import update_pipeline
 
 def test_forward_update_checks_only_the_approved_additions_and_all_retained_vectors():
     before = complete_pipeline()
-    additions = {"passages": {"new-passage": "1" * 64}, "parents": {}}
+    additions = {"passages": {"new-passage": "1" * 64}}
     retained = {key: before[key] for key in (
-        "corpus_chunks", "corpus_parents", "corpus_atoms", "corpus_vectors_sha256",
+        "corpus_chunks", "corpus_atoms", "corpus_vectors_sha256",
         "corpus_content_sha256", "corpus_atoms_sha256",
     )}
     after = {**before, "corpus_chunks": 4, "valid_corpus_vectors": 4, "corpus_atoms": 4,
@@ -24,8 +24,8 @@ def test_forward_update_checks_only_the_approved_additions_and_all_retained_vect
         broken[key] = retained[key] + 1 if isinstance(retained[key], int) else "f" * 64
         bad = {**after, "addition_check": {**after["addition_check"], "retained": broken}}
         assert update_pipeline.pipeline_problems(before, bad, candidate=True, expected_additions=additions)
-    for listed in ({"passages": {"other": "1" * 64}, "parents": {}},
-                   {"passages": {"new-passage": "f" * 64}, "parents": {}}):
+    for listed in ({"passages": {"other": "1" * 64}},
+                   {"passages": {"new-passage": "f" * 64}}):
         assert update_pipeline.pipeline_problems(before, after, candidate=True, expected_additions=listed)
     assert update_pipeline.pipeline_problems(before, after, candidate=False)
 
@@ -50,14 +50,12 @@ def complete_pipeline():
         "stored_events": ["a5" * 32, "a6" * 32],
         "record_holds_sha256": "a7" * 32,
         "corpus_rows_sha256": "a8" * 32,
-        "corpus_parent_rows_sha256": "a9" * 32,
         "generation_pointer": {"generation": 1, "file": "index.db.gen-0001", "created_at": 1.0},
         "update_state_sha256": "b1" * 32,
         "pending_update_state_sha256": None,
         "profile_record_sha256": "b2" * 32,
         "rollback_pointer_present": True,
         "corpus_chunks": 3,
-        "corpus_parents": 0,
         "valid_corpus_vectors": 3,
         "corpus_atoms": 3,
         "active_profile": "cpu.r1",
@@ -81,7 +79,6 @@ def complete_pipeline():
     [
         ("corpus_atoms_sha256", "e" * 64),
         ("corpus_atoms", 2),
-        ("corpus_parents", 1),
         ("corpus_chunks", 4),
         ("valid_corpus_vectors", 0),
         ("memory_records", 1),
@@ -182,7 +179,6 @@ def test_embedding_change_cannot_hide_lost_corpus_content(defect):
     ("embedding_identity", {"model": "new"}),
     ("record_holds_sha256", "e" * 64),
     ("corpus_rows_sha256", "e" * 64),
-    ("corpus_parent_rows_sha256", "e" * 64),
     ("generation_pointer", {"generation": 2, "file": "index.db.gen-0002", "created_at": 2.0}),
     ("update_state_sha256", "e" * 64),
     ("pending_update_state_sha256", "e" * 64),
@@ -302,7 +298,7 @@ def test_the_probe_separates_added_passages_without_losing_a_retained_vector(tmp
     width = model_policy.infer_embed_dim(cfg.embedder_model)
     previous = projected_chunk('unchanged text')
     added = projected_chunk('additional text', source_path='new.md')
-    expected = {'passages': {chunk_projection.resolve_chunk_id(added): hashlib.sha256(b'"additional text"').hexdigest()}, 'parents': {}}
+    expected = {'passages': {chunk_projection.resolve_chunk_id(added): hashlib.sha256(b'"additional text"').hexdigest()}}
     with closing(connections.open_db(cfg.index_path)) as conn:
         chunk_projection.init_schema(conn, embed_dim=width)
         chunk_projection.insert_chunk(conn, chunk=previous, embedding=[0.25] * width, now_epoch=1)
@@ -324,10 +320,7 @@ def test_the_probe_separates_added_passages_without_losing_a_retained_vector(tmp
         assert damaged['addition_check']['retained']['corpus_vectors_sha256'] != before['corpus_vectors_sha256']
 
 
-@pytest.mark.parametrize('layout', ['current', 'predecessor_parent_only', 'predecessor_with_passages'])
-def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path, monkeypatch, layout):
-    """A current index has no parent rows. A predecessor's, as an update starts from it and a rollback restores it,
-    keeps an oversized unit whole as a parent row: that row is the atom, and its passages are not."""
+def test_pipeline_probe_counts_the_real_corpus(tmp_path, monkeypatch):
     import hashlib
 
     from installation_verifier import update_probe
@@ -341,25 +334,17 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     (tmp_path / 'home').mkdir()
     write_authority(tmp_path / 'home')
     config = load_config()
-    overflow = layout != 'current'
     chunk = projected_chunk('abcdefghijk')
     conn = connections.open_db(config.index_path)
     try:
         chunk_projection.init_schema(conn, embed_dim=model_policy.infer_embed_dim(config.embedder_model))
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.125] * model_policy.infer_embed_dim(config.embedder_model), now_epoch=1)
-        if overflow:
-            # The predecessor's layout: the unit kept whole as a parent row, and its passage pointing at it.
-            conn.execute('CREATE TABLE chunk_parents AS SELECT * FROM chunks')
-            conn.execute('ALTER TABLE chunks ADD COLUMN parent_id TEXT')
-            conn.execute("UPDATE chunks SET parent_id = 'parent'")
-            if layout == 'predecessor_parent_only':
-                conn.execute('DELETE FROM chunks')
         conn.commit()
     finally:
         conn.close()
     evidence = update_probe.snapshot()
     assert evidence['corpus_atoms'] == 1
-    assert evidence['corpus_parents'] == int(overflow)
+    assert evidence['corpus_chunks'] == 1
     assert evidence['corpus_atoms_sha256'] != hashlib.sha256(b'[]').hexdigest()
     assert evidence['valid_corpus_vectors'] == evidence['corpus_chunks']
     # Baseline readback must not import a decoder introduced by the candidate.

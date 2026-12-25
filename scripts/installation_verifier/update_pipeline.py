@@ -54,7 +54,7 @@ def _entry_differences(label, before, after):
 
 _PRESERVED_COUNTS = (
     'memory_records', 'memory_events', 'memory_chunks',
-    'corpus_chunks', 'corpus_parents', 'corpus_atoms',
+    'corpus_chunks', 'corpus_atoms',
 )
 
 
@@ -64,7 +64,7 @@ _DERIVED_DIGESTS = ('corpus_content_sha256', 'corpus_vectors_sha256', 'memory_ve
 # What a rollback restores exactly, beyond the canonical memory: a forward
 # update may legitimately change each of these.
 _RESTORED_IDENTITIES = (
-    'record_holds_sha256', 'corpus_rows_sha256', 'corpus_parent_rows_sha256', 'generation_pointer',
+    'record_holds_sha256', 'corpus_rows_sha256', 'generation_pointer',
     'update_state_sha256', 'pending_update_state_sha256', 'profile_record_sha256',
 )
 
@@ -141,10 +141,10 @@ def _currency_problems(after):
 
 
 def load_expected_additions(path):
-    """Read passage and parent identifiers mapped to digests of their JSON-encoded text."""
+    """Read passage identifiers mapped to digests of their JSON-encoded text."""
     try:
         data = json.loads(Path(path).read_bytes())
-        if (isinstance(data, dict) and data.keys() == {'passages', 'parents'}
+        if (isinstance(data, dict) and data.keys() == {'passages'}
                 and all(isinstance(rows, dict) for rows in data.values())
                 and any(data.values()) and all(
                     key and isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest)
@@ -152,16 +152,15 @@ def load_expected_additions(path):
             return data
     except (OSError, ValueError) as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
-    raise argparse.ArgumentTypeError('expected passage and parent ids mapped to SHA-256 text digests')
+    raise argparse.ArgumentTypeError('expected passage ids mapped to SHA-256 text digests')
 
 
 def _retained_corpus(before, after, expected):
     check = after.get('addition_check')
     if not isinstance(check, dict) or check.get('added') != expected:
-        return ['the observed additions differ from the expected passage or parent identities or text']
+        return ['the observed additions differ from the expected passage identities or text']
     remaining = check.get('retained')
-    counts = {'corpus_chunks': len(expected['passages']), 'corpus_parents': len(expected['parents']),
-              'corpus_atoms': check.get('added_atoms')}
+    counts = {'corpus_chunks': len(expected['passages']), 'corpus_atoms': check.get('added_atoms')}
     keys = (*counts, 'corpus_atoms_sha256', 'corpus_vectors_sha256', 'corpus_content_sha256')
     if not isinstance(remaining, dict) or remaining.keys() != set(keys):
         return ['the retained corpus readback is incomplete']

@@ -86,13 +86,7 @@ class AssuranceLedger:
             conn = self._connection()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                journal = self._verify_journal(conn)
-                if kind is AssuranceEventType.MONITOR_RESUMED or (
-                    journal.sequence and kind in {
-                        AssuranceEventType.OBSERVATION_RECORDED, AssuranceEventType.MONITOR_TRANSITION,
-                    }
-                ):
-                    _chain.require_current_reader(conn)
+                self._verify_journal(conn)
                 event = _chain.append_event(
                     conn,
                     _chain.EventDraft(

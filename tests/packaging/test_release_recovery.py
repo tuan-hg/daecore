@@ -213,11 +213,14 @@ def test_a_candidate_rebuilt_from_kept_wheels_gets_its_journaled_identity_back(t
     import shutil
     import subprocess
 
+    from daecore import relay_payload
     from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
     from tests._helpers.wheels import minimal_wheel
 
     uv = package_install.require_uv(sys.executable)
-    wheel = minimal_wheel(tmp_path / 'built', 'daecore', '1.0.0')
+    bundled = {relay_payload.HELPER, f'daecore/_relay/{relay_payload.NOTICES}', *relay_payload.EXECUTABLES}
+    wheel = minimal_wheel(tmp_path / 'built', 'daecore', '1.0.0', files={name: f'{name}\n' for name in sorted(bundled)},
+                          programs=frozenset(relay_payload.EXECUTABLES))
     candidate = tmp_path / 'home' / 'runtime' / 'daecore-1.0.0'
     kit = tmp_path / 'journal' / 'kit'
 

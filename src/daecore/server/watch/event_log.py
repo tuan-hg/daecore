@@ -31,19 +31,7 @@ def native_watcher_failed(error: str) -> None:
 def append_reindex_event(event: dict) -> None:
     """Append one event line to reindex_events.jsonl. Best-effort.
 
-    Schema (v1) includes ordinary delta outcomes plus explicit watcher
-    lifecycle, overload-recovery, durable-pause, and native-sync records.
-    Common delta fields are:
-        {
-          "ts": "<ISO8601 UTC>",
-          "kind": "created" | "modified" | "deleted" | "no_match"
-                | "no_chunks" | "error",
-          "source_path": "<repo-relative posix>" (omitted on watcher_failed),
-          "inserted": <int>, "deleted": <int>, "unchanged": <int>,
-          "chunk_count": <int>,
-          "duration_ms": <int> (apply latency; omitted on watcher_failed),
-          "error": "<msg>" (only on watcher_failed)
-        }
+    An event that does not match its kind in ``semconv.schemas`` is dropped with a note.
     """
     import json as _json
     from datetime import UTC as _UTC

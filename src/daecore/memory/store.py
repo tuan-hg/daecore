@@ -577,12 +577,6 @@ class MemoryStore:
         return report
 
     @_canonical_store_mutation
-    def compact(self, *, on_start=lambda: None) -> tuple[int, int] | None:
-        """Call on_start only before an offline rewrite. Return both sizes in bytes or None if skipped."""
-        with self._locked():
-            return self._database.compact(on_start=on_start)
-
-    @_canonical_store_mutation
     def repair_word_index(self, *, rebuild: bool) -> dict[str, Any]:
         """Compare the word index exact-word reads search with the records; rebuild it if asked and it differs."""
         with self._locked():

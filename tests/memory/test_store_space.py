@@ -1,4 +1,4 @@
-"""A memory store is rewritten once without its empty space, and gives later empty space back in small steps."""
+"""A memory store gives its empty space back to the disk in small steps."""
 from __future__ import annotations
 
 import time
@@ -8,11 +8,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore import sqlite_space
-from daecore.memory.store import MemoryStore
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.encrypted_snapshot import BackupRestoreError
 from tests._helpers.name_rounds import publish_round
-from tests._helpers.old_store_layout import pages, use_old_layout
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
@@ -22,8 +19,8 @@ def _remember(store, *texts):
     return [store.remember(text, now=NOW + timedelta(seconds=index)).record.id for index, text in enumerate(texts)]
 
 
-def _row_numbers(store):
-    return [tuple(row) for row in store.database._connection().execute('SELECT rowid,id FROM records ORDER BY rowid')]
+def pages(store):
+    return sqlite_space.observe_pages(store.database._connection())
 
 
 def _word_index_faults(store):
@@ -34,48 +31,6 @@ def _word_index_faults(store):
 def test_a_new_store_can_return_its_empty_pages_from_the_start(store):
     _remember(store, 'Deploys need a database backup.')
     assert pages(store).auto_vacuum == 2
-    # The store keeps its open connection and the row check it already passed.
-    connection, admitted = store.database._connection(), store.database._admission
-    assert store.compact(on_start=lambda: pytest.fail('a rewrite began')) is None
-    assert store.database._connection() is connection and store.database._admission is admitted
-
-
-def test_an_older_store_is_rewritten_whole_and_goes_on_working(store):
-    saved = _remember(store, 'The parser owns escapes.', 'Deploys need a database backup.', 'The relay restarts itself.')
-    assert publish_round(store, NOW.timestamp(), aliases={'workspace': (('src/a.py', '/workspace/src/a.py'),)}).published
-    use_old_layout(store)
-    with store._locked():
-        store.database.commit_erasure({saved[1]: store.get(saved[1]).incarnation_id})
-    identity, numbers, before = store.read_identity_snapshot(), _row_numbers(store), pages(store)
-    assert before.auto_vacuum == 0 and before.free_pages > 100
-
-    began = []
-    old, new = store.compact(on_start=lambda: began.append(True))
-
-    assert began == [True] and new < old
-    assert pages(store).auto_vacuum == 2 and pages(store).free_pages == 0
-    assert store.read_identity_snapshot() == identity and _row_numbers(store) == numbers
-    assert _word_index_faults(store) == (0, None)
-    # The store keeps serving this owner and any later one, and is not rewritten again.
-    _remember(store, 'Saved after the rewrite.')
-    with closing(MemoryStore(store.authority_config, create=False)) as later:
-        assert {record.content for record in later.list_records()} == {
-            'The parser owns escapes.', 'The relay restarts itself.', 'Saved after the rewrite.'}
-        assert later.compact() is None
-
-
-def test_a_store_whose_rows_no_longer_pass_their_checks_is_not_replaced(store):
-    """The copy is proved as any store is when it opens, so a rewrite never hides damage behind a fresh file."""
-    _remember(store, 'The parser owns escapes.')
-    use_old_layout(store)
-    with closing(open_encrypted_db(store.database.store_path, store.database._key, durability='full')) as conn:
-        conn.execute('PRAGMA ignore_check_constraints=ON')
-        conn.execute("UPDATE records SET origin='summoned'")
-        conn.commit()
-    before = store.database.store_path.stat().st_ino
-    with pytest.raises(BackupRestoreError, match='could not be compacted'):
-        store.compact()
-    assert store.database.store_path.stat().st_ino == before
 
 
 def _leave_empty_pages(store, at):

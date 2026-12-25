@@ -1,4 +1,4 @@
-"""A damaged platform installation must never look like an older Python-only release."""
+"""A damaged platform installation is refused, whatever part of it is missing."""
 import base64
 import hashlib
 import os
@@ -17,19 +17,16 @@ def _line(name, data):
     return f'{name},sha256={key},{len(data)}\n'
 
 
-def _install(site, program=b'program', notices=b'notices', *, checker=b'checker'):
+def _install(site, program=b'program', notices=b'notices'):
     files = {relay_payload.PROGRAM_PATH: program, 'daecore/_relay/THIRD-PARTY.txt': notices,
-             'daecore/relay.py': b'helper', 'daecore/__init__.py': b''}
-    if checker:
-        files[relay_payload.CHECKER_PATH] = checker
-        files['daecore/workspace/_checker.py'] = b'client'
+             'daecore/relay.py': b'helper', 'daecore/__init__.py': b'',
+             relay_payload.CHECKER_PATH: b'checker'}
     for name, data in files.items():
         path = site / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     (site / relay_payload.PROGRAM_PATH).chmod(0o700)
-    if checker:
-        (site / relay_payload.CHECKER_PATH).chmod(0o700)
+    (site / relay_payload.CHECKER_PATH).chmod(0o700)
     info = site / f'daecore-{__version__}.dist-info'
     info.mkdir()
     (info / 'WHEEL').write_text('Root-Is-Purelib: false\n', encoding='utf-8')
@@ -43,7 +40,6 @@ def test_only_the_exact_record_and_actual_bytes_pass(tmp_path):
     expected = relay_payload.installed(*_install(tmp_path / 'staged'))
     installed = _install(tmp_path / 'managed')
     assert relay_payload.installed(*installed, expected=expected) == expected
-    assert relay_payload.from_record('daecore/relay.py,sha256=legacy,1\n') is None
     for name in ('relay.py', '_relay/THIRD-PARTY.txt', f'_relay/{relay_payload.PROGRAM}'):
         file = installed[0] / name
         data = file.read_bytes()
@@ -57,8 +53,8 @@ def test_only_the_exact_record_and_actual_bytes_pass(tmp_path):
 
 def test_partial_duplicate_and_unexpected_relay_files_are_refused(tmp_path):
     package, version, record = _install(tmp_path)
-    program, notices, helper, _, worker, _ = record.splitlines(keepends=True)
-    for bad in (program, program + helper, program + notices, record + program, record + worker,
+    program, notices, helper, _, worker = record.splitlines(keepends=True)
+    for bad in ('', helper, program, program + helper, program + notices, record + program, record + worker,
                 record + _line('daecore/_relay/extra', b'other'),
                 record.replace('sha256=', 'md5='), record.replace(',7\n', ',0\n')):
         with pytest.raises(RuntimeError):
@@ -67,11 +63,6 @@ def test_partial_duplicate_and_unexpected_relay_files_are_refused(tmp_path):
     with pytest.raises(RuntimeError, match='unexpected'):
         relay_payload.installed(package, version, record)
     (package / '_relay').rename(package / 'unrelated')
-    with pytest.raises(RuntimeError, match='incomplete'):
-        relay_payload.installed(package, version, helper)
-    (package.parent / f'daecore-{version}.dist-info/WHEEL').unlink()
-    (package / 'relay_support').mkdir()
-    (package / 'relay_support/broker_entry.py').touch()
     with pytest.raises(RuntimeError, match='incomplete'):
         relay_payload.installed(package, version, helper)
 
@@ -233,7 +224,7 @@ def test_native_archive_tracks_relay_inputs_but_an_unrelated_folder_never_opts_i
     assert package_build.source_tree_hash(str(tmp_path)) == after
 
 
-def test_missing_record_and_program_cannot_make_a_new_app_look_old(tmp_path):
+def test_a_missing_or_changed_file_checker_is_refused(tmp_path):
     package, version, record = _install(tmp_path / 'new')
     checker = relay_payload.file_checker(package)
     assert checker.read_bytes() == b'checker'
@@ -242,27 +233,10 @@ def test_missing_record_and_program_cannot_make_a_new_app_look_old(tmp_path):
         relay_payload.file_checker(package)
     checker.unlink()
     reduced = record.replace(_line(relay_payload.CHECKER_PATH, b'checker'), '')
-    with pytest.raises(RuntimeError, match='file checker'):
-        relay_payload.installed(package, version, reduced)
-    without_client = reduced.replace(_line('daecore/workspace/_checker.py', b'client'), '')
-    with pytest.raises(RuntimeError, match='file checker'):
-        relay_payload.installed(package, version, without_client)
-
-
-def test_rollback_can_read_an_old_relay_but_a_source_update_cannot_reuse_it(tmp_path):
-    root = tmp_path / 'previous'
-    evidence = _install(root / 'Lib/site-packages', checker=None)
-    package, version, record = evidence
-    payload = relay_payload.installed(*evidence)
-    assert payload.read(package) == (b'program', b'notices', b'helper')
     with pytest.raises(RuntimeError, match='missing bundled file checker'):
-        relay_payload.file_checker(package)
-    key = 'a' * 64
-    previous = key + payload.program[0] + payload.notices[0] + payload.helper[0]
-    (root / 'relay-identity.sha256').write_bytes(hashlib.sha256(previous.encode()).hexdigest().encode())
-    assert source_build.reusable_relay(root, key) is None
+        relay_payload.installed(package, version, reduced)
     archive = tmp_path / 'build.whl'
     with zipfile.ZipFile(archive, 'w') as wheel:
-        wheel.writestr(f'daecore-{version}.dist-info/RECORD', record)
+        wheel.writestr(f'daecore-{version}.dist-info/RECORD', reduced)
     with pytest.raises(RuntimeError, match='missing bundled file checker'):
         relay_payload.from_wheel(archive)

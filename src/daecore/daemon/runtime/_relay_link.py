@@ -60,28 +60,23 @@ def _set_junction(handle, target: Path) -> None:
         raise OSError('the relay junction did not switch')
 
 
-def switch(root: Path, parent: int | None, previous: Path | None, target: Path | None) -> None:
+def switch(root: Path, parent: int | None, previous: Path | None, target: Path) -> None:
     """Replace a checked selection under the publication lock. Never unlink before a switch."""
     if target == previous:
         return
-    if target is not None and (target.parent != root or not slot_name(target.name)):
+    if target.parent != root or not slot_name(target.name):
         raise OSError('invalid relay destination')
     if selected(root, parent) != previous:
         raise OSError('the selected relay changed')
     pending = '.next-' + uuid.uuid4().hex
     if os.name != 'nt':
-        if target is None:
-            os.unlink('active', dir_fd=parent)
-        else:
-            os.symlink(target.name, pending, dir_fd=parent)
-            try:
-                os.replace(pending, 'active', src_dir_fd=parent, dst_dir_fd=parent)
-            except OSError:
-                os.unlink(pending, dir_fd=parent)
-                raise
+        os.symlink(target.name, pending, dir_fd=parent)
+        try:
+            os.replace(pending, 'active', src_dir_fd=parent, dst_dir_fd=parent)
+        except OSError:
+            os.unlink(pending, dir_fd=parent)
+            raise
         os.fsync(parent)
-    elif target is None:
-        (root / 'active').rmdir()  # RemoveDirectory on the junction leaves the destination alone.
     elif previous is None:
         path = root / pending
         private_files.create_private_directory(path)

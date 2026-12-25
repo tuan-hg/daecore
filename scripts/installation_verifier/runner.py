@@ -216,11 +216,9 @@ class Runner:
             identity = payload_identity.manifest_payload_identity(manifest)
             if not identity:
                 raise ValueError('the release has no runtime identity')
-            expected = None
-            if json.loads(manifest.read_bytes())['manifest_version'] == 2:
-                expected = relay_install.RelayWheel.from_bundle(wheel, manifest)
-                if source_update and not self._relay_releases:
-                    self._source_config = expected.build_settings(self.box.root / 'verified-relay')
+            expected = relay_install.RelayWheel.from_bundle(wheel, manifest)
+            if source_update and not self._relay_releases:
+                self._source_config = expected.build_settings(self.box.root / 'verified-relay')
             self._relay_releases[identity] = expected
 
     @property
@@ -234,14 +232,11 @@ class Runner:
         identity = payload_identity.installed_payload_identity(active)
         if active is None or identity not in self._relay_releases:
             raise ValueError('the selected runtime is neither verified release')
-        wheel = self._relay_releases[identity]
-        if wheel is None:
-            return None
         base = venv_base_python(active.parent.parent)
         private = sandbox.managed_python_root(self.box)
         if base is None or not base.resolve(strict=True).is_relative_to(private.resolve(strict=True)):
             raise ValueError('the selected interpreter is outside the private installation')
-        return ManagedRelay.for_install(wheel, base)
+        return ManagedRelay.for_install(self._relay_releases[identity], base)
 
     def open_package_index(self, wheels: list[Path]) -> None:
         """Serve these first-party wheels ahead of PyPI to every later child."""

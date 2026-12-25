@@ -4,7 +4,7 @@ from hashlib import sha256
 import pytest
 from watchdog.events import FileModifiedEvent
 
-from tests._helpers.watching import wait_for
+from tests._helpers.watching import unreadable_workspace_list, wait_for
 
 
 def test_a_failed_read_keeps_its_passages_and_does_not_block_its_neighbor_across_restart(watched_corpus):
@@ -34,14 +34,12 @@ def test_a_failed_read_keeps_its_passages_and_does_not_block_its_neighbor_across
 
 
 def test_an_older_delivery_does_not_consume_a_second_hint_queued_during_a_routing_refusal(watched_corpus, monkeypatch):
-    from daecore.paths import home
     from daecore.server.watch.queues import WatchQueues
 
     harness = watched_corpus
     key = 'docs/anchor.md'
     path = harness.root / key
     old = harness.file(key)
-    retired = home() / 'config.toml'
     first = b'# First\n\nDeferred first edit.'
     second = b'# Second\n\nSaved again during delivery.'
     delivered = []
@@ -50,23 +48,17 @@ def test_an_older_delivery_does_not_consume_a_second_hint_queued_during_a_routin
     def save_during_acknowledgment(queues, received, token):
         if received == path:
             if not delivered:
-                retired.write_bytes(b'registry_version = 3')
-                try:
+                with unreadable_workspace_list():
                     path.write_bytes(second)
                     harness.emit(FileModifiedEvent(str(path)))
-                finally:
-                    retired.unlink()
             delivered.append(token)
         acknowledge(queues, received, token)
 
     monkeypatch.setattr(WatchQueues, 'acknowledge_replay', save_during_acknowledgment)
-    retired.write_bytes(b'registry_version = 3')
-    try:
+    with unreadable_workspace_list():
         path.write_bytes(first)
         harness.emit(FileModifiedEvent(str(path)))
         assert harness.file(key) == old
-    finally:
-        retired.unlink()
 
     def applied():
         harness.serving.watchers.reconcile_corpus()
@@ -95,20 +87,15 @@ def test_checks_of_a_missing_index_leave_the_file_absent(tmp_path):
 def test_a_tick_retries_only_the_hints_whose_delivery_failed(watched_corpus, monkeypatch, failure):
     from threading import Event
 
-    from daecore.paths import home
     from daecore.server.watch.change_queue import CoalescingChangeQueue
     from daecore.server.watch.queues import WatchQueues
 
     harness = watched_corpus
     paths = [harness.root / 'docs' / f'{name}.md' for name in ('first', 'second')]
-    retired = home() / 'config.toml'
-    retired.write_bytes(b'registry_version = 3')
-    try:
+    with unreadable_workspace_list():
         for path in paths:
             path.write_bytes(f'# {path.stem}\n\nAwaiting delivery.'.encode())
             harness.emit(FileModifiedEvent(str(path)))
-    finally:
-        retired.unlink()
 
     refused = Event()
     release = Event()

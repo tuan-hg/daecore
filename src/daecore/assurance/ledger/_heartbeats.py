@@ -211,7 +211,6 @@ def seal(conn) -> AssuranceLedgerEvent | None:
         },
     )
     identity = f"AH-{root[:40]}"
-    _chain.require_current_reader(conn)
     event = _chain.append_event(
         conn,
         _chain.EventDraft(

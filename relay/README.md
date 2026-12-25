@@ -327,12 +327,12 @@ promotes the same wheels and source archive. Relay needs no separate tag.
 ## Check a quiet connection
 
 Run the following drill separately on a machine with prepared CPU models.
-Use a trusted Python relay from an earlier release for the third connection.
-All three paths must be absolute. The service opens the model directory
+Use a trusted earlier build made with the same generated helper for the third
+connection. All three paths must be absolute. The service opens the model directory
 read-only. Run one model service at a time.
 
 ```text
-python -m pytest tests/relay/contract/quiet.py --native-relay=PATH --relay-previous=SCRIPT --relay-models=DIR
+python -m pytest tests/relay/contract/quiet.py --native-relay=PATH --relay-previous=PROGRAM --relay-models=DIR
 ```
 
 The drill creates a temporary home and a synthetic Codex memory file.

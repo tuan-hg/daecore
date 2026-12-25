@@ -25,7 +25,7 @@ def test_campaign_event_verification_includes_retained_query_archives(tmp_path) 
     retained = archive_dir(tmp_path / 'queries.jsonl')
     retained.mkdir()
     (retained / ('0' * 64 + '.jsonl.enc')).write_text(
-        'dtl1:not-valid-base64\n',
+        'dtl2:not-valid-base64\n',
         encoding='utf-8',
     )
     health = _event_health()

@@ -13,7 +13,6 @@ from daecore.assurance.events import (
     RepeatedObservations,
 )
 from daecore.digests import is_sha256
-from daecore.schema_versions import ENCRYPTED_META_SCHEMA_VERSION
 from daecore.sqlite_identity import update_with_rowset
 
 from . import _projections
@@ -66,19 +65,6 @@ def require_current_tip(conn) -> LedgerHead:
         ).fetchone()
         event_from_row(row)
     return actual
-
-
-def require_current_reader(conn) -> None:
-    """Make older runtimes refuse this store, in the transaction that writes what they cannot replay.
-
-    Not done on opening: an update opens the store before it saves the copy that a failed update
-    puts back, and the previous runtime has to read that copy.
-    """
-    version = str(ENCRYPTED_META_SCHEMA_VERSION)
-    conn.execute(
-        "UPDATE daecore_meta SET value=? WHERE key='encrypted_meta_schema_version' AND value<>?",
-        (version, version),
-    )
 
 
 @dataclass(frozen=True, slots=True)

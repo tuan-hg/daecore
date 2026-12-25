@@ -1,7 +1,7 @@
-"""Runtime custody: the relay copy and the seed launcher follow the selected runtime.
+"""Runtime custody: the connection program and the seed launcher follow the selected runtime.
 
 Every test crosses the custody interface (``daecore.daemon.runtime``): a
-runtime root on disk goes in, the stable relay copy, the seed's entry module,
+runtime root on disk goes in, the connection program, the seed's entry module,
 or a currency report comes out. Nothing here reaches a private helper.
 """
 from __future__ import annotations
@@ -14,9 +14,10 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import runtime
-from daecore.paths import relay_script_path
+from daecore.paths import native_relay_folder
 from daecore.relay_support import runtime_selection
 from tests._helpers.handoffs import capture_handoffs
+from tests._helpers.relay_install import bundled_runtime
 from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.usefixtures('host_configuration_authority')
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 
 def _site(venv: Path, layout: str = 'nt') -> Path:
     site = venv / (
-        'Lib/site-packages' if layout == 'nt' else 'lib/python3.12/site-packages'
+        'Lib/site-packages' if layout == 'nt' else f'{layout}/python3.12/site-packages'
     )
     site.mkdir(parents=True, exist_ok=True)
     return site
@@ -36,6 +37,13 @@ def _runtime_with_relay(root: Path, relay_body: bytes, layout: str = 'nt') -> Pa
     relay.parent.mkdir(parents=True, exist_ok=True)
     relay.write_bytes(relay_body)
     return relay
+
+
+def _published_runtime(root: Path) -> Path:
+    """A complete runtime whose connection program hosts already launch."""
+    bundled_runtime(root)
+    runtime.publish_relay(root)
+    return root
 
 
 def _entry_module(site: Path, protocol: int) -> Path:
@@ -83,7 +91,7 @@ def _stub_protocol() -> int:
 
 
 class RelaySourceResolutionTests:
-    @pytest.mark.parametrize('layout', ['nt', 'posix'])
+    @pytest.mark.parametrize('layout', ['nt', 'lib', 'lib64'])
     def test_managed_runtime_layouts_resolve_by_path(self, tmp_path, layout):
         relay = _runtime_with_relay(tmp_path / 'rt', b'# relay\n', layout)
 
@@ -115,9 +123,7 @@ class RelaySourceResolutionTests:
                 (rejected / ('Scripts/daecore-mcp.exe' if os.name == 'nt' else 'bin/daecore-mcp')).unlink()
             _point_at(tmp_path, rejected)
         (tmp_path / 'update-state.json').write_text(json.dumps({'runtime_target': str(target)}), encoding='utf-8')
-        from tests._helpers.relay_install import bundled_runtime
-
-        bundled_runtime(target, program=b'program', helper=source.read_bytes(), notices=b'notices')
+        bundled_runtime(target, helper=source.read_bytes())
         program = runtime.publish_relay(target)
         selected = runtime.selected_native_relay()
         assert selected.runtime == target
@@ -131,106 +137,57 @@ class RelaySourceResolutionTests:
             runtime.relay_source(tmp_path / 'empty')
 
 
-class StableRelayPublicationTests:
-    """Activation publishes the candidate relay before switching runtimes."""
+class RelayPublicationTests:
+    """Activation publishes the candidate's connection program before switching runtimes."""
 
-    def test_publish_copies_the_runtime_relay_to_the_stable_path(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
-        _runtime_with_relay(candidate, b'# relay v2 -- stdlib-only\n')
-
-        published = runtime.publish_relay(candidate)
-
-        assert published == relay_script_path()
-        assert published.read_bytes() == b'# relay v2 -- stdlib-only\n'
-
-    def test_publish_overwrites_across_repeated_updates(self, monkeypatch, tmp_path):
-        """A later update must replace the stable copy with the NEW runtime's
-        relay body, never keep the first one and ship stale relay code."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        for version, body in (('0.2.0', b'# relay v2\n'), ('0.3.0', b'# relay v3\n')):
-            candidate = tmp_path / 'runtime' / f'daecore-{version}'
-            _runtime_with_relay(candidate, body)
-            runtime.publish_relay(candidate)
-
-        assert relay_script_path().read_bytes() == b'# relay v3\n'
-
-    def test_candidate_without_a_relay_is_refused(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+    def test_candidate_without_a_relay_is_refused(self, tmp_path):
+        candidate = tmp_path / 'runtime' / 'daecore-2'
         candidate.mkdir(parents=True)
 
         with pytest.raises(RuntimeError, match='does not contain daecore/relay.py'):
             runtime.publish_relay(candidate)
 
-        assert not relay_script_path().exists()
+        assert not native_relay_folder().exists()
 
-    def test_publish_finds_a_posix_lib64_site_packages_layout(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
-        relay = candidate / 'lib64/python3.12/site-packages/daecore/relay.py'
-        relay.parent.mkdir(parents=True)
-        relay.write_bytes(b'# lib64 relay\n')
+    def test_a_candidate_with_only_the_startup_helper_is_refused(self, tmp_path):
+        """The helper alone cannot serve an agent, so it never becomes a host command."""
+        candidate = tmp_path / 'runtime' / 'daecore-2'
+        _runtime_with_relay(candidate, b'# helper\n')
 
-        runtime.publish_relay(candidate)
+        with pytest.raises(runtime.RuntimeCustodyError, match='no authoritative installation record'):
+            runtime.publish_relay(candidate)
 
-        assert relay_script_path().read_bytes() == b'# lib64 relay\n'
+        assert not native_relay_folder().exists()
 
-    def test_interrupted_publication_leaves_the_prior_copy_intact(self, monkeypatch, tmp_path):
-        """A failed copy preserves the previously published relay and leaves
-        no temp file; the next publication replaces cleanly."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True, exist_ok=True)
-        old_body = b'# old relay body -- must survive an interrupted refresh\n'
-        stable.write_bytes(old_body)
-        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
-        _runtime_with_relay(candidate, b'# new relay body\n')
+    def test_interrupted_publication_leaves_the_prior_program_selected(self, monkeypatch, tmp_path):
+        """A failed copy preserves the published program, and the next publication completes."""
+        first = _published_runtime(tmp_path / 'runtime' / 'daecore-1')
+        second = bundled_runtime(tmp_path / 'runtime' / 'daecore-2', program=b'second program')
+        command = Path(runtime.native_relay_command()[0])
 
         def _boom(*args, **kwargs):
             raise OSError('disk full before publication')
 
         with monkeypatch.context() as mp:
             mp.setattr(os, 'fsync', _boom)
-            with pytest.raises(RuntimeError, match='could not atomically publish'):
-                runtime.publish_relay(candidate)
+            with pytest.raises(runtime.RuntimeCustodyError, match='disk full before publication'):
+                runtime.publish_relay(second)
 
-        assert stable.read_bytes() == old_body
-        assert [p for p in stable.parent.iterdir() if p != stable] == []
+        assert command.read_bytes() == b'program'
+        assert runtime.artifact_currency(first).relay.current
 
-        runtime.publish_relay(candidate)
+        runtime.publish_relay(second)
 
-        assert stable.read_bytes() == b'# new relay body\n'
-        assert [p for p in stable.parent.iterdir() if p != stable] == []
+        assert command.read_bytes() == b'second program'
+        assert runtime.artifact_currency(second).relay.current
 
-    def test_a_relay_that_cannot_be_read_is_refused(self, monkeypatch, tmp_path):
-        """A relay another process holds locked is a custody refusal, not a raw OS error."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
-        relay = _runtime_with_relay(candidate, b'# relay v2\n')
-        read_bytes = Path.read_bytes
-
-        def locked(path):
-            if path == relay:
-                raise PermissionError(13, 'the file is locked by another process', str(path))
-            return read_bytes(path)
-
-        monkeypatch.setattr(Path, 'read_bytes', locked)
-
-        with pytest.raises(runtime.RuntimeCustodyError, match='the runtime relay is unreadable'):
-            runtime.publish_relay(candidate)
-
-        assert not relay_script_path().exists()
-
-    def test_a_file_where_the_relay_folder_belongs_is_refused(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
-        _runtime_with_relay(candidate, b'# relay v2\n')
-        folder = relay_script_path().parent
+    def test_a_file_where_the_relay_folder_belongs_is_refused(self, tmp_path):
+        candidate = bundled_runtime(tmp_path / 'runtime' / 'daecore-2')
+        folder = native_relay_folder().parent
         folder.parent.mkdir(parents=True)
         folder.write_bytes(b'not a folder\n')
 
-        with pytest.raises(runtime.RuntimeCustodyError, match='cannot prepare the stable relay destination'):
+        with pytest.raises(runtime.RuntimeCustodyError, match='cannot publish the bundled relay'):
             runtime.publish_relay(candidate)
 
         assert folder.read_bytes() == b'not a folder\n'
@@ -478,7 +435,7 @@ class SeedLauncherTests:
     @pytest.mark.parametrize('name', ['seed with spaces', 'seed-' + 's' * 50])
     def test_distlib_shell_trampoline_names_its_python_owner(self, tmp_path, name):
         seed = tmp_path / name
-        _entry_module(_site(seed, 'posix'), _stub_protocol())
+        _entry_module(_site(seed, 'lib'), _stub_protocol())
         python = (seed / 'bin/python').as_posix()
         launcher = tmp_path / 'daecore'
         launcher.write_bytes((f'#!/bin/sh\n\'\'\'exec\' "{python}" "$0" "$@"\n'
@@ -607,13 +564,8 @@ class ArtifactCurrencyTests:
         monkeypatch.delenv(runtime.SEED_ENV_VAR, raising=False)
         monkeypatch.setattr(sys, 'executable', str(tmp_path / 'plain' / 'Scripts' / 'python.exe'))
 
-    def test_matching_relay_copy_without_a_seed_is_current(self, tmp_path):
-        home = tmp_path / 'home'
-        root = home / 'runtime' / 'daecore-1'
-        _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# relay\n')
+    def test_a_published_program_without_a_seed_is_current(self, tmp_path):
+        root = _published_runtime(tmp_path / 'home' / 'runtime' / 'daecore-1')
 
         report = runtime.artifact_currency(root)
 
@@ -621,19 +573,15 @@ class ArtifactCurrencyTests:
         assert report.relay.current is True
         assert report.launcher.applicable is False
 
-    def test_missing_or_different_relay_copy_is_stale(self, tmp_path):
-        home = tmp_path / 'home'
-        root = home / 'runtime' / 'daecore-1'
-        _runtime_with_relay(root, b'# relay v2\n')
+    def test_a_missing_or_different_program_is_stale(self, tmp_path):
+        root = bundled_runtime(tmp_path / 'home' / 'runtime' / 'daecore-2', program=b'second program')
 
         missing = runtime.artifact_currency(root)
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# relay v1\n')
+        _published_runtime(tmp_path / 'home' / 'runtime' / 'daecore-1')
         differs = runtime.artifact_currency(root)
 
-        assert missing.stale == ('relay',) and 'missing' in missing.relay.detail
-        assert differs.stale == ('relay',) and 'differs' in differs.relay.detail
+        assert missing.stale == ('relay',) and 'cannot verify' in missing.relay.detail
+        assert differs.stale == ('relay',) and 'belongs to a different app' in differs.relay.detail
 
     def test_runtime_without_a_relay_cannot_be_assessed(self, tmp_path):
         """No relay to compare against is not staleness: stale names a
@@ -656,26 +604,18 @@ class ArtifactCurrencyTests:
         home = tmp_path / 'home'
         root = home / 'runtime' / 'daecore-1'
         source = _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# relay\n')
 
         report = runtime.artifact_currency(root)
 
         assert set(report.inputs) == {
-            stable, source, source.parent / '_relay', source.parent / 'relay_support/broker_entry.py',
+            source, source.parent / '_relay', source.parent / 'relay_support/broker_entry.py',
             root, root / 'lib', root / 'lib64', root / 'Lib',
             root / 'Lib/site-packages', tmp_path / 'plain/pipx_metadata.json',
             tmp_path / 'plain/uv-receipt.toml',
         }
 
     def test_launcher_is_assessed_against_the_runtime_entry_protocol(self, tmp_path, monkeypatch):
-        home = tmp_path / 'home'
-        root = home / 'runtime' / 'daecore-1'
-        _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# relay\n')
+        root = _published_runtime(tmp_path / 'home' / 'runtime' / 'daecore-1')
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), 7)
         _console_wrapper(_seed_command(seed), seed)
@@ -696,12 +636,7 @@ class ArtifactCurrencyTests:
         assert current.launcher.current is True
 
     def test_runtime_without_an_entry_module_cannot_prove_the_launcher(self, tmp_path, monkeypatch):
-        home = tmp_path / 'home'
-        root = home / 'runtime' / 'daecore-1'
-        _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# relay\n')
+        root = _published_runtime(tmp_path / 'home' / 'runtime' / 'daecore-1')
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), 7)
         _console_wrapper(_seed_command(seed), seed)
@@ -723,12 +658,7 @@ class ArtifactCurrencyTests:
         """The refresh that repairs a stale launcher creates the seed's entry
         module; a cached verdict keyed on the files that existed would never
         notice it, so the would-be path is an input from the start."""
-        home = tmp_path / 'home'
-        root = home / 'runtime' / 'daecore-1'
-        _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True)
-        stable.write_bytes(b'# relay\n')
+        root = _published_runtime(tmp_path / 'home' / 'runtime' / 'daecore-1')
         _entry_module(_site(root), 7)
         seed = tmp_path / 'seed'
         _site(seed)  # site-packages exists, the entry module does not

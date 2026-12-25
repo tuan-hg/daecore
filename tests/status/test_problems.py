@@ -252,10 +252,6 @@ def _damaged_workspace_list(home):
     (home / 'workspaces.toml').write_text('[', encoding='utf-8')
 
 
-def _retired_workspace_list(home):
-    (home / 'config.toml').write_text('', encoding='utf-8')
-
-
 def _location_named_twice(home):
     from daecore.relay_support.home_location import encode_home_pointer
 
@@ -268,7 +264,6 @@ def _location_named_twice(home):
     (_location_named_twice, 'home_location_override_disagrees', 'home_location_override_disagrees'),
     (_runtime_without_its_programs, 'runtime_pointer_broken', 'runtime_pointer_broken'),
     (_damaged_workspace_list, 'workspace_registry_unreadable', 'code_reference_records_unavailable'),
-    (_retired_workspace_list, 'workspace_registry_unreadable', 'workspace_registry_rename_required'),
 ])
 def test_doctor_reports_what_status_sends_its_reader_there_for(installed, monkeypatch, plant, code, reason):
     """One damaged file, read by the real status and by a whole Doctor run."""

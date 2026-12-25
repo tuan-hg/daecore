@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.subprocesses import WINDOWS_RELAY_LOADER
 from tests.relay._support import RELAY_FILE
 from tests.relay.contract._evidence import InstalledResults
 from tests.relay.contract._native import native_command, source_command
@@ -23,7 +22,7 @@ def pytest_addoption(parser):
     parser.addoption('--relay-tools', metavar='DIR', help='Local wheels for uv and the locked installation dependencies.')
     parser.addoption('--native-relay', metavar='PATH', help='Test a built Rust relay with its installation arguments.')
     parser.addoption('--relay-models', metavar='DIR', help='Prepared models for the explicit quiet search drill.')
-    parser.addoption('--relay-previous', metavar='PATH', help='Trusted previous Python (quiet) or Rust (managed) relay.')
+    parser.addoption('--relay-previous', metavar='PATH', help='Trusted earlier build of the relay.')
     parser.addoption(
         '--relay-executable', metavar='PATH',
         help='Also exercise this trusted, absolute relay executable or standalone Python script.',
@@ -43,7 +42,7 @@ def _command(path: Path) -> list[str]:
         return [str(path)]
     if os.name == 'nt':
         python = Path(sys._base_executable).with_name('pythonw.exe')
-        return [str(python), *WINDOWS_RELAY_LOADER, str(path)]
+        return [str(python), '-I', str(path)]
     return [sys._base_executable, str(path)]
 
 
@@ -129,19 +128,15 @@ def comparison_commands(pytestconfig, tmp_path_factory):
     return {'reference': direct, 'candidate': list(command)}
 
 
-def _previous_script(path):
-    return path.is_absolute() and path.is_file() and path.suffix == '.py' and not path.samefile(RELAY_FILE)
-
-
 @pytest.fixture
 def quiet_inputs(pytestconfig):
     models = Path(pytestconfig.getoption('--relay-models') or '')
     previous = Path(pytestconfig.getoption('--relay-previous') or '')
     if not models.is_absolute() or not models.is_dir():
         raise pytest.UsageError('The quiet drill requires --relay-models with an absolute models directory')
-    if not _previous_script(previous):
-        raise pytest.UsageError('The quiet drill requires --relay-previous with a trusted older Python script')
-    return models, _command(previous)
+    if not _compiled_program(previous):
+        raise pytest.UsageError('The quiet drill requires --relay-previous with a trusted earlier build of the relay')
+    return models, native_command(previous, RELAY_FILE)
 
 
 @pytest.fixture

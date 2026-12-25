@@ -15,7 +15,7 @@ import pytest
 import _daecore_entry
 from daecore import relay_payload
 from daecore.daemon import runtime
-from daecore.paths import relay_script_path
+from daecore.paths import native_relay_folder
 from daecore.relay_support import home_location
 from tests._helpers.relay_install import bundled_runtime
 from tests._helpers.runtime_targets import entry_python, make_runtime_target, site_packages
@@ -33,14 +33,14 @@ def installed(tmp_path, pytestconfig, relay_commands, monkeypatch, runtime_repla
     private = tmp_path / 'private β'
     for key in ('LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
         monkeypatch.setenv(key, str(private))
-    launcher = relay_script_path()
+    launcher = native_relay_folder().with_name('mcp_relay.py')
     assert launcher.is_relative_to(private)
+    launcher.parent.mkdir(parents=True)
+    shutil.copyfile(relay_commands['reference'][-1], launcher)
     binary = launcher.with_name(source.name)
     relay = Relay(native_command(binary, launcher), tmp_path)
     monkeypatch.setenv('DAECORE_HOME', str(relay.home))
-    target = _target(relay, 'daecore-first', Path(relay_commands['reference'][-1]))
-    assert runtime.publish_relay(target) == launcher
-    runtime.flip_to(target)
+    runtime.flip_to(_target(relay, 'daecore-first', Path(relay_commands['reference'][-1])))
     shutil.copy2(source, binary)
     return relay, launcher
 
@@ -137,7 +137,7 @@ def test_admission_requires_the_explicit_installation(installed):
         launcher.write_bytes(b'X' * RELAY_FILE.stat().st_size)
         _refused(relay, relay.command, peer.url)
         assert not peer.requests
-        runtime.publish_relay(runtime.current_target())
+        shutil.copyfile(RELAY_FILE, launcher)
         with relay.connect(url=peer.url) as host:
             assert host.call('tools/list', 1) == result(1, {'echo': 1})
 
@@ -161,7 +161,7 @@ def test_repair_rechecks_the_installed_launcher_before_switching_homes(installed
         replacement.replace(pointer)
         assert host.call('tools/call', 2, name='remember')['error']['code'] == -32000
         assert not peer.matching('tools/call')
-        runtime.publish_relay(runtime.current_target())
+        shutil.copyfile(RELAY_FILE, launcher)
         assert host.call('tools/call', 3, name='recall') == result(3, {'echo': 3})
         assert [frame['id'] for frame in peer.matching('tools/call')] == [3]
 
@@ -176,7 +176,7 @@ def test_compatible_update_and_rollback_keep_open_pipes(installed, reference_com
         assert original.call('tools/list', 1) == result(1, {'echo': 1})
         with relay.connect(url=peer.url) as current:
             assert current.call('tools/list', 2) == result(2, {'echo': 2})
-            assert runtime.publish_relay(new) == launcher
+            shutil.copyfile(runtime.relay_source(new), launcher)
             runtime.flip_to(new)
             assert runtime.current_target() == new
             peer.replace()
@@ -185,7 +185,7 @@ def test_compatible_update_and_rollback_keep_open_pipes(installed, reference_com
                     assert host.call('tools/call', rid, name='remember') == result(rid, {'echo': rid})
             launcher.write_bytes(b'broken update')
             _refused(relay, relay.command, peer.url)
-            runtime.publish_relay(old)
+            shutil.copyfile(runtime.relay_source(old), launcher)
             runtime.restore_current_target(old)
             assert runtime.current_target() == old
             with relay.connect(url=peer.url) as repaired:

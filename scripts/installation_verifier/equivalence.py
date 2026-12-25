@@ -181,7 +181,7 @@ def common_payload(manifest_path: Path, wheel: dict[str, str]) -> dict[str, str]
     import relay_wheel
 
     shared = wheel.copy()
-    for name in relay_wheel.bundled_files(manifest_payload(manifest_path, 'wheel')):
+    for name in relay_wheel.native_files():
         del shared[f'{relay_wheel.DIRECTORY}/{name}']
     return shared
 

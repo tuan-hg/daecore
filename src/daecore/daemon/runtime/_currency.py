@@ -1,4 +1,4 @@
-"""Whether the stable relay copy and the tool seed's launcher still agree with a runtime.
+"""Whether the connection program and the tool seed's launcher still agree with a runtime.
 
 One read-only report (:func:`artifact_currency`) serves update, activation, setup and Doctor alike. It
 names the files its verdict depends on, so a periodic observer can reuse the verdict until one changes.
@@ -18,7 +18,7 @@ from daecore.daemon.runtime._seed_launcher import (
     inspect_seed_launcher,
     seed_launcher_executable,
 )
-from daecore.paths import relay_script_path
+from daecore.paths import native_relay_folder
 
 
 def _artifact_inputs(root: Path, relative: str) -> tuple[Path, ...]:
@@ -55,7 +55,7 @@ class ArtifactState:
 
 @dataclass(frozen=True)
 class RuntimeArtifacts:
-    """Read-only currency of the relay copy and the seed launcher for one root.
+    """Read-only currency of the connection program and the seed launcher for one root.
 
     ``inputs`` are the files the verdict depends on, present or not: the ones
     that were read and the ones whose absence decided the verdict, so a
@@ -110,8 +110,7 @@ def artifact_currency(root: Path) -> RuntimeArtifacts:
 
 
 def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
-    dest = relay_script_path()
-    inputs = (dest, *_artifact_inputs(root, 'daecore/relay.py'))
+    inputs = _artifact_inputs(root, 'daecore/relay.py')
     try:
         source = relay_source(root)
     except RuntimeCustodyError as exc:
@@ -120,28 +119,10 @@ def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
         return ArtifactState(True, False, str(exc), assessed=False), inputs
     extra = []
     try:
-        slot = _native_relay.inspect(root, source, dest.parent / 'native', extra)
+        _native_relay.inspect(root, source, native_relay_folder(), extra)
     except RuntimeCustodyError as exc:
         return ArtifactState(True, False, str(exc)), (*inputs, *extra)
-    if slot is not None:
-        return ArtifactState(True, True, 'the installed connection matches the selected app'), (*inputs[1:], *extra)
-
-    # Only the predecessor of a cross-version rollback still runs this script.
-    try:
-        published = dest.read_bytes()
-    except FileNotFoundError:
-        return ArtifactState(True, False, f'the stable relay copy is missing at {dest}'), inputs
-    except OSError as exc:
-        return ArtifactState(True, False, f'the stable relay copy is unreadable: {exc}'), inputs
-    try:
-        expected = source.read_bytes()
-    except OSError as exc:
-        return ArtifactState(True, False, f'the runtime relay is unreadable: {exc}'), inputs
-    if published != expected:
-        return ArtifactState(
-            True, False, f'the stable relay copy at {dest} differs from {source}',
-        ), inputs
-    return ArtifactState(True, True, f'the stable relay copy matches {source}'), (*inputs, *extra)
+    return ArtifactState(True, True, 'the installed connection matches the selected app'), (*inputs, *extra)
 
 
 def _launcher_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:

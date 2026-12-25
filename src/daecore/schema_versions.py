@@ -73,15 +73,10 @@ INDEX_SCHEMA_VERSION = 47
 # Memory payload 24 removes the record fields and event metadata that tracked
 # promotion and expiry.
 MEMORY_SCHEMA_VERSION = 24
-# Integrity store 6 changed no table. Its assurance ledger may hold records that a version 5 runtime
-# cannot replay and would report as damage. A version 5 store holds none, so it is read as it is, and
-# the ledger raises the version when it first writes one.
 ENCRYPTED_META_SCHEMA_VERSION = 6
-READABLE_META_SCHEMA_VERSIONS = frozenset({"5", str(ENCRYPTED_META_SCHEMA_VERSION)})
 
 __all__ = [
     "ENCRYPTED_META_SCHEMA_VERSION",
     "INDEX_SCHEMA_VERSION",
     "MEMORY_SCHEMA_VERSION",
-    "READABLE_META_SCHEMA_VERSIONS",
 ]

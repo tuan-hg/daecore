@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import time
 from datetime import datetime
@@ -23,53 +22,19 @@ port_settles = functools.partial(sandbox.port_settles, timeout=75.0)
 def stable_relay_readback(
     drive: runner.Runner, active_python: Path,
 ) -> tuple[bool, dict[str, object]]:
-    """Compare the host-facing stable relay with the promoted runtime's copy.
+    """Whether the connection program hosts launch is the promoted runtime's own, kept outside every runtime.
 
-    Hosts spawn the stable copy (``sandbox.stable_relay``); runtime collection keeps only
-    the active runtime and one predecessor, so a relay published anywhere
-    under ``runtime/`` would dangle after two promotions. Publication must
-    also track the promotion: a stale copy would speak an older contract to
-    the daemon the pointer just selected.
+    Collection keeps only the active runtime and one predecessor, so a program published under
+    ``runtime/`` would dangle after two promotions, and a stale one would speak an older contract
+    to the daemon the pointer just selected.
     """
     try:
-        managed = getattr(drive, 'managed_relay', None)
-        if managed is not None:
-            if drive.active_runtime_python() != active_python:
-                raise ValueError('the runtime selection changed')
-            return True, managed.verify(drive.box, active_python)
+        managed = drive.managed_relay
+        if managed is None or drive.active_runtime_python() != active_python:
+            raise ValueError('the runtime selection changed')
+        return True, managed.verify(drive.box, active_python)
     except (OSError, RuntimeError, ValueError) as exc:
         return False, {'transport': 'managed', 'matches_promoted_runtime': False, 'failure': type(exc).__name__}
-    home = drive.box.home
-    stable = sandbox.stable_relay(drive.box)
-    runtime_root = active_python.parent.parent
-    sites = [runtime_root / "Lib" / "site-packages"]
-    for base in ("lib", "lib64"):
-        sites.extend(sorted((runtime_root / base).glob("python*/site-packages")))
-    promoted = next(
-        (site / "daecore" / "relay.py" for site in sites
-         if (site / "daecore" / "relay.py").is_file()),
-        None,
-    )
-    try:
-        stable_bytes = stable.read_bytes() if stable.is_file() else None
-        promoted_bytes = promoted.read_bytes() if promoted is not None else None
-        outside_runtime = not stable.resolve().is_relative_to(
-            (home / "runtime").resolve(),
-        )
-    except OSError:
-        stable_bytes = promoted_bytes = None
-        outside_runtime = False
-    matches = stable_bytes is not None and stable_bytes == promoted_bytes
-    evidence: dict[str, object] = {
-        "stable_relay": str(stable),
-        "stable_relay_present": stable_bytes is not None,
-        "promoted_relay_present": promoted_bytes is not None,
-        "matches_promoted_runtime": matches,
-        "outside_runtime_dir": outside_runtime,
-    }
-    if stable_bytes is not None:
-        evidence["stable_relay_sha256"] = hashlib.sha256(stable_bytes).hexdigest()
-    return bool(matches and outside_runtime), evidence
 
 
 def _daemon_ready_readback(

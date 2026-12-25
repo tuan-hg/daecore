@@ -92,8 +92,6 @@ def test_manual_entry_reaches_the_same_port_as_a_managed_host_on_cold_start(
 def test_custom_client_plan_installs_shared_files_without_changing_detected_hosts(
     no_detected_hosts, monkeypatch, tmp_path,
 ):
-    from daecore.paths import relay_script_path
-
     monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
         host: SimpleNamespace(detected=True) for host in HOST_KEYS
     })
@@ -117,7 +115,6 @@ def test_custom_client_plan_installs_shared_files_without_changing_detected_host
     assert all(path.is_file() for path in skill_files())
     from daecore.daemon import runtime
 
-    assert not relay_script_path().exists()
     guide = next(path for path in skill_files() if path.name == 'connect-any-host.md')
     assert Path(runtime.native_relay_command()[0]).as_posix() in guide.read_text(encoding='utf-8')
     assert all(path.read_bytes() == original for path in host_paths)

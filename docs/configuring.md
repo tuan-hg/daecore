@@ -20,14 +20,6 @@ workspaces. There is no `--config` flag. Repository-local `daecore.toml` and
 `daecore add` and `daecore remove`. If a workspace was deleted from it by hand,
 `daecore remove WORKSPACE` still clears what Daecore holds of it.
 
-A leftover `<home>/config.toml` is refused even beside `workspaces.toml`:
-
-1. Stop the daemon.
-2. Rename the old registry to `workspaces.toml`. If both exist, keep them and
-   resolve the duplicate first.
-
-The rename does not rebuild indexes.
-
 ## Editing the file
 
 Let setup create the starting file, and keep its `schema_version` line unchanged.

@@ -23,8 +23,8 @@ def _stamp_version(path, master_key: bytes, version: str) -> None:
         connection.close()
 
 
-@pytest.mark.parametrize("old_version", ["1", "2", "3", "4"])
-def test_pre_release_schema_versions_are_refused_without_compatibility(
+@pytest.mark.parametrize("old_version", ["1", "5"])
+def test_earlier_schema_versions_are_refused_without_compatibility(
     tmp_path,
     old_version: str,
 ) -> None:

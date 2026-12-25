@@ -114,23 +114,6 @@ def _project_memories(config, store, fence, update_id: str) -> dict:
         return converge_projection(config, store, fence=fence, embed_fn=embed, on_progress=progress.update)
 
 
-def _compact_memory_store(store, update_id: str) -> None:
-    """Rewrite a store an earlier version made, once; if that fails the update continues on the store as it was."""
-    from daecore import term
-    from daecore.storage.encrypted_snapshot import BackupRestoreError
-
-    with measure_update_step('memory_compaction', update_id=update_id):
-        try:
-            sizes = store.compact(on_start=lambda: update_progress.show(
-                update_progress.PREPARE, 'removing unused space from the memory store'))
-        except BackupRestoreError as exc:
-            update_progress.warn("Memory storage", f"kept as it was: {term.reason(exc)}")
-            return
-    if sizes is not None:
-        before, after = map(term.format_bytes, sizes)
-        term.step("ok", "Memory storage", detail=f"now {after}, was {before}", stream=sys.stdout)
-
-
 def _converge_data(config, fence) -> dict:
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.reconcile import plan_current
@@ -143,8 +126,6 @@ def _converge_data(config, fence) -> dict:
     except StoreNotProvisionedError:
         store = None
     try:
-        if store is not None:
-            _compact_memory_store(store, update_id)
         _build_missing_memory_index(config, store, fence, update_id)
         result = _project_memories(config, store, fence, update_id)
         update_progress.show(update_progress.PREPARE, 'checking the stored data')

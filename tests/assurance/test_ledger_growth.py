@@ -17,7 +17,7 @@ from daecore.assurance.events import (
     sealed_observations_digest,
     validate_event_payload,
 )
-from daecore.assurance.ledger import DuplicateEventConflictError, LedgerIntegrityError
+from daecore.assurance.ledger import LedgerIntegrityError
 from daecore.time_utils import format_time
 from tests._helpers.raw_assurance import append_old_seal, append_raw_event, rebase_journal
 
@@ -237,48 +237,3 @@ def test_journal_rows_must_follow_the_ledgers_order(store, ledger):
     rebase_journal(store._connection(), (2, 1))
     with pytest.raises(LedgerIntegrityError, match='lineage'):
         ledger.verify_hot_integrity()
-
-
-def _version(store, value=None):
-    connection = store._connection()
-    key = "key='encrypted_meta_schema_version'"
-    if value is not None:
-        connection.execute(f'UPDATE daecore_meta SET value=? WHERE {key}', (value,))
-        connection.commit()
-    return connection.execute(f'SELECT value FROM daecore_meta WHERE {key}').fetchone()[0]
-
-
-@pytest.mark.parametrize('write', ['seal', 'resumed', 'observation', 'transition'])
-def test_a_record_the_previous_release_cannot_replay_makes_it_refuse_the_store(store, ledger, monkeypatch, write):
-    """It would report such a ledger as damaged and refuse every read until a restore, so it must not open the file."""
-    _record(ledger, 'one', 0)
-    _version(store, '5')
-    # What that release wrote itself leaves the version alone.
-    _record(ledger, 'one', 5, kind=TRANSITION)
-    _repeat(ledger, 'one', 10)
-    ledger.append('decision.committed', {'decision_kind': 'test', 'outcome': 'accepted'}, correlation_id='test')
-    assert _version(store) == '5'
-
-    if write == 'seal':
-        monkeypatch.setattr(ledger_module, 'MAX_HEARTBEAT_JOURNAL_ROWS', 2)
-        _repeat(ledger, 'one', 20)
-    elif write == 'resumed':
-        ledger.append(
-            AssuranceEventType.MONITOR_RESUMED,
-            {'window_started_at': _at(0), 'window_ended_at': _at(20), 'health_ids': ['test.health.one']},
-            correlation_id='resumed')
-    else:
-        # It replays the open journal last, over this record.
-        _record(ledger, 'one', 20, issues=1, kind=RECORDED if write == 'observation' else TRANSITION)
-    assert _version(store) == '6'
-    ledger.verify_projection_consistency()
-
-
-def test_a_write_that_fails_leaves_the_version_alone(store, ledger):
-    _record(ledger, 'one', 0)
-    _repeat(ledger, 'one', 10)
-    _version(store, '5')
-    event = ledger.events()[0]
-    with pytest.raises(DuplicateEventConflictError):
-        ledger.append(RECORDED, _result('one', issues=1), correlation_id='again', event_id=event.event_id)
-    assert _version(store) == '5'

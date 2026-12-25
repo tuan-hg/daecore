@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
 from watchdog.events import FileSystemEvent
 from watchdog.observers.polling import PollingObserver
 
@@ -27,6 +29,22 @@ def wait_for(predicate, *, timeout: float = 20.0):
             return result
         threading.Event().wait(0.01)
     raise AssertionError('watcher did not reach the expected state')
+
+
+@contextmanager
+def unreadable_workspace_list():
+    """Damage the workspace list for the block, so a file change cannot be matched to its workspace."""
+    from daecore.workspace.registry import load_registry, registry_path
+
+    path = registry_path()
+    saved = path.read_bytes()
+    path.write_bytes(b'registry_version = \n')
+    try:
+        with pytest.raises(ValueError, match='is unreadable'):
+            load_registry()
+        yield
+    finally:
+        path.write_bytes(saved)
 
 
 def record_native_closes(monkeypatch):

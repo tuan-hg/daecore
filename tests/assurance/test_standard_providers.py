@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests._helpers.relay_install import bundled_runtime, publish_bundled
+from tests._helpers.runtime_targets import site_packages
 
 # A parsed settings file that carries no ignored keys.
 _VALID_DOCUMENT = SimpleNamespace(unknown_keys=())
@@ -15,15 +19,11 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
     from daecore.document_extraction import level
-    from daecore.paths import relay_script_path
     from daecore.security.key_material import home_identity
 
     monkeypatch.delenv('DAECORE_SEED_VENV', raising=False)
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'plain' / 'python'))
-    root, relay = _intact_runtime(tmp_path, b'# relay', held=False)
-    stable = relay_script_path()
-    stable.parent.mkdir(parents=True, exist_ok=True)
-    stable.write_bytes(relay.read_bytes())
+    root, _program = _intact_runtime(tmp_path, held=False)
     home_identity(home=tmp_path, create=True)
     store = level.RuntimeLevel(tmp_path, root)
     doctor = RuntimeConfigurationProvider(tmp_path)
@@ -50,45 +50,18 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
     assert finding.details == ("This system could not apply the document reader's sandbox.",)
 
 
-@pytest.mark.parametrize('both', [False, True])
-def test_settings_check_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
-    from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
-    from daecore.doctor.findings import action_for_reason, message_for_reason
-
-    monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
-    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
-    if both:
-        (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
-    provider = SettingsFileProvider(
-        tmp_path, document_loader=lambda _path: pytest.fail('rename must precede settings reads'),
-    )
-
-    result = provider.observe(_health('runtime.settings.health'))
-
-    assert result.verdict is ObservationVerdict.FAIL
-    assert result.reason_code == 'workspace_registry_rename_required'
-    assert result.details == ()
-    assert message_for_reason(result.reason_code) == 'The workspace list still uses its old file name.'
-    assert action_for_reason(result.reason_code) == (
-        'With Daecore stopped, rename <home>/config.toml to workspaces.toml.'
-    )
-
-
 def _health(health_id: str):
     from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     return build_builtin_catalog().health_contracts[health_id]
 
 
-def _intact_runtime(home, relay_bytes=None, *, held=True):
-    """A launchable managed runtime selected by ``current``, with an optional relay module."""
+def _intact_runtime(home, *, published=True, held=True):
+    """A launchable managed runtime selected by ``current``, with the connection program hosts launch, or None."""
     from tests._helpers.runtime_targets import make_runtime_target
 
     root = make_runtime_target(home, "daecore-1")
-    relay = next(root.rglob("daecore/__init__.py")).with_name("relay.py")
-    if relay_bytes is not None:
-        relay.write_bytes(relay_bytes)
+    program = publish_bundled(bundled_runtime(root)) if published else None
     (home / "runtime" / "current").write_text(str(root), encoding="utf-8")
     if held:
         import sys
@@ -98,7 +71,7 @@ def _intact_runtime(home, relay_bytes=None, *, held=True):
 
         home_identity(home=home, create=True)
         level.RuntimeLevel(home, root).check(lambda _: dict.fromkeys(level.protections(sys.platform), 'denied'))
-    return root, relay
+    return root, program
 
 
 def test_settings_check_fails_a_missing_settings_file(tmp_path) -> None:
@@ -209,24 +182,22 @@ def test_settings_check_names_an_invalid_setting_without_its_value(tmp_path, bod
 def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     tmp_path, monkeypatch,
 ) -> None:
-    """A pointer to a present runtime whose relay copy fell behind warns and
-    names the fix; once the copy matches again the finding clears."""
+    """A pointer to a present runtime whose connection program differs warns and
+    names the fix; once the program matches again the finding clears."""
     import sys
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
-    from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    _intact_runtime(tmp_path, b"# relay v2\n")
-    stable = relay_script_path()
-    stable.parent.mkdir(parents=True)
-    stable.write_bytes(b"# relay v1\n")
+    _root, program = _intact_runtime(tmp_path)
+    original = program.read_bytes()
+    program.write_bytes(b"damaged")
     provider = RuntimeConfigurationProvider(tmp_path)
 
     stale = provider.observe(_health("runtime.configuration.health"))
-    stable.write_bytes(b"# relay v2\n")
+    program.write_bytes(original)
     current = provider.observe(_health("runtime.configuration.health"))
 
     assert stale.verdict is ObservationVerdict.WARN
@@ -800,7 +771,7 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    _intact_runtime(tmp_path)  # launchable, but its package carries no relay module
+    _intact_runtime(tmp_path, published=False)  # launchable, but its package carries no relay module
 
     result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
 
@@ -824,21 +795,18 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon import runtime
     from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
-    from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    _intact_runtime(tmp_path, b"# relay v2\n")
-    stable = relay_script_path()
-    stable.parent.mkdir(parents=True)
-    stable.write_bytes(b"# relay v1\n")
+    _root, program = _intact_runtime(tmp_path)
+    program.write_bytes(b"damaged")
     provider = RuntimeConfigurationProvider(tmp_path)
     counting = mock.Mock(wraps=runtime.artifact_currency)
 
     with mock.patch("daecore.daemon.runtime.artifact_currency", counting):
         first = provider.observe(_health("runtime.configuration.health"))
         second = provider.observe(_health("runtime.configuration.health"))
-        stable.write_bytes(b"# relay v2 with more bytes\n")
+        program.write_bytes(b"damaged with more bytes")
         third = provider.observe(_health("runtime.configuration.health"))
         repeat = provider.observe(_health("runtime.configuration.health"))
 
@@ -858,21 +826,20 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
-    from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    root, _relay = _intact_runtime(tmp_path)  # launchable; no relay module in any layout yet
-    stable = relay_script_path()
-    stable.parent.mkdir(parents=True)
-    stable.write_bytes(b"# completed relay\n")
+    root, _program = _intact_runtime(tmp_path, published=False)  # launchable; no relay module in any layout yet
+    site = site_packages(root)
+    complete = shutil.copytree(site, tmp_path / "complete" / site.relative_to(root)).parents[
+        len(site.relative_to(root).parts) - 1]
+    publish_bundled(bundled_runtime(complete))
     provider = RuntimeConfigurationProvider(tmp_path)
     for _ in range(3):
         assert provider.observe(_health("runtime.configuration.health")).verdict is ObservationVerdict.FAIL
 
-    source = root / "lib/python3.12/site-packages/daecore/relay.py"
-    source.parent.mkdir(parents=True)
-    source.write_bytes(stable.read_bytes())
+    shutil.rmtree(site)
+    shutil.copytree(site_packages(complete), root / "lib/python3.99/site-packages")
 
     assert provider.observe(_health("runtime.configuration.health")).verdict is ObservationVerdict.PASS
 
@@ -880,36 +847,33 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
 @pytest.mark.parametrize(
     ("published_first", "published_during", "expected_after"),
     [
-        (b"# relay v2\n", b"# relay v1\n", "WARN"),  # corrupted during the read
-        (b"# relay v1\n", b"# relay v2\n", "PASS"),  # repaired during the read
+        (b"program", b"damaged", "WARN"),  # corrupted during the read
+        (b"damaged", b"program", "PASS"),  # repaired during the read
     ],
 )
 def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     tmp_path, monkeypatch, published_first, published_during, expected_after,
 ) -> None:
-    """A stable copy replaced while custody reads it must not be cached under
-    the replacement's identity: the next observation reads again and reports
-    the copy that is actually there, in both directions."""
+    """A program replaced while custody reads it must not be cached under the
+    replacement's identity: the next observation reads again and reports the
+    program that is actually there, in both directions."""
     import sys
     from unittest import mock
 
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon import runtime
     from daecore.daemon.assurance_provider.installation import RuntimeConfigurationProvider
-    from daecore.paths import relay_script_path
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    _intact_runtime(tmp_path, b"# relay v2\n")
-    stable = relay_script_path()
-    stable.parent.mkdir(parents=True)
-    stable.write_bytes(published_first)
+    _root, program = _intact_runtime(tmp_path)
+    program.write_bytes(published_first)
     provider = RuntimeConfigurationProvider(tmp_path)
     real = runtime.artifact_currency
 
     def replaced_during_read(target):
         verdict = real(target)
-        stable.write_bytes(published_during)  # lands after custody read the copy
+        program.write_bytes(published_during)  # lands after custody read the program
         return verdict
 
     provider.observe(_health("runtime.configuration.health"))  # learns the inputs

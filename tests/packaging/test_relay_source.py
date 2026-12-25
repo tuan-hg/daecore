@@ -80,8 +80,6 @@ def test_native_handoff_binds_the_export_to_the_program_and_notices(tmp_path, ex
     assert identify(dict(reversed(files.items())), b'program', b'notices') == expected
     assert identify(files, b'program!', b'notices') != expected
     assert identify(files, b'program', b'notices!') != expected
-    with pytest.raises(ValueError, match='missing file checker'):
-        relay_artifact.build_identity(files, b'program', b'notices')
     assert relay_artifact.build_identity(files, b'program', b'notices', checker=b'changed') != expected
     for name in ('src/main.rs', 'mcp_relay.py', 'Cargo.lock', 'rust-toolchain.toml',
                  'filesystem/src/main.rs', 'filesystem/Cargo.lock'):

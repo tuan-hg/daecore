@@ -1,7 +1,7 @@
 """Prove that an installed runtime can run a small graph with one provider.
 
 ``accelerator`` sends this text to the Python of the runtime it checks. That runtime can hold an older release, so
-import only what every release since 0.3.0 has.
+import only what every release that updates start from has.
 """
 import importlib.metadata
 import json
@@ -10,7 +10,7 @@ import traceback
 
 
 def _refused(exc):
-    """The rule of ``speed_check.provider_refused``, without the names an older release may lack.
+    """The rule of ``speed_check.provider_refused``, which sits in a layer this module may not import.
 
     A typed accelerator failure other than the provider's own, memory, the model queue, a deadline or a file stays an
     ordinary failure, worth trying again.

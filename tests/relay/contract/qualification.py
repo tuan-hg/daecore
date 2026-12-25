@@ -38,17 +38,16 @@ def test_managed_installation_writes_real_host_files(released_trial, tmp_path, m
         with serving(SimpleNamespace(home=box.home)) as peer:
             target = replace(box, port=peer.port)
             env['DAECORE_DAEMON_PORT'] = str(peer.port)
-            legacy = runner.Runner(target, None)
             native = runner.Runner(target, None, managed_relay=expected)
             sandbox.write_product_authority(target)
-            files = write_hosts(target, env, python, legacy=True)
+            files = write_hosts(target, env, python, outdated=True)
             assert set(files) == {*host_registrations.HOSTS, 'shared'}
-            assert not host_wiring._codex_host_readback(legacy)[0]
+            assert not host_wiring._codex_host_readback(native)[0]
             assert host_wiring.host_mcp_command(native) is None
             # An already open native connection is independent of the stale
             # saved command. Never execute an unverified script as a fallback.
             command, settings = expected.command(target), {'DAECORE_DAEMON_PORT': str(peer.port)}
-            old = relay_session.open_relay(command, legacy.child_environment(environment=settings),
+            old = relay_session.open_relay(command, native.child_environment(environment=settings),
                                            cwd=box.workspace, timeout=20)
             assert old is not None
             with closing(old):
@@ -60,7 +59,6 @@ def test_managed_installation_writes_real_host_files(released_trial, tmp_path, m
                 run([*setup, '--check'], target, env)
                 soul = host_registrations.paths(target)['hermes'][0].with_name('SOUL.md')
                 assert '# Existing Hermes instructions' in soul.read_text(encoding='utf-8')
-                assert host_wiring.host_mcp_command(legacy) is None
                 evidence = host_registrations.verify_all(native)
                 assert len(evidence['registrations']) == 8 and evidence['registrations']['copilot'] == 2
                 assert host_wiring._codex_host_readback(native)[0]
@@ -102,7 +100,6 @@ def test_managed_installation_writes_real_host_files(released_trial, tmp_path, m
         wrong_python = runner.Runner(target, None, managed_relay=replace(expected, python_sha256='0' * 64))
         assert host_wiring.host_mcp_command(wrong_python) is None
         stable = Path(expected.command(box)[0]).resolve(strict=True)
-        assert not sandbox.stable_relay(box).exists()
         aside = stable.parent.parent / 'withheld'
         stable.rename(aside)
         try:

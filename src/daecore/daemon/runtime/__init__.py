@@ -6,7 +6,7 @@ drain) all go through this module instead of duplicating the
 symlink-vs-text-marker, drain-sentinel, and current.rollback machinery.
 
 The package also custodies the two files outside the selected runtime that
-must agree with it: the stable relay copy hosts launch (``_relay``) and the
+must agree with it: the connection program hosts launch (``_relay``) and the
 tool seed launcher (``_seed_launcher``), with one report of whether both
 still agree (``_currency``). Their publication, resolution, and currency
 interface is re-exported here so every consumer imports one owner.

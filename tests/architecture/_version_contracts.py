@@ -170,10 +170,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='current-or-previous', disposition='current',
-        test_owner='tests/assurance/test_ledger_growth.py', rows={
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/assurance/test_meta_schema_lifecycle.py', rows={
             'src/daecore/schema_versions.py:ENCRYPTED_META_SCHEMA_VERSION': 'storage.encrypted-meta',
-            'src/daecore/schema_versions.py:READABLE_META_SCHEMA_VERSIONS': 'storage.encrypted-meta-readable',
         },
     ),
     **_group(

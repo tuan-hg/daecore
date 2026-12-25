@@ -95,15 +95,11 @@ def copilot_config_home() -> Path:
     return Path.home() / ".copilot"
 
 
-def relay_script_path() -> Path:
-    """Standalone command restored only when rolling back to an earlier release.
-
-    The current command runs the selected program under relay/native. Both
-    live outside the movable home and the replaceable runtime directory.
-    """
+def native_relay_folder() -> Path:
+    """The connection programs hosts launch, outside the movable home and the replaceable runtime directory."""
     from _daecore_entry import managed_python_root
 
-    return managed_python_root().parent / "relay" / "mcp_relay.py"
+    return managed_python_root().parent / "relay" / "native"
 
 
 def paths_equal(a: Path, b: Path, *, strict: bool = False) -> bool:
@@ -277,7 +273,7 @@ __all__ = [
     "home",
     "codex_config_home",
     "models_home",
-    "relay_script_path",
+    "native_relay_folder",
     "paths_equal",
     "memory_store_present",
     "memory_store_dirs",

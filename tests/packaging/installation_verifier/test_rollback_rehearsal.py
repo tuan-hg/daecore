@@ -95,16 +95,14 @@ class _Drive:
         profile = tmp_path / 'profile'
         (profile / 'codex').mkdir(parents=True)
         self.box = SimpleNamespace(home=home, root=tmp_path, port=61234, profile=profile, seed_daecore_exe=tmp_path / 'cli')
-        from tests._helpers.relay_install import relay_interpreters
+        from tests._helpers.relay_install import ExpectedRelay
 
-        _, image = relay_interpreters(tmp_path, self.predecessor)
-        script = sandbox.stable_relay(self.box)
-        script.parent.mkdir(parents=True)
-        script.touch()
-        self.host_command = (str(image), str(script))
+        self.managed_relay = ExpectedRelay()
+        self.host_command = ExpectedRelay.command(self.box)
+        command, *arguments = self.host_command
         self.host_env = {'DAECORE_DAEMON_PORT': '61234', 'DAECORE_CLI': str(self.box.seed_daecore_exe)}
         (profile / 'codex' / 'config.toml').write_text(
-            f'[mcp_servers.daecore]\ncommand = {json.dumps(str(image))}\nargs = {json.dumps([str(script)])}\n'
+            f'[mcp_servers.daecore]\ncommand = {json.dumps(command)}\nargs = {json.dumps(arguments)}\n'
             '[mcp_servers.daecore.env]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in self.host_env.items()),
             encoding='utf-8',
         )

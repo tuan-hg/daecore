@@ -36,12 +36,7 @@ from pathlib import Path
 from daecore import file_probe
 
 TELEMETRY_LINE_PREFIX = 'dtl2:'
-# Each prefix with its authenticated label and how to unpack an opened record. The log is kept forever, so
-# lines from 0.3.12 and earlier, sealed without compression, stay readable.
-_LINE_KINDS = {
-    TELEMETRY_LINE_PREFIX: (b'daecore-telemetry-line-v2', zlib.decompress),
-    'dtl1:': (b'daecore-telemetry-line-v1', bytes),
-}
+_LINE_LABEL = b'daecore-telemetry-line-v2'
 _NONCE_BYTES = 12
 ARCHIVE_DIR_SUFFIX = '.archive'
 ARCHIVE_SEGMENT_SUFFIX = '.jsonl.enc'
@@ -129,8 +124,7 @@ def seal_line(plaintext_line: str, key: bytes) -> str:
     """Seal one telemetry record (no trailing newline) into an envelope line."""
     try:
         nonce = os.urandom(_NONCE_BYTES)
-        label, _unpack = _LINE_KINDS[TELEMETRY_LINE_PREFIX]
-        ciphertext = _aesgcm(key).encrypt(nonce, zlib.compress(plaintext_line.encode('utf-8')), label)
+        ciphertext = _aesgcm(key).encrypt(nonce, zlib.compress(plaintext_line.encode('utf-8')), _LINE_LABEL)
         return TELEMETRY_LINE_PREFIX + base64.b64encode(nonce + ciphertext).decode('ascii')
     except TelemetrySealError:
         raise
@@ -139,21 +133,20 @@ def seal_line(plaintext_line: str, key: bytes) -> str:
 
 
 def is_sealed_line(line: str) -> bool:
-    return line.startswith(tuple(_LINE_KINDS))
+    return line.startswith(TELEMETRY_LINE_PREFIX)
 
 
-def _envelope(line: str) -> tuple[str, bytes]:
-    """A sealed line's prefix and its nonce with ciphertext; ValueError says what is wrong with any other line."""
+def _envelope(line: str) -> bytes:
+    """A sealed line's nonce with its ciphertext; ValueError says what is wrong with any other line."""
     if not is_sealed_line(line):
         raise ValueError('contains unsealed telemetry')
-    prefix, body = line[:len(TELEMETRY_LINE_PREFIX)], line[len(TELEMETRY_LINE_PREFIX):]
     try:
-        sealed = base64.b64decode(body.encode('ascii'), validate=True)
+        sealed = base64.b64decode(line.removeprefix(TELEMETRY_LINE_PREFIX).encode('ascii'), validate=True)
     except ValueError:
         sealed = b''
     if len(sealed) <= _NONCE_BYTES:
         raise ValueError('contains a malformed sealed envelope')
-    return prefix, sealed
+    return sealed
 
 
 def open_line(line: str, key: bytes | None) -> str | None:
@@ -161,9 +154,9 @@ def open_line(line: str, key: bytes | None) -> str | None:
     if key is None:
         return None
     try:
-        prefix, sealed = _envelope(line.rstrip())
-        label, unpack = _LINE_KINDS[prefix]
-        return unpack(_aesgcm(key).decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], label)).decode('utf-8')
+        sealed = _envelope(line.rstrip())
+        opened = _aesgcm(key).decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], _LINE_LABEL)
+        return zlib.decompress(opened).decode('utf-8')
     except Exception:  # noqa: BLE001 - unreadable telemetry is skipped, not fatal
         return None
 

@@ -114,11 +114,9 @@ def _snapshot(*, verify_vectors, expected_additions=None):
             )
         corpus = []
         corpus_rows = []
-        corpus_parent_rows = []
-        parent_rows = []
         corpus_atoms = []
         added_atoms = []
-        added = {"passages": {}, "parents": {}}
+        added = {"passages": {}}
         expected = expected_additions or added
         valid_corpus_vectors = 0 if verify_vectors else None
         memory_rows = {}
@@ -139,35 +137,19 @@ def _snapshot(*, verify_vectors, expected_additions=None):
                     "chunking_contract_version",
                 ):
                     embedding[name] = metadata.get_meta(conn, name)
+                from daecore.storage.index.payloads import hydrate_text_rows, payloads
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
-                relation = chunk_vector_relation(conn)
-                # The verifier reads an explicit installed predecessor before
-                # updating it. That runtime owns its inline layout; only the
-                # candidate must expose the current shared-payload reader.
-                shared = conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone() is not None
-                if verify_vectors or shared:
-                    from daecore.storage.index.payloads import hydrate_text_rows, payloads
-
-                    def hydrate(rows):
-                        return hydrate_text_rows(conn, rows)
-                else:
-                    def hydrate(rows):
-                        return [dict(row) for row in rows]
-                vector_column = 'embedding_ref' if shared else 'embedding'
-
                 cursor = conn.execute(
-                    f"SELECT chunks.*, v.{vector_column} AS _vector FROM chunks "
-                    f"LEFT JOIN {relation} v ON v.rowid=chunks.rowid"
+                    "SELECT chunks.*, v.embedding_ref AS _vector FROM chunks "
+                    f"LEFT JOIN {chunk_vector_relation(conn)} v ON v.rowid=chunks.rowid"
                 )
                 while batch := cursor.fetchmany(512):
-                    rows = hydrate(batch)
-                    if shared:
-                        references = list(dict.fromkeys(row['_vector'] for row in rows if row['_vector'] is not None))
-                        vectors = dict(zip(references, payloads(conn).read(references), strict=True))
+                    rows = hydrate_text_rows(conn, batch)
+                    references = list(dict.fromkeys(row['_vector'] for row in rows if row['_vector'] is not None))
+                    vectors = dict(zip(references, payloads(conn).read(references), strict=True))
                     for row in rows:
-                        vector = row.pop('_vector')
-                        row['_embedding'] = vectors.get(vector) if shared else vector
+                        row['_embedding'] = vectors.get(row.pop('_vector'))
                         if row["memory_id"] is not None:
                             memory_rows[row["memory_id"]] = row
                         else:
@@ -177,14 +159,11 @@ def _snapshot(*, verify_vectors, expected_additions=None):
                                     vector is not None and len(vector) == encoded_vector_size(dimensions)
                                     and np.isfinite(unpack_embedding(vector)).all()
                                 )
-                            # A predecessor's passage under a parent row is not an atom; its parent is.
-                            if row.get("parent_id") in (None, row["id"]):
-                                atom = [row["source_uid"], _digest(row["content"])]
-                                corpus_atoms.append(atom)
-                                if row["id"] in expected["passages"]:
-                                    added_atoms.append(atom)
+                            atom = [row["source_uid"], _digest(row["content"])]
+                            corpus_atoms.append(atom)
                             if row["id"] in expected["passages"]:
-                                added["passages"][row["id"]] = _digest(row["content"])
+                                added_atoms.append(atom)
+                                added["passages"][row["id"]] = atom[1]
                             # Every column: workspace, path, and metadata too.
                             corpus_rows.append(
                                 [row["id"], _row_digest({k: v for k, v in row.items() if k != "_embedding"})]
@@ -196,20 +175,6 @@ def _snapshot(*, verify_vectors, expected_additions=None):
                                     hashlib.sha256(row["_embedding"] or b"").hexdigest(),
                                 ]
                             )
-                # An index from before 2026-12-01, such as the predecessor an update starts from or a rollback
-                # restores, keeps an oversized unit whole as a parent row; a current index has none.
-                parent_rows = list(hydrate(conn.execute(
-                    "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
-                ))) if conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_parents'"
-                ).fetchone() else []
-                for row in parent_rows:
-                    atom = [row["source_uid"], _digest(row["content"])]
-                    corpus_atoms.append(atom)
-                    if row["id"] in expected["parents"]:
-                        added["parents"][row["id"]] = atom[1]
-                        added_atoms.append(atom)
-                corpus_parent_rows = sorted(_row_digest(row) for row in parent_rows)
                 # From the table, not a module: this probe also runs under the predecessor,
                 # whose modules are laid out as that release left them.
                 for memory_id, owner, revision in conn.execute(
@@ -252,7 +217,6 @@ def _snapshot(*, verify_vectors, expected_additions=None):
             "stored_events": stored_events,
             "record_holds_sha256": _digest(holds),
             "corpus_rows_sha256": _digest(sorted(corpus_rows)),
-            "corpus_parent_rows_sha256": _digest(corpus_parent_rows),
             "generation_pointer": None if pointer is None else {
                 "generation": pointer.generation,
                 "file": pointer.path.name,
@@ -268,7 +232,6 @@ def _snapshot(*, verify_vectors, expected_additions=None):
             "memory_chunks": len(memory_rows),
             "corpus_chunks": len(corpus),
             "valid_corpus_vectors": valid_corpus_vectors,
-            "corpus_parents": len(parent_rows),
             "corpus_atoms": len(corpus_atoms),
             # Compare canonical source atoms independently of passage geometry,
             # vector bytes and row IDs. Re-embedding cannot excuse lost content.
@@ -301,7 +264,7 @@ def _snapshot(*, verify_vectors, expected_additions=None):
             result["addition_check"] = {
                 "added": added, "added_atoms": len(added_atoms),
                 "retained": {
-                    "corpus_chunks": len(retained), "corpus_parents": len(parent_rows) - len(added["parents"]),
+                    "corpus_chunks": len(retained),
                     "corpus_atoms": atoms.total(), "corpus_atoms_sha256": _digest(sorted(atoms.elements())),
                     "corpus_content_sha256": _digest(sorted(row[:2] for row in retained)),
                     "corpus_vectors_sha256": _digest(sorted(retained)),

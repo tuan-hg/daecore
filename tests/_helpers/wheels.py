@@ -8,8 +8,8 @@ from pathlib import Path
 
 
 def minimal_wheel(folder: Path, name: str, version: str, *, files: dict[str, str] | None = None,
-                  compression: int = zipfile.ZIP_STORED) -> Path:
-    """Write a one-package wheel holding ``files`` beside its version."""
+                  programs: frozenset[str] = frozenset(), compression: int = zipfile.ZIP_STORED) -> Path:
+    """Write a one-package wheel holding ``files`` beside its version. ``programs`` install as executable."""
     folder.mkdir(parents=True, exist_ok=True)
     info = f'{name}-{version}.dist-info'
     contents = {
@@ -27,4 +27,6 @@ def minimal_wheel(folder: Path, name: str, version: str, *, files: dict[str, str
     with zipfile.ZipFile(wheel, 'w', compression) as archive:
         for path, text in contents.items():
             archive.writestr(path, text)
+            if path in programs:
+                archive.getinfo(path).external_attr = 0o755 << 16
     return wheel

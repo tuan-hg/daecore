@@ -34,14 +34,11 @@ profile = Path(sys.argv[1])
 assert Path.home().resolve() == profile.resolve()
 assert Path(daecore.__file__).is_relative_to(Path(sys.prefix))
 params = render.build_render_params(daecore_version=daecore.__version__, daemon_port=int(sys.argv[2]))
-if sys.argv[3] == 'legacy':
-    # Seed the older registration explicitly. The product no longer has a
-    # transport switch and the new command must come from ordinary setup.
-    from daecore.paths import relay_script_path
-    assert not relay_script_path().exists()
+if sys.argv[3] == 'outdated':
+    # Seed a registration that names another command. Only ordinary setup may replace it.
     base = Path(sys._base_executable).resolve()
     program = base.with_name('pythonw.exe') if os.name == 'nt' else base
-    params = replace(params, mcp_command=str(program), mcp_json_args=json.dumps([str(relay_script_path())]))
+    params = replace(params, mcp_command=str(program), mcp_json_args=json.dumps([str(profile / 'other-relay.py')]))
 plans = plan.build_plan(enabled_hosts={host: True for host in plan.HOST_KEYS}, render_params=params)
 assert all(p.enabled and not p.planning_error for p in plans), [(p.host, p.planning_error) for p in plans]
 files = {p.host: [str(item.target_path) for item in p.items] for p in plans}
@@ -96,7 +93,7 @@ print(Path(_handover.__file__).parent.parent)
     return python
 
 
-def write_hosts(box, env, python, *, legacy=False):
+def write_hosts(box, env, python, *, outdated=False):
     hermes = box.profile / ('Local/hermes' if os.name == 'nt' else '.hermes') / 'config.yaml'
     if not hermes.exists():
         hermes.parent.mkdir(parents=True, exist_ok=True)
@@ -105,5 +102,5 @@ def write_hosts(box, env, python, *, legacy=False):
     if not soul.exists():
         soul.write_text('# Existing Hermes instructions\n', encoding='utf-8')
     text = run([python, '-I', '-B', '-c', _WRITE_HOSTS, box.profile, str(box.port),
-                'legacy' if legacy else 'selected'], box, env)
+                'outdated' if outdated else 'selected'], box, env)
     return json.loads(text.splitlines()[-1])

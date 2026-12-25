@@ -42,18 +42,15 @@ def checker_name(platform=sys.platform):
     return 'daecore-file-check.exe' if platform == 'win32' else 'daecore-file-check'
 
 
-def build_identity(files: dict[str, bytes], program: bytes, notices: bytes, *, checker=None, platform=sys.platform) -> str:
+def build_identity(files: dict[str, bytes], program: bytes, notices: bytes, *, checker: bytes, platform=sys.platform) -> str:
     """Transport this digest separately from the executable and license texts."""
     identity = {
         'target': TARGETS[platform],
         'sources': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
         'program': hashlib.sha256(program).hexdigest(),
         'notices': hashlib.sha256(notices).hexdigest(),
+        'checker': hashlib.sha256(checker).hexdigest(),
     }
-    if checker is not None:
-        identity['checker'] = hashlib.sha256(checker).hexdigest()
-    elif 'filesystem/Cargo.toml' in files:
-        raise ValueError('missing file checker in native build')
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 

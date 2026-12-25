@@ -68,7 +68,7 @@ class ManagedRelay:
 
     @staticmethod
     def command(box: sandbox.Sandbox) -> tuple[str, str, str]:
-        root = sandbox.stable_relay(box).parent / 'native'
+        root = sandbox.managed_python_root(box).parent / 'relay' / 'native'
         return (root / 'active' / _PROGRAM).as_posix(), '--managed', str(root)
 
     @staticmethod

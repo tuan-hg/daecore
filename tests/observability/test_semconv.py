@@ -122,31 +122,21 @@ def test_return_outcome_is_registered_and_persisted(tmp_path, monkeypatch):
 
 
 def test_reindex_replay_attribution_fields_are_registered() -> None:
-    """Replayed deltas and the boot sweep validate; a mistyped flag does not."""
+    """A replayed file turn and the boot sweep validate; a mistyped flag does not."""
     from daecore.observability.semconv import validate_event_record
 
-    replayed = {
+    turn = {
         'ts': '2026-09-03T00:00:00Z',
-        'kind': 'created',
+        'kind': 'file_turn',
         'source_path': 'docs/a.md',
+        'action': 'indexed',
         'duration_ms': 3,
-        'inserted': 0,
-        'deleted': 0,
-        'unchanged': 1,
-        'chunk_count': 1,
+        'stage_ms': {'read': 1.5},
         'replay': True,
-        'content_unchanged': True,
     }
-    assert validate_event_record('reindex_events', replayed) == []
-    assert validate_event_record(
-        'reindex_events', {**replayed, 'replay': 'yes'},
-    ) != []
-    # Every outcome an applied update can log carries its stages; an event
-    # that fails validation is dropped, so a missing registration loses it.
-    for kind in ('created', 'modified', 'deleted', 'no_chunks', 'no_match', 'no_index'):
-        timed = {**replayed, 'kind': kind, 'stage_ms': {'read': 1.5}}
-        assert validate_event_record('reindex_events', timed) == [], kind
-    assert validate_event_record('reindex_events', {**replayed, 'stage_ms': [1.5]}) != []
+    assert validate_event_record('reindex_events', turn) == []
+    assert validate_event_record('reindex_events', {**turn, 'replay': 'yes'}) != []
+    assert validate_event_record('reindex_events', {**turn, 'stage_ms': [1.5]}) != []
     sweep = {
         'ts': '2026-09-03T00:00:00Z',
         'kind': 'watcher_sweep',

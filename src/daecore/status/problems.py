@@ -67,8 +67,7 @@ PROBLEMS: dict[str, Problem] = {
         'DAECORE_HOME names a different folder than the recorded location', doctor=('home_location_override_disagrees',)),
     'workspace_registry_unreadable': Problem(
         'the workspace list cannot be read',
-        doctor=('code_reference_records_unavailable', 'workspace_registry_unavailable',
-                'workspace_registry_rename_required')),
+        doctor=('code_reference_records_unavailable', 'workspace_registry_unavailable')),
     'sync_policy_unreadable': Problem(
         'the sync setting cannot be read', lambda s: bool(s.sync.error),
         fix='choose it again with `daecore sync --auto` or `daecore sync --off`'),

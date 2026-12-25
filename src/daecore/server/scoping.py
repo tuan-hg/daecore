@@ -69,12 +69,10 @@ class CorpusWorkspaceSelection:
 
 
 def load_registry_or_none():
-    from daecore.workspace.registry import RegistryRenameRequiredError, load_registry_cached
+    from daecore.workspace.registry import load_registry_cached
 
     try:
         return load_registry_cached()
-    except RegistryRenameRequiredError:
-        raise  # an unrenamed registry refuses; it must never read as "no workspace"
     except (OSError, ValueError):
         return None
 
@@ -82,8 +80,7 @@ def load_registry_or_none():
 def memory_only_home() -> bool:
     """Whether the workspace registry was read and holds no workspace.
 
-    Memory alone is the normal setup there. A registry that cannot be read,
-    or one that must be renamed first, is not known to be empty.
+    Memory alone is the normal setup there. A registry that cannot be read is not known to be empty.
     """
     try:
         registry = load_registry_or_none()
@@ -199,12 +196,8 @@ def workspace_name(workspace_id: str | None, names: Mapping[str, str]) -> str | 
 
 def workspace_label(workspace_id: str) -> str:
     from daecore.workspace.project_links import UNKNOWN_PROJECT
-    from daecore.workspace.registry import RegistryRenameRequiredError
 
-    try:
-        return workspace_name(workspace_id, workspace_names()) or UNKNOWN_PROJECT
-    except RegistryRenameRequiredError:
-        return UNKNOWN_PROJECT
+    return workspace_name(workspace_id, workspace_names()) or UNKNOWN_PROJECT
 
 
 def origin_workspace_names(origin_ids: Iterable[str | None], names: Mapping[str, str], *, include_single=False) -> list[str]:

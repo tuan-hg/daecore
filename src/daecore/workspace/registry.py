@@ -256,26 +256,9 @@ def workspace_entries_equivalent(
     )
 
 
-class RegistryRenameRequiredError(ValueError):
-    """The retired registry filename needs an explicit operator rename."""
-
-
-def require_current_registry_name(home_dir: Path | None = None) -> None:
-    """Refuse the retired name without reading or moving either file."""
-    directory = home() if home_dir is None else home_dir
-    old = directory / 'config.toml'
-    try:
-        old.lstat()
-    except FileNotFoundError:
-        return
-    raise RegistryRenameRequiredError(f'rename {old} to workspaces.toml with the daemon stopped')
-
-
 def registry_path(home_dir: Path | None = None) -> Path:
     """Path to the registry file (`$DAECORE_HOME/workspaces.toml`), or to the one in ``home_dir``."""
-    directory = home() if home_dir is None else Path(home_dir)
-    require_current_registry_name(directory)
-    return directory / "workspaces.toml"
+    return (home() if home_dir is None else Path(home_dir)) / "workspaces.toml"
 
 
 def registry_writer_lock_path() -> Path:
@@ -318,7 +301,7 @@ def load_registry(home_dir: Path | None = None) -> Registry:
     path = registry_path(home_dir)
     if not file_probe.path_exists(path):
         # Absent file = un-absorbed global install (zero workspaces), not single-repo.
-        # Corrupt/legacy files still raise below.
+        # A corrupt file still raises below.
         return Registry()
     try:
         with file_read.open_shared_read(path) as f:
@@ -625,8 +608,6 @@ def current_process_scope() -> WorkspaceScope:
     """
     try:
         registry = load_registry()
-    except RegistryRenameRequiredError:
-        raise  # an unrenamed registry refuses; it must never read as "no workspace"
     except (OSError, ValueError):
         return WorkspaceScope.unresolved("registry_unreadable")
     try:
@@ -641,7 +622,6 @@ __all__ = [
     "Registry",
     "REGISTRY_VERSION",
     "REGISTRY_SIGNATURE_VERSION",
-    "RegistryRenameRequiredError",
     "current_process_scope",
     "load_registry",
     "load_registry_cached",
@@ -649,7 +629,6 @@ __all__ = [
     "registry_path",
     "registry_writer_lock",
     "registry_writer_lock_path",
-    "require_current_registry_name",
     "save_registry_unlocked",
     "validate_registry_integrity",
 ]

@@ -646,59 +646,6 @@ def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
     assert engine.maybe_create_managed(idle=True) is None
 
 
-def test_the_backup_an_update_makes_first_leaves_the_store_readable_by_the_version_it_replaces(tmp_path) -> None:
-    """The new version makes it, and a failed update then hands the store back to the old one."""
-    from daecore.assurance.events import AssuranceEventType
-    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.backup.checkpoint.verify import verify_checkpoint
-    from daecore.storage.meta_store import open_meta_store
-
-    home = tmp_path / "home"
-    seed_governed_state(home)
-    _seed_project(home).close()
-    observation = {
-        "health_id": "runtime.configuration.health",
-        "provider_id": "runtime.configuration.provider",
-        "provider_version": "1",
-        "verdict": "pass",
-        "evidence_digest": "d" * 64,
-    }
-
-    def version(store, write=False):
-        connection = store._connection()
-        key = "key='encrypted_meta_schema_version'"
-        if write:
-            connection.execute(f"UPDATE daecore_meta SET value='5' WHERE {key}")
-            connection.commit()
-        return connection.execute(f"SELECT value FROM daecore_meta WHERE {key}").fetchone()[0]
-
-    store = open_meta_store(home, MASTER_KEY)
-    try:
-        ledger = store.assurance_ledger()
-        ledger.append(AssuranceEventType.OBSERVATION_RECORDED, observation, correlation_id="first",
-                      timestamp="2026-01-01T00:00:00Z")
-        ledger.record_heartbeat(observation, timestamp="2026-01-01T00:01:00Z")
-        version(store, write=True)
-        written = len(ledger.events())
-    finally:
-        store.close()
-
-    engine = CanonicalCheckpointEngine(home, MASTER_KEY)
-    made = engine.ensure_pre_mutation()
-
-    store = open_meta_store(home, MASTER_KEY)
-    try:
-        assert len(store.assurance_ledger().events()) > written
-        assert version(store) == "5"
-    finally:
-        store.close()
-    manifest = json.loads((made.path / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["canonical"]["meta"]["schema_version"] == "5"
-    verify_checkpoint(made.path, master_key=MASTER_KEY)
-    listed, = engine.artifact_census().artifacts
-    assert listed.compatibility == "supported"
-
-
 def test_checkpoint_creation_survives_a_ledger_heartbeat_anchor(
     tmp_path,
     monkeypatch,

@@ -45,19 +45,15 @@ def _check_interpreter_links(python: Path, stream, inputs: list[Path] | None) ->
 
 def _expected(
     runtime: Path, source: Path, inputs: list[Path] | None = None,
-) -> tuple[relay_payload.RelayPayload, dict[str, str]] | None:
+) -> tuple[relay_payload.RelayPayload, dict[str, str]]:
     evidence = installed_distribution_evidence(runtime)
     if evidence is None:
-        if relay_payload.requires_program(source.parent):
-            raise OSError('no authoritative installation record for the bundled relay')
-        return None
+        raise OSError('no authoritative installation record for the bundled relay')
     if inputs is not None:
         dist = source.parent.parent / f'daecore-{evidence[1]}.dist-info'
         inputs.extend((dist, dist / 'METADATA', dist / 'RECORD', dist / 'WHEEL',
                        source.parent / '_relay' / relay_payload.PROGRAM, source.parent / '_relay' / relay_payload.NOTICES))
     payload = relay_payload.installed(*evidence)
-    if payload is None:
-        return None
     if source.parent != evidence[0]:
         raise OSError('ambiguous runtime relay')
     python = venv_base_python(runtime)
@@ -153,14 +149,10 @@ def _collect(root: Path, parent: int | None, keep: set[Path | None]) -> None:
             continue
 
 
-def publish(runtime: Path, source: Path, root: Path) -> Path | None:
+def publish(runtime: Path, source: Path, root: Path) -> Path:
     """The caller holds host authority. Updates and rollback share this selection."""
     try:
-        expected = _expected(runtime, source)
-        if expected is None:
-            # A rollback can return to an earlier release with no program.
-            if not file_probe.path_is_dir(root.parent) or not file_probe.path_exists(root, follow_symlinks=False):
-                return None
+        payload, expected = _expected(runtime, source)
         if not root.is_absolute():
             raise OSError('the private relay location must be absolute')
         with private_files.control_directory(root.parent, create=True, trusted=True):
@@ -176,34 +168,27 @@ def publish(runtime: Path, source: Path, root: Path) -> Path | None:
                     # A correctly spelled target can itself be an alias.
                     with private_files.control_directory(previous, private=True):
                         pass
-                target = None
-                if expected is not None:
-                    target = _prepare(root, previous, source.parent, *expected)
-                if target is None:
-                    _relay_link.switch(root, parent, previous, None)
-                else:
-                    with private_files.control_directory(target, private=True):
-                        _relay_link.switch(root, parent, previous, target)
+                target = _prepare(root, previous, source.parent, payload, expected)
+                with private_files.control_directory(target, private=True):
+                    _relay_link.switch(root, parent, previous, target)
                 _collect(root, parent, {previous, target})
                 return target
     except (OSError, RuntimeError, ValueError) as exc:
         raise RuntimeCustodyError(f'cannot publish the bundled relay: {exc}') from exc
 
 
-def inspect(runtime: Path, source: Path, root: Path, inputs: list[Path]) -> Path | None:
-    """Return the verified slot, or None only for an app without a bundled program."""
+def inspect(runtime: Path, source: Path, root: Path, inputs: list[Path]) -> Path:
+    """Return the verified slot."""
     inputs.extend((source.parent / '_relay', source.parent / 'relay_support' / 'broker_entry.py'))
     try:
-        expected = _expected(runtime, source, inputs)
-        if expected is None:
-            return None
-        inputs.extend((root, root / 'active', runtime / 'pyvenv.cfg', Path(expected[1]['python'])))
+        _payload, expected = _expected(runtime, source, inputs)
+        inputs.extend((root, root / 'active', runtime / 'pyvenv.cfg', Path(expected['python'])))
         with private_files.control_directory(root, private=True) as parent:
             selected = _relay_link.selected(root, parent)
             if selected is None:
                 raise OSError('the permanent relay command is missing')
             inputs.extend((selected, *(selected / name for name in (*_FILES, MANIFEST))))
-            if _verify(selected) != expected[1]:
+            if _verify(selected) != expected:
                 raise OSError('the permanent relay command belongs to a different app')
             return selected
     except (OSError, RuntimeError, ValueError) as exc:

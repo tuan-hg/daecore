@@ -2,7 +2,7 @@
 installed files.
 
 Two files outside the selected runtime have to agree with the runtime pointer's selection or hosts silently
-run old code: the stable relay copy (``_relay``) and the tool seed's launcher module (``_seed_launcher``);
+run old code: the connection program (``_relay``) and the tool seed's launcher module (``_seed_launcher``);
 ``_currency`` reports whether both still agree. Every custody step raises :class:`RuntimeCustodyError`; a
 caller that must not raise turns it into its own refusal.
 

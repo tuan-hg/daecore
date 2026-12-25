@@ -1012,11 +1012,6 @@ def managed_python_root(sandbox: Sandbox) -> Path:
     return sandbox.profile / 'data' / 'daecore' / 'python'
 
 
-def stable_relay(sandbox: Sandbox) -> Path:
-    """Standalone script used by releases before the native connection command."""
-    return managed_python_root(sandbox).parent / 'relay' / 'mcp_relay.py'
-
-
 def repository_root() -> Path:
     return Path(__file__).resolve().parents[2]
 

@@ -1532,15 +1532,10 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     home = tmp_path / "home"
     runtime_root = home / "runtime" / "daecore-9.9.9"
     active_python = runtime_root / "Scripts" / "python.exe"
-    # The promoted runtime's relay and its published stable copy agree.
-    promoted_relay = runtime_root / "Lib" / "site-packages" / "daecore" / "relay.py"
-    promoted_relay.parent.mkdir(parents=True)
-    promoted_relay.write_text("# relay\n", encoding="utf-8")
-    stable_relay = sandbox.stable_relay(SimpleNamespace(profile=tmp_path / 'profile'))
-    stable_relay.parent.mkdir(parents=True)
-    stable_relay.write_text("# relay\n", encoding="utf-8")
+    from tests._helpers.relay_install import ExpectedRelay
 
     class Drive:
+        managed_relay = ExpectedRelay()
         receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
         box = SimpleNamespace(port=61234, home=home, root=tmp_path, profile=tmp_path / 'profile')
 
@@ -1961,12 +1956,10 @@ class _QuickDrive:
         codex = profile / "codex"
         codex.mkdir(parents=True)
         home = tmp_path / "home"
-        relay = sandbox.stable_relay(SimpleNamespace(profile=profile))
-        relay.parent.mkdir(parents=True)
-        relay.write_text("# relay", encoding="utf-8")
-        from tests._helpers.relay_install import relay_interpreters
+        from tests._helpers.relay_install import ExpectedRelay
 
-        self.active, transport_python = relay_interpreters(tmp_path)
+        self.managed_relay, self.active = ExpectedRelay(), tmp_path / "runtime" / "bin" / "python"
+        command, *arguments = ExpectedRelay.command(SimpleNamespace(profile=profile))
         daecore_exe = tmp_path / "bin" / "daecore.exe"
         daecore_exe.parent.mkdir()
         daecore_exe.touch()
@@ -1977,8 +1970,8 @@ class _QuickDrive:
         seed_daecore_exe.touch()
         (codex / "config.toml").write_text(
             "[mcp_servers.daecore]\n"
-            f"command = '{transport_python.as_posix()}'\n"
-            f"args = ['{relay.as_posix()}']\n"
+            f"command = {json.dumps(command)}\n"
+            f"args = {json.dumps(arguments)}\n"
             "[mcp_servers.daecore.env]\n"
             "DAECORE_DAEMON_PORT = '61234'\n"
             f"DAECORE_CLI = '{seed_daecore_exe.as_posix()}'\n",

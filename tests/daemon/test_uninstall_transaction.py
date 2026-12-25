@@ -731,25 +731,15 @@ def test_recovery_cannot_remove_an_entry_the_review_never_saw(tmp_path: Path) ->
     assert target.read_bytes() == restored
 
 
-def test_a_prior_journal_cannot_authorize_removal_from_changed_bytes(tmp_path: Path) -> None:
+def test_a_journal_without_the_reviewed_entry_is_refused(tmp_path: Path) -> None:
     target = tmp_path / 'AGENTS.md'
     intent = _intent(tmp_path, items=[_resolved_markdown_item(target)])
-    intent['host_items'][0].pop('reviewed_entry', None)
-    transaction = begin_uninstall_transaction(intent)
-    commit_uninstall_transaction(transaction)
-    stored = read_uninstall_transaction().intent
-    exact = reconstruct_host_plan(stored)
-    assert exact[0].planned_status == 'removed'
-    changed = target.read_bytes() + b'\n# user note\n'
-    target.write_bytes(changed)
+    del intent['host_items'][0]['reviewed_entry']
+    before = target.read_bytes()
 
-    with pytest.raises(UninstallTransactionError, match='diverged'):
-        reconstruct_host_plan(stored)
-    assert apply_uninstall(exact)[0].status == 'error'
-    assert target.read_bytes() == changed
-    target.write_bytes(b'# user note\n')
-    assert apply_uninstall(reconstruct_host_plan(stored))[0].status == 'noop'
-    assert verify_host_postimages(stored)[0]
+    with pytest.raises(UninstallTransactionError, match='reviewed entry'):
+        reconstruct_host_plan(intent)
+    assert target.read_bytes() == before
 
 
 def test_a_committed_uninstall_finishes_after_an_app_saves_its_shared_file(tmp_path: Path) -> None:

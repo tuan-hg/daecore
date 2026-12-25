@@ -74,15 +74,11 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
         assert copied.payloads.read(keys) == bodies
 
 
-@pytest.mark.parametrize('layout', ['hex', 'missing_documents', 'parent_rows'])
+@pytest.mark.parametrize('layout', ['hex', 'missing_documents'])
 def test_recovery_refuses_retired_descriptor_layouts(layout):
     with closing(sqlite3.connect(':memory:')) as conn:
         stored = 'text_sha256 TEXT' if layout == 'hex' else 'text_sha256_bytes BLOB'
         conn.execute(f'CREATE TABLE search_atoms ({stored})')
-        if layout == 'parent_rows':
-            # A predecessor's layout: every current reference column, and parent rows holding references of their own.
-            conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB, record_units_ref_bytes BLOB)')
-            conn.execute('CREATE TABLE chunk_parents(content_ref_bytes BLOB)')
         with pytest.raises(errors.SchemaMismatchError, match='current'):
             list(reference_batches(conn))
         with pytest.raises(errors.SchemaMismatchError, match='current'):

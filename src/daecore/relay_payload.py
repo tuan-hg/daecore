@@ -94,32 +94,22 @@ class RelayPayload:
     program: tuple[str, int]
     notices: tuple[str, int]
     helper: tuple[str, int]
-    checker: tuple[str, int] | None = None
-
-    def require_checker(self) -> tuple[str, int]:
-        if self.checker is None:
-            raise RuntimeError('missing bundled file checker')
-        return self.checker
+    checker: tuple[str, int]
 
     def checker_bytes(self, package) -> bytes:
-        record = self.require_checker()
         path = package / '_relay' / CHECKER
         require_executable(path)
-        return _checked(path, record)
+        return _checked(path, self.checker)
 
     def read(self, package: Path) -> tuple[bytes, bytes, bytes]:
         """Return the very bytes that were checked, including for private copies."""
         folder = package / '_relay'
         _regular(package, directory=True)
         _regular(folder, directory=True)
-        expected = {PROGRAM, NOTICES, CHECKER} if self.checker else {PROGRAM, NOTICES}
-        if {p.name for p in folder.iterdir()} != expected:
+        if {p.name for p in folder.iterdir()} != {PROGRAM, NOTICES, CHECKER}:
             raise RuntimeError('unexpected or missing bundled relay files')
         require_executable(folder / PROGRAM)
-        # Rollback can restore a relay from a release that predates the checker.
-        if self.checker or file_probe.path_exists(package / 'workspace/_checker.py'):
-            self.checker_bytes(package)
-
+        self.checker_bytes(package)
         return (_checked(folder / PROGRAM, self.program), _checked(folder / NOTICES, self.notices),
                 _checked(package / 'relay.py', self.helper))
 
@@ -150,10 +140,8 @@ def _relevant(name: str) -> bool:
     return name.startswith('daecore/_relay/') or name == HELPER
 
 
-def from_record(record: str, *, required: bool = False) -> RelayPayload | None:
-    """An older Python-only app has no native entries. A partial set is never valid."""
-    if not required and 'daecore/_relay/' not in record.casefold():
-        return None
+def from_record(record: str) -> RelayPayload:
+    """The bundled programs a package record lists. A missing or partial set is never valid."""
     files = {}
     try:
         for row in csv.reader(io.StringIO(record), strict=True):
@@ -167,7 +155,7 @@ def from_record(record: str, *, required: bool = False) -> RelayPayload | None:
     checker = files.pop(CHECKER_PATH, None)
     if set(files) != _MEMBERS:
         raise RuntimeError('incomplete bundled relay file record')
-    if not checker and 'daecore/workspace/_checker.py' in record:
+    if checker is None:
         raise RuntimeError('missing bundled file checker')
     return RelayPayload(files[PROGRAM_PATH], files[f'daecore/_relay/{NOTICES}'], files[HELPER], checker)
 
@@ -184,15 +172,9 @@ def file_checker(package: Path) -> Path | None:
     _regular(folder, directory=True)
     record = package.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
     _regular(record)
-    payload = from_record(record.read_text(encoding='utf-8'), required=True)
+    payload = from_record(record.read_text(encoding='utf-8'))
     payload.checker_bytes(package)
     return folder / CHECKER
-
-
-def requires_program(package: Path) -> bool:
-    """A startup-only helper cannot serve an agent, even after losing its wheel metadata."""
-    return any(file_probe.path_exists(package / name, follow_symlinks=False)
-               for name in ('_relay', 'relay_support/broker_entry.py'))
 
 
 def _platform_wheel(package, version):
@@ -203,16 +185,14 @@ def _platform_wheel(package, version):
     return 'root-is-purelib: false' in wheel.read_text(encoding='utf-8').lower()
 
 
-def installed(package: Path, version: str, record: str, *, expected: RelayPayload | None = None) -> RelayPayload | None:
+def installed(package: Path, version: str, record: str, *, expected: RelayPayload | None = None) -> RelayPayload:
     """Check against the independent build when available, then measure the actual files."""
     if not re.fullmatch(r'[A-Za-z0-9_.+!]+', version):
         raise RuntimeError('invalid version in the installed Daecore package')
-    required = expected is not None or requires_program(package)
-    payload = from_record(record, required=required or _platform_wheel(package, version))
+    payload = from_record(record)
     if expected is not None and expected != payload:
         raise RuntimeError('the relay record differs from the staged release')
-    if payload is not None:
-        payload.read(package)
+    payload.read(package)
     return payload
 
 
@@ -223,9 +203,6 @@ def from_wheel(path: Path) -> RelayPayload:
             records = [entry for entry in archive.infolist() if entry.filename.endswith('.dist-info/RECORD')]
             if len(records) != 1 or records[0].file_size > 8 * 1024 * 1024:
                 raise RuntimeError('invalid local relay wheel record')
-            payload = from_record(archive.read(records[0]).decode('utf-8'), required=True)
-            assert payload is not None
-            payload.require_checker()
-            return payload
+            return from_record(archive.read(records[0]).decode('utf-8'))
     except (zipfile.BadZipFile, UnicodeError) as exc:
         raise RuntimeError('invalid local relay wheel') from exc

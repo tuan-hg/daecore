@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import runtime
-from daecore.paths import home, relay_script_path
+from daecore.paths import home, native_relay_folder
 from daecore.setup import cli, render
 from tests._helpers.relay_install import bundled_runtime
 from tests._helpers.runtime_targets import make_runtime_target
@@ -17,7 +17,7 @@ def managed(wired, runtime_replacement_authority, tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(tmp_path / 'private'))
     target = make_runtime_target(home())
     bundled_runtime(target, program=b'program', helper=b'launcher', notices=b'notices')
-    assert relay_script_path().is_relative_to(tmp_path)
+    assert native_relay_folder().is_relative_to(tmp_path)
     runtime.publish_relay(target)
     runtime.flip_to(target)
     return target
@@ -36,10 +36,8 @@ def test_selected_bundle_controls_real_setup_without_a_test_switch(managed, wire
     assert not isinstance(plan, int)
     assert plan.relay == runtime.selected_native_relay() and plan.relay.runtime == managed
     assert not wired.codex_config.exists()
-    assert not relay_script_path().exists()
     assert cli.apply_setup_plan(plan) == 0
     assert '--managed' in wired.codex_config.read_text(encoding='utf-8')
-    assert not relay_script_path().exists()
     assert '--managed' in wired.copilot_mcp.read_text(encoding='utf-8')
     assert (plan.relay.slot / 'mcp_relay.py').read_bytes() == b'launcher'
 
@@ -63,7 +61,6 @@ def test_damaged_or_changed_selection_cannot_write_an_approved_registration(mana
         path.write_bytes(b'x' * path.stat().st_size)
     assert cli.apply_setup_plan(plan) == 1
     assert not wired.codex_config.exists() and not wired.copilot_mcp.exists()
-    assert not relay_script_path().exists()
     if change != 'switched':
         with pytest.raises(render.RelayConfigurationError):
             render.build_render_params(daecore_version='test')

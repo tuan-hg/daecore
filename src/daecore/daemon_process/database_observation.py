@@ -42,8 +42,6 @@ def _page_evidence(item, key, *, budget):
         return DatabaseObservation(
             usage, 'incremental' if incremental else 'reuse-only',
             'Incremental cleanup retains reusable headroom and waits for readers and writers.' if incremental else
-            'Free pages remain reusable; the next update rewrites this database once so that they can be returned.'
-            if item.role == 'saved_memory_database' else
             'Free pages remain reusable; this owner does not automatically rewrite or compact this database.',
         )
     except Exception as exc:  # noqa: BLE001 - optional evidence stays explicitly unknown without dropping other owners

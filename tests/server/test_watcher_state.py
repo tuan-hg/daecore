@@ -4,13 +4,12 @@ import pytest
 from daecore.server.watch import update_policy
 
 
-def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corpus, monkeypatch):
+def test_an_edit_waits_out_an_unreadable_workspace_list_and_then_applies(watched_corpus, monkeypatch):
     from hashlib import sha256
 
     from watchdog.events import FileModifiedEvent
 
-    from daecore.paths import home
-    from tests._helpers.watching import wait_for
+    from tests._helpers.watching import unreadable_workspace_list, wait_for
 
     def stored():
         row = watched_corpus.file('docs/note.md')
@@ -21,18 +20,14 @@ def test_an_edit_waits_out_a_retired_registry_file_and_then_applies(watched_corp
     watched_corpus.emit(FileModifiedEvent(str(note)))
     wait_for(lambda: stored() == sha256(b'first').hexdigest())
     wait_for(lambda: watched_corpus.serving.watchers.snapshot()['corpus']['inflight'] == 0)
-    retired = home() / 'config.toml'
-    retired.write_bytes(b'registry_version = 3\n')
-    try:
+    with unreadable_workspace_list():
         note.write_text('second', encoding='utf-8')
         watched_corpus.emit(FileModifiedEvent(str(note)))
         # The remembered registry must not hide the refusal: nothing is queued or applied.
         queue = watched_corpus.serving.watchers.snapshot()['corpus']
         assert (queue['queue_depth'], queue['inflight']) == (0, 0)
         assert stored() == sha256(b'first').hexdigest()
-    finally:
-        retired.unlink()
-    # With the file gone, the daemon's maintenance ticks deliver the edit it kept; nothing is emitted again.
+    # With the list readable again, the daemon's maintenance ticks deliver the edit it kept; nothing is emitted again.
     wait_for(lambda: watched_corpus.serving.watchers.reconcile_corpus() or stored() == sha256(b'second').hexdigest())
 
 

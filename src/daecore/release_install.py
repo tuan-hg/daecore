@@ -164,10 +164,10 @@ def _staged_package() -> tuple[str, relay_payload.RelayPayload]:
     package = Path(__file__).resolve().parent
     staged = package.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
     record = staged.read_text(encoding='utf-8')
-    program = relay_payload.installed(package, __version__, record)
-    if program is None:
-        raise InstallFailed(f'the downloaded release is incomplete: {_AGENT_PROGRAM} is missing')
-    return record, program
+    try:
+        return record, relay_payload.installed(package, __version__, record)
+    except RuntimeError as exc:
+        raise InstallFailed(f'the downloaded release is incomplete: {exc}') from exc
 
 
 def published_runtime(request: dict) -> Path:

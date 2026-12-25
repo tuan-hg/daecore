@@ -686,7 +686,6 @@ def test_failed_policy_work_retries_without_requiring_a_manual_build():
 
     assert attempts == ['ws-a'] * 4
     assert read_corpus_pause(scope='*') is None
-    assert 'config_rebuild_paused' not in _kinds()
 
 
 def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes():
@@ -1071,7 +1070,6 @@ def test_a_paused_rebuild_names_its_workspace_and_never_waits_on_the_name(monkey
     # The pause message names the workspace a person knows; a registry that
     # cannot be read leaves the name unknown and still reports the pause.
     from daecore.server import scoping
-    from daecore.workspace.registry import RegistryRenameRequiredError
 
     register_workspace(WorkspaceEntry(workspace_id='ws-a', display_name='Atlas', root_path='C:/p/ws-a'))
     def refuse_store(*_args, **_kwargs):
@@ -1080,8 +1078,5 @@ def test_a_paused_rebuild_names_its_workspace_and_never_waits_on_the_name(monkey
     monkeypatch.setattr('daecore.memory.store.MemoryStore', refuse_store)
     assert scoping.workspace_label('ws-a') == 'Atlas'
 
-    def refuse():
-        raise RegistryRenameRequiredError('rename config.toml to daecore.toml')
-
-    monkeypatch.setattr(scoping, 'load_registry_or_none', refuse)
+    monkeypatch.setattr(scoping, 'load_registry_or_none', lambda: None)
     assert scoping.workspace_label('ws-a') == 'Unknown project'

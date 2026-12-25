@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import _daecore_entry
-from daecore import __version__, relay_payload, runtime_enrollment
+from daecore import relay_payload, runtime_enrollment
 from daecore.daemon import runtime
 from daecore.daemon.update import convergence, transaction
 from daecore.document_extraction import windows_access
@@ -62,8 +62,6 @@ def _use_base(target, base):
 
 def _stage(installation, base):
     target = installation.candidate
-    site = site_packages(target)
-    (site / 'daecore-1.0.0.dist-info').rename(site / f'daecore-{__version__}.dist-info')
     bundled_runtime(target, program=b'new', helper=b'new', notices=b'new', checker=checker_program().read_bytes())
     for runtime_root in (installation.old, target):
         _use_base(runtime_root, base)

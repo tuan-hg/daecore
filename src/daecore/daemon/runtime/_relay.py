@@ -4,10 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore import file_probe, relay_payload
-from daecore._atomic_file import publish_bytes
 from daecore.daemon.runtime import _native_relay
 from daecore.daemon.runtime._custody import RuntimeCustodyError, site_package_dirs
-from daecore.paths import relay_script_path
+from daecore.paths import native_relay_folder
 
 
 def relay_source(root: Path) -> Path:
@@ -51,13 +50,13 @@ def selected_native_relay() -> relay_payload.RelayCommand | None:
     selected = _selected_runtime()
     if selected is None:
         return None
-    slot = _native_relay.inspect(selected, relay_source(selected), relay_script_path().parent / 'native', [])
-    return relay_payload.RelayCommand(selected, slot, native_relay_command()) if slot is not None else None
+    slot = _native_relay.inspect(selected, relay_source(selected), native_relay_folder(), [])
+    return relay_payload.RelayCommand(selected, slot, native_relay_command())
 
 
 def native_relay_command() -> tuple[str, str, str]:
     """The stable host command. Status also recognizes it while the service is down."""
-    directory = relay_script_path().parent / 'native'
+    directory = native_relay_folder()
     return str(directory / 'active' / relay_payload.PROGRAM), '--managed', str(directory)
 
 
@@ -76,28 +75,6 @@ def matches_native_relay(image: str, arguments: list[str]) -> bool:
 
 
 def publish_relay(root: Path) -> Path:
-    """Select one complete connection folder before the app switch.
-
-    Only a rollback to an earlier app can need its standalone script.
-    The current app never installs its private startup helper as a host command.
-    """
+    """Select one complete connection folder before the app switch, and return its program."""
     _require_publication_authority()
-    source = relay_source(root)
-    previous = relay_script_path()
-    slot = _native_relay.publish(root, source, previous.parent / 'native')
-    if slot is not None:
-        return slot / relay_payload.PROGRAM
-    try:
-        payload = source.read_bytes()
-    except OSError as exc:
-        raise RuntimeCustodyError(f'the runtime relay is unreadable: {exc}') from exc
-    try:
-        previous.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise RuntimeCustodyError(f'cannot prepare the stable relay destination: {exc}') from exc
-    try:
-        if not publish_bytes(previous, payload):
-            raise RuntimeCustodyError('the predecessor relay could not be restored')
-    except OSError as exc:
-        raise RuntimeCustodyError(f'could not atomically publish the stable relay to {previous}: {exc}') from exc
-    return previous
+    return _native_relay.publish(root, relay_source(root), native_relay_folder()) / relay_payload.PROGRAM

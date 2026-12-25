@@ -450,5 +450,5 @@ def test_binary_headers_and_build_hashes_cannot_be_relabelled():
         for other in set(PROGRAMS) - {target}:
             with pytest.raises(ValueError):
                 matrix.relay_artifact.check_target(program, other)
-            assert (relay_artifact.build_identity({}, program, b'text', platform=target)
-                    != relay_artifact.build_identity({}, program, b'text', platform=other))
+            assert (relay_artifact.build_identity({}, program, b'text', checker=b'checker', platform=target)
+                    != relay_artifact.build_identity({}, program, b'text', checker=b'checker', platform=other))

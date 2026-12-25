@@ -11,13 +11,12 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from daecore import lifecycle_gate
-from daecore.daemon import trust
+from daecore import lifecycle_gate, relay_payload
+from daecore.daemon import runtime, trust
 from daecore.lifecycle_gate import lifecycle_control_dir
-from daecore.paths import relay_script_path
 from daecore.relay_support import processes
 from daecore.status.process_memory import measure_process_memory
-from daecore.subprocesses import WINDOWS_RELAY_LOADER, no_window_kwargs
+from daecore.subprocesses import no_window_kwargs
 from tests._helpers.processes import correct_wall_clock, publish_service
 
 
@@ -41,15 +40,13 @@ def _others_private_memory_readable(pid) -> bool:
     return True
 
 
-@pytest.mark.parametrize('loader', [('-I',), WINDOWS_RELAY_LOADER], ids=['script', 'runpy'])
-def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path, loader):
-    script = relay_script_path()
-    script.parent.mkdir(parents=True)
+def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path, monkeypatch):
+    script = tmp_path / 'relay.py'
     script.write_text(
         "import time\nfrom pathlib import Path\nPath(__file__).with_suffix('.ready').touch()\ntime.sleep(60)\n",
         encoding='utf-8',
     )
-    # Hosts start the relay with a base interpreter; a venv launcher would add a second process.
+    # A base interpreter stands in for the relay; a venv launcher would add a second process.
     interpreter = getattr(sys, '_base_executable', sys.executable)
     children = []
     try:
@@ -57,8 +54,14 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
                                          **no_window_kwargs()))
         children.append(subprocess.Popen([interpreter, '-I', '-c', 'import time; time.sleep(60)', str(script)],
                                          **no_window_kwargs()))
-        children.append(subprocess.Popen([interpreter, *loader, str(script)], **no_window_kwargs()))
+        children.append(subprocess.Popen([interpreter, '-I', str(script)], **no_window_kwargs()))
         _started(children[-1], script)
+        started, every = {child.pid for child in children}, psutil.process_iter
+        monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [
+            process for process in every(attrs) if process.pid in started])
+        monkeypatch.setattr(relay_payload, 'PROGRAM', psutil.Process(children[-1].pid).name().casefold())
+        monkeypatch.setattr(runtime, 'matches_native_relay',
+                            lambda _image, arguments: arguments == ['-I', str(script)])
         # Where the system refuses, status reports another process's private memory as unknown, never as zero.
         readable = _others_private_memory_readable(children[-1].pid)
         stopped = measure_process_memory(None, tmp_path)
@@ -110,12 +113,15 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     import daecore.inference.memory_budget as budget
 
     class Fake:
-        def __init__(self, pid, name, *, cmdline=(), children=()):
+        def __init__(self, pid, name, *, exe='', cmdline=(), children=()):
             self.pid, self._name, self._cmdline, self._children = pid, name, list(cmdline), list(children)
-            self.info = {'name': name}
+            self._exe, self.info = str(exe), {'name': name}
 
         def name(self):
             return self._name
+
+        def exe(self):
+            return self._exe
 
         def cmdline(self):
             return self._cmdline
@@ -134,8 +140,10 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
 
     worker, console = Fake(2, 'python.exe'), Fake(3, 'conhost.exe')
     service = Fake(1, 'pythonw.exe', children=[worker, console])
-    relay = Fake(4, 'pythonw.exe', cmdline=['pythonw.exe', str(relay_script_path())])
-    elsewhere = Fake(5, 'python.exe', cmdline=['python.exe', str(tmp_path / 'other' / 'mcp_relay.py')])
+    native = runtime.native_relay_command()
+    binary = Path(native[0])
+    relay = Fake(4, binary.name, exe=binary, cmdline=native)
+    elsewhere = Fake(5, binary.name, exe=tmp_path / binary.name, cmdline=native)
     monkeypatch.setattr(psutil, 'Process', {fake.pid: fake for fake in (service, worker, console)}.__getitem__)
     monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])
     monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
@@ -155,32 +163,6 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     assert memory['total'] == {'private_bytes': 7 << 20, 'processes': 3, 'measured_processes': 3,
                                'measured_bytes': 7 << 20, 'enumerated': True}
     with monkeypatch.context() as patch:
-        named = Fake(7, processes.RELAY_IMAGE, cmdline=[processes.RELAY_IMAGE, str(relay_script_path())])
-        unrelated = Fake(8, processes.RELAY_IMAGE, cmdline=[processes.RELAY_IMAGE, 'other.py'])
-        command = [processes.RELAY_IMAGE, *WINDOWS_RELAY_LOADER, str(relay_script_path())]
-        loaded = Fake(9, processes.RELAY_IMAGE, cmdline=command)
-        extra = Fake(10, processes.RELAY_IMAGE, cmdline=[*command, 'extra'])
-        other = Fake(11, processes.RELAY_IMAGE, cmdline=[*command[:-1], str(tmp_path / 'mcp_relay.py')])
-        patch.setattr(psutil, 'process_iter', lambda attrs=None: [named, unrelated, relay, extra, other])
-        both = measure_process_memory(1, tmp_path)
-        assert both['connections']['processes'] == 2 and both['total']['private_bytes'] == 14 << 20
-        with monkeypatch.context() as mixed:
-            mixed.setattr(psutil, 'process_iter', lambda attrs=None: [loaded, named, relay, extra, other])
-            total = measure_process_memory(1, tmp_path)
-            assert total['connections']['processes'] == 3 and total['total']['private_bytes'] == 23 << 20
-
-        def denied():
-            raise psutil.AccessDenied()
-
-        patch.setattr(named, 'cmdline', denied)
-        partial = measure_process_memory(1, tmp_path)
-        assert partial['total']['private_bytes'] is None and not partial['total']['enumerated']
-        assert partial['total']['measured_bytes'] == 7 << 20
-    with monkeypatch.context() as patch:
-        from daecore.daemon import runtime
-
-        native = runtime.native_relay_command()
-        binary = Path(native[0])
         physical = binary.parent.parent / ('a' * 64) / binary.name
         candidates = []
         for pid, image, args in (
@@ -188,13 +170,19 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
             (10, physical, [*native, 'extra']), (11, physical, [*native[:-1], str(tmp_path)]),
             (12, binary.parent.parent / 'fake' / binary.name, native),
         ):
-            candidate = Fake(pid, processes.RELAY_IMAGE, cmdline=args)
-            candidate.exe = lambda path=image: str(path)
-            candidates.append(candidate)
+            candidates.append(Fake(pid, binary.name, exe=image, cmdline=args))
         patch.setattr(psutil, 'process_iter', lambda attrs=None: candidates)
         assert measure_process_memory(1, tmp_path)['connections']['private_bytes'] == 15 << 20
-        candidates[0].exe = denied
-        assert not measure_process_memory(1, tmp_path)['total']['enumerated']
+
+        def denied():
+            raise psutil.AccessDenied()
+
+        for hidden in ('exe', 'cmdline'):
+            with monkeypatch.context() as refused:
+                refused.setattr(candidates[0], hidden, denied)
+                partial = measure_process_memory(1, tmp_path)['total']
+                assert partial['private_bytes'] is None and not partial['enumerated']
+                assert partial['measured_bytes'] == 11 << 20
     # A relay can be seen by both enumerators. A denied process cannot be counted as zero.
     with monkeypatch.context() as patch:
         patch.setattr(service, 'children', lambda recursive: [worker, worker, relay, console])

@@ -203,14 +203,11 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
     (home / 'runtime').mkdir()
     authority = home / 'daecore.toml'
     authority.write_text('schema_version = 2', encoding='utf-8')
-    from tests._helpers.relay_install import relay_interpreters
+    from tests._helpers.relay_install import ExpectedRelay
 
-    active, python = relay_interpreters(tmp_path)
     seed = tmp_path / 'daecore'
     seed.touch()
-    relay = sandbox.stable_relay(SimpleNamespace(profile=profile))
-    relay.parent.mkdir(parents=True)
-    relay.touch()
+    command, *arguments = ExpectedRelay.command(SimpleNamespace(profile=profile))
     manifest = home / 'orphaned.json'
     calls, records = [], {}
 
@@ -218,8 +215,8 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
         before = config.read_text(encoding='utf-8') if config.exists() else ''
         foreign = 'daecore_verifier_foreign = "retained"\n' if 'daecore_verifier_foreign' in before else ''
         config.write_text(foreign + '\n'.join([
-            '[mcp_servers.daecore]', f'command = {json.dumps(str(python))}',
-            f'args = [{json.dumps(str(relay))}]', '[mcp_servers.daecore.env]',
+            '[mcp_servers.daecore]', f'command = {json.dumps(command)}',
+            f'args = {json.dumps(arguments)}', '[mcp_servers.daecore.env]',
             f'DAECORE_CLI = {json.dumps(str(seed))}', 'DAECORE_DAEMON_PORT = "61234"',
         ]), encoding='utf-8')
         previous = agents.read_text(encoding='utf-8') if agents.exists() else ''
@@ -229,10 +226,11 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
 
     class Drive:
         box = SimpleNamespace(profile=profile, home=home, port=61234, seed_daecore_exe=seed)
+        managed_relay = ExpectedRelay()
         content = None
 
         def active_runtime_python(self):
-            return active
+            return home / 'runtime' / 'python'
 
         def run(self, *args, **kwargs):
             calls.append(args)
