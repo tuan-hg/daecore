@@ -120,16 +120,13 @@ originating workspace.
 
 ## Recovery and transfer
 
-A checkpoint is an authenticated, installation-bound backup of the saved state
-it inventories. It excludes derived indexes, model bundles, query telemetry
-archives, source files and host configuration. Restore replaces that state and
-rebuilds the index; it does not merge selected memories into a live store or
-serve restored memory beside an unfinished index. See
-[checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
+A [backup](backup.md) restores only the installation that made it, so it does
+not help when a device is lost. Restoring replaces all saved memory; it cannot
+bring back selected memories. Your settings file, documents and search index
+are not in it.
 
-Because a checkpoint restores only the installation that made it, it does not
-help when a device is lost. Export now and then with `daecore memory export`,
-and keep the file and its code apart; see
+For a lost device, export now and then with `daecore memory export`, and keep
+the file and its code apart; see
 [moving to another device](moving.md#keep-an-export-in-case-this-device-is-lost).
 
 `daecore memory export [FOLDER]` saves an encrypted file, and

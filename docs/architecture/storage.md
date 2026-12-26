@@ -7,8 +7,8 @@ restored memory through an unrelated index.
 
 This page follows those boundaries, then traces checkpoints, restore, folder
 relocation, device transfer and crash recovery. For commands and approval
-prompts, see [checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
-and the [approval reference](../reference/approvals.md).
+prompts, see [backing up and restoring memory](../backup.md) and the
+[approval reference](../reference/approvals.md).
 
 **On this page:** [Data and keys](#which-files-own-the-data) · [Index selection](#selecting-the-searchable-index) · [Runtime and models](#runtime-and-update-recovery-artifacts) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices) · [Crash recovery](#recovering-after-a-process-dies)
 
@@ -294,6 +294,26 @@ Managed cleanup authenticates candidates, runs with bounded effort, defers when
 busy and reports unreadable evidence instead of deleting it. Managed retention
 does not delete checkpoints you wrote to separate destinations.
 
+Automatic checkpoints, scheduled or taken before a change, share three places:
+the newest, the first one of the latest week, and the first one of the latest
+month before that week.
+
+- Weeks start on Monday in UTC, and each belongs to the month it starts in.
+- A checkpoint that starts a new week replaces an older one only once a newer
+  checkpoint exists. Until there are older ones, recent ones take those places.
+- After an update changes the storage format, older-format checkpoints give up
+  the places of the week and the month. The newest of them stays for seven days
+  as the way back from a faulty conversion. Restoring it needs the Daecore
+  version that made it.
+- An unreadable old checkpoint is kept and shown without blocking a valid new
+  one. An unsafe backup folder, missing key storage or an incomplete inventory
+  still blocks a new one.
+
+Recovery health counts only kept, compatible automatic checkpoints whose
+recorded verification matches. Doctor verifies recovery contents independently,
+because metadata alone does not prove recovery. Manual checkpoints stay
+available by their paths, but do not count toward this coverage.
+
 ## A restore begins with a proved plan
 
 <picture>
@@ -325,8 +345,7 @@ configuration.
 If sources, models or registered workspaces are unavailable for the required
 rebuild, restore fails as incomplete rather than reopening with a mismatched
 index. An empty checkpoint can legitimately restore no saved memory, which the
-plan and receipt state explicitly. See
-[checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
+plan and receipt state explicitly. See [restoring a backup](../backup.md#restore-a-backup)
 for the step-by-step commands.
 
 ## Failure returns to the previous state or stays blocked
@@ -474,4 +493,5 @@ the step's own checks, and a name that is already taken is an error at once.
 - [Architecture overview](README.md): the running processes and shared owners.
 - [How memory works](memory.md): saves, corrections, recall returns and review queues.
 - [Moving to another device](../moving.md): step-by-step export, import and relocation.
-- [Troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint): checkpoint restore and maintenance recovery commands.
+- [Backing up and restoring memory](../backup.md): the commands, step by step.
+- [Troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint): a refused backup and maintenance recovery commands.

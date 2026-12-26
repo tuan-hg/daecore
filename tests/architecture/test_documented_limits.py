@@ -1,8 +1,14 @@
-"""The limits the architecture guides and the reply-contract reference state match the code that enforces them."""
+"""The limits the guides and the reply-contract reference state match the code that enforces them."""
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from daecore.backup.checkpoint.contracts import (
+    MANAGED_MIN_INTERVAL,
+    MAX_MANAGED_CHECKPOINTS,
+    UNRESTORABLE_COPY_AGE,
+)
 from daecore.config import SETTINGS_CATALOGUE
 from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTES, WORKER_SECONDS
@@ -34,7 +40,7 @@ DECODER_MIB = WORKER_BYTES // 2**20
 
 
 def _spelled(number: int) -> str:
-    return {2: 'two', 3: 'three', 10: 'ten'}.get(number, str(number))
+    return {2: 'two', 3: 'three', 6: 'six', 7: 'seven', 10: 'ten'}.get(number, str(number))
 
 
 def _minutes(interval) -> str:
@@ -42,6 +48,11 @@ def _minutes(interval) -> str:
 
 
 @pytest.mark.parametrize(('guide', 'statement'), [
+    ('../backup.md', f'at most every {_spelled(MANAGED_MIN_INTERVAL // timedelta(hours=1))} hours'),
+    ('../backup.md', f'Daecore keeps {_spelled(MAX_MANAGED_CHECKPOINTS)} automatic backups'),
+    ('../backup.md', f'for {_spelled(UNRESTORABLE_COPY_AGE.days)} days after an update changed the storage format'),
+    ('storage.md', f'share {_spelled(MAX_MANAGED_CHECKPOINTS)} places'),
+    ('storage.md', f'The newest of them stays for {_spelled(UNRESTORABLE_COPY_AGE.days)} days'),
     ('README.md', f'stops {FINAL_DETACH_GRACE_SEC:.0f} seconds after its last connection ends'),
     ('README.md', f'a {DECODER_MIB} MiB memory limit'),
     ('documents.md', f'A walk accepts at most {MAX_TRAVERSAL_FILES:,} files and {MAX_TRAVERSAL_DIRECTORIES:,} folders'),

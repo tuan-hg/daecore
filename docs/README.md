@@ -39,6 +39,8 @@ list the published versions.
 - [Settings](configuring.md): the settings file, which files
   each workspace includes, and ignore rules.
 - [Troubleshooting](troubleshooting.md): find a problem by its symptom.
+- [Backing up and restoring memory](backup.md): the backups Daecore makes, your
+  own ones, and how to go back to one.
 - [Moving to another device](moving.md): export saved memories and add them on
   another device, or move Daecore's folder.
 - [Erasing memory](erasure.md): preview and confirm permanent removal.

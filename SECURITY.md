@@ -33,6 +33,6 @@ processes until you understand what happened. Doctor names the integrity proof
 that failed. If integrity cannot be proven, restore a trusted checkpoint with
 `daecore memory restore` instead of accepting a new baseline just because the
 failure can be acknowledged. Read
-[checkpoint recovery](docs/troubleshooting.md#restoring-from-a-checkpoint)
+[restoring a backup](docs/backup.md#restore-a-backup)
 before a restore, and [log privacy](docs/privacy-and-security.md#diagnostics-and-sharing-logs)
 before sharing diagnostic output.

@@ -315,6 +315,7 @@ agents are separate.
 | Manage memory, add documents, sync and update | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
 | Change settings | [Settings](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md) |
 | Find a problem by its symptom | [Troubleshooting](https://github.com/tuan-hg/daecore/blob/main/docs/troubleshooting.md) |
+| Back up and restore memories | [Backing up and restoring memory](https://github.com/tuan-hg/daecore/blob/main/docs/backup.md) |
 | Move memories to another device | [Moving to another device](https://github.com/tuan-hg/daecore/blob/main/docs/moving.md) |
 | Understand storage, search and recovery | [Architecture](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/README.md) |
 | Look up a command or agent tool | [CLI reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md) · [MCP reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md) |

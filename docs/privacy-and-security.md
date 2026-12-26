@@ -97,7 +97,7 @@ Encryption at rest does not protect evidence already displayed in a terminal or
 sent to an agent, or data while a process with access to the key is using it.
 Protect your account, host permissions and backups. Copying the home directory
 alone is not a portable recovery method: key access and installation identity
-also matter. See [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
+also matter. See [backing up and restoring memory](backup.md).
 
 ## Query logs
 

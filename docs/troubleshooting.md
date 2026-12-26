@@ -16,7 +16,7 @@ line the failing command printed, or with Doctor. To install, see the
 | **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or reranks only part of its results](#a-search-reports-unconfirmed_no_reranker-or-reranks-only-part-of-its-results) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
 | **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
 | **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
-| **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [The other device still uses a change you undid](#the-other-device-still-uses-a-change-you-undid) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [You need to restore saved memory from a checkpoint](#restoring-from-a-checkpoint) |
+| **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [The other device still uses a change you undid](#the-other-device-still-uses-a-change-you-undid) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [A backup is refused or not offered, or a restore stops](#a-backup-is-refused-or-not-offered) |
 
 ## Start here: `daecore doctor`
 
@@ -783,8 +783,29 @@ storage has already moved; only the start failed. Run `daecore restart`, and
 
 ## Restoring from a checkpoint
 
-A checkpoint is what `daecore memory backup` and Daecore's automatic backups
-save. Restoring one is recovery, not ordinary syncing.
+A checkpoint is a backup of saved memory.
+[Backing up and restoring memory](backup.md) explains how to make one and how to
+restore it.
+
+### A backup is refused or not offered
+
+- **It belongs to a different installation identity.** Another installation made
+  it, and only that one can restore it. To bring memories from another device,
+  use [an export](moving.md).
+- **It is listed under "Not offered for restore".** The row gives the reason. A
+  backup made by another Daecore version needs the version that made it, so keep
+  it.
+- **It cannot be verified.** Files in it are missing, added or changed, or its
+  key is not available. Leave the folder as it is and choose another backup.
+- **The installation changed after the restore plan was approved.** Something was
+  saved in between. Run the restore again and read the new review.
+- **The restore stops while it builds the search index.** A folder you added is
+  missing, or a file in it cannot be read. Connect the drive or close the program
+  that holds the file, then restore again. Daecore has put back the memory you
+  had.
+
+If putting it back fails too, Daecore keeps what it needs for the recovery, and
+the error names the next step.
 
 ### Status warns that retained files need attention
 
@@ -802,67 +823,6 @@ appears until the next one.
   installation. Restore with no argument offers only authenticated checkpoints
   with supported declarations, and its preview still verifies the whole
   checkpoint before you approve.
-
-### Which checkpoints are kept
-
-Automatic backups keep three ordinary copies: the newest, the first one of its
-week and an older one.
-
-- The older copy is the first backup of the latest month before that week. With
-  regular use it is one to six weeks old. Weeks start on Monday in UTC, and each
-  belongs to the month it starts in.
-- A backup that starts a new week replaces an older copy only once a newer
-  backup exists. Until a home has older backups, recent ones take those places.
-- After an update changes the storage format, older-format copies give up the
-  week's place and the older place. The newest of them stays for seven days as
-  the way back from a faulty conversion. Restoring it needs the earlier Daecore
-  version.
-- Explicit backups, active recovery and readers, and unresolved files can keep
-  more copies, so three is not a limit on disk use.
-- An unreadable old backup is kept and shown without blocking a valid new one.
-  An unsafe backup folder, missing key storage or an incomplete inventory still
-  blocks a new backup.
-
-Recovery health counts only kept, compatible automatic checkpoints whose recorded
-verification matches. Checking one checkpoint again counts once, and does not
-make its captured data newer. Doctor verifies recovery contents independently,
-because metadata alone does not prove recovery. Manual backups stay available by
-their paths, but do not count toward this coverage.
-
-### Make and restore a checkpoint
-
-Use `daecore memory backup CHECKPOINT_DIR` to create an authenticated,
-installation-bound checkpoint. The receipt identifies its contents. It excludes
-derived indexes, models, query telemetry archives, original source files and
-host configuration; it is not a portable copy of the whole installation.
-
-To restore, preview a trusted checkpoint belonging to this installation first:
-
-```bash
-daecore memory restore CHECKPOINT_DIR --dry-run
-daecore memory restore CHECKPOINT_DIR --dry-run --json
-```
-
-Preview verifies the checkpoint and destination without replacing saved content
-or starting a daemon. Verification uses temporary scratch; read-only database
-checks may create empty coordination files. If key, identity, format or erasure
-state cannot be verified, follow the refusal rather than editing the checkpoint.
-
-Applying a restore needs your approval and replaces the checkpointed state. It
-holds maintenance while it rebuilds and verifies the index, then reopens.
-
-- If the rebuild cannot complete, restore rolls back rather than serve memory
-  and an index that do not match.
-- If the rollback also fails, its recovery evidence is kept and the error names
-  the next action.
-- An empty checkpoint restores no saved memory.
-
-Restore can keep replaced damaged databases under
-`recovery/damaged-<id>/` in the Daecore home. Those copies remain for inspection or
-deletion; a later `forget` does not erase them. Supported restore filters erased
-records using retained erasure evidence. If damaged state cannot prove every
-prior erasure, read that warning before applying the checkpoint. See
-[erasure and retained copies](privacy-and-security.md#erasure-and-retained-copies).
 
 ## Sharing a report
 

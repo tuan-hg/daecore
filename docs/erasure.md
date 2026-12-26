@@ -25,7 +25,7 @@ Checkpoints and restore's retained `recovery/damaged-<id>/` copies have separate
 retention. Supported restore and import paths use erasure evidence to refuse
 erased records; that does not delete every file that may still contain the words.
 See [privacy and retained copies](privacy-and-security.md#erasure-and-retained-copies)
-and [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
+and [backing up and restoring memory](backup.md).
 
 ## 1. Preview the selection
 

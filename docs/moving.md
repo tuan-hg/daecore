@@ -74,7 +74,7 @@ date, in its name. If the code never appeared, nobody can open the file; run the
    - **already here:** an exact match keeps this device's copy and its history;
    - **withheld:** this device permanently forgot them, or undid the change that made them, so they stay out;
    - **skipped:** their correction history cannot be separated from memories already here.
-4. Approve to add the memories. Daecore takes a checkpoint first, so the import can be undone.
+4. Approve to add the memories. Daecore makes a backup first, so the import can be undone.
 5. Link projects. For each project in the file that matches one here by Git remote, or else by a unique name,
    import asks whether to link them; the default is No. A linked project's memories show under this device's
    project, and their document citations are checked against this device's folder. When several folders here
@@ -88,17 +88,17 @@ date, in its name. If the code never appeared, nobody can open the file; run the
 - Add your project folders with `daecore add FOLDER`. When a folder matches a project from the file, `add` offers
   the link too.
 - Importing the same file again adds no memories and offers any project links you declined.
-- To undo a mistaken import, restore the checkpoint it took with `daecore memory restore`. Restore replaces saved
-  memory as a whole, so changes made after the import are undone too. See
-  [restoring from a checkpoint](troubleshooting.md#restoring-from-a-checkpoint).
+- To undo a mistaken import, restore the backup it took with `daecore memory restore`. Do this soon, because the
+  next automatic backup can replace that one. Restore replaces saved memory as a whole, so changes made after the
+  import are undone too. See [restoring a backup](backup.md#restore-a-backup).
 
 If the code is refused or the file comes from a different Daecore version, see
 [troubleshooting](troubleshooting.md#an-export-file-does-not-open).
 
 ## Keep an export in case this device is lost
 
-A checkpoint restores only the installation that made it, so it cannot bring your memories to a new device. An
-export file and its code can. Export now and then, and keep the file and the code in separate places.
+A [backup](backup.md) restores only the installation that made it, so it cannot bring your memories to a new
+device. An export file and its code can. Export now and then, and keep the file and the code in separate places.
 
 ## Moving Daecore's folder on the same device
 
@@ -109,6 +109,7 @@ afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synce
 
 ## Related pages
 
+- [Backing up and restoring memory](backup.md): the copies Daecore keeps on this device.
 - [Erasing memory](erasure.md): how erasures travel with an export.
 - [Privacy and security](privacy-and-security.md#erasure-and-retained-copies):
   what an export file holds.
