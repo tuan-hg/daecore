@@ -1,0 +1,64 @@
+{
+  "name": "session-correction",
+  "story_time": "2026-11-02T10:41:00Z",
+  "agent": "claude-code",
+  "tool": "correct_memory",
+  "arguments": {
+    "operation": "replace",
+    "targets": [
+      {
+        "id": "mem_1ee5d58666718080",
+        "memory_revision": "mrv2_1c0d94b2e3ec9e06ca0801c35bb8dfd9"
+      }
+    ],
+    "correction_reason": "The deploy guide cut the rollback window from 30 to 15 minutes on 2026-09-30, after a rollback 20 minutes after a deploy broke bookings on 2026-09-28.",
+    "model": "Claude Opus 5.5",
+    "new_content": "A Demo1 release can be rolled back with `deploy rollback` within 15 minutes without restoring the database. After that, a migration may have changed data the previous release cannot read, so switch the new code off or fix forward instead.",
+    "citations": [
+      {
+        "target_path": "docs/deploy.md",
+        "target_quote": "within 15 minutes without restoring the database"
+      }
+    ]
+  },
+  "reply": {
+    "duration_ms": 175.6,
+    "outcome": "replaced",
+    "correction_id": "corr_ccf65f631b083a79",
+    "id": "mem_e3740d42758b2b44",
+    "memory_revision": "mrv2_76b9a4db5ac4cfac3be3a672cb71887e",
+    "memory_revisions": {
+      "mem_1ee5d58666718080": "mrv2_c82ba6bc7b2b12389b32b9bb9f1c6943"
+    },
+    "retired": [
+      "mem_1ee5d58666718080"
+    ],
+    "notes_left": {
+      "mem_1ee5d58666718080": {
+        "total": 1,
+        "items": [
+          {
+            "content": "On 2026-09-28 a rollback 20 minutes after release 1.6 was deployed, inside this window, broke bookings because the release's migration had already run. Check whether a release's migration has run before relying on this window.",
+            "note_id": "note_1cf72fd3ed342817",
+            "at": "2026-09-28T16:45:00+00:00"
+          }
+        ]
+      }
+    },
+    "referrers": {
+      "items": [],
+      "pending": true,
+      "hint": "inspect each retired id with links=true; mentions are not citations."
+    }
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

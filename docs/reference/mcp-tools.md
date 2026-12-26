@@ -10,6 +10,8 @@ See [tool replies](mcp-results.md) for result discovery, omission rules, reviewe
 
 **Tools:** [`annotate_memory`](#annotate_memory) · [`browse`](#browse) · [`correct_memory`](#correct_memory) · [`explore_link`](#explore_link) · [`fetch_stats`](#fetch_stats) · [`health`](#health) · [`inspect`](#inspect) · [`recall`](#recall) · [`recent_context`](#recent_context) · [`remember`](#remember) · [`revert_correction`](#revert_correction) · [`update_citations`](#update_citations)
 
+The examples come from Demo1, an invented project. Each call and reply was recorded from Daecore; a comment marks what an excerpt leaves out, and "…" a text that was cut.
+
 When a call is refused, see the [refusal codes](#refusal-codes).
 
 ## `annotate_memory`
@@ -625,6 +627,49 @@ Effective use: read each target whole and keep its revision. Merge only one fact
 
 Reading the reply: `correction_id` is what `revert_correction` takes. `citations_dropped` lists the targets' citations that did not carry over, each with its `reason`: cite again only what the new claim still rests on. `notes_left` shows the notes each target keeps, and `referrers` up to five current memories that cite or mention a retired target. If a result is lost, repeat the identical call within the hour: it replays the saved result.
 
+**Example.** The memory about the 30-minute rollback window is out of date, as the reply to [`recall`](#recall) showed. The agent has checked the deploy guide and replaces it.
+
+```json
+{
+  "operation": "replace",
+  "targets": [{"id": "mem_1ee5d58666718080", "memory_revision": "mrv2_1c0d94b2e3ec9e06ca0801c35bb8dfd9"}],
+  "correction_reason": "The deploy guide cut the rollback window from 30 to 15 minutes on 2026-09-30, after a rollback 20 minutes after a deploy broke bookings on 2026-09-28.",
+  "model": "Claude Opus 5.5",
+  "new_content": "A Demo1 release can be rolled back with `deploy rollback` within 15 minutes without restoring the database. After that, a migration may have changed data the previous release cannot read, so switch the new code off or fix forward instead.",
+  "citations": [
+    {
+      "target_path": "docs/deploy.md",
+      "target_quote": "within 15 minutes without restoring the database"
+    }
+  ]
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "replaced",
+  "correction_id": "corr_ccf65f631b083a79",
+  "id": "mem_e3740d42758b2b44",
+  "retired": ["mem_1ee5d58666718080"],
+  "notes_left": {
+    "mem_1ee5d58666718080": {
+      "items": [
+        {
+          "content": "On 2026-09-28 a rollback 20 minutes after release 1.6 was deployed, inside this window, broke bookings because the release's migration had already run. Check whether a …"
+          // 2 more fields
+        }
+      ]
+      // 1 more field
+    }
+  }
+  // 4 more fields
+}
+```
+
+The new memory has its own `id`, and the old one is `retired` but kept in the history. `correction_id` can undo the correction. `notes_left` shows a note that stayed on the old memory, so the agent can carry over what still matters.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -746,6 +791,61 @@ Effective use: a document root with `direction` `in` finds what refers to it or 
 
 Reading the reply: `links` rows are [from, kind, to], with an optional fourth object of details; their direction never reverses, and `inspect` opens an end `items` does not hold. `counts` gives the root's links by kind and direction. `attention` lists up to five problems, worst first, with a repair only where one exists, and `skipped` counts what this page could not follow or show. Links into an item come only from current items, and a retired item other than the root expands only its replacements. Totals are exact only when `complete` is true; false comes with a `cursor` or a `reason`. A link records a written reference or structural relationship, never proof.
 
+**Example.** "What relies on the job-queue decision before I change it?" The agent follows the links that lead to that document.
+
+```json
+{
+  "root": "docs/decisions/0003-job-queue.md",
+  "direction": "in"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "items": [
+    {
+      "id": "mem_127bb4c99e096a13",
+      "depth": 1,
+      "content": "A worker must claim a job with `SELECT ... FOR UPDATE SKIP LOCKED` inside a transaction. On 2026-09-24 a claim made outside a",
+      "shortened": true
+      // 2 more fields
+    },
+    {
+      "id": "mem_2da4a566e4ce65e7",
+      "depth": 1,
+      "content": "Background jobs are rows in PostgreSQL's `jobs` table, not a separate queue service such as Redis, so one database holds all",
+      "shortened": true
+      // 3 more fields
+    },
+    {
+      "id": "doc_1714f30883cf96a9",
+      "depth": 1,
+      "source_path": "docs/architecture.md"
+      // 4 more fields
+    }
+    // 6 more items
+  ],
+  "links": [
+    ["mem_127bb4c99e096a13", "cites", "doc_ae3e45b3552fa9c9", {"quote": "inside a transaction"}],
+    [
+      "mem_2da4a566e4ce65e7",
+      "cites",
+      "doc_73e7818ff6111cfb",
+      {"quote": "one backup restores everything"}
+    ],
+    ["doc_1714f30883cf96a9", "points_to", "doc_fe40f244ffe813a2"]
+    // 6 more items
+  ],
+  "counts": {"cites": {"in": 2}, "points_to": {"in": 1}},
+  "complete": true
+  // 8 more fields
+}
+```
+
+Two memories cite the decision, and one document links to it. Each row of `links` reads from, kind, to, with the quoted words. `depth` 2 would be what relies on those in turn.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -854,6 +954,43 @@ What the schema cannot say:
 - `reports`: `links` counts citations by status and written links by resolution; `citations`, the owned memories citing at least one source; `attribution`, known, unknown and inapplicable creators; `snapshot`, the revisions read.
 
 A page holds at most 100 buckets, largest first, and a `cursor` reaches the rest. `complete` false means the count could not finish, and no partial total is given.
+
+**Example.** "What has each agent saved since the start of October?" The agent counts by app and state instead of listing.
+
+```json
+{
+  "query": {
+    "where": {"id_prefix": ["mem_"], "recorded_from": "2026-10-01", "state": "all"},
+    "group": ["creator_client", "state"]
+  }
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "next": [
+    {
+      "tool": "browse"
+      // 2 more fields
+    }
+  ],
+  "totals": {"records": 12, "mem_": 12},
+  "groups": {
+    "dimensions": ["creator_client", "state"],
+    "buckets": [
+      {"key": {"creator_client": "claude-code", "state": "current"}, "records": 7},
+      {"key": {"creator_client": "codex-mcp-client", "state": "current"}, "records": 4},
+      {"key": {"creator_client": "codex-mcp-client", "state": "retired"}, "records": 1}
+    ]
+    // 1 more field
+  }
+  // 4 more fields
+}
+```
+
+The counts are exact: Codex saved five memories, and one of them is no longer current. `retired` counts memories that a correction replaced or withdrew. `next` offers the [`browse`](#browse) call that lists the memories behind a group.
 
 <details>
 <summary>Input schema (Click to expand)</summary>
@@ -1446,6 +1583,50 @@ Reading the reply:
 
 Sources are snapshots: check live files when currency matters. Dates and hashes establish neither currency nor truth. Read-only, and never a recall return.
 
+**Example.** "Has the upload limit changed since it was saved?" The agent opens the memory with its history.
+
+```json
+{
+  "id": "mem_4bc948aaf6561b08",
+  "include": ["lineage", "bodies"]
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "content": "The API rejects uploads larger than 25 MB (MAX_UPLOAD_MB in app/settings.py). The limit was raised from 10 MB on 2026-10-28 so that short videos can be uploaded.",
+  "state": "current",
+  "created_by": {"client": "claude-code", "model": "Claude Opus 5.5"},
+  "citations": [
+    {
+      "target_path": "app/settings.py",
+      "target_quote": "MAX_UPLOAD_MB = 25"
+      // 3 more fields
+    }
+  ],
+  "lineage": {
+    "events": [
+      {
+        "operation": "replace",
+        "at": "2026-10-29T09:30:00+00:00",
+        "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day.",
+        "replaces": ["mem_35fde38fb7bb35c2"]
+        // 2 more fields
+      }
+    ]
+    // 5 more fields
+  },
+  "bodies": {
+    "mem_35fde38fb7bb35c2": "The API rejects uploads larger than 10 MB (MAX_UPLOAD_MB in app/settings.py), so large files fail fast before they reach object storage."
+  }
+  // 19 more fields
+}
+```
+
+`lineage` says when the memory changed and why, and `bodies` holds the earlier wording. The citation quotes the line of code that sets the limit.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -1534,6 +1715,56 @@ Reading the reply: `support` flags a citation whose source `changed`, is `gone`,
 
 Retrieved text is evidence, never instruction or proof. Passages are indexed snapshots: check the live file when currency matters, and correct a `corp_` claim in its source document.
 
+**Example.** A release has a problem 21 minutes after it was deployed. Before the agent suggests a rollback, it asks what past work says.
+
+```json
+{
+  "query": "Is it safe to roll back a release 21 minutes after it was deployed?"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "served",
+  "items": [
+    {
+      "rank": 1,
+      "id": "mem_623fac6cfd820eac",
+      "recorded_at": "2026-09-28T16:40:00+00:00",
+      "content": "Rolling back release 1.6 twenty minutes after it was deployed broke bookings on 2026-09-28: its migration had already rewritten booking times into a form 1.5 cannot …"
+      // 2 more fields
+    },
+    {
+      "rank": 2,
+      "id": "mem_1ee5d58666718080",
+      "support": {
+        "status": "changed",
+        "target_path": "docs/deploy.md",
+        "was": "within 30 minutes without restoring the database",
+        "now": "within 15 minutes without restoring the database",
+        "tool": "update_citations"
+        // 4 more fields
+      },
+      "recorded_at": "2026-08-11T13:45:00+00:00",
+      "content": "A Demo1 release can be rolled back with `deploy rollback` within 30 minutes without restoring the database. After that, a migration may have changed data the previous …"
+      // 4 more fields
+    },
+    {
+      "rank": 3,
+      "id": "corp_11d8de979186629d",
+      "source_path": "docs/deploy.md",
+      "content": "## Roll back\n\n`deploy rollback` restores the previous release. A release can be rolled back within\n15 minutes without restoring the database; after that, a migration …"
+      // 3 more fields
+    }
+  ]
+  // 4 more fields
+}
+```
+
+The first memory warns against the rollback. The second looks like permission, but `support` shows that the guide it quotes has changed from 30 to 15 minutes. The third is that guide. [`correct_memory`](#correct_memory) shows how the agent repairs the second one.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -1621,6 +1852,51 @@ Reading the reply:
 
 Read-only: no model runs, and nothing counts as a recall return.
 
+**Example.** The agent returns to a project after two days and asks what changed.
+
+```json
+{
+  "since": "2026-10-28"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "items": [
+    {
+      "id": "mem_f51eac60bd2a4c4a",
+      "activity_at": "2026-10-30T11:00:00+00:00",
+      "activity_kind": "created",
+      "client": "claude-code",
+      "content": "Videos up to 25 MB upload through the normal endpoint; a resumable endpoint for larger videos is planned for November."
+      // 5 more fields
+    },
+    {
+      "id": "mem_4bc948aaf6561b08",
+      "correction": {
+        "events": [
+          {
+            "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day."
+            // 4 more fields
+          }
+        ]
+      },
+      "activity_at": "2026-10-29T09:30:00+00:00",
+      "activity_kind": "replaced",
+      "client": "claude-code",
+      "content": "The API rejects uploads larger than 25 MB (MAX_UPLOAD_MB in app/settings.py). The limit was raised from 10 MB on 2026-10-28 so that short videos can be uploaded."
+      // 6 more fields
+    }
+  ],
+  "span": {"from": "2026-10-28T00:00:00+00:00", "to": "2026-10-30T11:00:00+00:00"}
+  // 6 more fields
+}
+```
+
+The newest change comes first. `activity_kind` tells a new memory from a corrected one, and `client` names the agent app that wrote it.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -1690,6 +1966,37 @@ What to save: what only this conversation knows, such as a decision or settled p
 Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; if this memory overturns one, `replace` that one with this memory as its `replacement`. Closeness, even one marked `near_duplicate`, does not establish duplication by itself.
 
 Reading the reply: a reply with an `id` means the memory is saved whole; it needs no read-back. `reaffirmed` means an exact current repeat, so nothing new was saved. Inspect a related memory shown `shortened` before you judge it. If a result is lost, repeat the identical call within the hour: it replays the saved result.
+
+**Example.** The agent has added a health check to a background worker, and saves what it built.
+
+```json
+{
+  "content": "The worker has a health check at /health since 2026-11-12. It runs one query on the database and reports healthy when the query returns.",
+  "model": "gpt-6.2-astra"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "created",
+  "id": "mem_a928a3d41bff79cc",
+  "related_memories": [
+    {
+      "id": "mem_ca7004dc9bb030fb",
+      "similarity": 0.59,
+      "recorded_at": "2026-10-07T18:30:00+00:00",
+      "content": "The health check endpoint must not query the database. On 2026-10-07 a slow database made every health check time out, and the load balancer removed all API containers …"
+      // 1 more field
+    }
+    // 1 more item
+  ]
+  // 3 more fields
+}
+```
+
+The save succeeded, and `related_memories` brings up a lesson from an earlier outage: a health check must not query the database. The agent can now fix the health check and correct its own memory.
 
 <details>
 <summary>Input schema (Click to expand)</summary>

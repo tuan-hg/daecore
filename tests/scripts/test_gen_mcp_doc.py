@@ -29,13 +29,14 @@ def test_reference_preserves_the_registered_inventory_descriptions_and_complete_
     assert generator.main(['--check']) == 0
     content = generator.render()
     entries = re.findall(
-        r'^## `([^`]+)`\n\n(.*?)\n\n'
+        r'^## `([^`]+)`\n\n(.*?)\n\n(?:\*\*Example\.\*\* .*?\n\n)?'
         r'<details>\n<summary>Input schema \(Click to expand\)</summary>\n\n```json\n(.*?)\n```\n\n</details>',
         content, re.MULTILINE | re.DOTALL,
     )
     tools = generator.registered_tools()
     assert [entry[0] for entry in entries] == sorted(PUBLIC_MCP_TOOL_NAMES)
-    assert re.findall(r'\[`([^`]+)`\]\(#\1\)', content) == sorted(PUBLIC_MCP_TOOL_NAMES)
+    listed = next(line for line in content.splitlines() if line.startswith('**Tools:**'))
+    assert re.findall(r'\[`([^`]+)`\]\(#\1\)', listed) == sorted(PUBLIC_MCP_TOOL_NAMES)
     assert {name: (description, json.loads(schema)) for name, description, schema in entries} == {
         tool.name: (tool.description, tool.input_schema) for tool in tools
     }

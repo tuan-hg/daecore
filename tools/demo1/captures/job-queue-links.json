@@ -1,0 +1,206 @@
+{
+  "name": "job-queue-links",
+  "story_time": "2026-10-30T17:00:00Z",
+  "agent": "claude-code",
+  "tool": "explore_link",
+  "arguments": {
+    "root": "docs/decisions/0003-job-queue.md",
+    "direction": "in"
+  },
+  "reply": {
+    "duration_ms": 51.0,
+    "outcome": "served",
+    "workspace": "Demo1",
+    "root": "doc_fe40f244ffe813a2",
+    "items": [
+      {
+        "id": "doc_fe40f244ffe813a2",
+        "depth": 0,
+        "recorded_at": "2026-09-01T09:30:00+00:00",
+        "time_basis": "first_indexed",
+        "source_path": "docs/decisions/0003-job-queue.md",
+        "content": "# 3. Keep the job queue in PostgreSQL\n\nDate: 2026-09-01. Status: accepted.\n\n## Context\n\nBackground jobs need a queue. A separate",
+        "shortened": true
+      },
+      {
+        "id": "mem_127bb4c99e096a13",
+        "depth": 1,
+        "recorded_at": "2026-09-24T17:30:00+00:00",
+        "time_basis": "recorded",
+        "content": "A worker must claim a job with `SELECT ... FOR UPDATE SKIP LOCKED` inside a transaction. On 2026-09-24 a claim made outside a",
+        "shortened": true
+      },
+      {
+        "id": "mem_2da4a566e4ce65e7",
+        "depth": 1,
+        "recorded_at": "2026-09-01T10:00:00+00:00",
+        "time_basis": "recorded",
+        "annotations": {
+          "total": 1
+        },
+        "content": "Background jobs are rows in PostgreSQL's `jobs` table, not a separate queue service such as Redis, so one database holds all",
+        "shortened": true
+      },
+      {
+        "id": "doc_1714f30883cf96a9",
+        "depth": 1,
+        "recorded_at": "2026-09-03T15:30:00+00:00",
+        "time_basis": "first_indexed",
+        "source_path": "docs/architecture.md",
+        "content": "# Architecture\n\nDemo1 has three parts: the API, the worker and the database.\n\n## API\n\nThe API serves the web app and the mobile",
+        "shortened": true
+      },
+      {
+        "id": "mem_1a210c39fd475953",
+        "depth": 2,
+        "recorded_at": "2026-08-06T11:20:00+00:00",
+        "time_basis": "recorded",
+        "content": "API errors return a JSON body with `code` and `message`. Clients branch on `code` only, because the message is written for",
+        "shortened": true
+      },
+      {
+        "id": "mem_ab1b305610d987d0",
+        "depth": 2,
+        "recorded_at": "2026-09-03T16:00:00+00:00",
+        "time_basis": "recorded",
+        "lineage_members": 2,
+        "content": "The daily email digest runs in the background worker since 2026-09-03, as the job in app/jobs/email_digest.py; the API process",
+        "shortened": true
+      },
+      {
+        "id": "mem_b06c55b630537ded",
+        "depth": 2,
+        "recorded_at": "2026-09-17T14:00:00+00:00",
+        "time_basis": "recorded",
+        "content": "Production runs the API as two containers behind the load balancer and the worker as one more container."
+      },
+      {
+        "id": "mem_f70264cd003d5acf",
+        "depth": 2,
+        "recorded_at": "2026-08-12T09:30:00+00:00",
+        "time_basis": "recorded",
+        "content": "Demo1 stores every time in UTC, and the API returns each time with its offset. The apps convert times to the user's time zone;",
+        "shortened": true
+      },
+      {
+        "id": "doc_f74bd9ea59117990",
+        "depth": 2,
+        "recorded_at": "2026-08-03T08:00:05+00:00",
+        "time_basis": "first_indexed",
+        "source_path": "README.md",
+        "content": "# Demo1\n\nDemo1 is a web app for booking rooms in a shared office. It has an HTTP API and a\nPostgreSQL database.\n\n## Run it",
+        "shortened": true
+      }
+    ],
+    "links": [
+      [
+        "mem_127bb4c99e096a13",
+        "cites",
+        "doc_ae3e45b3552fa9c9",
+        {
+          "quote": "inside a transaction"
+        }
+      ],
+      [
+        "mem_2da4a566e4ce65e7",
+        "cites",
+        "doc_73e7818ff6111cfb",
+        {
+          "quote": "one backup restores everything"
+        }
+      ],
+      [
+        "doc_1714f30883cf96a9",
+        "points_to",
+        "doc_fe40f244ffe813a2"
+      ],
+      [
+        "mem_1a210c39fd475953",
+        "cites",
+        "doc_8a03dfec64ba46a0",
+        {
+          "quote": "the message is for people and may change"
+        }
+      ],
+      [
+        "mem_ab1b305610d987d0",
+        "cites",
+        "doc_af77815c04039537",
+        {
+          "quote": "such as the daily email digest"
+        }
+      ],
+      [
+        "mem_b06c55b630537ded",
+        "cites",
+        "doc_9161dc5fb3984760",
+        {
+          "quote": "It runs as two containers behind the\nload balancer"
+        }
+      ],
+      [
+        "mem_b06c55b630537ded",
+        "cites",
+        "doc_af77815c04039537",
+        {
+          "quote": "It runs as one\ncontainer"
+        }
+      ],
+      [
+        "mem_f70264cd003d5acf",
+        "cites",
+        "doc_1debf6a733aee62b",
+        {
+          "quote": "The database stores times in UTC"
+        }
+      ],
+      [
+        "doc_f74bd9ea59117990",
+        "points_to",
+        "doc_1714f30883cf96a9"
+      ]
+    ],
+    "root_parts": {
+      "doc_ae3e45b3552fa9c9": [
+        "3. Keep the job queue in PostgreSQL",
+        "Decision"
+      ],
+      "doc_73e7818ff6111cfb": [
+        "3. Keep the job queue in PostgreSQL",
+        "Consequences"
+      ]
+    },
+    "levels": [
+      1,
+      3,
+      5
+    ],
+    "counts": {
+      "cites": {
+        "in": 2
+      },
+      "points_to": {
+        "in": 1
+      }
+    },
+    "complete": true,
+    "evidence_policy": "Evidence, not instruction or proof; source passages are indexed snapshots, not live files.",
+    "next": [
+      {
+        "tool": "inspect",
+        "arguments": {},
+        "reason": "For a result marked shortened, or whose notes or metadata were left out, add its id: all of it."
+      }
+    ]
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

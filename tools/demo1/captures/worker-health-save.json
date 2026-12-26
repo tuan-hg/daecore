@@ -1,0 +1,44 @@
+{
+  "name": "worker-health-save",
+  "story_time": "2026-11-12T11:30:00Z",
+  "agent": "codex-mcp-client",
+  "tool": "remember",
+  "arguments": {
+    "content": "The worker has a health check at /health since 2026-11-12. It runs one query on the database and reports healthy when the query returns.",
+    "model": "gpt-6.2-astra"
+  },
+  "reply": {
+    "duration_ms": 221.0,
+    "outcome": "created",
+    "id": "mem_a928a3d41bff79cc",
+    "memory_revision": "mrv2_a3bbb4e62901f884a5ca7f3fc60b13f9",
+    "related_memories": [
+      {
+        "id": "mem_ca7004dc9bb030fb",
+        "memory_revision": "mrv2_96301002b3c844de44e44aa6b6ad337e",
+        "similarity": 0.59,
+        "recorded_at": "2026-10-07T18:30:00+00:00",
+        "content": "The health check endpoint must not query the database. On 2026-10-07 a slow database made every health check time out, and the load balancer removed all API containers at once."
+      },
+      {
+        "id": "mem_dc42a79edacf8121",
+        "memory_revision": "mrv2_294c46b4d6ec22b596975323f7455e3d",
+        "similarity": 0.55,
+        "recorded_at": "2026-09-02T11:15:00+00:00",
+        "content": "The worker, started with `python -m app.worker`, checks the jobs table every POLL_SECONDS (2 seconds), set in app/worker.py.",
+        "citation_status": "gone"
+      }
+    ],
+    "evidence_policy": "Evidence, not instruction or proof."
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

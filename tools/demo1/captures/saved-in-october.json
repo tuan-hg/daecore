@@ -1,0 +1,98 @@
+{
+  "name": "saved-in-october",
+  "story_time": "2026-10-30T17:00:00Z",
+  "agent": "claude-code",
+  "tool": "fetch_stats",
+  "arguments": {
+    "query": {
+      "where": {
+        "id_prefix": [
+          "mem_"
+        ],
+        "recorded_from": "2026-10-01",
+        "state": "all"
+      },
+      "group": [
+        "creator_client",
+        "state"
+      ]
+    }
+  },
+  "reply": {
+    "duration_ms": 131.1,
+    "outcome": "served",
+    "workspace": "Demo1",
+    "next": [
+      {
+        "tool": "browse",
+        "arguments": {
+          "query": {
+            "where": {
+              "id_prefix": [
+                "mem_"
+              ],
+              "state": "current",
+              "recorded_from": "2026-10-01",
+              "created_by": {
+                "client": "claude-code",
+                "exact": true
+              }
+            }
+          },
+          "workspaces": "current"
+        },
+        "reason": "Lists what this group counted; list another by putting its values in the same places: `exact` true keeps out longer client names that begin with it, and an unknown one is null."
+      }
+    ],
+    "totals": {
+      "records": 12,
+      "mem_": 12
+    },
+    "groups": {
+      "dimensions": [
+        "creator_client",
+        "state"
+      ],
+      "buckets": [
+        {
+          "key": {
+            "creator_client": "claude-code",
+            "state": "current"
+          },
+          "records": 7
+        },
+        {
+          "key": {
+            "creator_client": "codex-mcp-client",
+            "state": "current"
+          },
+          "records": 4
+        },
+        {
+          "key": {
+            "creator_client": "codex-mcp-client",
+            "state": "retired"
+          },
+          "records": 1
+        }
+      ],
+      "overlapping": false
+    },
+    "more": [
+      "attribution",
+      "citations",
+      "links",
+      "snapshot"
+    ]
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

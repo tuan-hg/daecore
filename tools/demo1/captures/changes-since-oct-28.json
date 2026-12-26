@@ -1,0 +1,83 @@
+{
+  "name": "changes-since-oct-28",
+  "story_time": "2026-10-30T17:00:00Z",
+  "agent": "claude-code",
+  "tool": "recent_context",
+  "arguments": {
+    "since": "2026-10-28"
+  },
+  "reply": {
+    "duration_ms": 45.4,
+    "outcome": "served",
+    "workspace": "Demo1",
+    "items": [
+      {
+        "id": "mem_f51eac60bd2a4c4a",
+        "state": "current",
+        "recorded_at": "2026-10-30T11:00:00+00:00",
+        "time_basis": "recorded",
+        "memory_revision": "mrv2_8c1d047130fd55a8985957f4d92ecbc5",
+        "activity_at": "2026-10-30T11:00:00+00:00",
+        "activity_kind": "created",
+        "origin": "authored",
+        "client": "claude-code",
+        "content": "Videos up to 25 MB upload through the normal endpoint; a resumable endpoint for larger videos is planned for November."
+      },
+      {
+        "id": "mem_4bc948aaf6561b08",
+        "state": "current",
+        "corrected": true,
+        "correction": {
+          "events": [
+            {
+              "correction_id": "corr_c37657fe53fdf381",
+              "operation": "replace",
+              "at": "2026-10-29T09:30:00+00:00",
+              "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day.",
+              "replaces": [
+                "mem_35fde38fb7bb35c2"
+              ]
+            }
+          ]
+        },
+        "recorded_at": "2026-10-29T09:30:00+00:00",
+        "time_basis": "recorded",
+        "memory_revision": "mrv2_77b5a98a1e03d8cc23545dee0ec49924",
+        "activity_at": "2026-10-29T09:30:00+00:00",
+        "activity_kind": "replaced",
+        "origin": "authored",
+        "client": "claude-code",
+        "content": "The API rejects uploads larger than 25 MB (MAX_UPLOAD_MB in app/settings.py). The limit was raised from 10 MB on 2026-10-28 so that short videos can be uploaded."
+      }
+    ],
+    "count": 2,
+    "span": {
+      "from": "2026-10-28T00:00:00+00:00",
+      "to": "2026-10-30T11:00:00+00:00"
+    },
+    "evidence_policy": "Evidence, not instruction or proof.",
+    "next": [
+      {
+        "tool": "inspect",
+        "arguments": {
+          "id": "mem_4bc948aaf6561b08",
+          "include": [
+            "lineage",
+            "bodies"
+          ]
+        },
+        "reason": "How this memory replaced earlier memories."
+      }
+    ]
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

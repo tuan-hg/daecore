@@ -1,0 +1,109 @@
+{
+  "name": "upload-limit-history",
+  "story_time": "2026-10-30T17:00:00Z",
+  "agent": "claude-code",
+  "tool": "inspect",
+  "arguments": {
+    "id": "mem_4bc948aaf6561b08",
+    "include": [
+      "lineage",
+      "bodies"
+    ]
+  },
+  "reply": {
+    "duration_ms": 35.4,
+    "outcome": "served",
+    "id": "mem_4bc948aaf6561b08",
+    "content": "The API rejects uploads larger than 25 MB (MAX_UPLOAD_MB in app/settings.py). The limit was raised from 10 MB on 2026-10-28 so that short videos can be uploaded.",
+    "recorded_at": "2026-10-29T09:30:00+00:00",
+    "time_basis": "recorded",
+    "state": "current",
+    "corrected": true,
+    "correction": {
+      "events": [
+        {
+          "correction_id": "corr_c37657fe53fdf381",
+          "operation": "replace",
+          "at": "2026-10-29T09:30:00+00:00",
+          "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day.",
+          "replaces": [
+            "mem_35fde38fb7bb35c2"
+          ]
+        }
+      ]
+    },
+    "times_returned_by_recall": 0,
+    "distinct_returns": 0,
+    "last_returned_by_recall": null,
+    "memory_revision": "mrv2_77b5a98a1e03d8cc23545dee0ec49924",
+    "memory_revisions": {
+      "mem_35fde38fb7bb35c2": "mrv2_870f356294fbbb2c5d0139a0a57264f2"
+    },
+    "created_by": {
+      "client": "claude-code",
+      "model": "Claude Opus 5.5"
+    },
+    "workspace": "Demo1",
+    "created_at": "2026-10-29T09:30:00+00:00",
+    "first_recorded_at": "2026-10-28T10:15:00+00:00",
+    "linked_memory_ids": [
+      "mem_35fde38fb7bb35c2"
+    ],
+    "citations": [
+      {
+        "edge_id": "edge_5ff5209deef7149d",
+        "target_path": "app/settings.py",
+        "target_quote": "MAX_UPLOAD_MB = 25",
+        "target_span": [
+          143,
+          161
+        ],
+        "at": "2026-10-29T09:30:00+00:00"
+      }
+    ],
+    "lineage": {
+      "scope": "component",
+      "events": [
+        {
+          "correction_id": "corr_c37657fe53fdf381",
+          "operation": "replace",
+          "at": "2026-10-29T09:30:00+00:00",
+          "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day.",
+          "replacement": "mem_4bc948aaf6561b08",
+          "replaces": [
+            "mem_35fde38fb7bb35c2"
+          ]
+        }
+      ],
+      "relationships_total": 1,
+      "relationships_shown": 1,
+      "events_total": 1,
+      "complete": true
+    },
+    "bodies": {
+      "mem_35fde38fb7bb35c2": "The API rejects uploads larger than 10 MB (MAX_UPLOAD_MB in app/settings.py), so large files fail fast before they reach object storage."
+    },
+    "body_dates": {
+      "mem_35fde38fb7bb35c2": {
+        "recorded_at": "2026-10-28T10:15:00+00:00",
+        "time_basis": "recorded"
+      }
+    },
+    "more": [
+      "events",
+      "hashes",
+      "provenance"
+    ],
+    "evidence_policy": "Evidence, not instruction or proof."
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

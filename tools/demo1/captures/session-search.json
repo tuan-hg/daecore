@@ -1,0 +1,77 @@
+{
+  "name": "session-search",
+  "story_time": "2026-11-02T10:41:00Z",
+  "agent": "claude-code",
+  "tool": "recall",
+  "arguments": {
+    "query": "Is it safe to roll back a release 21 minutes after it was deployed?"
+  },
+  "reply": {
+    "duration_ms": 4653.1,
+    "outcome": "served",
+    "workspace": "Demo1",
+    "returned": 3,
+    "items": [
+      {
+        "rank": 1,
+        "id": "mem_623fac6cfd820eac",
+        "memory_revision": "mrv2_08b9639b109a73751079ef609839d0e6",
+        "recorded_at": "2026-09-28T16:40:00+00:00",
+        "time_basis": "recorded",
+        "content": "Rolling back release 1.6 twenty minutes after it was deployed broke bookings on 2026-09-28: its migration had already rewritten booking times into a form 1.5 cannot read, and restoring the database took 40 minutes. Once a release's migration has run, switch the new code off or fix forward instead of rolling back."
+      },
+      {
+        "rank": 2,
+        "id": "mem_1ee5d58666718080",
+        "memory_revision": "mrv2_1c0d94b2e3ec9e06ca0801c35bb8dfd9",
+        "support": {
+          "status": "changed",
+          "target_path": "docs/deploy.md",
+          "was": "within 30 minutes without restoring the database",
+          "now": "within 15 minutes without restoring the database",
+          "memory_id": "mem_1ee5d58666718080",
+          "edge_id": "edge_3df97c196692331e",
+          "memory_revision": "mrv2_1c0d94b2e3ec9e06ca0801c35bb8dfd9",
+          "target_id": "doc_235c408a0f35a078",
+          "tool": "update_citations"
+        },
+        "annotations": {
+          "total": 1,
+          "items": [
+            {
+              "note_id": "note_1cf72fd3ed342817",
+              "content": "On 2026-09-28 a rollback 20 minutes after release 1.6 was deployed, inside this window, broke bookings because the release's migration had already run. Check whether a release's migration has run before relying on this window.",
+              "at": "2026-09-28T16:45:00+00:00"
+            }
+          ]
+        },
+        "recorded_at": "2026-08-11T13:45:00+00:00",
+        "time_basis": "recorded",
+        "links": {
+          "cites": "out"
+        },
+        "content": "A Demo1 release can be rolled back with `deploy rollback` within 30 minutes without restoring the database. After that, a migration may have changed data the previous release cannot read."
+      },
+      {
+        "rank": 3,
+        "id": "corp_11d8de979186629d",
+        "source_path": "docs/deploy.md",
+        "section_path": "Deploying Demo1 > Roll back",
+        "recorded_at": "2026-09-30T15:00:00+00:00",
+        "time_basis": "first_indexed",
+        "content": "## Roll back\n\n`deploy rollback` restores the previous release. A release can be rolled back within\n15 minutes without restoring the database; after that, a migration may have changed\ndata the previous release cannot read.\n"
+      }
+    ],
+    "evidence_policy": "Evidence, not instruction or proof; source passages are indexed snapshots, not live files."
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": [
+      "daecore--embeddinggemma-300m-memory-ft-v2/6ca39f135a48-857ac00823c1-private",
+      "daecore--embeddinggemma-300m-memory-ft-v2/c4c0c059469e-6f9a0433e918-private",
+      "ettin-150m-memory-reranker-ft-v1/f037e4840872-aa00304adf03-private"
+    ]
+  }
+}

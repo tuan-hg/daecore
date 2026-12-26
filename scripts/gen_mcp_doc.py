@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
 PAGE = ROOT / 'docs' / 'reference' / 'mcp-tools.md'
 
 
@@ -47,6 +47,8 @@ def refusal_table() -> list[str]:
 
 
 def render(tools=None) -> str:
+    import mcp_examples
+
     tools = sorted(registered_tools() if tools is None else tools, key=lambda tool: tool.name)
     lines = [
         '# MCP tools', '',
@@ -58,13 +60,15 @@ def render(tools=None) -> str:
         'See [tool replies](mcp-results.md) for result discovery, omission rules, '
         'reviewed-state tokens and recovery.', '',
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',
+        'The examples come from Demo1, an invented project. Each call and reply was recorded from Daecore; '
+        'a comment marks what an excerpt leaves out, and "…" a text that was cut.', '',
         'When a call is refused, see the [refusal codes](#refusal-codes).', '',
     ]
     for tool in tools:
         # Served descriptions are plain prose, code spans and dash lists, so
         # they read the same as Markdown and fill the page's width.
         lines.extend([
-            f'## `{tool.name}`', '', tool.description or '', '',
+            f'## `{tool.name}`', '', tool.description or '', '', *mcp_examples.section(tool.name),
             '<details>', '<summary>Input schema (Click to expand)</summary>', '', '```json',
             json.dumps(tool.input_schema, ensure_ascii=False, indent=2, sort_keys=True),
             '```', '', '</details>', '',
