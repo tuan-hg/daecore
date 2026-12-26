@@ -47,7 +47,7 @@ That is separate from this connection: setup asks which memory to connect. See
   launching Claude Code uses the same value.
 - **A Daecore tool is not in the session's tool list.** Claude Code can defer a
   tool until it is discovered through `ToolSearch`, for example with
-  `select:mcp__daecore__remember`. This is how the host loads tools, not a
+  `select:mcp__daecore__remember`. This is how Claude Code loads tools, not a
   missing setup.
 - **Nothing happens at session start.** That is expected: the rules are
   instructions, and they run no search.

@@ -19,7 +19,7 @@ daecore setup --host copilot
    to confirm that a fresh session recalls a saved note.
 
 In VS Code, check the Agent Host's MCP connection the same way. Tool calls
-remain subject to each host's own policy.
+remain subject to each app's own policy.
 
 ## What setup writes
 
@@ -64,7 +64,7 @@ and [memory in VS Code](https://code.visualstudio.com/docs/agents/run/memory).
 ## Troubleshooting
 
 - **One surface connects and the other does not.** Compare their connection
-  paths above, and the environment used to start each host.
+  paths above, and the environment used to start each app.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Copilot, then review
   `daecore setup --host copilot --refresh-templates`. For a connection that

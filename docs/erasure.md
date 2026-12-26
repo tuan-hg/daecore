@@ -16,12 +16,12 @@ Copies managed outside Daecore are unaffected.
 This command does not erase:
 
 - query logs, which are encrypted per entry and kept until you delete them;
-- agent memory owned by its source, workspace documents or original host files.
+- agent memory owned by its source, workspace documents or an agent app's original files.
 
 Disconnect an agent memory source to remove its mirror, and use that source's
 own tools to remove its original files.
 
-Checkpoints and restore's retained `recovery/damaged-<id>/` copies have separate
+Backups and restore's retained `recovery/damaged-<id>/` copies have separate
 retention. Supported restore and import paths use erasure evidence to refuse
 erased records; that does not delete every file that may still contain the words.
 See [privacy and retained copies](privacy-and-security.md#erasure-and-retained-copies)

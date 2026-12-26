@@ -53,7 +53,7 @@ Daecore directly. See [Antigravity's context command](https://www.antigravity.go
 - **Daecore is absent.** Run `agy mcp list` to see the configured servers, then
   check the shared MCP path above and the user profile used to launch the CLI.
 - **The rule is not active.** Its YAML frontmatter controls loading: without
-  `trigger: always_on`, the file stays readable but the host does not activate
+  `trigger: always_on`, the file stays readable but Antigravity does not activate
   it.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts the CLI, then review

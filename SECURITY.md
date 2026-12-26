@@ -30,7 +30,7 @@ once the release is out.
 
 If `daecore doctor` reports a broken audit chain, stop the affected Daecore
 processes until you understand what happened. Doctor names the integrity proof
-that failed. If integrity cannot be proven, restore a trusted checkpoint with
+that failed. If integrity cannot be proven, restore a trusted backup with
 `daecore memory restore` instead of accepting a new baseline just because the
 failure can be acknowledged. Read
 [restoring a backup](docs/backup.md#restore-a-backup)

@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
         action='append',
         choices=[*HOST_KEYS, 'detected'],
         help=(
-            'Configure one or more exact host names; repeatable. Use `detected` '
+            'Connect one or more agent apps by name; repeatable. Use `detected` '
             'for the same detected defaults the interactive picker offers'
         ),
     )

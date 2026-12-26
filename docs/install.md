@@ -146,8 +146,8 @@ each diff and lets you accept, decline, accept the rest or quit. With `--yes` it
 replaces every item in the plan, including unmarked content that collides with
 Daecore's entries. Edits inside Daecore's markers need no approval, because
 every setup run and update restores them; they are not saved as separate files.
-See [approval rules](reference/approvals.md#edited-host-files) and
-[host integrations](integrations/README.md#managed-files).
+See [approval rules](reference/approvals.md#edited-agent-app-files) and
+[connecting agents](integrations/README.md#managed-files).
 
 ## Switching installers
 
@@ -218,7 +218,7 @@ To change installers while keeping memory and settings, follow
 [switching installers](#switching-installers) instead.
 
 Uninstall affects the whole installation. To disconnect one agent, follow the
-manual removal on [that agent's page](integrations/README.md#hosts).
+manual removal on [that agent's page](integrations/README.md#agent-apps).
 
 > [!WARNING]
 > `daecore uninstall --purge` also removes the retained bundle, its key material

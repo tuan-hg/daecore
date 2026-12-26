@@ -6,11 +6,11 @@ before asking. Approval covers the changes shown. In a shared agent settings
 file, setup and uninstall preserve edits the agent saves to other entries
 after the review. A conflicting edit to Daecore's entry requires a fresh review.
 
-**On this page:** [Setup](#setup-and-unattended-runs) · [Edited host files](#edited-host-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Corrections and moves](#corrections-and-moves) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
+**On this page:** [Setup](#setup-and-unattended-runs) · [Edited agent app files](#edited-agent-app-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Corrections and moves](#corrections-and-moves) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
 
 `--yes` answers a yes/no approval prompt. It does not:
 
-- choose hosts or memory sources;
+- choose agent apps or memory sources;
 - skip validation;
 - enlarge a removal;
 - replace the typed confirmation that purge asks for.
@@ -19,14 +19,14 @@ Preview commands need no approval.
 
 ## Setup and unattended runs
 
-Full `daecore setup` prepares Daecore, selects hosts and agent memory sources,
+Full `daecore setup` prepares Daecore, selects agent apps and agent memory sources,
 and shows the resulting changes for approval. Interactive selection lets you
 review the paths before continuing. When setup plans to rebuild registered
 workspaces, its approval shows document suggestions for those files. First
 setup has no workspace files to review. Use `daecore add PATH` to choose a
 workspace and review its first build.
 
-In unattended runs, name the host choices:
+In unattended runs, name the agent apps:
 
 ```bash
 daecore setup --host claude --host codex --yes
@@ -39,8 +39,8 @@ daecore setup --host detected --yes
 ```
 
 Without `--host` or `--plan`, a non-interactive full setup refuses rather than
-choosing hosts. Detection checks user configuration directories; it does not
-install host applications. You can name a supported host that was not detected.
+choosing agent apps. Detection checks user configuration directories; it does not
+install the apps. You can name a supported app that was not detected.
 
 Connecting a new agent memory source needs separate approval:
 
@@ -56,8 +56,8 @@ Connecting a new agent memory source needs separate approval:
 
 ### Plan files
 
-A plan file selects the hosts for an unattended setup. Save one as UTF-8, naming
-each host to connect:
+A plan file selects the agent apps for an unattended setup. Save one as UTF-8, naming
+each app to connect under `hosts`:
 
 ```yaml
 version: 1
@@ -74,18 +74,18 @@ Then apply it:
 daecore setup --plan setup.yaml --yes
 ```
 
-- The top-level keys are `version` and `hosts`, and each named host accepts only
+- The top-level keys are `version` and `hosts`, and each named app accepts only
   `enabled`.
 - Use an unquoted YAML boolean such as `false`; a quoted `"false"` makes setup
-  reject the plan before configuring any host.
-- A named host with an empty mapping (`{}`) is enabled, and an omitted host is not
-  selected. Host names are the ones `--host` accepts, which `daecore setup --help`
+  reject the plan before connecting any app.
+- A named app with an empty mapping (`{}`) is enabled, and an omitted one is not
+  selected. The names are the ones `--host` accepts, which `daecore setup --help`
   lists.
-- Host names and keys are checked, and unsupported plan versions are refused.
+- Names and keys are checked, and unsupported plan versions are refused.
 - `--plan -` reads the plan from standard input. `--plan` and `--host` are
   alternative selectors.
 
-A plan file selects hosts. Agent memory sync needs separate consent, and the
+A plan file selects agent apps. Agent memory sync needs separate consent, and the
 usual rules for customized files still apply. `--yes` approves the changes
 Daecore resolved from that selection.
 
@@ -94,8 +94,8 @@ Daecore resolved from that selection.
 `--check` and `--guide` apply no installation changes.
 `--check` reports current managed files with exit `0`, or drift with exit `1`.
 It and `--refresh-templates` can derive their targets from files Daecore already
-manages without a host selector. `--guide` prints connection instructions for
-hosts that can run a local MCP server. Use `--guide` or `--accelerator MODE`
+manages, without `--host` or `--plan`. `--guide` prints connection instructions for
+apps that can run a local MCP server. Use `--guide` or `--accelerator MODE`
 without `--yes`.
 If the Windows installation cannot supply its connection command, the guide
 prints the cause and troubleshooting instructions and exits with code `1`.
@@ -114,31 +114,31 @@ Full setup verifies the service, MCP initialization, the tool inventory and
 - Interrupted selection exits `130`.
 - Declining approval of the resolved plan exits `1` without applying it.
 
-A file being written does not prove a host loaded it: open a new session in the
+A file being written does not prove an agent app loaded it: open a new session in the
 agent app and check its Daecore connection. Setup keeps an adopted memory
 bundle's recovery marker until readiness is verified, and a failed finalization
 stays visible as a failure.
 
-## Edited host files
+## Edited agent app files
 
 Daecore maintains everything inside its markers: setup and update put its
 content back wherever it was edited there, so keep your own instructions and
 settings outside the markers. When unmarked content collides with one of
 Daecore's entries, ordinary setup keeps the customization and reports that
-host as unfinished.
+app as unfinished.
 
 Interactive `daecore setup --refresh-templates` shows each difference and offers
 accept, decline, accept the rest, or quit. Unattended refresh with `--yes` has
 the same meaning as accepting the rest: colliding unmarked content is replaced,
 not saved to a sidecar. Review or save your changes first.
 
-`daecore update` refreshes already-managed host content with that replacement
-policy, without another per-file prompt. Newly detected hosts are not enrolled
+`daecore update` refreshes already-managed agent app content with that replacement
+policy, without another per-file prompt. Newly detected apps are not connected
 by that refresh. Keep personal instructions outside Daecore's marked sections
 and use [the settings file](../configuring.md) for persistent settings. Unrelated
 instructions, MCP servers and hooks are preserved.
 
-See [managed files](../integrations/README.md#managed-files) and the host pages
+See [managed files](../integrations/README.md#managed-files) and the agent apps' pages
 for exact paths and ownership markers.
 
 ## Workspace changes and previews
@@ -231,7 +231,7 @@ daecore uninstall --purge --yes --confirm-purge PURGE
 Both flags and the exact token are required. An unattended purge with only one
 flag or a wrong token is refused before removal.
 
-Removal stops the daemon under a maintenance lock before changing host files or
+Removal stops the service under a maintenance lock before changing agent app files or
 installation data.
 
 - Automatic starts cannot recreate the installation while removal is in

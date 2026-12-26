@@ -25,16 +25,16 @@ boolean to use its default. Empty values of other types are treated as unset.
 |---|---|---|---|
 | `DAECORE_ALLOW_EMPTY_REBUILD` | bool | `false` | Allow `daecore refresh` to produce an empty index |
 | `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `false` | Emergency override that disables scheduled artifact hygiene, released-work retries and incremental database cleanup |
-| `DAECORE_CLIENT_NAME` | str | _(unset)_ | Name the relay records for its host in place of the client's own; setup sets it where a client sends only its library name |
-| `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
-| `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
-| `DAECORE_DAEMON_URL` | str | _(unset)_ | Connect to an explicit daemon URL; never authorises local auto-spawn |
+| `DAECORE_CLIENT_NAME` | str | _(unset)_ | Name the relay records for its agent app in place of the client's own; setup sets it where a client sends only its library name |
+| `DAECORE_DAEMON_MODE` | str | `auto` | Service mode: auto \| off \| force |
+| `DAECORE_DAEMON_PORT` | int | `7424` | Service HTTP port |
+| `DAECORE_DAEMON_URL` | str | _(unset)_ | Connect to an explicit service URL; never authorises local auto-spawn |
 | `DAECORE_DISABLE_PROFILE_FILE` | bool | `false` | Suppress profile.log writes |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
-| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Budget for host connector auto-spawn and CLI search preparation (start, identity and attachment) |
+| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Budget for auto-spawn by an agent connection and CLI search preparation (start, identity and attachment) |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `false` | Verbose live-reindex tracing |
-| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | _(unset)_ | Grace after an MCP tool or CLI retrieval deadline before the daemon exits if its worker is still running; unset gives a read 60 seconds and a write 5, a value applies to both, 0 exits immediately, and a value above 999985 is capped there |
+| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | _(unset)_ | Grace after an MCP tool or CLI retrieval deadline before the service exits if its worker is still running; unset gives a read 60 seconds and a write 5, a value applies to both, 0 exits immediately, and a value above 999985 is capped there |
 | `DAECORE_MODELS_READ_ONLY` | bool | `false` | Refuse to stage or modify model bundles |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
 | `DAECORE_PROFILE_BUILD` | bool | `false` | Emit index-build stage profile events |
@@ -42,14 +42,14 @@ boolean to use its default. Empty values of other types are treated as unset.
 | `DAECORE_PROFILE_RECALL` | bool | `false` | Emit per-recall profile events |
 | `DAECORE_PROFILE_WARMUP` | bool | `false` | Emit warmup profile events |
 | `DAECORE_QUERY_LOG_PATH` | Path | _(unset)_ | Override queries.jsonl path |
-| `DAECORE_RAM_RESERVE_MB` | int | `0` | Additional host RAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
-| `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh or sync waits for an automatic build to release the index build lease. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
+| `DAECORE_RAM_RESERVE_MB` | int | `0` | Additional RAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
+| `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh or sync waits for an automatic build to release the index build lease. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the service defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
 | `DAECORE_REINDEX_LOG_PATH` | Path | _(unset)_ | Override reindex_events.jsonl path |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
 | `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| sequential \| offline. This overrides planning; every native batch still passes live admission. |
 | `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probes for model admission and build planning: auto (default; probe VRAM/RAM) \| off (no memory probes; attempt one row on the selected device). |
-| `DAECORE_SEARCH_CACHE_MB` | int | `0` | Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor |
-| `DAECORE_SEARCH_PRELOAD` | bool | `true` | Load sign codes, the keyword reader and resident vector rows in the background after the daemon starts and after the index changes, so the next search does not wait for them |
+| `DAECORE_SEARCH_CACHE_MB` | int | `0` | Search cache envelope in MiB; 0 = derive from system memory with a 1,536 MiB floor |
+| `DAECORE_SEARCH_PRELOAD` | bool | `true` | Load sign codes, the keyword reader and resident vector rows in the background after the service starts and after the index changes, so the next search does not wait for them |
 | `DAECORE_SEARCH_THREADS` | int | `0` | Worker threads for the native sign-code sweep; 0 = auto (half the physical cores, at least one) |
-| `DAECORE_SPAWN_TIMEOUT` | float | `60.0` | Seconds a spawner waits for a new daemon to answer /health, and the daemon waits for its own listener before publishing its pidfile; an ONNX cold start can take 30-60s on first daemon spawn |
+| `DAECORE_SPAWN_TIMEOUT` | float | `60.0` | Seconds a spawner waits for a new service to answer /health, and the service waits for its own listener before publishing its pidfile; an ONNX cold start can take 30-60s on the first service start |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `false` | Skip rebuild during warmup (debug) |

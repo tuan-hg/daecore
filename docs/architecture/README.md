@@ -207,7 +207,7 @@ and these observations never change search ranking or recall returns.
 does not reserve space against other writers. A known shortfall allows one
 eligible cleanup pass and a fresh reading, only where the caller may delete;
 read-only checks and offline phases that forbid deletion refuse the shortfall
-instead. Checkpoints, index publication and update rollback copies each check
+instead. Backups, index publication and update rollback copies each check
 their own extra space before copying, and existing recovery material stays
 protected.
 

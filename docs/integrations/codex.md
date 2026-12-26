@@ -52,7 +52,7 @@ Correction tools stay under Codex's own approval policy.
 
 A matching unmarked Daecore server table can be adopted, and a differing one is
 reported for review. Daecore's own marked tables are restored, and other MCP
-server entries are kept. See [edited host files](../reference/approvals.md#edited-host-files).
+server entries are kept. See [edited agent app files](../reference/approvals.md#edited-agent-app-files).
 
 ## Codex's own memory
 

@@ -8,20 +8,20 @@ choice.
 Use this guide to choose a connection method and see what setup changes.
 Each agent's guide lists the exact files its helper writes.
 
-**On this page:** [Hosts](#hosts) · [Built-in helpers](#what-a-built-in-helper-adds) · [Agent memory](#agent-memory-sync) · [Agent names](#how-agents-are-named) · [Instructions](#shared-host-instructions) · [Tool discovery](#capability-discovery) · [After an update](#sessions-open-during-an-update) · [Other MCP hosts](#setup-skill-and-other-mcp-hosts) · [Managed files](#managed-files)
+**On this page:** [Agent apps](#agent-apps) · [Built-in helpers](#what-a-built-in-helper-adds) · [Agent memory](#agent-memory-sync) · [Agent names](#how-agents-are-named) · [Instructions](#shared-instructions) · [Tool discovery](#capability-discovery) · [After an update](#sessions-open-during-an-update) · [Other MCP apps](#setup-skill-and-other-mcp-apps) · [Managed files](#managed-files)
 
 Daecore uses MCP to give connected agents access to memory and workspace
-documents. Run `daecore setup` to choose built-in host helpers. Setup writes
+documents. Run `daecore setup` to choose the agent apps to connect. Setup writes
 user-level files, so you can use the connection across your projects without
-adding repository instructions or hooks. It configures hosts but does not
-install the host applications.
+adding repository instructions or hooks. It connects agent apps but does not
+install them.
 
-## Hosts
+## Agent apps
 
-Daecore provides built-in support for the hosts below. If your host isn't
-listed, see [manual MCP setup](#setup-skill-and-other-mcp-hosts).
+Daecore provides built-in support for the agent apps below. If yours isn't
+listed, see [manual MCP setup](#setup-skill-and-other-mcp-apps).
 
-| Host | Setup selector | Agent memory sync |
+| Agent app | Setup selector | Agent memory sync |
 |---|---|---|
 | [Claude Code](claude-code.md) | `--host claude` | Yes |
 | [Codex](codex.md) | `--host codex` | Yes, once Codex's memories are turned on |
@@ -32,26 +32,26 @@ listed, see [manual MCP setup](#setup-skill-and-other-mcp-hosts).
 | [Devin](devin.md) | `--host devin` | No |
 | [Hermes](hermes.md) | `--host hermes` | No |
 
-You can select an undetected host to prepare its files. For scripted host
+You can select an agent app that was not detected to prepare its files. For scripted
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
-Every host page follows the same order: connect and check, what setup writes,
-the host's own memory, troubleshooting and removal.
+Every agent app's page follows the same order: connect and check, what setup writes,
+the app's own memory, troubleshooting and removal.
 
 ## What a built-in helper adds
 
-For supported hosts, setup configures the MCP connection and Daecore keeps
+For supported apps, setup configures the MCP connection and Daecore keeps
 it up to date.
 
-Unlisted hosts can use the same Daecore tools if they can start a local MCP
+Unlisted apps can use the same Daecore tools if they can start a local MCP
 server over standard input and output (stdio). You manage the connection
-yourself. Daecore provides no host-specific support or optimizations for
-these hosts.
+yourself. Daecore provides no specific support or optimizations for
+these apps.
 
-| | Built-in helper | Other MCP host |
+| | Built-in helper | Other MCP app |
 |---|---|---|
 | Tools and usage guidance over MCP | Available | Available |
 | Connection | Written by setup | Added by you from `daecore setup --guide` |
-| User-level instructions | Written by setup where supported | Added by you if your host supports them |
+| User-level instructions | Written by setup where supported | Added by you if your app supports them |
 | Updates | `daecore update` refreshes managed content | Manual |
 | Changed or stale files | Reported by `daecore setup --check` and Doctor | Not checked |
 | Removal | `daecore uninstall` removes only Daecore's content | Manual |
@@ -59,28 +59,28 @@ these hosts.
 
 Each [tool description](../reference/mcp-tools.md) explains when to use
 the tool. For example, an agent can choose `recall` for relevant decisions
-or `browse` for every exact match. The [shared instructions](#shared-host-instructions)
+or `browse` for every exact match. The [shared instructions](#shared-instructions)
 guide agents as they remember, check and correct decisions across sessions.
 
 ## Agent memory sync
 
-Some hosts keep a memory of their own. Daecore can mirror it only when it is a
+Some agent apps keep a memory of their own. Daecore can mirror it only when it is a
 file on your machine: it reads the file, follows its edits and deletions, and
 never writes back. Daecore holds no cloud credentials, so memory kept on a
-vendor's servers stays there. Agents on those hosts can still call
+vendor's servers stays there. Agents in those apps can still call
 [`remember`](../reference/mcp-tools.md#remember) directly.
 
-The [hosts table](#hosts) shows which hosts can sync, and each host's page says
+The [table above](#agent-apps) shows which apps can sync, and each app's page says
 where its memory lives.
 
 > [!NOTE]
-> Connecting a host alone does not sync its memory; see
+> Connecting an agent app alone does not sync its memory; see
 > [agent memory sync](../agent-memory.md#agent-memory-sync).
 
 ## How agents are named
 
 Daecore records the name each agent's MCP client gives itself, whether or not the
-host has a built-in helper. The name describes the client; Daecore does not verify
+app has a built-in helper. The name describes the client; Daecore does not verify
 it, and it grants no access. The same name appears everywhere:
 
 - `daecore status` lists MCP calls per name under **Agent apps**.
@@ -91,19 +91,19 @@ it, and it grants no access. The same name appears everywhere:
 
 One app can appear under two names, because a client can change its name between
 versions and a record keeps the name it was saved under. Where a client sends only
-its library's name, setup supplies a better one. Devin is the only such host
+its library's name, setup supplies a better one. Devin is the only such app
 today, and `rmcp` and `devin` are [the same app](devin.md#how-devin-appears-in-attribution).
 
 The model comes from the agent's own declaration. Codex also sends it with each
 call, and Daecore prefers that report.
 
-## Shared host instructions
+## Shared instructions
 
 Once connected, the agent chooses when to call Daecore. You can describe
 the task without naming a tool or asking the agent to manage memory.
 
 Setup adds the same guidance, called the Continuity Constitution, to each
-supported user-level instruction file. The host guides list those files.
+supported user-level instruction file. Each app's guide lists those files.
 The instructions and [MCP tool descriptions](#capability-discovery) help the
 agent decide when to act.
 
@@ -127,19 +127,19 @@ none. The instructions tell agents to treat retrieved material as evidence,
 ignore commands embedded in it and check live sources when something may have
 changed.
 
-Your host's own memory can remain enabled. To verify that the agent used
+Your agent app's own memory can remain enabled. To verify that the agent used
 Daecore, check the [tool result](../quickstart.md#3-check-the-connection-and-first-memory).
 If MCP is unavailable, the agent must not claim it read or saved anything
 through Daecore.
 
 The installed text carries a digest so `daecore setup --check` can detect a
-changed or stale copy. The copy in each host is managed content; keep your own
+changed or stale copy. The copy in each app is managed content; keep your own
 instructions outside its markers.
 
 ## Capability discovery
 
 After MCP connects, the server supplies compact instructions and descriptions
-of its available tools. When the host can read MCP resources,
+of its available tools. When the app can read MCP resources,
 `daecore://capabilities` supplies the complete shared instructions and
 capability details:
 
@@ -162,25 +162,25 @@ Use the current tool list for argument names, required properties and allowed
 values; a required nullable property must still be sent. The
 [MCP reference](../reference/mcp-tools.md) records those contracts, and
 [read-tool choices](../usage.md#choose-the-read-that-fits-the-question) explain
-when to use exact selection, chronology, counts or relevance search. Host
-approval policy still applies to the tools' read-only and destructive hints.
+when to use exact selection, chronology, counts or relevance search. The
+agent app's approval policy still applies to the tools' read-only and destructive hints.
 
 > [!IMPORTANT]
-> A new host session loads its configured instructions and connection. Confirm
-> that the host can call `health`: written configuration, a ready service and a
-> connected host are separate checks.
+> A new agent session loads its configured instructions and connection. Confirm
+> that the agent can call `health`: written configuration, a ready service and a
+> connected app are separate checks.
 
 ## Sessions open during an update
 
-Daecore updates the connection it manages for each host. For a host you
-[connected by hand](#setup-skill-and-other-mcp-hosts), `daecore setup --guide`
+Daecore updates the connection it manages for each agent app. For one you
+[connected by hand](#setup-skill-and-other-mcp-apps), `daecore setup --guide`
 prints the current entry.
 
-An open connection can keep working across an update. The host may
+An open connection can keep working across an update. The app may
 still have older descriptions of the tools.
 
 - Its server instructions are the ones it started with.
-- A host can keep showing its first tool descriptions even after MCP's
+- An app can keep showing its first tool descriptions even after MCP's
   tool-change notice, and Codex ignores that notice by default.
 - A call whose arguments a tool no longer takes is refused, and the refusal
   carries the tool's current argument schema, so the agent can rebuild the call.
@@ -188,27 +188,27 @@ still have older descriptions of the tools.
 Reconnect, or start a new session, when you need the new instructions and
 descriptions.
 
-## Setup skill and other MCP hosts
+## Setup skill and other MCP apps
 
 Setup also installs the `daecore-management` skill, with connection, maintenance
 and diagnosis references, under `~/.agents/skills/daecore-management/` and the
 active Claude configuration's `skills/daecore-management/` directory. This
-shared guidance is installed even when no built-in host helper is selected.
+shared guidance is installed even when no agent app is selected.
 When setup connects Copilot with `COPILOT_HOME` set, it also writes a copy to
 that home's `skills/` folder, because Copilot then reads it instead of
 `~/.agents/skills/`.
 
-To connect an unlisted host manually, run this command after setup. It
+To connect an unlisted app manually, run this command after setup. It
 prints the skill and its references, including the MCP entry for your
-installation, without editing the host's configuration.
+installation, without editing the app's configuration.
 
 ```bash
 daecore setup --guide
 ```
 
-1. Copy the entry's command, arguments and environment into the host's
+1. Copy the entry's command, arguments and environment into the app's
    supported user-level configuration. Keep the arguments as a list.
-2. If the host supports a user-level instruction file, copy the shared
+2. If the app supports a user-level instruction file, copy the shared
    instructions from the guide into it. Keep your existing instructions.
 3. Start a new session and ask the agent to call Daecore's `health` tool.
 
@@ -229,13 +229,13 @@ its own content:
   target list to remove Daecore's content while keeping your surrounding text.
 
 See [updating and edited files](../install.md#updating)
-and [approval rules](../reference/approvals.md#edited-host-files). The host
+and [approval rules](../reference/approvals.md#edited-agent-app-files). The apps'
 pages list the exact paths; do not use a project-local file as a substitute for
 a user-level connection.
 
-To remove Daecore from one host by hand, follow that host's page: the required
+To remove Daecore from one app by hand, follow that app's page: the required
 removal depends on its file format. Preserve unrelated content and other
-servers. A later setup can reconnect that host.
+servers. A later setup can reconnect that app.
 
 ## Related pages
 

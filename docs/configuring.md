@@ -48,11 +48,11 @@ Unset settings use their defaults. An invalid value keeps the last accepted sett
 
 | Setting | Type | Allowed values | Default | Takes effect | What it does |
 |---|---|---|---|---|---|
-| `[daemon]` `keep_running` | boolean | `true` or `false` | `false` | next daemon start (`daecore restart`) | Keep the background service running after the last agent disconnects. |
-| `[query_log]` `enabled` | boolean | `true` or `false` | `true` | next daemon start (`daecore restart`) | Write local sealed recall logs. Disabling stops future entries after restart; retained history is unchanged. |
-| `[search]` `results` | string or integer | `"auto"`, or 3 to 20 | `"auto"` | next daemon start (`daecore restart`) | How many results a `recall` or `daecore search` reply shows. `auto` decides from their estimated relevance. A number always shows that many, or every result when fewer were found. `daecore search` shows at most 10. |
-| `[updates]` `check` | boolean | `true` or `false` | `true` | daemon: next start (`daecore restart`); commands run without it: when they start | Check for stable releases and show cached update notices. Explicit `daecore update` still checks for updates. |
-| `[resources]` `gpu_reserve_mb` | integer | at least 0 | `0` | daemon: next start (`daecore restart`); commands run without it: when they start | Extra GPU headroom in MiB beyond memory other programs are measured to use and its recent peak. Zero adds no fixed reserve. |
+| `[daemon]` `keep_running` | boolean | `true` or `false` | `false` | next service start (`daecore restart`) | Keep the background service running after the last agent disconnects. |
+| `[query_log]` `enabled` | boolean | `true` or `false` | `true` | next service start (`daecore restart`) | Write local sealed recall logs. Disabling stops future entries after restart; retained history is unchanged. |
+| `[search]` `results` | string or integer | `"auto"`, or 3 to 20 | `"auto"` | next service start (`daecore restart`) | How many results a `recall` or `daecore search` reply shows. `auto` decides from their estimated relevance. A number always shows that many, or every result when fewer were found. `daecore search` shows at most 10. |
+| `[updates]` `check` | boolean | `true` or `false` | `true` | service: next start (`daecore restart`); commands run without it: when they start | Check for stable releases and show cached update notices. Explicit `daecore update` still checks for updates. |
+| `[resources]` `gpu_reserve_mb` | integer | at least 0 | `0` | service: next start (`daecore restart`); commands run without it: when they start | Extra GPU headroom in MiB beyond memory other programs are measured to use and its recent peak. Zero adds no fixed reserve. |
 | `[setup.codex]` `approval_mode` | string | `"approve"` or `"auto"` | `"approve"` | next `daecore setup` or `daecore update` | Allow Daecore tools without asking (`approve`) or follow Codex's approval policy (`auto`). |
 <!-- End of the generated settings table. -->
 
@@ -60,7 +60,7 @@ Unset settings use their defaults. An invalid value keeps the last accepted sett
 number in `[search]` changes in a reply.
 
 The table lists settings intended for routine use. For a port conflict, use
-[the port repair instructions](troubleshooting.md#the-daemon-cannot-bind-its-port).
+[the port repair instructions](troubleshooting.md#the-service-cannot-bind-its-port).
 For deliberately shared Windows access, see
 [trusted-account diagnostics](troubleshooting.md#doctor-reports-access-by-another-account).
 [Environment variables](reference/environment.md) cover temporary troubleshooting
@@ -245,7 +245,7 @@ files a broader line still matches: `"!drafts/**"` drops everything below the
 
 ## What happens after a save
 
-The daemon waits for unchanged bytes and validates them before applying a save.
+The service waits for unchanged bytes and validates them before applying a save.
 A valid intermediate file can still be applied if it remains unchanged long
 enough. Use an editor that saves by atomic replacement to avoid exposing
 intermediate edits. `daecore status` reports staged settings and pending work.
@@ -260,7 +260,7 @@ intermediate edits. `daecore status` reports staged settings and pending work.
 - A later save while Daecore applies one is kept for the next catch-up.
 - If applying a change fails, Daecore tries again by itself, at most a minute
   apart.
-- Edits made while the daemon is stopped are checked at the next start, and an
+- Edits made while the service is stopped are checked at the next start, and an
   unavailable workspace stays pending until it returns.
 - With automatic sync off, valid settings are still accepted and backed up,
   while document-index work waits for `daecore sync`.
@@ -279,7 +279,7 @@ and reason.
 - Setup, update, `add` and document builds need a valid file and refuse until it
   is fixed.
 - Saved-memory processing and sync of connected agent memory continue, without
-  changing the original host files.
+  changing the agent app's original files.
 
 Fixing and saving the file clears the settings pause, and queued document work
 proceeds under the repaired policy. If the file was deleted, Daecore can restore

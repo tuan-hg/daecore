@@ -1,7 +1,7 @@
 # Devin
 
 This guide covers what `daecore setup` changes in Devin, how it interacts
-with connections Devin imports from other hosts, how to check the connection and
+with connections Devin imports from other agent apps, how to check the connection and
 how to remove it. [Connecting agents](README.md) covers what every agent shares:
 the instructions, tool discovery and managed files.
 
@@ -35,14 +35,14 @@ not install Devin or sign in to your account.
 Outside Windows, the connection is in `$XDG_CONFIG_HOME/devin/mcp_config.json`,
 by default in `~/.config/devin/`. Setup leaves your global `AGENTS.md` alone, and
 Devin finds the `daecore-management` skill in the shared `~/.agents/skills/`
-copy, so this host adds no skill files. Existing servers, comments and unrelated
+copy, so setup adds no skill files here. Existing servers, comments and unrelated
 settings are kept.
 
 Devin Desktop's local agent reads the same files, but setup targets the CLI and
 that agent has not been tested. Devin Cloud runs in a remote VM, so it cannot
 reach this local connection.
 
-## Connections imported from other hosts
+## Connections imported from other agent apps
 
 Devin imports MCP servers from other tools by default, including
 `~/.claude.json`, OpenCode's user configuration and a project's
@@ -86,7 +86,7 @@ Devin CLI agent can save directly to Daecore. See [Devin Memory and Dreaming](ht
   it came from. Then check the paths above and the user profile used to launch
   the CLI.
 - **The rule is not active.** Its YAML frontmatter controls loading: without
-  `trigger: always_on`, the file stays readable but the host does not activate
+  `trigger: always_on`, the file stays readable but Devin does not activate
   it.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts the CLI, then review
@@ -97,7 +97,7 @@ Devin CLI agent can save directly to Daecore. See [Devin Memory and Dreaming](ht
 
 1. Delete the rule file.
 2. Remove the `mcpServers.daecore` entry from `mcp_config.json`.
-3. If Devin still shows `daecore`, it is importing another host's connection.
+3. If Devin still shows `daecore`, it is importing another agent app's connection.
    To stop importing it, set that tool to `false` under `read_config_from` in
    `config.json`.
 

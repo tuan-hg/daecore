@@ -96,7 +96,7 @@ recorded with Daecore, and the texts are shortened.
 ## Who decides what
 
 - **Agents decide what to remember and what is still true.** Daecore gives them
-  [instructions](integrations/README.md#shared-host-instructions) for this. It
+  [instructions](integrations/README.md#shared-instructions) for this. It
   does not record your conversations.
 - **Daecore finds and checks.** It ranks results and flags changed sources. It
   never rewrites, merges or retires a saved memory on its own.
@@ -116,7 +116,7 @@ provider decide what happens to it then. See
 - [Quickstart](quickstart.md): install Daecore and check a first memory.
 - [Questions](questions.md): short answers to common questions.
 - [Everyday use](usage.md): what agents do during a task, and how you check it.
-- [Design principles](design-decisions.md): the reasons behind the design.
+- [Design principles](design-principles.md): why Daecore works this way, and where the limits are.
 - [Architecture](architecture/README.md): the running parts, search, memory and
   storage in detail.
 - [What to expect](../README.md#what-to-expect): systems, memory and disk space.

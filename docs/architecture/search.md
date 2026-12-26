@@ -115,8 +115,8 @@ subquestions. Each lane passes on its best 50 texts for each form.
 This lane is approximate. A one-bit code is coarser than the vector it stands
 for, so a text whose code falls outside the shortlist is never rescored, and
 later reranking cannot recover a passage that never reaches its candidate pool.
-The codes are kept in a memory cache that shrinks when the host is short of
-memory. That slows a search; it never changes the result.
+The codes are kept in a memory cache that shrinks when the computer is short
+of memory. That slows a search; it never changes the result.
 
 **The word lane scores every match exactly.**
 
@@ -379,7 +379,7 @@ The returned text comes from indexed snapshots and saved records. Even
 `inspect` reads the stored passage, not the current file on disk. A source path,
 date or hash does not establish that a claim remains current or is true. If the
 deployment procedure has changed since indexing, check the file through your
-host's file tools before relying on the excerpt. Correct a document claim at
+agent app's file tools before relying on the excerpt. Correct a document claim at
 its source; use memory correction tools for an owned memory.
 
 A new memory can appear in search once Daecore adds it to the index.

@@ -28,10 +28,10 @@ def test_settings_page_matches_the_catalogue() -> None:
     assert '| `[setup.codex]` `approval_mode` | string | `"approve"` or `"auto"` | `"approve"` |' in rendered
     for table, key in (('query_log', 'enabled'), ('search', 'results'), ('daemon', 'keep_running')):
         row = next(line for line in lines if f'`[{table}]` `{key}`' in line)
-        assert '| next daemon start (`daecore restart`) |' in row
+        assert '| next service start (`daecore restart`) |' in row
     for table, key in (('updates', 'check'), ('resources', 'gpu_reserve_mb')):
         row = next(line for line in lines if f'`[{table}]` `{key}`' in line)
-        assert '| daemon: next start (`daecore restart`); commands run without it: when they start |' in row
+        assert '| service: next start (`daecore restart`); commands run without it: when they start |' in row
     assert 'in MiB beyond memory other programs are measured to use' in rendered
     assert 'trusted_principals' not in rendered
     assert '`[setup.daemon]`' not in rendered

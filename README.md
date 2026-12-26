@@ -43,7 +43,7 @@ They can recall why you chose an approach, remember what an experiment
 revealed and correct an earlier conclusion when new evidence overturns it.
 
 Daecore guides those choices with
-[specialized instructions and tool descriptions](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#shared-host-instructions).
+[specialized instructions and tool descriptions](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#shared-instructions).
 It doesn't automatically record conversations or use hooks to force
 memory calls.
 
@@ -71,7 +71,7 @@ memory calls.
 Two fine-tuned search models run locally on your machine. Your memory and
 indexes are encrypted at rest. Search requires no LLM API key.
 
-[Explore the design decisions behind Daecore](https://github.com/tuan-hg/daecore/blob/main/docs/design-decisions.md)
+[Explore the design principles behind Daecore](https://github.com/tuan-hg/daecore/blob/main/docs/design-principles.md)
 
 ## Get started
 
@@ -222,7 +222,7 @@ Every tool, by the job it does:
 | **Downloads and disk** | For CPU, Vulkan or Metal, about 0.8 GiB to download and 1.2 GiB on disk, most of it the two models. For CUDA, about 1.7 GiB and 2.5 GiB, because it brings its own CUDA libraries. |
 | **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
 | **Your data** | Memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
-| **Agent access** | Once connected, an agent can search shared memory, add entries and correct them without a separate request from you. Your host's [tool permissions](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#what-you-connect-and-share) apply. |
+| **Agent access** | Once connected, an agent can search shared memory, add entries and correct them without a separate request from you. Your agent app's [tool permissions](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#what-you-connect-and-share) apply. |
 | **Language** | The models are English-focused. |
 
 These figures were measured on Windows 11 x64, the download and disk sizes for

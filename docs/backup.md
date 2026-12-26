@@ -156,8 +156,8 @@ not offered, see [troubleshooting](troubleshooting.md#a-backup-is-refused-or-not
 
 - [Moving to another device](moving.md): export files, and what they carry.
 - [Erasing memory](erasure.md): what `forget` removes.
-- [Restoring from a checkpoint](troubleshooting.md#restoring-from-a-checkpoint):
+- [Restoring a backup](troubleshooting.md#restoring-a-backup):
   problems with a backup or a restore.
 - [CLI reference](reference/cli.md#daecore-memory-backup): every option, and use in scripts.
-- [Storage and recovery](architecture/storage.md#what-a-checkpoint-includes):
+- [Storage and recovery](architecture/storage.md#what-a-backup-includes):
   how a backup is made, checked and restored.

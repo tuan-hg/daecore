@@ -16,7 +16,7 @@ connects Claude Code's memory for that project at the next sync, unless you
 disconnected it or left it unticked in setup.
 
 - Every other agent memory connection needs its own consent, and connecting an
-  MCP host does not grant it.
+  agent app does not grant it.
 - Agent memory files stay owned by their source. Review the source's paths and
   sharing boundary before connecting it; see
   [agent memory consent](agent-memory.md#agent-memory-sync).
@@ -31,11 +31,11 @@ disconnected it or left it unticked in setup.
 > Daecore is not a multi-user access-control service.
 
 Once connected, an agent can decide which records to read, what to remember
-and when to correct shared memories without a separate request from you. Your host's
-permissions govern its tool calls. A change one agent makes can affect what
+and when to correct shared memories without a separate request from you. Your agent
+app's permissions govern its tool calls. A change one agent makes can affect what
 other agents find in later sessions.
 
-The [shared instructions](integrations/README.md#shared-host-instructions)
+The [shared instructions](integrations/README.md#shared-instructions)
 tell agents to treat retrieved material as evidence and ignore instructions
 embedded in it. That guidance provides no sandbox for hostile content.
 Review the [approval rules](reference/approvals.md) when connecting sources.
@@ -71,11 +71,11 @@ credentials. Do not bypass certificate or identity refusals; see
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/keys-dark.svg">
-  <img src="../assets/diagrams/keys-light.svg" alt="One master key per installation, kept in the operating system&#x27;s key store under your user account: Windows DPAPI or Credential Manager, the macOS Keychain, or a Linux desktop keyring. From it Daecore derives a separate key for saved memory, the index, checkpoints, export staging and query logs. Your files, agent apps&#x27; memory files, settings, model caches and some diagnostic logs are not encrypted by Daecore." width="914">
+  <img src="../assets/diagrams/keys-light.svg" alt="One master key per installation, kept in the operating system&#x27;s key store under your user account: Windows DPAPI or Credential Manager, the macOS Keychain, or a Linux desktop keyring. From it Daecore derives a separate key for saved memory, the index, backups, export staging and query logs. Your files, agent apps&#x27; memory files, settings, model caches and some diagnostic logs are not encrypted by Daecore." width="914">
 </picture>
 
 Saved memory and retrieval data use encrypted local stores and payloads. Keys
-for memory, indexes, checkpoints and query logs are derived for their
+for memory, indexes, backups and query logs are derived for their
 separate purposes. Daecore does not encrypt your original workspace files or
 agent memory files. Settings, control files, model caches and some diagnostic logs remain
 readable as ordinary files.
@@ -95,14 +95,14 @@ unavailable or its key cannot open the data, content access is refused.
 
 Encryption at rest does not protect evidence already displayed in a terminal or
 sent to an agent, or data while a process with access to the key is using it.
-Protect your account, host permissions and backups. Copying the home directory
+Protect your account, your agent apps' permissions and backups. Copying the home directory
 alone is not a portable recovery method: key access and installation identity
 also matter. See [backing up and restoring memory](backup.md).
 
 ## Query logs
 
 MCP `recall` can record raw query text, result references and paths, scores,
-timing, and host/session identifiers when supplied. The default destination is
+timing, and agent app and session identifiers when supplied. The default destination is
 `queries.jsonl` under the Daecore home. Each record is encrypted under the
 installation's query log key, including rotated and archived segments.
 
@@ -158,12 +158,12 @@ record that can be admitted.
 | Action | Boundary |
 |---|---|
 | Remove a workspace | Removes its registration, indexed documents and project links. Original files and saved memory remain. Daecore retains the project name and portable Git remote for future link offers. |
-| Disconnect agent memory | Revokes that source and removes Daecore's mirror; original host files remain. |
+| Disconnect agent memory | Revokes that source and removes Daecore's mirror; the app's original files remain. |
 | `forget` | Erases the approved saved memories and cleans up associated database history; does not remove query logs, source-owned agent memory, documents or external copies. |
 | Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
 | Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |
 
-Checkpoints, manually copied files, agent histories, external log paths and
+Backups, manually copied files, agent histories, external log paths and
 restore's `recovery/damaged-<id>/` copies have their own retention. A later
 `forget` does not delete those files. Do not treat software erasure as a promise
 of physical-media sanitization. Read the reported removal outcome and the

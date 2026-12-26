@@ -127,7 +127,7 @@ Daecore also keeps short nonempty sections and record bodies. A fact such as
 
 ## Alternatives not used
 
-These are design decisions. A technique being absent here does not mean it was
+These are design choices. A technique being absent here does not mean it was
 tested against the current system and proved worse.
 
 - **Blind fixed-length cutting:** ignores headings, records, code and tables. Size

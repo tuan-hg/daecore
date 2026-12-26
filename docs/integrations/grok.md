@@ -38,7 +38,7 @@ before its rename.
 ## How the instructions reach Grok Build
 
 At the start of each session in the desktop app, the hook passes the
-[shared instructions](README.md#shared-host-instructions) to Grok Build through
+[shared instructions](README.md#shared-instructions) to Grok Build through
 its `additional_context` output. Grok Build adds them to the model's context
 rather than showing them as a message.
 

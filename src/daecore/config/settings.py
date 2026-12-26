@@ -8,8 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 SETTINGS_APPLIES = {
-    'restart': 'next daemon start (`daecore restart`)',
-    'command': 'daemon: next start (`daecore restart`); commands run without it: when they start',
+    'restart': 'next service start (`daecore restart`)',
+    'command': 'service: next start (`daecore restart`); commands run without it: when they start',
     'setup': 'next `daecore setup` or `daecore update`',
 }
 SETTINGS_INVALID_VALUE = (

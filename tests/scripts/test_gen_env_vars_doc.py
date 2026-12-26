@@ -32,7 +32,7 @@ def test_environment_reference_matches_the_registry():
         if entry.category in (envconf.EnvCategory.INTERNAL, envconf.EnvCategory.TEST):
             assert f'`{name}`' not in rendered
     assert 'Override reindex_events.jsonl path' in rendered
-    assert 'before the daemon exits' in rendered
+    assert 'before the service exits' in rendered
     assert 'including an empty value' in rendered
 
 

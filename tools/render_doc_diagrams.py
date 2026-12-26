@@ -346,13 +346,13 @@ def _stores_diagram() -> Diagram:
         'disk before the write returns. A full build writes a new index file beside the served one. It is verified, '
         'with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches '
         'read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one '
-        'transaction, and the previous index is kept for about a day. A checkpoint holds saved memory, '
+        'transaction, and the previous index is kept for about a day. A backup holds saved memory, '
         'encrypted metadata, key envelopes and the home identity, and no index.', box=136)
     sources, chain, side, kept = 0.3, 1.8, 3.3, 4.8
     stores.node('files', 0, sources, ['Your files', 'in each workspace,', 'indexed in place'])
     stores.node('agents', 0, chain, ['Agent memory', 'files owned by', 'each agent app'])
     stores.node('memory', 0, side, ['Saved memory', 'encrypted store,', 'each commit on disk'])
-    stores.node('checkpoint', 0, kept, ['Checkpoint', 'saved memory, keys,', 'identity; no index'], 'quiet')
+    stores.node('checkpoint', 0, kept, ['Backup', 'saved memory, keys,', 'identity; no index'], 'quiet')
     stores.node('build', 1.4, chain, ['Full build', 'a new index file', 'beside the served one'])
     stores.node('verify', 2.4, chain, ['Verify', 'contents checked,', 'plaintext rejected'])
     stores.node('pointer', 3.4, chain, ['Pointer', 'names the new file,', 'then is read back'], 'accent')
@@ -389,10 +389,10 @@ def _corrections_diagram() -> Diagram:
 def _restore_diagram() -> Diagram:
     restore = Diagram(
         'restore', 'docs/architecture/storage.md',
-        'Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is '
+        'Restoring a backup: a preview verifies it without changing anything; after approval, which is '
         'rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore '
         'reopens with memory and index matching. If any step after approval fails, the restore rolls back.')
-    restore.node('cp', 0, 0.5, ['Checkpoint', '`memory backup`', 'or automatic'], 'end')
+    restore.node('cp', 0, 0.5, ['Backup', '`memory backup`', 'or automatic'], 'end')
     restore.node('preview', 1, 0.5, ['Preview', 'verifies it,', 'changes nothing'])
     restore.node('approve', 2, 0.5, ['Approve', 'rechecked before', 'anything changes'], 'accent')
     restore.node('replace', 3, 0.5, ['Replace', 'the saved state,', 'under maintenance'])
@@ -488,13 +488,13 @@ def _keys_diagram() -> Diagram:
         'keys', 'docs/privacy-and-security.md',
         "One master key per installation, kept in the operating system's key store under your user account: "
         'Windows DPAPI or Credential Manager, the macOS Keychain, or a Linux desktop keyring. From it Daecore derives '
-        'a separate key for saved memory, the index, checkpoints, export staging and query logs. Your files, agent '
+        'a separate key for saved memory, the index, backups, export staging and query logs. Your files, agent '
         "apps' memory files, settings, model caches and some diagnostic logs are not encrypted by Daecore.")
     keys.node('store', 0, 0, ['OS key store', 'DPAPI, Keychain', 'or Linux keyring'], 'end')
     keys.node('master', 1, 0, ['Master key', 'one per installation,', 'checked against data'], 'accent')
     keys.node('memory', 1, 2, ['Saved memory', 'its database'])
     keys.node('index', 2, 2, ['Index', 'search data'])
-    keys.node('checkpoints', 3, 2, ['Checkpoints', 'backups'])
+    keys.node('checkpoints', 3, 2, ['Backups', 'of saved memory'])
     keys.node('staging', 4, 2, ['Export staging', 'during an export'])
     keys.node('queries', 5, 2, ['Query logs', 'each entry encrypted'])
     keys.node('plain', 3.5, 0, ['Not encrypted', 'your files, agent', 'memory files,', 'settings, caches'], 'quiet')

@@ -8,7 +8,7 @@ another recorded. Try it in a fresh session without mentioning Daecore.
 
 Each connected agent decides [when to recall past work, what to remember
 and when to correct the record](usage.md#recall-remember-and-correct). The
-[connection guide](integrations/README.md#shared-host-instructions) explains
+[connection guide](integrations/README.md#shared-instructions) explains
 how Daecore guides those choices.
 
 If a decision looks outdated, [trace its history](architecture/memory.md#correct-the-claim-that-is-already-saved)
@@ -70,8 +70,8 @@ list the published versions.
 
 - [How Daecore works](how-daecore-works.md): what it holds, the life of one
   memory, and the words these pages use.
-- [Design principles](design-decisions.md) explains why agents choose
-  what to remember and how Daecore keeps past decisions open to review.
+- [Design principles](design-principles.md): seven principles, why each matters and
+  where its limit is.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,
   keys, logs and retained copies.
 - [Limitations](limitations.md): tested systems and what Daecore does not do.
@@ -82,7 +82,7 @@ list the published versions.
     exact reads.
   - [How memory works](architecture/memory.md): saving, corrections, recall returns and
     imports.
-  - [Storage and recovery](architecture/storage.md): encryption, checkpoints,
+  - [Storage and recovery](architecture/storage.md): encryption, backups,
     transfer and failure recovery.
   - [Documents and indexing](architecture/documents.md): discovery, parsing,
     document structure and sync.

@@ -13,7 +13,7 @@ You can try this before adding any project documents.
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
 | Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
 | Internet access | For package and model downloads during setup and some updates. |
-| An agent that can start a local MCP server | Needed to use the tools from an agent such as Claude Code or Codex. The command line also works on its own. See the [host guides](integrations/README.md#hosts). |
+| An agent that can start a local MCP server | Needed to use the tools from an agent such as Claude Code or Codex. The command line also works on its own. See the [agent guides](integrations/README.md#agent-apps). |
 
 Automatic setup times search ranking on the CPU and an eligible GPU. It can
 switch to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple
@@ -132,7 +132,7 @@ the next setup continues from them; cancelling keeps them too.
 Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 
 To connect one agent explicitly, use its
-[setup command](integrations/README.md#hosts).
+[setup command](integrations/README.md#agent-apps).
 
 ## 3. Check the connection and first memory
 
@@ -173,7 +173,7 @@ without waiting for you to ask.
 If the agent skips the search, ask it to call `recall` for the Cedar decision.
 If that works, the connection is available even though the agent skipped it
 on the first attempt. If the tool is missing, check the
-[setup files for your agent](integrations/README.md#hosts).
+[setup files for your agent](integrations/README.md#agent-apps).
 
 <details open>
 <summary>Check memory from the command line</summary>

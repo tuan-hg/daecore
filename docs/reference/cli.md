@@ -133,7 +133,7 @@ Use --guide to connect any other app that supports MCP.
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `grok`, `codex`, `copilot`, `opencode`, `antigravity`, `devin`, `hermes`, `detected`. |
+| `--host HOST` | Connect one or more agent apps by name; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `grok`, `codex`, `copilot`, `opencode`, `antigravity`, `devin`, `hermes`, `detected`. |
 | `--plan FILE` | Path to a YAML plan file (`-` for stdin) |
 | `--accelerator MODE` | Advanced. Choose how models run, or `auto` to let Daecore pick; for troubleshooting. Choices: `auto`, `cpu`, `cuda`, `vulkan`, `metal`. |
 | `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
@@ -511,7 +511,7 @@ For recovery from damage, such as a failed integrity check. It verifies the back
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `PATH` | Backup folder, or the name of a checkpoint Daecore keeps; omit to choose one |
+| `PATH` | Backup folder, or the name of a backup Daecore keeps; omit to choose one |
 | `--dry-run` | Verify the backup and preview replacement without restoring |
 | `--yes` | Go ahead without asking |
 | `--json` | Emit a JSON result; restoring also requires --yes |

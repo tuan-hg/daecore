@@ -14,7 +14,7 @@ line the failing command printed, or with Doctor. To install, see the
 | **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [An update stops because it cannot read a workspace](#an-update-stops-because-it-cannot-read-a-workspace) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
 | **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) · [PDF, Word, PowerPoint and HTML files are not read](#pdf-word-powerpoint-and-html-files-are-not-read) |
 | **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or reranks only part of its results](#a-search-reports-unconfirmed_no_reranker-or-reranks-only-part-of-its-results) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
-| **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-daemon-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
+| **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-service-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
 | **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
 | **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [The other device still uses a change you undid](#the-other-device-still-uses-a-change-you-undid) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [A backup is refused or not offered, or a restore stops](#a-backup-is-refused-or-not-offered) |
 
@@ -74,7 +74,7 @@ lists the memories whose sources need a second look.
 
 A connected agent can run these checks for you. Setup installs the
 `daecore-management` skill for
-[agent apps that load skills](integrations/README.md#setup-skill-and-other-mcp-hosts),
+[agent apps that load skills](integrations/README.md#setup-skill-and-other-mcp-apps),
 so you can ask in your own words, for example
 **"Why can't Daecore find docs/previews.md?"** or
 **"Review this workspace's flagged files."** The agent reads the same reports
@@ -135,7 +135,7 @@ After fixing PATH, reopen the terminal and run `daecore doctor` normally.
 
 ### Setup refuses an editable runtime
 
-Host connections must not change whenever a source checkout is edited, so setup
+Agent connections must not change whenever a source checkout is edited, so setup
 refuses to connect agent apps to Daecore run from one. Run setup through the
 installed `daecore` command instead. `daecore setup --check` still works from a
 checkout, because it only inspects managed files.
@@ -198,7 +198,7 @@ trusted_principals = ['COMPUTER\Reader']
 
 Replace the example with the intended account name or Windows SID, then run
 `daecore restart`. This acknowledges trusted Windows accounts and grants them
-read access to newly published daemon pidfiles. It does not repair existing
+read access to the service's newly written pidfiles. It does not repair existing
 directory permissions. The setting has no effect on POSIX permission checks.
 
 When Daecore manages Codex, its local `CodexSandboxUsers` read grant is already
@@ -530,10 +530,10 @@ address to HTTP or turn off certificate checks to get past a mismatch: stop or
 repair an older runtime through its supported commands, and follow the reported
 connection action. A successful TCP connection alone does not prove identity.
 
-### The daemon cannot bind its port
+### The service cannot bind its port
 
 Another process may already own the configured port. Check `daecore status`
-first. If it identifies your running daemon, use `daecore restart`; do not stop
+first. If it identifies your running service, use `daecore restart`; do not stop
 an unrelated process just because it owns a port. To choose another free port,
 edit the installation settings:
 
@@ -542,8 +542,8 @@ edit the installation settings:
 port = 7431
 ```
 
-Run `daecore setup` to refresh selected host connections, then `daecore restart`
-and start new sessions in those hosts. An explicit `serve --port` or
+Run `daecore setup` to refresh the selected agent connections, then `daecore restart`
+and start new sessions in those apps. An explicit `serve --port` or
 `DAECORE_DAEMON_PORT` overrides the configured port. Keep an override consistent
 with the connection you intend to use. See [settings](configuring.md).
 
@@ -664,7 +664,7 @@ retention and cleanup blockers. Missing evidence stays unknown.
 
 **When space runs short**
 
-- Model preparation, memory export and import, checkpoint creation and
+- Model preparation, memory export and import, making a backup and
   relocation can run the same cleanup when a measured shortage blocks them, then
   measure again and refuse if the copy still cannot fit. Recovery copies and
   active readers stay protected, and planning or read-only checks never discard
@@ -674,7 +674,7 @@ retention and cleanup blockers. Missing evidence stays unknown.
   need not match.
 - A model download needs room for the download and the published files together,
   plus bookkeeping; an unknown size or unreadable free space refuses it. A
-  checkpoint needs room for a temporary database copy and its manifest; a
+  backup needs room for a temporary database copy and its manifest; a
   snapshot already on disk is not counted again.
 - These checks cover one stage at a time, not a whole update: resolving and
   compiling packages and building the index can need more, and input capture
@@ -781,9 +781,9 @@ The move result shows the service "did not start at the new folder". The
 storage has already moved; only the start failed. Run `daecore restart`, and
 `daecore doctor` if it fails again.
 
-## Restoring from a checkpoint
+## Restoring a backup
 
-A checkpoint is a backup of saved memory.
+Some messages call a backup a *checkpoint*.
 [Backing up and restoring memory](backup.md) explains how to make one and how to
 restore it.
 
@@ -819,10 +819,10 @@ appears until the next one.
 - Work that a one-time tool or another Daecore version left behind, which nothing
   in this version resumes or removes, is listed as orphaned work. Review what it
   holds, then remove that folder by hand.
-- A supported manifest does not prove a checkpoint can restore today's
-  installation. Restore with no argument offers only authenticated checkpoints
+- A supported manifest does not prove a backup can restore today's
+  installation. Restore with no argument offers only authenticated backups
   with supported declarations, and its preview still verifies the whole
-  checkpoint before you approve.
+  backup before you approve.
 
 ## Sharing a report
 

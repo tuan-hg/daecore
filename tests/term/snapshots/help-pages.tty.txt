@@ -562,8 +562,8 @@ Usage
   daecore memory restore [PATH] [options]
 
 Arguments
-  [PATH]  Backup folder, or the name of a checkpoint Daecore keeps; omit to
-          choose one
+  [PATH]  Backup folder, or the name of a backup Daecore keeps; omit to choose
+          one
 
 Options
   -h, --help  Show help

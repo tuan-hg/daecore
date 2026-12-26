@@ -29,8 +29,8 @@ Setup honors `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR`. Your existing
 instruction references, comments, model choices and other servers stay in
 place. Keeping the instructions in their own file leaves OpenCode's `AGENTS.md`
 and Claude Code fallback behavior as they were. OpenCode finds the shared
-`daecore-management` skill in `~/.agents/skills/`, so this host adds no skill
-files.
+`daecore-management` skill in `~/.agents/skills/`, so setup adds no skill
+files here.
 
 ## One user configuration file
 
@@ -40,7 +40,7 @@ configuration file:
 
 - It refuses overlapping files, including a global file alongside a custom
   directory. Consolidate your user settings, or use the
-  [manual connection guide](README.md#setup-skill-and-other-mcp-hosts).
+  [manual connection guide](README.md#setup-skill-and-other-mcp-apps).
 - It uses a legacy `config.json` only in OpenCode's global configuration
   directory.
 - It reports an existing Daecore server under `mcp.servers` as a conflict,
@@ -62,7 +62,7 @@ directly to Daecore. See [OpenCode's home memory implementation](https://github.
   user configuration. OpenCode 1 shows the configuration it resolved with
   `opencode debug config`.
   Setup manages the user files only; it does not rewrite project settings or
-  host policies.
+  managed policies.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts OpenCode, then review
   `daecore setup --host opencode --refresh-templates`. For a connection that

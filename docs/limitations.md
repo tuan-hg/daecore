@@ -115,7 +115,7 @@ originating workspace.
 - Removing a workspace keeps those memories, and adding the folder again offers
   to link them to its new registration.
 - Disconnecting an agent memory source removes Daecore's mirror without deleting
-  the original host files.
+  the agent app's original files.
 - Memory that must stay isolated needs a separate installation.
 
 ## Recovery and transfer
@@ -152,7 +152,7 @@ journal, key or other required evidence cannot establish a safe continuation or
 rollback.
 
 [Erasure](erasure.md) removes saved memories through Daecore's supported
-paths. It does not delete query history, source documents, host histories,
+paths. It does not delete query history, source documents, agent app histories,
 external backups or kept damaged-store copies, and neither encryption nor purge
 promises to sanitize the physical disk. The full boundaries are on
 [the privacy page](privacy-and-security.md#erasure-and-retained-copies).

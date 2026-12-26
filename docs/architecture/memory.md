@@ -66,9 +66,9 @@ indentation and other spacing remain significant.
 
 **Repeats and retries.** A new save of the same current content reuses the
 record and records a reaffirmation; it does not create a separate copy for
-another workspace. With the same host runtime, arguments and workspace, an
+another workspace. With the same agent app, arguments and workspace, an
 identical tool call within the one-hour retry window replays its earlier
-committed result without writing again, and sessions of the same host runtime,
+committed result without writing again, and sessions of the same agent app,
 such as Claude Code, share that replay scope. If the saved result has since
 changed, the reply says that this retry wrote nothing and shows the current
 state, naming the correction and its reason when a correction caused the
@@ -212,7 +212,7 @@ observed. Copy it into `correct_memory`, `annotate_memory` or
 Reading and delivery leave tokens valid; authored changes, corrections and undo
 advance them.
 
-- **Restore.** Restoring a checkpoint invalidates earlier tokens even if the
+- **Restore.** Restoring a backup invalidates earlier tokens even if the
   text is identical. A failed restore that returns the exact prior installation
   keeps them.
 - **Another device.** A memory added from another device gets a fresh token; an
@@ -369,11 +369,11 @@ how to reach the last item.
 ## Keep agent memory connected to its source
 
 Daecore syncs agent memory from the dedicated memory locations of the supported
-hosts. This is separate from indexing your workspace documents and from reading
-host instruction files, skills or conversation logs. Synced records keep their
+agent apps. This is separate from indexing your workspace documents and from reading
+their instruction files, skills or conversation logs. Synced records keep their
 provider and source identity; they mirror the source's content and have no
 recall-return facts. The [integration guide](../integrations/README.md) lists
-which hosts can sync.
+which apps can sync.
 
 Import reads are bounded and validate the source files. Unsafe or unreadable
 inputs, oversized bodies and invalid text are reported, and a file that changed
@@ -415,6 +415,6 @@ imported claim, edit the original memory file and let sync reconcile it;
 replacing or merging owned memory does not take over that source's content. A
 local note can qualify the imported claim without rewriting it. Removing a
 synced record is a separate operation with its own checks, never an automatic
-result of a host that is temporarily unreachable.
+result of an agent app that is temporarily unreachable.
 
 [Documentation index](../README.md) · [How search works](search.md)

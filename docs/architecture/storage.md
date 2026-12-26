@@ -5,12 +5,12 @@ memory must survive an index rebuild, and an index can be replaced only after
 its replacement has been checked. Recovery coordinates both so you never read
 restored memory through an unrelated index.
 
-This page follows those boundaries, then traces checkpoints, restore, folder
+This page follows those boundaries, then traces backups, restore, folder
 relocation, device transfer and crash recovery. For commands and approval
 prompts, see [backing up and restoring memory](../backup.md) and the
 [approval reference](../reference/approvals.md).
 
-**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices) · [Crash recovery](#recovering-after-a-process-dies)
+**On this page:** [Data and keys](#which-files-own-the-data) · [Backups](#what-a-backup-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices) · [Crash recovery](#recovering-after-a-process-dies)
 
 ## Which files own the data
 
@@ -18,7 +18,7 @@ Three things are sources of truth, and the index is built from them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/stores-dark.svg">
-  <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for about a day. A checkpoint holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
+  <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for about a day. A backup holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
 </picture>
 
 - **Your workspace files** stay in your folders, where Daecore indexes them in
@@ -38,7 +38,7 @@ Three things are sources of truth, and the index is built from them:
   your original documents.
 - **The retrieval index** holds passages, document structure, filtering data
   and search representations derived from all three sources. Because it can be
-  rebuilt, no checkpoint includes it. A full build writes a new file beside the
+  rebuilt, no backup includes it. A full build writes a new file beside the
   served one and switches to it only after verification.
 
 Settings, workspace registration, model files and operation journals have their
@@ -51,7 +51,7 @@ which files remain readable as ordinary files.
 
 The [key-material interface](https://github.com/tuan-hg/daecore/blob/main/src/daecore/security/key_material/__init__.py)
 selects a provider, resolves an existing master key, proves it against
-encrypted data and derives separate keys for memory, indexes, checkpoints,
+encrypted data and derives separate keys for memory, indexes, backups,
 transfer staging and query logs. Callers ask for the key their purpose
 needs; they never choose a provider on their own or mint replacement material
 when opening a database fails.
@@ -59,7 +59,7 @@ when opening a database fails.
 - **New home:** Daecore selects an available supported provider and records the
   choice. Windows tries DPAPI before Credential Manager; macOS uses the login
   Keychain and Linux uses a desktop keyring (such as GNOME Keyring or KWallet).
-  A host with none of these is refused, because keys are never stored in plain
+  A computer with none of these is refused, because keys are never stored in plain
   files.
 - **Later starts:** Daecore uses only the recorded provider. If that provider
   is unavailable, startup refuses rather than silently switching to another
@@ -68,10 +68,10 @@ when opening a database fails.
   storage before creating a key, and existing encrypted artifacts prevent
   minting over data. An inconclusive check refuses conservatively.
 
-## What a checkpoint includes
+## What a backup includes
 
-`daecore memory backup CHECKPOINT_DIR` creates an authenticated,
-installation-bound checkpoint through the
+`daecore memory backup BACKUP_DIR` creates an authenticated,
+installation-bound backup through the
 [backup command owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/cli/commands/memory/backup.py).
 
 | Included | Excluded |
@@ -79,13 +79,13 @@ installation-bound checkpoint through the
 | Encrypted saved-memory stores (including synced agent memory) | Derived retrieval indexes |
 | Encrypted installation metadata | Model bundles |
 | Key envelopes and home identity | Query log archives |
-| Authenticated manifest | Original workspace files and host configuration |
+| Authenticated manifest | Original workspace files and agent app settings |
 
-Even an empty checkpoint requires initialized key custody, because restoring it
+Even an empty backup requires initialized key custody, because restoring it
 replaces saved state. Rebuilding search after a restore uses this
 installation's model assets and enabled workspaces.
 
-## Capturing and checking a checkpoint
+## Making and checking a backup
 
 When an automatic backup is due, Daecore looks for a quiet period so the
 copy and its checks are less likely to slow a search. It waits for a minute
@@ -93,9 +93,9 @@ without a new session or completed call while a client is connected, or
 10 seconds if all clients have disconnected. After five minutes of waiting,
 the next idle check can start the backup even after a shorter gap.
 An active request still takes priority. This delay does not apply to manual
-backups or checkpoints taken before an update.
+backups or to those made before an update.
 
-The [checkpoint engine](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/engine.py)
+The [backup engine](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/engine.py)
 pins participating database snapshots under coordinated access and copies them
 into private working storage so ordinary writers can continue. It checks key
 envelopes and identity bytes against the inventory, then verifies the completed
@@ -109,57 +109,57 @@ verification failure rather than proof of corruption.
 
 ## Publication and retention are separate
 
-Checkpoint creation requires an unoccupied destination and rechecks it before
+Making a backup requires an unoccupied destination and rechecks it before
 renaming the verified directory into place, never merging into or overwriting
-an existing checkpoint. The engine records creation and verification afterward;
+an existing backup. The engine records creation and verification afterward;
 an interruption between rename and record can leave a directory without a
 completed receipt.
 
-Explicit, scheduled and pre-change checkpoints use the same engine with
+Manual backups, scheduled backups and those made before a change use the same engine with
 different rules under the
-[checkpoint retention policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/contracts.py).
+[backup retention policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/contracts.py).
 Managed cleanup authenticates candidates, runs with bounded effort, defers when
 busy and reports unreadable evidence instead of deleting it. Managed retention
-does not delete checkpoints you wrote to separate destinations.
+does not delete backups you wrote to separate destinations.
 
-Automatic checkpoints, scheduled or taken before a change, share three places:
+Automatic backups, scheduled or made before a change, share three places:
 the newest, the first one of the latest week, and the first one of the latest
 month before that week.
 
 - Weeks start on Monday in UTC, and each belongs to the month it starts in.
-- A checkpoint that starts a new week replaces an older one only once a newer
-  checkpoint exists. Until there are older ones, recent ones take those places.
-- After an update changes the storage format, older-format checkpoints give up
+- A backup that starts a new week replaces an older one only once a newer
+  backup exists. Until there are older ones, recent ones take those places.
+- After an update changes the storage format, older-format backups give up
   the places of the week and the month. The newest of them stays for seven days
   as the way back from a faulty conversion. Restoring it needs the Daecore
   version that made it.
-- The checkpoint taken before the newest import stays for seven days beside
+- The backup made before the newest import stays for seven days beside
   these three, so that the import can be undone.
-- An unreadable old checkpoint is kept and shown without blocking a valid new
+- An unreadable old backup is kept and shown without blocking a valid new
   one. An unsafe backup folder, missing key storage or an incomplete inventory
   still blocks a new one.
 
-Recovery health counts only kept, compatible automatic checkpoints whose
+Recovery health counts only kept, compatible automatic backups whose
 recorded verification matches. Doctor verifies recovery contents independently,
-because metadata alone does not prove recovery. Manual checkpoints stay
+because metadata alone does not prove recovery. Manual backups stay
 available by their paths, but do not count toward this coverage.
 
 ## A restore begins with a proved plan
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/restore-dark.svg">
-  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a checkpoint: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
+  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a backup: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
 </picture>
 
-Preview a trusted checkpoint first with
-`daecore memory restore CHECKPOINT_DIR --dry-run`. The
+Preview a trusted backup first with
+`daecore memory restore BACKUP_DIR --dry-run`. The
 [restore planner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/restore.py)
-verifies the checkpoint and binds the proposed replacement to the destination's
-current state without replacing saved content or starting a daemon (though
+verifies the backup and binds the proposed replacement to the destination's
+current state without replacing saved content or starting the service (though
 verification uses scratch storage and database coordination files).
 
 Approval applies to that exact resolved plan. Before changing anything,
-restore rechecks the checkpoint digest, live installation and erasure evidence;
+restore rechecks the backup's digest, live installation and erasure evidence;
 any change invalidates the plan. Damaged database contents are disclosed as the
 reason for replacement, whereas missing key custody, identity or required
 erasure evidence can block the restore from running.
@@ -168,13 +168,13 @@ erasure evidence can block the restore from running.
 
 Applying the approved plan enters offline maintenance and saves rollback
 material first. Restore prepares the incoming files separately, records the
-cutover, installs the checkpointed state, verifies it, applies retained erasure
+cutover, installs the backed-up state, verifies it, applies retained erasure
 evidence and rebuilds the retrieval index without changing workspace
 configuration.
 
 If sources, models or registered workspaces are unavailable for the required
 rebuild, restore fails as incomplete rather than reopening with a mismatched
-index. An empty checkpoint can legitimately restore no saved memory, which the
+index. An empty backup can legitimately restore no saved memory, which the
 plan and receipt state explicitly. See [restoring a backup](../backup.md#restore-a-backup)
 for the step-by-step commands.
 
@@ -192,7 +192,7 @@ names the recovery action.
 - Replaced damaged databases can be preserved under `recovery/damaged-<id>/`.
   Failure to preserve them triggers rollback rather than silent loss. These
   copies remain for inspection or manual deletion; a later
-  [forget operation](../erasure.md) does not erase them, checkpoint directories
+  [forget operation](../erasure.md) does not erase them, backup folders
   or retained query logs.
 
 ## Erasure survives supported recovery
@@ -225,7 +225,7 @@ or untrusted `home.json` refuses every command rather than falling back to
 to run `daecore setup` once with `DAECORE_HOME` pointing at your folder.
 
 Because agent apps start the relay from beside Daecore's private Python outside
-Daecore's folder, moving the folder changes no host configuration.
+Daecore's folder, moving the folder changes no agent app settings.
 `daecore relocate` renames when possible and otherwise copies and verifies,
 then records the new location as its commit point: an interruption before that
 record keeps the old folder, and one afterward finishes the move. The old
@@ -290,4 +290,4 @@ the step's own checks, and a name that is already taken is an error at once.
 - [How memory works](memory.md): saves, corrections, recall returns and review queues.
 - [Moving to another device](../moving.md): step-by-step export, import and relocation.
 - [Backing up and restoring memory](../backup.md): the commands, step by step.
-- [Troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint): a refused backup and maintenance recovery commands.
+- [Troubleshooting](../troubleshooting.md#restoring-a-backup): a refused backup and maintenance recovery commands.

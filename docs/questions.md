@@ -12,7 +12,7 @@ links to the pages that say more.
 Setup connects Claude Code, Codex, Grok Build, GitHub Copilot, OpenCode,
 Antigravity, Devin and Hermes for you. Any other app that can start a local MCP
 server gets the same tools, but
-[you connect it by hand](integrations/README.md#setup-skill-and-other-mcp-hosts).
+[you connect it by hand](integrations/README.md#setup-skill-and-other-mcp-apps).
 
 ### Can an agent on a website or in the cloud use it?
 
@@ -22,7 +22,7 @@ provider's servers cannot reach it.
 
 ### Do you have to tell an agent to use it?
 
-No. Setup gives each agent [shared instructions](integrations/README.md#shared-host-instructions),
+No. Setup gives each agent [shared instructions](integrations/README.md#shared-instructions),
 and the agent decides when to look something up or save it. Describe your task as
 usual. If an agent skips a search you expected, ask it to call `recall`; if it has
 no such tool, [check the connection](troubleshooting.md#mcp-wiring).

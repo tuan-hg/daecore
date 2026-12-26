@@ -13,7 +13,7 @@ Start with the [quickstart](quickstart.md) to install Daecore. The
 ## Recall, remember and correct
 
 Give your agent the task in your own words. Daecore's
-[shared instructions](integrations/README.md#shared-host-instructions) and
+[shared instructions](integrations/README.md#shared-instructions) and
 [tool descriptions](reference/mcp-tools.md) guide the agent as it decides
 whether past work matters and what another session will need.
 

@@ -219,13 +219,13 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_SEARCH_CACHE_MB': EnvVar(
         'DAECORE_SEARCH_CACHE_MB', int, 0,
-        'Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor',
+        'Search cache envelope in MiB; 0 = derive from system memory with a 1,536 MiB floor',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_SEARCH_PRELOAD': EnvVar(
         'DAECORE_SEARCH_PRELOAD', bool, True,
         'Load sign codes, the keyword reader and resident vector rows in the background after the '
-        'daemon starts and after the index changes, so the next search does not wait for them',
+        'service starts and after the index changes, so the next search does not wait for them',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_EMBED_BATCH_SIZE': EnvVar(
@@ -237,7 +237,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'How long a manual refresh or sync waits for an automatic build to release the '
         'index build lease. The manual run holds a priority fence: the '
         'in-flight automatic build cancels at its next durable batch boundary '
-        '(its candidate work is preserved) and the daemon defers new '
+        '(its candidate work is preserved) and the service defers new '
         'automatic index mutation until the manual run finishes. 0 = fail '
         'fast on a held lease (the pre-fence behavior).',
         OwnerCategory.SEARCH,
@@ -265,7 +265,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_RAM_RESERVE_MB': EnvVar(
         'DAECORE_RAM_RESERVE_MB', int, 0,
-        'Additional host RAM headroom (MiB) beyond measured external use and its '
+        'Additional RAM headroom (MiB) beyond measured external use and its '
         '60-second peak, for all model admission. 0 adds no fixed reserve.',
         OwnerCategory.SEARCH,
     ),
@@ -325,7 +325,7 @@ _REGISTRY: dict[str, EnvVar] = {
     # === Server / MCP ===
     'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
         'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, None,
-        'Grace after an MCP tool or CLI retrieval deadline before the daemon '
+        'Grace after an MCP tool or CLI retrieval deadline before the service '
         'exits if its worker is still running; unset gives a read 60 seconds and a '
         'write 5, a value applies to both, 0 exits immediately, and a value above '
         '999985 is capped there',
@@ -335,33 +335,33 @@ _REGISTRY: dict[str, EnvVar] = {
     # === Daemon ===
     'DAECORE_DAEMON_MODE': EnvVar(
         'DAECORE_DAEMON_MODE', str, 'auto',
-        'Daemon mode: auto | off | force', OwnerCategory.DAEMON,
+        'Service mode: auto | off | force', OwnerCategory.DAEMON,
     ),
     'DAECORE_DAEMON_URL': EnvVar(
         'DAECORE_DAEMON_URL', str, None,
-        'Connect to an explicit daemon URL; never authorises local auto-spawn',
+        'Connect to an explicit service URL; never authorises local auto-spawn',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_DAEMON_PORT': EnvVar(
         'DAECORE_DAEMON_PORT', int, 7424,
-        'Daemon HTTP port', OwnerCategory.DAEMON,
+        'Service HTTP port', OwnerCategory.DAEMON,
     ),
     'DAECORE_CLIENT_NAME': EnvVar(
         'DAECORE_CLIENT_NAME', str, None,
-        "Name the relay records for its host in place of the client's own; "
+        "Name the relay records for its agent app in place of the client's own; "
         'setup sets it where a client sends only its library name',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_SPAWN_TIMEOUT': EnvVar(
         'DAECORE_SPAWN_TIMEOUT', float, 60.0,
-        'Seconds a spawner waits for a new daemon to answer /health, and the '
-        'daemon waits for its own listener before publishing its pidfile; '
-        'an ONNX cold start can take 30-60s on first daemon spawn',
+        'Seconds a spawner waits for a new service to answer /health, and the '
+        'service waits for its own listener before publishing its pidfile; '
+        'an ONNX cold start can take 30-60s on the first service start',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': EnvVar(
         'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', float, 30.0,
-        'Budget for host connector auto-spawn and CLI search preparation '
+        'Budget for auto-spawn by an agent connection and CLI search preparation '
         '(start, identity and attachment)',
         OwnerCategory.DAEMON,
     ),
