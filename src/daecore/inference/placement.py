@@ -8,6 +8,7 @@ from pathlib import Path
 
 from daecore import exception_text
 from daecore._exclusive_lock import LockFault
+from daecore.inference import onnx_runtime
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.hardware import CPU_PROVIDER
 
@@ -98,10 +99,10 @@ def inspect_placement(
     """
     try:
         import numpy as np
-        import onnxruntime as ort
 
         from daecore.inference.sessions.locked_session import device_serialization
 
+        ort = onnx_runtime.load()
         chain = list(providers) if providers else ["CPUExecutionProvider"]
         with device_serialization(chain):
             return _execute_probe_graph(ort, np, path, chain, scratch_root=scratch_root)

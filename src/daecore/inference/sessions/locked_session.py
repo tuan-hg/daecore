@@ -13,6 +13,7 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
+from daecore.inference import onnx_runtime
 from daecore.inference.execution import (
     MODEL_SCHEDULER,
     final_inference_batch,
@@ -57,9 +58,7 @@ class LockedSession:
         self._timing = threading.local()
         self._run_options = None
         if 'CUDAExecutionProvider' in providers and not self._remote:
-            import onnxruntime as ort
-
-            self._run_options = ort.RunOptions()
+            self._run_options = onnx_runtime.load().RunOptions()
             self._run_options.add_run_config_entry('memory.enable_memory_arena_shrinkage', 'gpu:0')
 
     @property

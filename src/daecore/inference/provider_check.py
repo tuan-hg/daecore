@@ -42,9 +42,7 @@ def _native(provider, step):
         raise _Refusal from None
 
 
-def _check_packages(runtime_version, distributions):
-    import onnxruntime as ort
-
+def _check_packages(ort, runtime_version, distributions):
     assert ort.__version__ == runtime_version, (ort.__version__, runtime_version)
     for package, expected in distributions.items():
         actual = importlib.metadata.version(package)
@@ -97,7 +95,8 @@ def main(provider, mode, runtime_version, distributions, refused_exit):
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.memory_budget import ModelMemory
 
-    _check_packages(runtime_version, distributions)
+    ort.disable_telemetry_events()  # An older release has no `onnx_runtime.load`.
+    _check_packages(ort, runtime_version, distributions)
     arguments = _session_arguments(provider, mode)
     options = ort.SessionOptions()
     # `session_arguments` turns the CPU fallback off for a WebGPU route itself. ONNX Runtime warns when a key is set twice.

@@ -181,6 +181,7 @@ def _verifier_runtime(monkeypatch, mode, *, exports=HELPERS, offered=(), build_e
     runtime.__version__ = hardware.ONNX_RUNTIME_VERSION
     runtime.SessionOptions = lambda: state.options
     runtime.InferenceSession = construct
+    runtime.disable_telemetry_events = lambda: None
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.WEBGPU_PLUGIN_VERSION

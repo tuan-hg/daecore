@@ -78,7 +78,8 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
             return ['CPUExecutionProvider']
 
     session = CpuSession()
-    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=lambda *_a, **_k: session))
+    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(
+        InferenceSession=lambda *_a, **_k: session, disable_telemetry_events=lambda: None))
     monkeypatch.setattr(worker_process, 'native_options', lambda _options: None)
     sessions = {}
     with pytest.raises(RuntimeError, match='CUDAExecutionProvider did not load'):
@@ -226,7 +227,8 @@ def test_worker_session_options_preserve_thread_and_fallback_policy(
     monkeypatch.setitem(
         sys.modules,
         'onnxruntime',
-        SimpleNamespace(SessionOptions=_Options, ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL='sequential')),
+        SimpleNamespace(SessionOptions=_Options, ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL='sequential'),
+                        disable_telemetry_events=lambda: None),
     )
 
     options = worker_process.native_options({

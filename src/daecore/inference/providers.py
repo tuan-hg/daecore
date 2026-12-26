@@ -11,7 +11,7 @@ import sys
 import threading
 from pathlib import Path
 
-from daecore.inference import search_graph, word_table
+from daecore.inference import onnx_runtime, search_graph, word_table
 from daecore.inference.profile import ModelRole, placement
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import unused_package_files
@@ -75,8 +75,7 @@ def ensure_cuda_ready(providers: list[str]) -> None:
         if _cuda_dlls_preloaded:
             return
         try:
-            import onnxruntime as ort
-
+            ort = onnx_runtime.load()
             preload = getattr(ort, 'preload_dlls', None)
             if callable(preload):
                 with _cuda_preload_output():
@@ -139,11 +138,9 @@ def resident_session_options(
 
     ONNX Runtime's default is one spinning thread per core, which kept 12 of 20 cores busy in an idle service.
     """
-    import onnxruntime as ort
-
     if intra_op_threads is not None and intra_op_threads < 1:
         raise ValueError('intra-op thread count must be positive')
-    so = ort.SessionOptions()
+    so = onnx_runtime.load().SessionOptions()
     so.intra_op_num_threads = (
         intra_op_threads
         if intra_op_threads is not None

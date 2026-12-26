@@ -25,7 +25,8 @@ CUDA_CHAIN = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 def runtime(monkeypatch, tmp_path):
     """Give the process a fake ``onnxruntime``, in an empty folder of packages, that loads the libraries with ``preload``."""
     def install(preload):
-        module = SimpleNamespace(preload_dlls=preload, __file__=str(tmp_path / 'onnxruntime/__init__.py'))
+        module = SimpleNamespace(preload_dlls=preload, disable_telemetry_events=lambda: None,
+                                 __file__=str(tmp_path / 'onnxruntime/__init__.py'))
         monkeypatch.setitem(sys.modules, 'onnxruntime', module)
         monkeypatch.setattr(providers, '_cuda_dlls_preloaded', False)
 
@@ -95,7 +96,7 @@ def test_non_cuda_provider_lists_never_touch_the_preload_hook(preload_recorder):
 
 def test_a_runtime_without_the_hook_degrades_silently(monkeypatch):
     # CPU and Vulkan wheels ship no preload_dlls; a CUDA chain must not crash.
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(disable_telemetry_events=lambda: None))
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
 
     providers.ensure_cuda_ready(CUDA_CHAIN)

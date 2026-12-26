@@ -13,6 +13,7 @@ from typing import NamedTuple
 import numpy as np
 
 from daecore._exclusive_lock import ExecutionQueueLockError
+from daecore.inference import onnx_runtime
 from daecore.inference.batch_geometry import (
     PAD_MULTIPLE,
     SessionGeometry,
@@ -117,8 +118,6 @@ class _EmbeddingSession:
 
 
 def _session_contract(spec, providers, threads, path):
-    import onnxruntime
-
     from daecore.inference.providers import provider_entries
 
     # Artifact bytes, preprocessing and geometry are release-bound by spec.
@@ -129,7 +128,7 @@ def _session_contract(spec, providers, threads, path):
                     (entry[0], tuple(sorted(entry[1].items())))
                     for entry in provider_entries(list(providers)))
     return (spec, tuple(providers), options, threads, str(Path(path).resolve()),
-            onnxruntime.__version__)
+            onnx_runtime.load().__version__)
 
 
 def _is_count(value) -> bool:

@@ -204,9 +204,11 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     whatever else it offers; otherwise CUDA wins over Vulkan, matching serving.
     """
 
+    # That interpreter can hold an older release, without `onnx_runtime.load`.
     probe = (
         "import json, sys\n"
         "import onnxruntime as ort\n"
+        "ort.disable_telemetry_events()\n"
         "from daecore.inference.accelerator import available_provider_names\n"
         "print(json.dumps({\n"
         "    'providers': list(available_provider_names()),\n"

@@ -116,6 +116,7 @@ LAYERS = {
             'daecore.inference.execution',
             'daecore.inference.failures',
             'daecore.inference.hardware',
+            'daecore.inference.onnx_runtime',
             'daecore.inference.probe',
             'daecore.inference.system',
             'daecore.inference.webgpu',

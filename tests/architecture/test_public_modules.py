@@ -156,6 +156,7 @@ PUBLIC_MODULES = {
         'daecore.inference.model_preparation',
         'daecore.inference.model_progress',
         'daecore.inference.model_status',
+        'daecore.inference.onnx_runtime',
         'daecore.inference.passage_geometry',
         'daecore.inference.profile',
         'daecore.inference.providers',

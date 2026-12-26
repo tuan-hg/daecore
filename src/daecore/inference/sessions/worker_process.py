@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import freed_memory
-from daecore.inference import execution
+from daecore.inference import execution, onnx_runtime
 from daecore.inference.execution import (
     NATIVE_OPERATION_SECONDS,
     inference_batch,
@@ -43,6 +43,7 @@ def serve(connection) -> None:
         try:
             if sessions:
                 with execution.MODEL_SCHEDULER.hold(operation='worker shutdown', background_timeout=None):
+                    onnx_runtime.load()  # While its usage events are on, a closing session records its last runs.
                     sessions.clear()
         finally:
             connection.close()
@@ -187,8 +188,6 @@ def _create_session(message, sessions):
 
 
 def _build(model_path, providers, options, geometry) -> tuple[_Resident, dict[str, Any]]:
-    import onnxruntime as ort
-
     from daecore.inference.batch_geometry import PAD_MULTIPLE, RealizationGeometry, SessionGeometry
     from daecore.inference.memory_budget import ModelMemory
     from daecore.inference.providers import create_session, ensure_cuda_ready
@@ -202,7 +201,7 @@ def _build(model_path, providers, options, geometry) -> tuple[_Resident, dict[st
             plan.observe_budget(capacity)
             memory.arena_limit_bytes = plan.memory_limit_bytes()
         session, scorer = create_session(
-            ort, model_path, providers, lambda: native_options(options), memory.arena_limit_bytes)
+            onnx_runtime.load(), model_path, providers, lambda: native_options(options), memory.arena_limit_bytes)
         _require_lead_provider(session, providers)
     if plan is not None:
         plan.session_started()
@@ -260,4 +259,6 @@ def handle_request(message: dict[str, Any], *, sessions: dict[str, _Resident]) -
     perform, fields = _OPERATIONS[operation]
     _require(set(message) == fields | {'request_id', 'operation'},
              f'Model worker {operation} request has unexpected fields')
+    # Windows may have turned the library's usage events back on since the last request.
+    onnx_runtime.load()
     return perform(message, sessions)

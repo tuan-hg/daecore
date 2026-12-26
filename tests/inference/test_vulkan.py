@@ -34,6 +34,7 @@ def plugin(monkeypatch, tmp_path):
         __version__=hardware.ONNX_RUNTIME_VERSION,
         register_execution_provider_library=lambda *args: calls.append(args),
         get_ep_devices=lambda: [device],
+        disable_telemetry_events=lambda: None,
     )
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime_ep_webgpu', SimpleNamespace(

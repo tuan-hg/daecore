@@ -1,0 +1,1 @@
+Fixed ONNX Runtime, which runs Daecore's models, recording usage events on Windows, such as model names and run times. Windows may send these to Microsoft. Only its version and the name and driver of your GPU or NPU are still recorded, each time it starts.

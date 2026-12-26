@@ -6,6 +6,8 @@ import sys
 import venv
 from pathlib import Path
 
+import pytest
+
 from daecore.subprocesses import python_command, python_module_command
 
 
@@ -39,6 +41,19 @@ def test_importing_the_package_caps_numpy_threads_before_numpy_loads(tmp_path, m
     assert child() == ['1', 'False']
     monkeypatch.setenv('OPENBLAS_NUM_THREADS', '6')
     assert child() == ['6', 'False']
+
+
+@pytest.mark.parametrize('chosen', [None, '0'])
+def test_the_package_turns_off_onnx_runtimes_usage_reports_for_every_process_it_starts(tmp_path, monkeypatch, chosen):
+    # The privacy page says that they are off, so a value from the user's own environment does not count.
+    monkeypatch.delenv('ORT_DISABLE_TELEMETRY', raising=False)
+    if chosen is not None:
+        monkeypatch.setenv('ORT_DISABLE_TELEMETRY', chosen)
+    script = ('import os, subprocess, sys, daecore; from daecore.relay_support.environment import child_environment; '
+              'subprocess.run([sys.executable, "-I", "-c", "import os; print(os.environ[\'ORT_DISABLE_TELEMETRY\'])"], '
+              'env=child_environment(), check=True)')
+    result = subprocess.run(python_command(script), cwd=tmp_path, capture_output=True, text=True, check=True, timeout=15)
+    assert result.stdout.split() == ['1']
 
 
 def test_different_venv_uses_its_own_package_even_when_the_base_is_shared(tmp_path):

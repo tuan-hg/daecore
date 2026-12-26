@@ -14,6 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
+from daecore.inference import onnx_runtime
 from daecore.inference.hardware import WEBGPU_PLUGIN_VERSION, WEBGPU_PROVIDER
 
 _lock = threading.Lock()
@@ -38,11 +39,11 @@ def _load_system_vulkan():
 
 def registered_devices():
     """Load the exact plugin and return its device handles in this process."""
-    import onnxruntime as ort
     import onnxruntime_ep_webgpu as plugin
 
     from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
+    ort = onnx_runtime.load()
     global _registered, _loader
     with _lock:
         if not _registered:

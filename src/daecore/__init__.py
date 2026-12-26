@@ -13,6 +13,11 @@ _suppress_windows_error_dialogs()
 # load numpy, and inherited by spawned workers; a value the user chose wins.
 _os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
+# Turns off the usage reports of later ONNX Runtime versions, which read this as
+# they start; `inference.onnx_runtime` does it for the one in use. The privacy
+# page says they are off, so a value from the user's environment does not count.
+_os.environ['ORT_DISABLE_TELEMETRY'] = '1'
+
 from daecore.runtime_use import hold_current_runtime as _hold_current_runtime  # noqa: E402
 
 _hold_current_runtime()

@@ -155,7 +155,8 @@ def test_reranker_claims_the_selected_realization_after_staging(
             self.session = _Session()
 
     owned, staged = [], []
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__=ONNX_RUNTIME_VERSION))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        __version__=ONNX_RUNTIME_VERSION, disable_telemetry_events=lambda: None))
     monkeypatch.setattr(reranker, "LoraOnnxReranker", _Reranker)
     monkeypatch.setattr(
         reranker, "stage_rerank_bundle",

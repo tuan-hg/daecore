@@ -141,7 +141,8 @@ def test_cpu_placement_proof_owns_the_native_lease_through_disposal(tmp_path, mo
         def __del__(self):
             observe('disposal')
 
-    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=Session))
+    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(
+        InferenceSession=Session, disable_telemetry_events=lambda: None))
     monkeypatch.setattr('daecore.inference.providers.session_arguments', lambda *args, **kwargs: {})
     assert placement_failure(tmp_path / 'model.onnx', [CPU]) is None
     assert observed == [(stage, os.getpid()) for stage in ('construction', 'run', 'disposal')]

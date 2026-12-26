@@ -184,10 +184,10 @@ def _reassert_execution_profile() -> None:
     try:
         import importlib.metadata as metadata
 
-        import onnxruntime as ort
-
+        from daecore.inference import onnx_runtime
         from daecore.inference.accelerator import available_provider_names, runtime_install_plan
 
+        ort = onnx_runtime.load()
         providers = available_provider_names()
     except Exception as exc:  # noqa: BLE001 — an unreadable runtime is itself suspect
         execution_profile.record_suspect(

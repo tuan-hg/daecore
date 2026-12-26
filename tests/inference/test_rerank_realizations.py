@@ -72,7 +72,8 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
     monkeypatch.setattr(reranker, "LoraOnnxReranker", construct)
     monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda bundle, **_kw: owned.append(bundle))
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__=ONNX_RUNTIME_VERSION))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        __version__=ONNX_RUNTIME_VERSION, disable_telemetry_events=lambda: None))
     with observe_transfers(heard.append):
         results = [reranker.make_reranker(providers=[item.required_provider, "CPUExecutionProvider"])
                    for item in spec.realizations]

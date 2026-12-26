@@ -14,6 +14,7 @@ from pathlib import Path
 from daecore import exception_text, runtime_use
 from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
+from daecore.inference import onnx_runtime
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.runtime_contracts import (
     WEBGPU_PROVIDER,
@@ -77,9 +78,7 @@ def available_provider_names() -> tuple[str, ...]:
     This discovers a provider, not a usable GPU or model. Runtime and graph
     execution checks remain authoritative before activation.
     """
-    import onnxruntime as ort
-
-    providers = list(ort.get_available_providers())
+    providers = list(onnx_runtime.load().get_available_providers())
     try:
         from daecore.inference.webgpu import registered_devices
 

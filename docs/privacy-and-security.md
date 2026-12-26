@@ -57,6 +57,10 @@ To turn passive checks off, set `[updates] check = false` in
 so the running service adopts the change. This does not stop an explicit update
 or your agent's own network access.
 
+Daecore sends no usage data. Its requests only fetch software, models and
+release information. It also turns off the usage reports of ONNX Runtime, which
+runs its models, and of the Hugging Face library, which downloads them.
+
 The service connection uses loopback HTTPS with a pinned local identity and
 authenticated requests. This protects that connection; it does not make the
 service a hosted one, or isolate it from programs that can use your account's

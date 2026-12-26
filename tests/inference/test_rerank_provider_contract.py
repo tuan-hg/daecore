@@ -71,7 +71,7 @@ def test_unsupported_registered_runtime_refuses_before_staging(
     monkeypatch.setitem(
         sys.modules,
         "onnxruntime",
-        SimpleNamespace(__version__='0.0.0'),
+        SimpleNamespace(__version__='0.0.0', disable_telemetry_events=lambda: None),
     )
     monkeypatch.setattr(
         reranker,

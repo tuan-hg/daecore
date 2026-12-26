@@ -60,6 +60,8 @@ def fake_ort(monkeypatch, tmp_path, *, realized, events):
     )
 
     class _Ort:
+        disable_telemetry_events = staticmethod(lambda: None)
+
         @staticmethod
         def InferenceSession(path, sess_options=None, providers=None):  # noqa: N802
             constructed.append((Path(path), sess_options, list(providers) if providers else None))

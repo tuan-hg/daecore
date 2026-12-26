@@ -23,7 +23,7 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore._exclusive_lock import ExecutionQueueLockError
-from daecore.inference import vulkan_scorer
+from daecore.inference import onnx_runtime, vulkan_scorer
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
@@ -616,7 +616,7 @@ def _construct_registered(
     if ranking_contract is None:
         raise RuntimeError("registered reranker has no ranking contract identity")
     try:
-        import onnxruntime as ort
+        ort = onnx_runtime.load()
     except ImportError as exc:
         raise RerankerProviderUnavailable(
             f"{realization.required_provider} runtime is unavailable; the registered "

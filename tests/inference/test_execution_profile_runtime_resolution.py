@@ -28,7 +28,7 @@ def test_cuda_profile_selectors_load_no_cuda_libraries(monkeypatch):
     calls = []
     monkeypatch.setitem(
         sys.modules, "onnxruntime",
-        SimpleNamespace(preload_dlls=lambda directory=None: calls.append(directory)),
+        SimpleNamespace(preload_dlls=lambda directory=None: calls.append(directory), disable_telemetry_events=lambda: None),
     )
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
     cuda = profile.get_profile("cuda-hybrid.r3")
