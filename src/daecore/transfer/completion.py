@@ -150,7 +150,7 @@ def _result_document(raw: bytes) -> dict:
     return result if isinstance(result, dict) else {}
 
 
-def check_result_binding(home: Path, export_id: str, digest: str, *, sealed: bool = False) -> bytes | None:
+def check_result_binding(home: Path, export_id: str, digest: str) -> bytes | None:
     """A damaged report can be rebuilt, but a conflicting identity must never be overwritten."""
     raw = _existing_result(result_path(home, export_id))
     if raw is None:
