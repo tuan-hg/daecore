@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from pathlib import Path
 
 import pytest
 
@@ -118,7 +119,10 @@ def test_a_rule_left_to_a_tool_stays_in_its_text(tool_text: dict[str, str], tool
 
 def test_the_block_stays_short() -> None:
     """It sits in the user's own instruction file. Lengthen it only by a decision."""
-    assert len(PLAIN.split()) <= 520
+    limit = 520
+    assert len(PLAIN.split()) <= limit
+    questions = (Path(__file__).resolve().parents[2] / "docs/questions.md").read_text(encoding="utf-8")
+    assert f"At most {limit} words" in questions
 
 
 def test_key_sentences_are_carried_word_for_word_by_the_body() -> None:

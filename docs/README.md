@@ -24,6 +24,8 @@ list the published versions.
 ## Get started
 
 - [Quickstart](quickstart.md): install, connect an agent and check a first memory.
+- [Questions](questions.md): short answers about your agents, privacy, computer and
+  data.
 - [Connecting agents](integrations/README.md): what setup changes in each agent
   app, capability discovery and the setup skill.
   - [Claude Code](integrations/claude-code.md)

@@ -15,9 +15,12 @@ from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTES, WORKER_SECONDS
 from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
+from daecore.memory.forget import FORGET_DELAY
 from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 from daecore.model_ids import EMBEDDING_DIMENSION
+from daecore.relay_support.windows_images import WINDOWS_CONNECTION
 from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
+from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES
 from daecore.retrieval.dense import coarse_head
 from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
 from daecore.retrieval.lexical import MAX_TERMS, RANK_DEPTH
@@ -34,7 +37,10 @@ from daecore.retrieval.prefix_selection import (
 from daecore.retrieval.reranking import PARTIAL_RERANK_CANDIDATES
 from daecore.retrieval.searcher import DENSE_RANK_DEPTH
 from daecore.retrieval.sweep import SWEEP_INTERVAL
+from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES
+from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.storage.index.hygiene_review import UNIT_FILE_CAP
+from daecore.windows_processes import _WORKERS
 
 GUIDES = Path(__file__).resolve().parents[2] / 'docs/architecture'
 THRESHOLD = f'{MIN_RESULT_USEFULNESS:.0%}'
@@ -55,6 +61,9 @@ def _minutes(interval) -> str:
     ('../backup.md', f'for {_spelled(UNRESTORABLE_COPY_AGE.days)} days after an update changed the storage format'),
     ('../backup.md', f'before your latest import also stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
     ('../moving.md', f'latest import stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
+    ('../questions.md', f'Instructions from the connection | At most {MCP_INSTRUCTIONS_MAX_BYTES:,} bytes'),
+    ('../questions.md', f'One `recall` reply | At most {RESPONSE_BUDGET_BYTES:,} bytes'),
+    ('../questions.md', f'a wait of {FORGET_DELAY // timedelta(hours=1)} hours in which you can undo'),
     ('storage.md', f'before the newest import stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
     ('storage.md', f'share {_spelled(MAX_MANAGED_CHECKPOINTS)} places'),
     ('storage.md', f'The newest of them stays for {_spelled(UNRESTORABLE_COPY_AGE.days)} days'),
@@ -110,3 +119,10 @@ def test_the_overview_names_every_source_of_agent_memory():
     text = ' '.join((GUIDES / '../how-daecore-works.md').read_text(encoding='utf-8').split())
     names = ' and '.join(provider.display_name for provider in NATIVE_MEMORY_PROVIDERS)
     assert f'A synced copy of the notes that {names} keep for themselves' in text
+
+
+def test_the_questions_page_names_every_supported_agent_and_windows_process():
+    text = ' '.join((GUIDES / '../questions.md').read_text(encoding='utf-8').split())
+    agents = [entry.title for entry in HOST_INTEGRATIONS]
+    assert [name for name in agents if name not in text] == []
+    assert [name for name in (*_WORKERS.values(), WINDOWS_CONNECTION) if f'**{name}**' not in text] == []

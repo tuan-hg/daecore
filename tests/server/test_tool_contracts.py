@@ -26,6 +26,7 @@ import asyncio
 import inspect
 import json
 import re
+from pathlib import Path
 
 from daecore.server.application import create_application
 from daecore.server.tool_inventory import KEEP_NULL, PUBLIC_MCP_TOOL_NAMES
@@ -66,6 +67,8 @@ def test_all_tools_together_stay_within_the_shared_budget():
     """Each tool can fit its own limits while the set still grows with every release."""
     sizes = {tool.name: len(tool.description) + _schema_bytes(tool) for tool in _served_tools()}
     assert sum(sizes.values()) <= ALL_TOOLS_SIZE, sizes
+    questions = (Path(__file__).resolve().parents[2] / 'docs/questions.md').read_text(encoding='utf-8')
+    assert f'At most {ALL_TOOLS_SIZE:,} characters together' in questions
 
 
 def test_a_listing_that_shows_only_the_opening_still_says_what_each_tool_is_for():

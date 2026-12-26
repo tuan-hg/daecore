@@ -52,7 +52,7 @@ which files remain readable as ordinary files.
 The [key-material interface](https://github.com/tuan-hg/daecore/blob/main/src/daecore/security/key_material/__init__.py)
 selects a provider, resolves an existing master key, proves it against
 encrypted data and derives separate keys for memory, indexes, checkpoints,
-transfer staging and query telemetry. Callers ask for the key their purpose
+transfer staging and query logs. Callers ask for the key their purpose
 needs; they never choose a provider on their own or mint replacement material
 when opening a database fails.
 
@@ -78,7 +78,7 @@ installation-bound checkpoint through the
 |---|---|
 | Encrypted saved-memory stores (including synced agent memory) | Derived retrieval indexes |
 | Encrypted installation metadata | Model bundles |
-| Key envelopes and home identity | Query telemetry archives |
+| Key envelopes and home identity | Query log archives |
 | Authenticated manifest | Original workspace files and host configuration |
 
 Even an empty checkpoint requires initialized key custody, because restoring it

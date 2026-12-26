@@ -75,7 +75,7 @@ credentials. Do not bypass certificate or identity refusals; see
 </picture>
 
 Saved memory and retrieval data use encrypted local stores and payloads. Keys
-for memory, indexes, checkpoints and query telemetry are derived for their
+for memory, indexes, checkpoints and query logs are derived for their
 separate purposes. Daecore does not encrypt your original workspace files or
 agent memory files. Settings, control files, model caches and some diagnostic logs remain
 readable as ordinary files.
@@ -104,7 +104,7 @@ also matter. See [backing up and restoring memory](backup.md).
 MCP `recall` can record raw query text, result references and paths, scores,
 timing, and host/session identifiers when supplied. The default destination is
 `queries.jsonl` under the Daecore home. Each record is encrypted under the
-installation's telemetry key, including rotated and archived segments.
+installation's query log key, including rotated and archived segments.
 
 > [!NOTE]
 > Query logs are kept until you delete them, and `forget` does not remove them.

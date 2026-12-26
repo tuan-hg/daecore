@@ -312,6 +312,7 @@ agents are separate.
 | Goal | Guide |
 |---|---|
 | Understand the basic ideas | [How Daecore works](https://github.com/tuan-hg/daecore/blob/main/docs/how-daecore-works.md) |
+| Get a short answer first | [Questions](https://github.com/tuan-hg/daecore/blob/main/docs/questions.md) |
 | Install and make the first connection | [Quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md) |
 | See how agents use memory, and check their work | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
 | Add project documents | [Adding project documents](https://github.com/tuan-hg/daecore/blob/main/docs/project-documents.md) |

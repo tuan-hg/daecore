@@ -114,6 +114,7 @@ provider decide what happens to it then. See
 ## Related pages
 
 - [Quickstart](quickstart.md): install Daecore and check a first memory.
+- [Questions](questions.md): short answers to common questions.
 - [Everyday use](usage.md): what agents do during a task, and how you check it.
 - [Design principles](design-decisions.md): the reasons behind the design.
 - [Architecture](architecture/README.md): the running parts, search, memory and
