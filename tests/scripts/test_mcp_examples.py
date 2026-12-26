@@ -80,10 +80,8 @@ def test_a_recording_still_fits_the_tool(tool, contracts):
     jsonschema.validate(recording['reply'], results[tool]['schema'])
 
 
-def test_the_tools_without_an_example_are_known():
-    """Demo1 records no call of these yet; adding one moves it out of this list."""
-    assert set(PUBLIC_MCP_TOOL_NAMES) - set(SHOWN) == {
-        'annotate_memory', 'browse', 'health', 'revert_correction', 'update_citations'}
+def test_every_tool_has_an_example():
+    assert set(SHOWN) == set(PUBLIC_MCP_TOOL_NAMES)
 
 
 def test_the_check_notices_a_reply_that_was_never_recorded():

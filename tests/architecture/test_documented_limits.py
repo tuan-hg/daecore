@@ -13,15 +13,21 @@ from daecore.backup.checkpoint.contracts import (
 from daecore.config import SETTINGS_CATALOGUE
 from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTES, WORKER_SECONDS
+from daecore.documents.replaced_words import COMPARED_CHARS
 from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
+from daecore.memory.citation_upkeep import REPAIR_PATH_BYTES
 from daecore.memory.forget import FORGET_DELAY
 from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
-from daecore.memory.records.contracts import CORRECTION_REASON_MAX
+from daecore.memory.records.contracts import ANNOTATIONS_CAP, CORRECTION_REASON_MAX
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.relay_support.windows_images import WINDOWS_CONNECTION
 from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
-from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES
+from daecore.retrieval.context_composer import (
+    RESPONSE_BUDGET_BYTES,
+    TAIL_EXCERPT_BYTES,
+    WHOLE_RANKS,
+)
 from daecore.retrieval.dense import coarse_head
 from daecore.retrieval.file_ingest import CRASHES_TO_LEAVE_OUT, FIRST_RETRY, LONGEST_RETRY
 from daecore.retrieval.lexical import MAX_TERMS, RANK_DEPTH
@@ -39,6 +45,11 @@ from daecore.retrieval.reranking import PARTIAL_RERANK_CANDIDATES
 from daecore.retrieval.searcher import DENSE_RANK_DEPTH
 from daecore.retrieval.sweep import SWEEP_INTERVAL
 from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES
+from daecore.server.health_report.queues import QUEUE_SHOWN
+from daecore.server.next_calls import NEXT_LIMIT
+from daecore.server.packet_contracts import ACTIVITY_BUDGET_BYTES, NEIGHBOR_EXCERPT_BYTES
+from daecore.server.reads.link_upkeep import SUMMARY_ITEMS
+from daecore.server.reads.recent_context import ACTIVITY_LIMIT, NEWER_LIMIT
 from daecore.server.reads.write_reply import RELATED_MIN_COSINE, RELATED_SECONDS, RELATED_SHOWN
 from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.storage.index.hygiene_review import UNIT_FILE_CAP
@@ -50,7 +61,7 @@ DECODER_MIB = WORKER_BYTES // 2**20
 
 
 def _spelled(number: int) -> str:
-    return {2: 'two', 3: 'three', 6: 'six', 7: 'seven', 8: 'eight', 10: 'ten'}.get(number, str(number))
+    return {2: 'two', 3: 'three', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight', 10: 'ten', 20: 'twenty'}.get(number, str(number))
 
 
 def _minutes(interval) -> str:
@@ -77,6 +88,20 @@ def _minutes(interval) -> str:
     ('memory.md', f'lists up to {_spelled(RELATED_SHOWN)} saved memories that are similar, with a cosine '
                   f'similarity of at least {RELATED_MIN_COSINE:.2f}'),
     ('memory.md', f'takes at most {_spelled(int(RELATED_SECONDS))} seconds'),
+    ('../reference/mcp-results.md', f'Items 1 to {WHOLE_RANKS} arrive whole when they fit; items {WHOLE_RANKS + 1} to '
+                                    f'{MAX_SELECTED} are excerpts of about {TAIL_EXCERPT_BYTES} bytes'),
+    ('../reference/mcp-results.md', f'from rank {MAX_SELECTED + 1} in pages of up to {_spelled(MAX_SELECTED)} excerpts'),
+    ('../reference/mcp-results.md', f'One optional page of up to {_spelled(OPTIONAL_EXTRA)} lower-confidence matches'),
+    ('../reference/mcp-results.md', f'A page ends at {_spelled(ACTIVITY_LIMIT)} entries or {ACTIVITY_BUDGET_BYTES:,} bytes'),
+    ('../reference/mcp-results.md', f'Changes made since the first page, up to {NEWER_LIMIT}'),
+    ('../reference/mcp-results.md', f'end with `next`: up to {_spelled(NEXT_LIMIT)} calls'),
+    ('../reference/mcp-results.md', f'Up to {_spelled(SUMMARY_ITEMS)} citations and written links of the new memory'),
+    ('../reference/mcp-results.md', f'Up to {_spelled(RELATED_SHOWN)} saved memories on the same subject, each with its '
+                                    f'similarity, dates and first {NEIGHBOR_EXCERPT_BYTES} bytes'),
+    ('../reference/mcp-results.md', f'`next` after a {({4: "fourth"})[ANNOTATIONS_CAP]} note'),
+    ('../reference/mcp-results.md', f'each at most {COMPARED_CHARS} characters around the difference'),
+    ('../reference/mcp-results.md', f'cuts a path longer than {REPAIR_PATH_BYTES} bytes'),
+    ('../reference/mcp-results.md', f'previews {_spelled(QUEUE_SHOWN)} memories per requested queue'),
     ('documents.md', f'A walk accepts at most {MAX_TRAVERSAL_FILES:,} files and {MAX_TRAVERSAL_DIRECTORIES:,} folders'),
     ('documents.md', f'one decoder reads up to {DOCUMENTS_PER_WORKER} PDF'),
     ('documents.md', f'Each request has a {WORKER_SECONDS:.0f}-second deadline, and the decoder has a '

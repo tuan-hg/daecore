@@ -87,6 +87,44 @@ EXAMPLES = {
         'The newest change comes first. `activity_kind` tells a new memory from a corrected one, and `client` names '
         'the agent app that wrote it.',
         ('"created"', '"replaced"', '"client"')),
+    'browse': Example(
+        'upload-limit-list', '"How has the upload limit changed?" The agent knows the name of the setting, so it lists '
+        'every memory that holds it, retired ones too, oldest first.',
+        {'items': {0: {'state': ALL, **_ITEM, 'retired_at': ALL, 'replaced_by': ALL},
+                   1: {'state': ALL, **_ITEM}}, 'count': ALL},
+        'Two memories hold the name. The first is `retired`, and `replaced_by` names the second, which is `current`. '
+        '[`recall`](#recall) would rank by relevance instead, and leave out the retired one.',
+        ('"retired"', '"replaced_by": "mem_4bc948aaf6561b08"', '"current"', 'larger than 25 MB', '"count": 2')),
+    'annotate_memory': Example(
+        'booking-flow-note', 'A memory says that turning a feature flag off sends bookings through the old flow. That '
+        'is still right, but the agent has seen a limit that the next reader should know.',
+        {'outcome': ALL, 'id': ALL, 'memory_revision': ALL, 'note_id': ALL, 'active_notes': ALL},
+        'The memory keeps its `id` and its words, and the note is shown with it from now on. `memory_revision` is the '
+        'token for the next change, and `note_id` is what an edit of this note needs.',
+        ('"annotated"', '"note_id"', '"memory_revision"')),
+    'update_citations': Example(
+        'digest-hour-evidence', 'A memory says that the daily email goes out at 07:00, but cites nothing. The agent has '
+        'checked the code and adds the line that sets the hour.',
+        {'outcome': ALL, 'id': ALL, 'memory_revision': ALL, 'added': ALL, 'active_citations': ALL},
+        'The words of the memory stay the same. If someone changes `SEND_HOUR`, Daecore flags the memory, as it did in '
+        'the example of [`recall`](#recall).',
+        ('"updated"', '"added"', '"active_citations": 1')),
+    'revert_correction': Example(
+        'migration-review-undo', 'An agent misread a message and retired the rule that the project lead reviews every '
+        'migration. The person points out the mistake, and the agent undoes it with the ID that '
+        '[`correct_memory`](#correct_memory) returned.',
+        {'outcome': ALL, 'correction_id': ALL, 'restored': ALL, 'removed_count': ALL},
+        '`restored` lists the memory that is current again. `removed_count` is 0 because the correction had only '
+        'retired a memory. If it had also created a replacement, the undo would have removed that.',
+        ('"reverted"', '"restored": ["mem_', '"removed_count": 0')),
+    'health': Example(
+        'review-citations', 'The agent starts a review and asks which memories have evidence that changed.',
+        {'outcome': ALL, 'readiness': ALL, 'citations': {'needs_rechecking': ALL, 'gone': ALL, 'recheck': {
+            0: {'status': ALL, 'target_path': ALL, 'memory_id': ALL, 'memory_revision': ALL, 'tool': ALL}}}},
+        'Daecore works, and one memory needs a look: the words it quotes are `gone` from `app/worker.py`. The agent '
+        'reads the memory and the file first. If the memory is still right, it repairs the citation with the `tool` '
+        'named here. If it is wrong, it uses [`correct_memory`](#correct_memory).',
+        ('"healthy"', '"needs_rechecking": 1', '"gone"', 'app/worker.py', '"update_citations"')),
 }
 
 

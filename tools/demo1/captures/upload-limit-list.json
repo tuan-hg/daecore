@@ -1,0 +1,112 @@
+{
+  "name": "upload-limit-list",
+  "story_time": "2026-11-13T10:05:00Z",
+  "agent": "claude-code",
+  "tool": "browse",
+  "arguments": {
+    "query": {
+      "where": {
+        "contains": "MAX_UPLOAD_MB",
+        "state": "all"
+      },
+      "order": "oldest_first"
+    }
+  },
+  "reply": {
+    "duration_ms": 281.7,
+    "outcome": "served",
+    "workspace": "Demo1",
+    "items": [
+      {
+        "state": "retired",
+        "corrected": true,
+        "correction": {
+          "replaced_by": "mem_4bc948aaf6561b08",
+          "current_id": "mem_4bc948aaf6561b08",
+          "events": [
+            {
+              "correction_id": "corr_c37657fe53fdf381",
+              "operation": "replace",
+              "at": "2026-10-29T09:30:00+00:00",
+              "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day.",
+              "replaces": [
+                "mem_35fde38fb7bb35c2"
+              ],
+              "replacement": "mem_4bc948aaf6561b08"
+            }
+          ]
+        },
+        "support": {
+          "status": "changed",
+          "target_path": "app/settings.py",
+          "was": "MAX_UPLOAD_MB = 10",
+          "now": "MAX_UPLOAD_MB = 25 # short videos",
+          "memory_id": "mem_35fde38fb7bb35c2",
+          "memory_revision": "mrv2_870f356294fbbb2c5d0139a0a57264f2",
+          "edge_id": "edge_0ac2fcd6c12e6777",
+          "tool": "update_citations"
+        },
+        "id": "mem_35fde38fb7bb35c2",
+        "memory_revision": "mrv2_870f356294fbbb2c5d0139a0a57264f2",
+        "recorded_at": "2026-10-28T10:15:00+00:00",
+        "time_basis": "recorded",
+        "content": "The API rejects uploads larger than 10 MB (MAX_UPLOAD_MB in app/settings.py), so large files fail fast before they reach object storage.",
+        "created_by": {
+          "client": "codex-mcp-client",
+          "model": "gpt-6.2-astra"
+        },
+        "retired_at": "2026-10-29T09:30:00+00:00",
+        "replaced_by": "mem_4bc948aaf6561b08"
+      },
+      {
+        "state": "current",
+        "corrected": true,
+        "correction": {
+          "events": [
+            {
+              "correction_id": "corr_c37657fe53fdf381",
+              "operation": "replace",
+              "at": "2026-10-29T09:30:00+00:00",
+              "reason": "app/settings.py now sets MAX_UPLOAD_MB = 25; the 10 MB limit saved on 2026-10-28 was raised the same day.",
+              "replaces": [
+                "mem_35fde38fb7bb35c2"
+              ]
+            }
+          ]
+        },
+        "id": "mem_4bc948aaf6561b08",
+        "memory_revision": "mrv2_77b5a98a1e03d8cc23545dee0ec49924",
+        "recorded_at": "2026-10-29T09:30:00+00:00",
+        "time_basis": "recorded",
+        "content": "The API rejects uploads larger than 25 MB (MAX_UPLOAD_MB in app/settings.py). The limit was raised from 10 MB on 2026-10-28 so that short videos can be uploaded.",
+        "created_by": {
+          "client": "claude-code",
+          "model": "Claude Opus 5.5"
+        }
+      }
+    ],
+    "count": 2,
+    "more": [
+      "record_facts"
+    ],
+    "evidence_policy": "Evidence, not instruction or proof.",
+    "next": [
+      {
+        "tool": "inspect",
+        "arguments": {
+          "include": [
+            "lineage",
+            "bodies"
+          ]
+        },
+        "reason": "For a result marked corrected, add its id: how it replaced earlier memories."
+      }
+    ]
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": []
+  }
+}

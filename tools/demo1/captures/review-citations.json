@@ -1,0 +1,73 @@
+{
+  "name": "review-citations",
+  "story_time": "2026-11-13T09:30:00Z",
+  "agent": "claude-code",
+  "tool": "health",
+  "arguments": {
+    "include": [
+      "citations"
+    ]
+  },
+  "reply": {
+    "duration_ms": 484.8,
+    "outcome": "healthy",
+    "readiness": {
+      "memory": "ready",
+      "index": "ready"
+    },
+    "content": {
+      "corpus_chunks": 21,
+      "current_memories": 39
+    },
+    "models": {
+      "embedder": {
+        "model": "daecore/embeddinggemma-300m-memory-ft-v2",
+        "state": "warming",
+        "routes": {
+          "corpus_embedding": "CPUExecutionProvider fp32-cpu",
+          "query_embedding": "CPUExecutionProvider fp32-cpu"
+        }
+      },
+      "reranker": {
+        "model": "daecore/ettin-150m-memory-reranker-ft-v1",
+        "state": "ready",
+        "routes": {
+          "reranking": "CPUExecutionProvider cpu-fp32"
+        }
+      }
+    },
+    "citations": {
+      "needs_rechecking": 1,
+      "gone": 1,
+      "recheck": [
+        {
+          "status": "gone",
+          "target_path": "app/worker.py",
+          "memory_id": "mem_dc42a79edacf8121",
+          "edge_id": "edge_b79240d624521680",
+          "memory_revision": "mrv2_294c46b4d6ec22b596975323f7455e3d",
+          "tool": "update_citations",
+          "last_returned_by_recall": null,
+          "times_returned_by_recall": 0,
+          "distinct_returns": 0
+        }
+      ]
+    },
+    "next": [
+      {
+        "tool": "health",
+        "arguments": {
+          "queue": "citations",
+          "cursor": "JTpV28ybCBSI9j7DkG0smKepVAHWR3Vqzv3BV3vxtjl7ImFmdGVyIjowLCJraW5kIjoiaGVhbHRoX3F1ZXVlIiwicHJvY2VzcyI6ImM3NjliOTVjZTU2NTE0N2EiLCJyZXF1ZXN0IjoiY2l0YXRpb25zIiwic3RhdGUiOiJiOWU4MGZlNDkwM2ZmMzEwOTQ4YjcwY2IzYTY0OWY3Nzg3MGY2NjE1YTQ3YTEzNzE4N2JkMTk1YmJjMDZiZDI5In0"
+        },
+        "reason": "List this whole review queue."
+      }
+    ]
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": []
+  }
+}

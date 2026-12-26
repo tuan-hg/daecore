@@ -1,0 +1,28 @@
+{
+  "name": "migration-review-undo",
+  "story_time": "2026-11-13T15:52:00Z",
+  "agent": "codex-mcp-client",
+  "tool": "revert_correction",
+  "arguments": {
+    "correction_id": "corr_9721e7191814ae26",
+    "model": "gpt-6.2-astra"
+  },
+  "reply": {
+    "duration_ms": 112.5,
+    "outcome": "reverted",
+    "correction_id": "corr_9721e7191814ae26",
+    "memory_revisions": {
+      "mem_971fd6358528e49a": "mrv2_35a7ebadba3244bda7dce88ba4b016a4"
+    },
+    "restored": [
+      "mem_971fd6358528e49a"
+    ],
+    "removed_count": 0
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": []
+  }
+}

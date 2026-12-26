@@ -26,6 +26,32 @@ Acknowledge: when a memory's code references (files its text names) have disappe
 
 Notes leave the memory's body and ranking unchanged. If a result is lost, repeat the identical call within the hour: it replays the saved result, except that an acknowledgment or its withdrawal runs again.
 
+**Example.** A memory says that turning a feature flag off sends bookings through the old flow. That is still right, but the agent has seen a limit that the next reader should know.
+
+```json
+{
+  "id": "mem_4cff850931e0edaa",
+  "memory_revision": "mrv2_86376b69da8f44c7d0205799974c3ef9",
+  "content": "On 2026-11-13 the flag was turned off for an hour. Bookings already made in the new flow stayed as they were; only new bookings went through the old one.",
+  "model": "Claude Opus 5.5"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "annotated",
+  "id": "mem_4cff850931e0edaa",
+  "memory_revision": "mrv2_d1d545b3e4feea0b8eb770f9937ac518",
+  "note_id": "note_537b8377f55f170e",
+  "active_notes": 1
+  // 1 more field
+}
+```
+
+The memory keeps its `id` and its words, and the note is shown with it from now on. `memory_revision` is the token for the next change, and `note_id` is what an edit of this note needs.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -132,6 +158,43 @@ What the schema cannot say:
 - `include`: `record_facts` adds citation count and recall return facts; `link_counts`, each condition's `items` and `occurrences`; `full_text`, whole bodies and fewer items per page; `totals` sizes the listing exactly, or says why it cannot; past about 60, narrow by date or workspace.
 
 Rows carry a preview, or the whole body with `full_text`: inspect a `shortened` one before relying on it or editing it. A cursor means more may remain, even after a short or empty page. No cursor ends the listing; its notices name what it could not read, and nothing outside the selection was searched.
+
+**Example.** "How has the upload limit changed?" The agent knows the name of the setting, so it lists every memory that holds it, retired ones too, oldest first.
+
+```json
+{
+  "query": {"where": {"contains": "MAX_UPLOAD_MB", "state": "all"}, "order": "oldest_first"}
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "items": [
+    {
+      "state": "retired",
+      "id": "mem_35fde38fb7bb35c2",
+      "recorded_at": "2026-10-28T10:15:00+00:00",
+      "content": "The API rejects uploads larger than 10 MB (MAX_UPLOAD_MB in app/settings.py), so large files fail fast before they reach object storage.",
+      "retired_at": "2026-10-29T09:30:00+00:00",
+      "replaced_by": "mem_4bc948aaf6561b08"
+      // 6 more fields
+    },
+    {
+      "state": "current",
+      "id": "mem_4bc948aaf6561b08",
+      "recorded_at": "2026-10-29T09:30:00+00:00",
+      "content": "The API rejects uploads larger than 25 MB (MAX_UPLOAD_MB in app/settings.py). The limit was raised from 10 MB on 2026-10-28 so that short videos can be uploaded."
+      // 5 more fields
+    }
+  ],
+  "count": 2
+  // 6 more fields
+}
+```
+
+Two memories hold the name. The first is `retired`, and `replaced_by` names the second, which is `current`. [`recall`](#recall) would rank by relevance instead, and leave out the retired one.
 
 <details>
 <summary>Input schema (Click to expand)</summary>
@@ -1525,6 +1588,40 @@ Reading the reply:
 - `citations` counts current memory citations to recheck: `gone`, `changed`, probably `moved`, or `unresolved` (missing or hidden here, so check before removing); `pending` is not yet judged. `recheck` gives the first five memories holding them, worst first, each with its repair.
 - `code_references` counts memories naming, but not citing, a file no check has found for 24 hours; `review` gives the first five. Follow `next` to list a whole queue.
 
+**Example.** The agent starts a review and asks which memories have evidence that changed.
+
+```json
+{
+  "include": ["citations"]
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "healthy",
+  "readiness": {"memory": "ready", "index": "ready"},
+  "citations": {
+    "needs_rechecking": 1,
+    "gone": 1,
+    "recheck": [
+      {
+        "status": "gone",
+        "target_path": "app/worker.py",
+        "memory_id": "mem_dc42a79edacf8121",
+        "memory_revision": "mrv2_294c46b4d6ec22b596975323f7455e3d",
+        "tool": "update_citations"
+        // 4 more fields
+      }
+    ]
+  }
+  // 4 more fields
+}
+```
+
+Daecore works, and one memory needs a look: the words it quotes are `gone` from `app/worker.py`. The agent reads the memory and the file first. If the memory is still right, it repairs the citation with the `tool` named here. If it is wrong, it uses [`correct_memory`](#correct_memory).
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -2083,6 +2180,29 @@ What it changes: every target of a merge returns; a created replacement is remov
 
 The reply lists the `restored` targets with the new `memory_revisions` later edits take. If a result is lost, repeat the identical call within the hour: it replays the saved result.
 
+**Example.** An agent misread a message and retired the rule that the project lead reviews every migration. The person points out the mistake, and the agent undoes it with the ID that [`correct_memory`](#correct_memory) returned.
+
+```json
+{
+  "correction_id": "corr_9721e7191814ae26",
+  "model": "gpt-6.2-astra"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "reverted",
+  "correction_id": "corr_9721e7191814ae26",
+  "restored": ["mem_971fd6358528e49a"],
+  "removed_count": 0
+  // 2 more fields
+}
+```
+
+`restored` lists the memory that is current again. `removed_count` is 0 because the correction had only retired a memory. If it had also created a replacement, the undo would have removed that.
+
 <details>
 <summary>Input schema (Click to expand)</summary>
 
@@ -2133,6 +2253,32 @@ Renewing records support again; it cannot prove the source's claims. All changes
 A citation whose source is gone, or whose quoted words no longer stand once where they were, cannot be renewed: edit or remove it instead.
 
 Reading the reply: a changed citation gets a new id, so `edited` pairs its old id (`from`) with the new one (`to`). If a result is lost, repeat the identical call within the hour: it replays the saved result.
+
+**Example.** A memory says that the daily email goes out at 07:00, but cites nothing. The agent has checked the code and adds the line that sets the hour.
+
+```json
+{
+  "id": "mem_2abb943a74cabe7e",
+  "memory_revision": "mrv2_7aeab43749334eec4a62a19fb56bc801",
+  "add": [{"target_path": "app/jobs/email_digest.py", "target_quote": "SEND_HOUR = 7"}],
+  "model": "gpt-6.2-astra"
+}
+```
+
+Part of the reply:
+
+```jsonc
+{
+  "outcome": "updated",
+  "id": "mem_2abb943a74cabe7e",
+  "memory_revision": "mrv2_17e3c0d88d57705d451828554f3c8637",
+  "added": ["edge_75969a2814dac9a7"],
+  "active_citations": 1
+  // 1 more field
+}
+```
+
+The words of the memory stay the same. If someone changes `SEND_HOUR`, Daecore flags the memory, as it did in the example of [`recall`](#recall).
 
 <details>
 <summary>Input schema (Click to expand)</summary>

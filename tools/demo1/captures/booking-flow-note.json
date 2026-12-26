@@ -1,0 +1,26 @@
+{
+  "name": "booking-flow-note",
+  "story_time": "2026-11-13T11:20:00Z",
+  "agent": "claude-code",
+  "tool": "annotate_memory",
+  "arguments": {
+    "id": "mem_4cff850931e0edaa",
+    "memory_revision": "mrv2_86376b69da8f44c7d0205799974c3ef9",
+    "content": "On 2026-11-13 the flag was turned off for an hour. Bookings already made in the new flow stayed as they were; only new bookings went through the old one.",
+    "model": "Claude Opus 5.5"
+  },
+  "reply": {
+    "duration_ms": 155.8,
+    "outcome": "annotated",
+    "id": "mem_4cff850931e0edaa",
+    "memory_revision": "mrv2_d1d545b3e4feea0b8eb770f9937ac518",
+    "note_id": "note_537b8377f55f170e",
+    "active_notes": 1
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": []
+  }
+}

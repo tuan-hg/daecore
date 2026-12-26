@@ -1,0 +1,33 @@
+{
+  "name": "digest-hour-evidence",
+  "story_time": "2026-11-13T14:10:00Z",
+  "agent": "codex-mcp-client",
+  "tool": "update_citations",
+  "arguments": {
+    "id": "mem_2abb943a74cabe7e",
+    "memory_revision": "mrv2_7aeab43749334eec4a62a19fb56bc801",
+    "add": [
+      {
+        "target_path": "app/jobs/email_digest.py",
+        "target_quote": "SEND_HOUR = 7"
+      }
+    ],
+    "model": "gpt-6.2-astra"
+  },
+  "reply": {
+    "duration_ms": 82.2,
+    "outcome": "updated",
+    "id": "mem_2abb943a74cabe7e",
+    "memory_revision": "mrv2_17e3c0d88d57705d451828554f3c8637",
+    "added": [
+      "edge_75969a2814dac9a7"
+    ],
+    "active_citations": 1
+  },
+  "build": {
+    "version": "0.3.14",
+    "profile": "cpu.r4",
+    "profile_source": "unconfigured",
+    "models": []
+  }
+}
