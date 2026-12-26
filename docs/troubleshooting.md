@@ -106,7 +106,7 @@ chat message. Agent apps appear under
 
 Failed calls from the last 24 hours appear as **Agent tool errors**, grouped by
 tool. `daecore status -v` adds each group's error code, or
-`no error code recorded` for an older counter. They are past failures, not a
+`no error code recorded` when there is none. They are past failures, not a
 current fault.
 
 ## Installation and setup
@@ -691,11 +691,6 @@ retention and cleanup blockers. Missing evidence stays unknown.
   small maintenance steps that keep some free pages for later writes. Readers,
   writers, an unusually large write log or an oversized payload can defer those
   steps, and the housekeeping logs record why for shared payload catalogs.
-- A saved-memory database made by an earlier version cannot shrink this way.
-  `daecore update` rewrites it once, after saving its recovery copy, and compares
-  every row before it replaces the old file. If the rewrite cannot finish, for
-  example because the disk is full or another program has the database open, the
-  update keeps the old file and continues. The next update tries again.
 - Assurance databases are never rewritten automatically. When their format
   changes, old saved observations are unavailable until the next refresh.
 - Routine maintenance keeps retrying obsolete numbered index files, even without
@@ -765,9 +760,9 @@ writes stay in place.
 - If an import report is missing or damaged, open the same file with
   `daecore memory import FILE` and enter its code. Daecore restores the report
   from the encrypted result when available. Later edits stay in place.
-- An older import may have no protected result. If Daecore confirms that
-  the file was already imported, no retry is needed. The original counts
-  are unavailable. Keep the file and its code if you need that snapshot.
+- If Daecore says that the export was already imported and that the original
+  report cannot be verified, no retry is needed. The original counts are
+  unavailable. Keep the file and its code if you need that snapshot.
 - If the saved report belongs to a different export, keep both files.
   Check that you selected the intended export. If the conflict persists,
   report the export ID and error without sharing the file or its code.

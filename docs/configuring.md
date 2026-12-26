@@ -126,7 +126,7 @@ folder and below it, or `files = ["/*"]` for the folder's own files only.
 | `name` | string | Stable source name matching `^[a-z][a-z0-9_]{0,31}$`; unique within the workspace. |
 | `path` | string | One file or folder relative to the workspace root. |
 | `files` | list of strings | Required for a folder and refused for a file: the files the folder source takes, as `.gitignore` lines relative to that folder. |
-| `parser_options` | table | Options for reading the files: `title_field`, `date_field`, `lead_field`, `title_from_filename`, `date_from_filename`, `doc_title_from_first_h1` and `csv_rows_per_chunk`. The earlier `labels` and `chunking` options are reported and ignored. |
+| `parser_options` | table | Options for reading the files: `title_field`, `date_field`, `lead_field`, `title_from_filename`, `date_from_filename`, `doc_title_from_first_h1` and `csv_rows_per_chunk`. |
 
 A file and all its passages share one date, the first of these that holds a
 real day: the front matter's `date` field, or the field that `date_field`
@@ -253,16 +253,13 @@ intermediate edits. `daecore status` reports staged settings and pending work.
 | Change | Response |
 |---|---|
 | Comments, formatting, or explicitly writing an unchanged default | No rebuild. |
-| One workspace's sources, ignore or discovery policy | A cache-aware rebuild of that workspace. |
-| Global ignore or several workspace policies | A cache-aware rebuild across the affected installation. |
+| One workspace's sources, ignore or discovery policy | Daecore applies the new rules to the index in use. Files they leave out are removed. Files that are new, or whose reading options changed, are read. Nothing is rebuilt. |
+| Global ignore or several workspace policies | The same, for each enabled workspace. |
 | A setting in the catalogue above | The timing shown in its Takes effect column. |
 
-Automatic builds reuse compatible work and keep serving the last published
-index until a replacement has passed verification.
-
-- A later save during a build is kept for the next catch-up.
-- If repeated attempts fail, automatic rebuilding pauses with a reported reason;
-  fix it and run `daecore sync` to retry.
+- A later save while Daecore applies one is kept for the next catch-up.
+- If applying a change fails, Daecore tries again by itself, at most a minute
+  apart.
 - Edits made while the daemon is stopped are checked at the next start, and an
   unavailable workspace stays pending until it returns.
 - With automatic sync off, valid settings are still accepted and backed up,

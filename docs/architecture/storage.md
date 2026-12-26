@@ -112,15 +112,7 @@ using incremental vacuum:
   not block reference release.
 
 The saved-memory database returns its free pages after each hourly check of code
-references. One made by an earlier version has a layout without incremental
-vacuum, so `daecore update` rewrites it once:
-
-- The update saves its recovery copy first and refuses the rewrite while any
-  other process has the database open.
-- It writes a compact encrypted copy, compares the schema and every row with the
-  original and runs the full integrity check before the copy replaces it.
-- If any of that fails, the original stays in use and the next update tries
-  again.
+references.
 
 Assurance and erasure databases keep their free pages for reuse and are never
 rewritten automatically. Background observations record page

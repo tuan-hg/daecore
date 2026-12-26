@@ -50,9 +50,8 @@ rather than silently changing what it was given.
   passage of the embedding model: 1,024 tokens with the default model, counted
   as the model reads it. Longer text is refused with its token count; split it
   into one memory per claim, or keep the longer material in a source document.
-  A memory saved before this limit stays readable and correctable, and an exact
-  repeat of it is still accepted. If the model's tokenizer is missing, the save
-  asks you to finish setup or repair the models.
+  If the model's tokenizer is missing, the save asks you to finish setup or
+  repair the models.
 - **Citations.** A citation of a document, a passage, a source file or an
   imported memory must quote the words the claim rests on, as
   [citations preserve what was cited](documents.md#citations-preserve-what-was-cited)
@@ -326,9 +325,8 @@ a distinct return. Results after rank 20 and exact reads such as `browse`
 and `inspect` add nothing to these totals.
 
 Daecore records the return after writing the reply. An interrupted recording can
-leave a gap. Earlier versions recorded only confident replies, and earlier
-distinct returns keep the spacing rules in effect at the time. A delivery tells
-you what Daecore wrote, not whether the app used it.
+leave a gap. A delivery tells you what Daecore wrote, not whether the app used
+it.
 
 Each saved memory has its own history on this device:
 

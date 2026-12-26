@@ -29,8 +29,7 @@ remain subject to each host's own policy.
 | `~/.copilot/mcp-config.json` | The `mcpServers.daecore` connection, read by the CLI and the VS Code Agent Host |
 
 The CLI loads Daecore's instruction file beside your own
-`copilot-instructions.md`; setup only removes a Daecore section an earlier
-version placed in yours. Setup writes no project
+`copilot-instructions.md`. Setup writes no project
 `.github/copilot-instructions.md` files.
 
 With `COPILOT_HOME` set, the CLI's files are in that folder instead, and setup

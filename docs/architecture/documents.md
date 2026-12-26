@@ -322,7 +322,7 @@ The [link extractor](https://github.com/tuan-hg/daecore/blob/main/src/daecore/do
 records explicit Markdown, HTML and wiki links, plus supported path mentions,
 with their written form and position. Images and links inside code blocks do
 not become ordinary outgoing links. Paths found in plain prose are stored but
-not yet followed or counted, so naming a file near a paragraph does not create
+not followed or counted, so naming a file near a paragraph does not create
 a link to walk.
 
 The decoder carries [supported hyperlinks and anchors](../reference/document-formats.md#links-and-source-identifiers)
@@ -370,9 +370,7 @@ its claim rests on, and one without a quote is refused: a citation of a whole
 section or file would be flagged by any later edit to it. A records file, which
 keeps no text to quote, is cited whole. A passage that holds only lines the
 decoder wrote, such as a page heading, has no words to quote, so the agent cites
-its file or a heading instead. A citation saved without a quote only points at
-its file or heading: an edit there does not flag it, and it cannot be renewed
-until it is edited to quote the words.
+its file or a heading instead.
 
 Quote matching tolerates differences in whitespace and line endings. The words
 must still identify one span; an ambiguous match is refused with the matching

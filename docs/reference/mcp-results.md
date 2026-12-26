@@ -442,10 +442,8 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 - `pending` means a citation could not be judged yet: the index has not reached it,
   or its source file did not answer. Recall then reports `support` as
   `unavailable`.
-- A citation saved without a quote, as older versions allowed, only points at its
-  file or heading. An edit there does not flag it, and it cannot be renewed: edit
-  it to quote the words the claim rests on. A records file, which is cited whole,
-  reads `changed` when its content does.
+- A records file is cited whole, so its citation reads `changed` when its content
+  does.
 - A repair block cuts a path longer than 160 bytes and marks it
   `target_path_truncated` or `moved_to_truncated`; `inspect` shows the path
   whole.
@@ -655,10 +653,8 @@ Changed state, access or incompatible continuation data needs a fresh read. Do
 not join pages from different reads, or substitute a new memory that looks the
 same.
 
-Documents page by exact character offset. Kept memory bodies currently stay
-whole, including an oversized historical body alone. That whole-body behavior
-still needs qualification through each installed host: server byte checks do not
-prove what a host delivers to its model.
+Documents page by exact character offset. Kept memory bodies stay whole, and an
+oversized one comes alone on its page.
 
 Cancellations and erasures survive a supported restore, each under its own
 rules. A device transfer applies the receiving device's own and carries none

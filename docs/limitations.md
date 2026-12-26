@@ -169,7 +169,7 @@ needs macOS 15 or later, and Linux needs glibc 2.28 or later.
 
 Daecore's agent connection program and compiled core are built for those three
 systems only, so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine
-cannot complete setup yet. Apple silicon can use a Metal execution profile; Intel
+cannot complete setup. Apple silicon can use a Metal execution profile; Intel
 Macs cannot.
 
 The encrypted stores need a verified local filesystem and usable key storage:

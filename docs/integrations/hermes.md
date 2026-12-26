@@ -110,7 +110,7 @@ Hermes names itself `hermes-agent` when it connects. That is the name
 ## Hermes's own memory
 
 Hermes keeps its own notes in `memories/MEMORY.md` and `memories/USER.md` and
-loads them alongside Daecore. Daecore does not sync them yet, and it does not
+loads them alongside Daecore. Daecore does not sync them, and it does not
 take Hermes's memory-provider slot, so a provider you already use keeps working.
 
 ## Troubleshooting

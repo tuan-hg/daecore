@@ -360,10 +360,8 @@ lease and shut down after the candidate closes.
   changes. A managed
   launch reads those settings from the verified folder of the running
   program. A later switch cannot redirect an open chat to another helper.
-- Earlier installations can have a second name for the private Python.
-  The installer and the managed relay verify that both
-  names in that folder refer to the same file. An unknown extra link
-  blocks startup. A standalone command still requires a single link.
+- The private Python must have a single name on disk. The installer and
+  every start refuse a file that has a second one.
 - At startup, the executable gives the helper its own input pipe. The helper
   verifies both the embedded program and the generated file before loading
   code. It resolves the home, workspace switch and endpoint, then exits.
@@ -377,8 +375,7 @@ lease and shut down after the candidate closes.
   connection. A lost reply never authorizes a second tool execution.
 - Each connection uses a private random key when it asks for a conversation
   lease. If an answer goes missing, a fresh authenticated request can recover
-  that same lease until it expires or the relay releases it. Earlier relays
-  that omit the key can still connect.
+  that same lease until it expires or the relay releases it.
 - The service retains responsibility for permissions, workspace selection,
   tool effects and model calls. A passing comparison covers the tested
   connection behavior. Installed host, packaging, update and recovery

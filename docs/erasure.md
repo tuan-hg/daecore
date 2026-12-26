@@ -16,8 +16,7 @@ Copies managed outside Daecore are unaffected.
 This command does not erase:
 
 - query logs, which are encrypted per entry and kept until you delete them;
-- agent memory owned by its source, workspace documents, original host files or
-  host conversation histories.
+- agent memory owned by its source, workspace documents or original host files.
 
 Disconnect an agent memory source to remove its mirror, and use that source's
 own tools to remove its original files.

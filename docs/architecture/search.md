@@ -208,8 +208,7 @@ and the vectors are the same as with the whole table in GPU memory.
 With CUDA it also runs a faster version of its graph. That version combines
 operations and does most of the work in half precision: the numbers take half the
 space, and the card computes them faster. The vectors differ slightly from the
-original graph's. In a test with 970 questions, search found about as many useful
-passages, also in an index that holds vectors of both kinds.
+original graph's, and one index can hold both kinds.
 
 Each time the model loads, the card first computes a short text whose vector
 Daecore knows. The original graph runs instead on a card that gets a wrong

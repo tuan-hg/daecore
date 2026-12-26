@@ -134,8 +134,7 @@ tested against the current system and proved worse.
   limits and hard cuts remain safeguards where a natural boundary cannot fit.
 - **Semantic chunking:** a model would need another inference pass just to choose
   boundaries.
-- **Learned sentence boundaries:** also require a boundary model. A trial was
-  proposed but never run.
+- **Learned sentence boundaries:** also require a boundary model.
 - **Model-written context before each chunk:** requires generating extra text
   during indexing. Document titles and headings provide context without that step.
 - **Proposition or atomic-fact chunking:** requires a model to rewrite prose into

@@ -44,10 +44,9 @@ Daecore directly. See [Antigravity's context command](https://www.antigravity.go
 
 ## Troubleshooting
 
-- **`agy mcp list` rejects the configuration.** That command rejects comments
-  in CLI 1.3.5 and 1.5.12, while agent sessions in 1.3.5 loaded the same JSONC
-  file correctly. For a commented configuration, check the connection with an
-  agent `health` call instead.
+- **`agy mcp list` rejects the configuration.** That command rejects comments,
+  while agent sessions can load the same JSONC file. For a commented
+  configuration, check the connection with an agent `health` call instead.
 - **Daecore is absent.** Run `agy mcp list` to see the configured servers, then
   check the shared MCP path above and the user profile used to launch the CLI.
 - **The rule is not active.** Its YAML frontmatter controls loading: without
