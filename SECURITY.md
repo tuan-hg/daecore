@@ -3,7 +3,7 @@
 ## Supported versions
 
 Security fixes go into the latest release only. Run `daecore update` to move
-to it; [updating](docs/usage.md#updating-and-edited-host-files) covers what an
+to it; [updating](docs/install.md#updating) covers what an
 update replaces.
 
 ## Reporting a vulnerability

@@ -27,8 +27,8 @@ def test_first_use_recipe_is_package_then_setup(relative, install):
     assert 'pipx upgrade --install' not in text
 
 
-def test_quickstart_retains_unattended_setup_and_update_guidance():
-    text = (ROOT / 'docs/quickstart.md').read_text(encoding='utf-8')
+def test_the_install_guide_retains_unattended_setup_and_update_guidance():
+    text = (ROOT / 'docs/install.md').read_text(encoding='utf-8')
     assert 'daecore setup --host detected --yes' in text
     assert 'daecore update' in text
 
@@ -52,6 +52,7 @@ def test_guides_state_processing_and_sharing_boundaries(relative):
 @pytest.mark.parametrize('relative', [
     'README.md',
     'docs/quickstart.md', 'docs/usage.md', 'docs/reference/approvals.md',
+    'docs/install.md', 'docs/project-documents.md',
     'docs/integrations/README.md', 'docs/integrations/claude-code.md',
     'docs/integrations/codex.md', 'docs/integrations/copilot.md', 'docs/integrations/cursor.md',
     'docs/integrations/opencode.md', 'docs/integrations/antigravity.md',

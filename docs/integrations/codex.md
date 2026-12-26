@@ -54,7 +54,7 @@ server entries are kept. See [edited host files](../reference/approvals.md#edite
 
 Codex keeps its memory in local files once memories are turned on, so Daecore
 can keep a copy in sync. That is separate from this connection: setup asks
-which memory to connect. See [agent memory sync](../usage.md#agent-memory-sync).
+which memory to connect. See [agent memory sync](../agent-memory.md#agent-memory-sync).
 
 ## Troubleshooting
 
@@ -89,13 +89,13 @@ which memory to connect. See [agent memory sync](../usage.md#agent-memory-sync).
 > `config.toml`.
 
 Keep your other instructions and MCP servers. To remove Daecore itself, see
-[uninstalling](../usage.md#uninstalling).
+[uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - [Settings](../configuring.md#installation-wide-tables): the Codex approval
   policy.
 - Codex documentation: [MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),

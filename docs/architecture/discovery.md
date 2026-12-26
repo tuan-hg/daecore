@@ -146,6 +146,6 @@ row.
 To index a file discovery leaves out, declare it as a source; to drop a kept
 one, add an [ignore rule](../configuring.md#ignore-policy). The
 [CLI reference](../reference/cli.md#daecore-sources) describes the command, and
-[workspace documents](../usage.md#workspace-documents) shows it in use.
+[workspace documents](../project-documents.md#add-a-folder) shows it in use.
 
 [Documentation index](../README.md) · [Documents and indexing](documents.md)

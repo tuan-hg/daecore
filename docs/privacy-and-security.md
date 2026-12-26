@@ -19,7 +19,7 @@ disconnected it or left it unticked in setup.
   MCP host does not grant it.
 - Agent memory files stay owned by their source. Review the source's paths and
   sharing boundary before connecting it; see
-  [agent memory consent](usage.md#agent-memory-sync).
+  [agent memory consent](agent-memory.md#agent-memory-sync).
 - Workspace selection limits document results, including when requests come
   from different checkouts.
 - To check a memory that quotes source code, Daecore opens the quoted file in its

@@ -37,8 +37,14 @@ list the published versions.
 
 ## Guides
 
-- [Everyday use](usage.md): how agents recall, remember and correct decisions,
-  plus documents, memory sync, status, updates and uninstalling.
+- [Everyday use](usage.md): how agents recall, remember and correct decisions, and
+  how to check their work.
+- [Adding project documents](project-documents.md): what is indexed, how to choose,
+  and how to write documents that search finds.
+- [Working with your agent's own memory](agent-memory.md): what belongs where, and
+  how the notes of Claude Code and Codex stay in sync.
+- [Installing, updating and removing](install.md): other installers, setup by an
+  agent or a script, updates and removal.
 - [Settings](configuring.md): the settings file, which files
   each workspace includes, and ignore rules.
 - [Troubleshooting](troubleshooting.md): find a problem by its symptom.
@@ -47,14 +53,12 @@ list the published versions.
 - [Moving to another device](moving.md): export saved memories and add them on
   another device, or move Daecore's folder.
 - [Erasing memory](erasure.md): preview and confirm permanent removal.
-- [Writing retrievable documents](usage.md#writing-retrievable-documents): focused
-  notes with useful context.
 
 ## Reference
 
 - [CLI](reference/cli.md): every command and option.
 - [MCP tools](reference/mcp-tools.md): every tool your agents can call.
-- [MCP reply contracts](reference/mcp-results.md): how agents select records and
+- [Tool replies](reference/mcp-results.md): how agents select records and
   read replies.
 - [Environment variables](reference/environment.md)
 - [Document formats and extraction limits](reference/document-formats.md)
@@ -64,12 +68,12 @@ list the published versions.
 
 - [How Daecore works](how-daecore-works.md): what it holds, the life of one
   memory, and the words these pages use.
-- [Why Daecore works this way](design-decisions.md) explains why agents choose
+- [Design principles](design-decisions.md) explains why agents choose
   what to remember and how Daecore keeps past decisions open to review.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,
   keys, logs and retained copies.
 - [Limitations](limitations.md): tested systems and what Daecore does not do.
-- [Evaluation and evidence](evaluation.md): what the published model measurements
+- [Evaluation](evaluation.md): what the published model measurements
   cover and how to read them.
 - [Architecture](architecture/README.md)
   - [How search works](architecture/search.md): scope, ranking, fallbacks and
@@ -89,6 +93,7 @@ list the published versions.
 
 - [Tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
 - [Installed verification](https://github.com/tuan-hg/daecore/blob/main/docs/development/installed-verification.md)
+- [Storage internals](https://github.com/tuan-hg/daecore/blob/main/docs/development/storage-internals.md)
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
 - [Dependency updates](https://github.com/tuan-hg/daecore/blob/main/docs/development/dependencies.md)
 - [Releasing](https://github.com/tuan-hg/daecore/blob/main/docs/development/releasing.md)

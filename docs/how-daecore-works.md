@@ -102,7 +102,7 @@ recorded with Daecore, and the texts are shortened.
   never rewrites, merges or retires a saved memory on its own.
 - **You decide what Daecore reads and what is erased.** You connect the agent
   apps and add the folders. Adding a folder also
-  [connects that project's Claude Code memory](usage.md#agent-memory-sync); for
+  [connects that project's Claude Code memory](agent-memory.md#agent-memory-sync); for
   other agent memory, setup asks. [Erasing](erasure.md) is a command that asks
   you first. An agent can undo a correction, which removes only the text that the
   correction made.
@@ -115,7 +115,7 @@ provider decide what happens to it then. See
 
 - [Quickstart](quickstart.md): install Daecore and check a first memory.
 - [Everyday use](usage.md): what agents do during a task, and how you check it.
-- [Why Daecore works this way](design-decisions.md): the reasons behind the design.
+- [Design principles](design-decisions.md): the reasons behind the design.
 - [Architecture](architecture/README.md): the running parts, search, memory and
   storage in detail.
 - [What to expect](../README.md#what-to-expect): systems, memory and disk space.

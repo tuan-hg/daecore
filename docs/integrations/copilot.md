@@ -78,13 +78,13 @@ and [memory in VS Code](https://code.visualstudio.com/docs/agents/run/memory).
 3. Remove the `mcpServers.daecore` entry from each MCP file setup manages.
 
 Keep your other servers. To remove Daecore itself, see
-[uninstalling](../usage.md#uninstalling).
+[uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - Copilot CLI documentation:
   [custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions),
   [MCP servers](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers)

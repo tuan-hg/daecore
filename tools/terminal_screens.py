@@ -344,11 +344,11 @@ STILLS = (
     Still('doctor', 'docs/troubleshooting.md', 'daecore doctor',
           'daecore doctor lists nine areas. Eight pass. Backups & recovery failed because no verified backup exists, and '
           'the row beneath it gives the fix.', _doctor),
-    Still('sources', 'docs/usage.md', 'daecore sources',
+    Still('sources', 'docs/project-documents.md', 'daecore sources',
           'daecore sources lists the workspaces cedar and handbook with their searchable files and passages. In cedar, '
           'notes/scan.pdf was left out because it has no text layer, and the row beneath it gives the fix. The connected '
           'Claude Code and Codex memory follows.', _sources),
-    Still('update', 'docs/usage.md', 'daecore update',
+    Still('update', 'docs/install.md', 'daecore update',
           'daecore update has finished. Its rows run from Installed to Daecore restarted. Then come the logo with the '
           'change from v0.3.13 to v0.3.14, Updated, and a link to the release notes.', _update),
     Still('memory-export', 'docs/moving.md', 'daecore memory export E:/',

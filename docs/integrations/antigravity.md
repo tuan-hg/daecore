@@ -63,12 +63,12 @@ Daecore directly. See [Antigravity's context command](https://www.antigravity.go
 2. Remove the `mcpServers.daecore` entry from `mcp_config.json`.
 
 Keep your other servers and settings. To remove Daecore itself, see
-[uninstalling](../usage.md#uninstalling).
+[uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - Antigravity documentation: [rules](https://antigravity.google/docs/rules/)
   and [MCP](https://antigravity.google/docs/mcp?tab=cli).

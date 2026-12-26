@@ -132,7 +132,7 @@ daecore setup
 pipx installs Daecore on the Python it runs on. If that Python is older than 3.12,
 use `pipx install --python 3.14 --fetch-python=missing daecore` with pipx 1.12 or
 later. Use one installer at a time; the
-[quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#switching-installers)
+[install guide](https://github.com/tuan-hg/daecore/blob/main/docs/install.md#switching-installers)
 covers switching.
 
 </details>
@@ -313,7 +313,10 @@ agents are separate.
 |---|---|
 | Understand the basic ideas | [How Daecore works](https://github.com/tuan-hg/daecore/blob/main/docs/how-daecore-works.md) |
 | Install and make the first connection | [Quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md) |
-| Manage memory, add documents, sync and update | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
+| See how agents use memory, and check their work | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
+| Add project documents | [Adding project documents](https://github.com/tuan-hg/daecore/blob/main/docs/project-documents.md) |
+| Sync Claude Code's and Codex's own notes | [Working with your agent's own memory](https://github.com/tuan-hg/daecore/blob/main/docs/agent-memory.md) |
+| Update, switch installers or remove Daecore | [Installing, updating and removing](https://github.com/tuan-hg/daecore/blob/main/docs/install.md) |
 | Change settings | [Settings](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md) |
 | Find a problem by its symptom | [Troubleshooting](https://github.com/tuan-hg/daecore/blob/main/docs/troubleshooting.md) |
 | Back up and restore memories | [Backing up and restoring memory](https://github.com/tuan-hg/daecore/blob/main/docs/backup.md) |

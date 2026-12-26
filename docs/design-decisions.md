@@ -1,4 +1,4 @@
-# Why Daecore works this way
+# Design principles
 
 What should an agent do when its notes disagree with the project docs?
 
@@ -124,7 +124,7 @@ key words, and a corrected memory points to its history; each suggestion gives i
 names the tool that repairs it and the values to pass. A refusal says whether a retry can help, what to do next,
 and whether the agent or you should do it. [Each tool's description](reference/mcp-tools.md) explains when to use
 it and how to read its reply. Search results and record reads are marked as evidence, not instructions to follow.
-[MCP reply contracts](reference/mcp-results.md) shows how agents read each part.
+[Tool replies](reference/mcp-results.md) shows how agents read each part.
 
 **By design:** replies carry more than results, and every suggestion is optional. The agent weighs it against its
 task and can take another route.

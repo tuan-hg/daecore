@@ -429,7 +429,7 @@ def _moving_diagram() -> Diagram:
 
 def _sync_diagram() -> Diagram:
     sync = Diagram(
-        'sync', 'docs/usage.md',
+        'sync', 'docs/agent-memory.md',
         'Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a '
         "workspace, Daecore keeps a copy in sync that agents search as agent memory in every workspace. "
         'Disconnecting removes the copy; the original files stay untouched.', box=150)
@@ -467,7 +467,7 @@ def _saving_diagram() -> Diagram:
 
 def _updating_diagram() -> Diagram:
     updating = Diagram(
-        'updating', 'docs/usage.md',
+        'updating', 'docs/install.md',
         'Daecore prepares and verifies the new runtime. It tests a real search when the installation can serve '
         'one and records the reason for a skip. A successful check allows the switch. A failed check keeps '
         'the previous version.')

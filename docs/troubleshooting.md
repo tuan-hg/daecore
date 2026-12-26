@@ -120,7 +120,7 @@ current fault.
    it again; reopening only its terminal is not enough.
 2. In PowerShell, `Get-Command daecore -All` shows competing commands. If more
    than one installation remains, follow
-   [switching installers](quickstart.md#switching-installers).
+   [switching installers](install.md#switching-installers).
 3. To diagnose without the command, run Python from Daecore's tool environment,
    using the path uv or pipx reported rather than a system Python. In
    PowerShell, replace the quoted path first:

@@ -38,7 +38,7 @@ instead. Setup adds no section to your `CLAUDE.md`, does not change
 
 Claude Code keeps its memory in local files, so Daecore can keep a copy in sync.
 That is separate from this connection: setup asks which memory to connect. See
-[agent memory sync](../usage.md#agent-memory-sync).
+[agent memory sync](../agent-memory.md#agent-memory-sync).
 
 ## Troubleshooting
 
@@ -65,12 +65,12 @@ That is separate from this connection: setup asks which memory to connect. See
 3. Delete the `skills/daecore-management/` folder. The next `daecore setup`
    writes it again.
 
-To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
+To remove Daecore itself, see [uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - Claude Code documentation: [MCP](https://code.claude.com/docs/en/mcp) and
   [memory and rules](https://code.claude.com/docs/en/memory).

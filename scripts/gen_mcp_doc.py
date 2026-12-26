@@ -55,7 +55,7 @@ def render(tools=None) -> str:
         'Each entry preserves the description and complete input schema served in the tool list. '
         'See the [quickstart](../quickstart.md) to connect your agent.', '',
         'Read the connected server\'s tool list for its current schema.', '',
-        'See [reply contracts](mcp-results.md) for result discovery, omission rules, '
+        'See [tool replies](mcp-results.md) for result discovery, omission rules, '
         'reviewed-state tokens and recovery.', '',
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',
         'When a call is refused, see the [refusal codes](#refusal-codes).', '',

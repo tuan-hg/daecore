@@ -75,13 +75,13 @@ directly to Daecore. See [OpenCode's home memory implementation](https://github.
 2. Delete `daecore-continuity.md`.
 
 Keep your other entries and rules. To remove Daecore itself, see
-[uninstalling](../usage.md#uninstalling).
+[uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - OpenCode documentation: [configuration](https://opencode.ai/docs/config/),
   [instructions](https://opencode.ai/docs/instructions/) and
   [MCP servers](https://opencode.ai/docs/mcp-servers/).

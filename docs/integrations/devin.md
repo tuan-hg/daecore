@@ -101,13 +101,13 @@ Devin CLI agent can save directly to Daecore. See [Devin Memory and Dreaming](ht
    To stop importing it, set that tool to `false` under `read_config_from` in
    `config.json`.
 
-To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
+To remove Daecore itself, see [uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - Devin documentation: [rules](https://docs.devin.ai/cli/extensibility/rules),
   [MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
   and [configuration import](https://docs.devin.ai/cli/reference/configuration/read-config-from).

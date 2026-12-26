@@ -1,4 +1,4 @@
-# Connect your agents
+# Connecting agents
 
 Connect Claude Code and Codex to the same Daecore installation and either can
 look up a decision the other saved. Every connected agent can use that shared
@@ -75,7 +75,7 @@ where its memory lives.
 
 > [!NOTE]
 > Connecting a host alone does not sync its memory; see
-> [agent memory sync](../usage.md#agent-memory-sync).
+> [agent memory sync](../agent-memory.md#agent-memory-sync).
 
 ## How agents are named
 
@@ -228,7 +228,7 @@ its own content:
 - When a release retires a managed file, refresh and uninstall use the recorded
   target list to remove Daecore's content while keeping your surrounding text.
 
-See [updating and edited files](../usage.md#updating-and-edited-host-files)
+See [updating and edited files](../install.md#updating)
 and [approval rules](../reference/approvals.md#edited-host-files). The host
 pages list the exact paths; do not use a project-local file as a substitute for
 a user-level connection.
@@ -241,5 +241,5 @@ servers. A later setup can reconnect that host.
 
 - [Quickstart](../quickstart.md#3-check-the-connection-and-first-memory): check
   the connection and a first memory.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - [MCP tools](../reference/mcp-tools.md): every tool your agents can call.

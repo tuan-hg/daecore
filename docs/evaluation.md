@@ -1,4 +1,4 @@
-# Evaluation and evidence
+# Evaluation
 
 This page explains what Daecore's published measurements show and how to read
 them. The model cards report component measurements and their limits: read the

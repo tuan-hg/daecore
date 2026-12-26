@@ -6,7 +6,7 @@ Each entry preserves the description and complete input schema served in the too
 
 Read the connected server's tool list for its current schema.
 
-See [reply contracts](mcp-results.md) for result discovery, omission rules, reviewed-state tokens and recovery.
+See [tool replies](mcp-results.md) for result discovery, omission rules, reviewed-state tokens and recovery.
 
 **Tools:** [`annotate_memory`](#annotate_memory) · [`browse`](#browse) · [`correct_memory`](#correct_memory) · [`explore_link`](#explore_link) · [`fetch_stats`](#fetch_stats) · [`health`](#health) · [`inspect`](#inspect) · [`recall`](#recall) · [`recent_context`](#recent_context) · [`remember`](#remember) · [`revert_correction`](#revert_correction) · [`update_citations`](#update_citations)
 

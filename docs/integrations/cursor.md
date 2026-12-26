@@ -82,13 +82,13 @@ directly.
 4. Remove the `mcpServers.daecore` entry from `mcp.json`.
 
 Keep your other hooks, rules and MCP servers. To remove Daecore itself, see
-[uninstalling](../usage.md#uninstalling).
+[uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - Grok Build documentation: [MCP](https://docs.grok.com/build/agents-window/mcp),
   [hooks](https://docs.grok.com/build/agents-window/hooks) and the terminal
   app's [rules](https://docs.grok.com/build/features/project-rules).

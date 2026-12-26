@@ -517,7 +517,7 @@ Every indexed document counts as current: to keep a document out of search,
 ignore it. When an agent walks links from a decoded document, each item carries
 its `source_document` details and the document's recorded state. For source
 structure that retrieves well, see
-[writing retrievable documents](../usage.md#writing-retrievable-documents); for
+[writing retrievable documents](../project-documents.md#writing-retrievable-documents); for
 how the resulting files and pointers are protected, continue with
 [storage and recovery](storage.md).
 

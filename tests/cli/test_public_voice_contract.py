@@ -126,7 +126,7 @@ def test_shipped_agent_instructions_use_neutral_professional_voice() -> None:
 # Only the opening of the design page gives the author's own account.
 # The rest of that page and the entire README use the neutral voice.
 _AUTHOR_SECTIONS = {
-    'docs/design-decisions.md': '# Why Daecore works this way',
+    'docs/design-decisions.md': '# Design principles',
 }
 _THIRD_PERSON_AUTHOR = re.compile(r'\bthe maintainer\b', re.IGNORECASE)
 

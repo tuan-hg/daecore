@@ -24,7 +24,7 @@ if str(SRC) not in sys.path:
 
 from daecore import envconf  # noqa: E402
 
-HEADER = '''# DAECORE_* environment variables
+HEADER = '''# Environment variables
 
 Generated from `daecore.envconf.REGISTRY` by `scripts/gen_env_vars_doc.py`.
 Do not edit by hand — re-run the generator after changing the registry.

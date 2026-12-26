@@ -51,7 +51,7 @@ Connecting a new agent memory source needs separate approval:
   [the exact actions shown by sources](#source-connections).
 - Sources you disconnected stay out unless you explicitly reconnect them.
 - The one exception is Claude Code memory for a registered workspace, which
-  [connects by itself](../usage.md#agent-memory-sync) at the next sync unless you
+  [connects by itself](../agent-memory.md#agent-memory-sync) at the next sync unless you
   disconnected it or left it unticked in setup.
 
 ### Plan files
@@ -187,7 +187,7 @@ daecore sync disconnect SOURCE --yes --json
 ```
 
 `--json` selects output format, not approval. Disconnection removes Daecore's
-mirror without changing original files. See [agent memory consent](../usage.md#agent-memory-sync).
+mirror without changing original files. See [agent memory consent](../agent-memory.md#agent-memory-sync).
 
 ## Corrections and moves
 
@@ -203,7 +203,7 @@ mirror without changing original files. See [agent memory consent](../usage.md#a
 Ordinary `daecore uninstall` uses yes/no approval and accepts `--yes` for a
 script. It removes the installation while retaining its encrypted memory bundle.
 Purge also removes that bundle and its key material, so it requires the exact
-confirmation token `PURGE`. Read [what uninstall removes](../usage.md#uninstalling)
+confirmation token `PURGE`. Read [what uninstall removes](../install.md#uninstalling)
 first, then preview the purge:
 
 ```bash

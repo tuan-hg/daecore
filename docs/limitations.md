@@ -194,7 +194,7 @@ wheel it also needs the core build toolchain; see
 
 ## Related pages
 
-- [Everyday use](usage.md): saving, searching, documents and updates.
+- [Everyday use](usage.md): how agents recall, remember and correct.
 - [Privacy and security](privacy-and-security.md): what stays local and what
   agents receive.
 - [Evaluation](evaluation.md): what the published measurements show.

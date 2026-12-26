@@ -133,13 +133,13 @@ take Hermes's memory-provider slot, so a provider you already use keeps working.
 2. Remove `mcp_servers.daecore` and `_daecore_setup` from `config.yaml`.
 3. Delete `skills/daecore-management/`.
 
-To remove Daecore itself, see [uninstalling](../usage.md#uninstalling).
+To remove Daecore itself, see [uninstalling](../install.md#uninstalling).
 
 ## Related pages
 
 - [Connecting agents](README.md): what every agent shares, and how setup manages
   its files.
-- [Everyday use](../usage.md): saving, searching, documents and updates.
+- [Everyday use](../usage.md): how agents recall, remember and correct.
 - Hermes documentation covers [context files](https://hermesagent.com/docs/user-guide/features/context-files),
   [MCP configuration](https://hermesagent.com/docs/reference/mcp-config-reference)
   and [running multiple agents](https://hermesagent.com/docs/user-guide/profiles).

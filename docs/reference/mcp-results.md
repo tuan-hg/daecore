@@ -1,4 +1,4 @@
-# MCP reply contracts
+# Tool replies
 
 This reference describes how Daecore's tool replies are shaped and how to read
 them, for agents and for code that parses them. Daecore returns one compact JSON

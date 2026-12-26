@@ -40,49 +40,9 @@ irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex
 
 Then open a new terminal and continue with `daecore setup` in step 2.
 
-To install it yourself, use uv unless pipx is already part of your setup; uv
-works even on a machine without Python. On Windows, install it in PowerShell with
-[WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
-
-```powershell
-winget install --exact --id astral-sh.uv
-```
-
-On macOS or Linux, use its standalone installer, or `brew install uv` if you use
-Homebrew:
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-Reopen the terminal and run `uv --version`; you should see a version number. The
-[uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
-lists other ways to install it.
-
-<details open>
-<summary>Use pipx instead</summary>
-
-Check `pipx --version`; automatic Python downloads need pipx 1.12 or later. To
-install pipx from an existing Python, run:
-
-```powershell
-py -m pip install --user --upgrade pipx
-py -m pipx ensurepath
-```
-
-If Python itself is missing, install a 64-bit Python 3.12 or newer first, such
-as 3.14, then run the commands above:
-
-```powershell
-winget install --exact --id Python.Python.3.14 --architecture x64
-```
-
-The [Python Windows installer](https://www.python.org/downloads/windows/) is
-another option. Reopen the terminal afterwards. The
-[pipx guide](https://pipx.pypa.io/latest/how-to/install-pipx.html) covers other
-methods and PATH problems.
-
-</details>
+To install uv or pipx yourself, see
+[other ways to install](install.md#other-ways-to-install). An agent or a script
+can also [do the setup for you](install.md#agent-assisted-and-unattended-setup).
 
 ## 2. Install the release and run setup
 
@@ -279,86 +239,19 @@ Automatic sync then follows the workspace's files and connected agent memory.
 | Check the service and indexing | `daecore status` |
 | Diagnose a problem | `daecore doctor`, then follow the fix it reports; Doctor reports problems and does not repair them |
 | See which memories need attention | `daecore memory health` |
-| Update | `daecore update`; open agent sessions usually keep working. See [open sessions](integrations/README.md#sessions-open-during-an-update) and [updates](usage.md#updating-and-edited-host-files) |
+| Update | `daecore update`; open agent sessions usually keep working. See [open sessions](integrations/README.md#sessions-open-during-an-update) and [updates](install.md#updating) |
 | Check Daecore's sections in your agent apps' files | `daecore setup --check` |
-| Remove Daecore | `daecore uninstall --dry-run` first; see [uninstalling](usage.md#uninstalling) |
+| Remove Daecore | `daecore uninstall --dry-run` first; see [uninstalling](install.md#uninstalling) |
 
-## Switching installers
+<a name="switching-installers"></a><a name="agent-assisted-and-unattended-setup"></a>
 
-Keep Daecore's folder and remove only the old package. uv and pipx may share the
-same command directory, so uninstall the old package **before** installing
-through the other. This is not `daecore uninstall`, which removes your agent
-connections and the managed runtime.
-
-**pipx to uv:**
-
-```bash
-pipx uninstall daecore
-uv tool install daecore
-daecore setup --refresh-templates
-daecore setup --check
-```
-
-**uv to pipx:**
-
-```bash
-uv tool uninstall daecore
-pipx install daecore
-daecore setup --refresh-templates
-daecore setup --check
-```
-
-Reopen the terminal if its PATH needs updating, then start fresh agent sessions
-and check `health` and a saved memory. The refresh keeps your selected agents and
-updates their startup commands. If installing the new package fails, Daecore's
-folder remains; reinstall through the previous installer and refresh its
-connections. In PowerShell, `Get-Command daecore -All` shows competing commands;
-do not overwrite a launcher you don't recognize just to silence a conflict.
-
-Use `daecore update` for ordinary updates: replacing the package's launcher alone
-does not update the runtime your agents use.
-
-## Agent-assisted and unattended setup
-
-An agent that can run local commands can help with installation. Paste:
-
-```text
-Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
-machine. Daecore is a local memory that my AI agents share. Follow its
-quickstart, and these steps where they say more:
-https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
-
-1. Skip this step if `daecore --version` works. Otherwise install the
-   `daecore` command as the quickstart describes, with uv unless I already
-   use pipx. If your shell then cannot find `daecore`, its PATH is stale:
-   run the command by its full path, and do not install it again.
-2. Ask me which supported agents to connect (`daecore setup --help` lists them),
-   tell me what setup will change, and wait for my approval.
-3. Run setup with one `--host` per agent, such as
-   `daecore setup --host claude --host codex --yes`. Leave memory sync
-   and workspaces for me to decide later.
-4. Setup downloads large models, so give it a long timeout. If it is cut
-   off or does not finish, do what any `fix:` line says and run the same
-   command again; it continues from the steps that finished.
-5. Report whether setup ended with "Ready on this device", and any check
-   that did not pass. Then tell me to start a new session in each connected
-   agent and ask it to call Daecore's `health` tool.
-```
-
-Your agent's approval and sandbox rules still apply. For a script or an agent
-running tools, this approves setup for the agents it detects:
-
-```bash
-daecore setup --host detected --yes
-```
-
-It grants no permission to sync agent memory. Review the
-[unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
-before adding flags or a plan file.
+To change between uv and pipx, see
+[switching installers](install.md#switching-installers).
 
 ## Next steps
 
 - [How Daecore works](how-daecore-works.md): the basic ideas on one page.
-- [Everyday use](usage.md): saving, searching, documents, agent memory and updates.
+- [Adding project documents](project-documents.md): what is indexed, and how to choose.
+- [Everyday use](usage.md): how agents recall, remember and correct.
 - [Agent guides](integrations/README.md): what setup changes in each agent app.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.
