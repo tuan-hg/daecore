@@ -227,15 +227,15 @@ def revert():
 
 
 def backup():
-    """`daecore memory backup`: a checked snapshot of memory and settings."""
+    """`daecore memory backup`: a checked snapshot of memory and health records."""
     from daecore.cli.commands.memory.backup import BackupOutcome, _finish_backup
 
     destination = Path(r'D:\backups\daecore')
     with term.lifecycle(f'Backing up to {destination}', stream=sys.stdout,
                         verdicts={'failed': 'Backup did not finish'}) as flow:
         flow.stage('resolved', 'Checking the backup folder', detail=str(destination))
-        flow.stage('apply', 'Saving memory and settings', detail='encrypted; search indexes are left out')
-        with term.task('Copying memory and settings', stream=sys.stdout) as task:
+        flow.stage('apply', 'Saving memory and health records', detail='encrypted; search indexes are left out')
+        with term.task('Copying memory and health records', stream=sys.stdout) as task:
             task.stop('ok', detail='copied and checked')
         _finish_backup(BackupOutcome(ok=True, destination=destination, detail='', project_count=1,
                                      record_count=1204, meta_included=True), flow=flow)

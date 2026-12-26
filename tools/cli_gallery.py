@@ -402,7 +402,7 @@ def live():
     with (term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow,
           update_progress.numbered(flow)):
         for step, detail in ((update_progress.CHECK, None), (update_progress.PAUSE, 'waiting for running work to finish'),
-                             (update_progress.SAVE, 'memories and settings'), (update_progress.SAVE, 'search index'),
+                             (update_progress.SAVE, 'memories'), (update_progress.SAVE, 'search index'),
                              (update_progress.PREPARE, 'search index')):
             update_progress.show(step, detail)
             time.sleep(2.0)

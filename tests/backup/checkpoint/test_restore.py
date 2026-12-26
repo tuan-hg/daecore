@@ -285,7 +285,7 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
     restore_plan = engine.plan_explicit_restore(checkpoint)
     rows, attention = _restore_review(restore_plan)
 
-    assert dict(rows)["Holds"] == "no memory records or settings"
+    assert dict(rows)["Holds"] == "no memory or health records"
     assert attention == ["This checkpoint holds no memory: restoring it leaves this installation empty."]
 
 

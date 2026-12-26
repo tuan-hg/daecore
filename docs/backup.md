@@ -75,8 +75,7 @@ It leaves out:
 - the query logs.
 
 > [!NOTE]
-> The backup and restore commands say "settings" for the health records. To keep
-> a copy of `daecore.toml`, copy that file yourself.
+> To keep a copy of your settings, copy `daecore.toml` yourself.
 
 ## Make a backup yourself
 
@@ -128,8 +127,7 @@ stops if it cannot.
    checks the whole backup, shows what it holds and what it would replace, and
    ends with **Preview only**.
 
-2. Restore it. Choose the same backup, read the review and approve. The question
-   says "memory and settings", but your `daecore.toml` is not changed.
+2. Restore it. Choose the same backup, read the review and approve.
 
    ```bash
    daecore memory restore

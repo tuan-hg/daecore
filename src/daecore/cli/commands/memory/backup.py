@@ -197,8 +197,8 @@ def cmd_backup(args) -> int:
     with term.lifecycle(f'Backing up to {destination.absolute()}', stream=sys.stdout,
                         verdicts={'failed': 'Backup did not finish'}) as flow:
         flow.stage('resolved', 'Checking the backup folder', detail=str(destination))
-        flow.stage('apply', 'Saving memory and settings', detail='encrypted; search indexes are left out')
-        with term.task('Copying memory and settings', stream=sys.stdout) as task:
+        flow.stage('apply', 'Saving memory and health records', detail='encrypted; search indexes are left out')
+        with term.task('Copying memory and health records', stream=sys.stdout) as task:
             outcome = _run_backup(config, destination, machine=False)
             # A failure is told once, on this row, with its fix.
             task.stop('ok' if outcome.ok else 'fail', detail='copied and checked' if outcome.ok else outcome.detail,
@@ -206,11 +206,11 @@ def cmd_backup(args) -> int:
         return _finish_backup(outcome, flow=flow)
 
 
-def _held(records: int, settings: bool) -> str:
+def _held(records: int, health: bool) -> str:
     """What a checkpoint holds, as its plan and verdicts say it."""
-    if not records and not settings:
-        return 'no memory records or settings'
-    return term.count(records, 'memory record') + (' and the settings' if settings else '')
+    if not records and not health:
+        return 'no memory or health records'
+    return term.count(records, 'memory record') + (" and Daecore's health records" if health else '')
 
 
 def _finish_backup(outcome: BackupOutcome, *, flow) -> int:
@@ -238,7 +238,7 @@ def _restore_review(plan, *, config=None) -> tuple[list[tuple[str, str]], list[s
         ('Taken', term.format_when(plan.created_at)),
         ('Holds', _held(plan.record_count, plan.meta_included)),
         ('Installation', str(plan.destination_home)),
-        ('Replaces', 'all its memory and settings, as one unit'),
+        ('Replaces', 'all its memory and health records, as one unit'),
         # Without a store's own erasure record, only the record of erasures keeps erased memory erased.
         ('Erased memory', 'stays erased only if the record of erasures still lists it'
          if _erasure_floor_unknown(plan) else 'stays erased'),
@@ -527,7 +527,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
         term.review(*review, stream=sys.stdout)
 
         decision = ask(flow, lambda: approve_binary(
-            prompt=("Replace this installation's memory and settings with the checkpoint from "
+            prompt=("Replace this installation's memory and health records with the checkpoint from "
                     f'{term.format_when(plan.created_at)}?'),
             assume_yes=assume_yes,
             dry_run=False,
@@ -537,8 +537,8 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             close_unapproved(flow, decision, title=_UNFINISHED, unchanged=_UNCHANGED)
             return exit_codes.FAILED
 
-        flow.stage('apply', 'Restoring memory and settings', detail='if a step fails, the current memory is put back')
-        with term.task('Replacing memory and settings', stream=sys.stdout) as task:
+        flow.stage('apply', 'Restoring memory and health records', detail='if a step fails, the current memory is put back')
+        with term.task('Replacing memory and health records', stream=sys.stdout) as task:
             outcome = _run_restore(config, engine, plan, machine=False)
             # A failure is told once, on this row, with its fix.
             task.stop('ok' if outcome.ok else 'fail', detail='checked and applied' if outcome.ok else outcome.detail,

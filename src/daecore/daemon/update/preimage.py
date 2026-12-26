@@ -53,7 +53,7 @@ def capture(config, journal: update_journal.Journal, fence, *, next_phase) -> No
     # Only the exclusive fence reaches this branch; no candidate mutation is
     # permitted before both the verified checkpoint and sealed preimage exist.
     capture_predecessor(journal, fence)
-    update_progress.show(update_progress.SAVE, 'memories and settings')
+    update_progress.show(update_progress.SAVE, 'memories')
     crashpoint("update-before-checkpoint")
     key = resolve_master(config=config).key
     with measure_update_step('checkpoint', update_id=journal.id):

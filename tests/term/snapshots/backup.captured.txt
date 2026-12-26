@@ -1,4 +1,4 @@
 Backing up to D:\backups\daecore
 
 ✓ Backup saved · <t>
-  1,204 memory records and the settings; search indexes are left out, since a restore rebuilds them
+  1,204 memory records and Daecore's health records; search indexes are left out, since a restore rebuilds them

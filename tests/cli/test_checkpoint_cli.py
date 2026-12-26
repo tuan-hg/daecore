@@ -15,7 +15,7 @@ from daecore.config import ResourcesConfig
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 from tests.term.shape import closing_verdicts, shape
 
-PLAN_REVIEW = ([("Taken", "14 Oct"), ("Holds", "2 memory records and the settings")], [])
+PLAN_REVIEW = ([("Taken", "14 Oct"), ("Holds", "2 memory records and Daecore's health records")], [])
 
 
 def _backup_args(tmp_path, **overrides):
@@ -104,7 +104,7 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     assert config is not None
     out = capsys.readouterr().out
     assert str(backup_dir) in out
-    assert "2 memory records and the settings; search indexes are left out" in out
+    assert "2 memory records and Daecore's health records; search indexes are left out" in out
     assert sum(line.startswith("Backing up to ") for line in out.splitlines()) == 1
     assert sum(v.startswith("Backup saved —") for v in closing_verdicts(out)) == 1
 
@@ -167,7 +167,7 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
     assert rc == exit_codes.FAILED
     # The flow tells the failure once, on its row, with the fix beneath it.
     rows = [line for line in captured.out.splitlines() if "snapshot could not be verified" in line]
-    assert len(rows) == 1 and rows[0].startswith("  ✗ Copying memory and settings")
+    assert len(rows) == 1 and rows[0].startswith("  ✗ Copying memory and health records")
     assert "fix:" in captured.out
     assert closing_verdicts(captured.out) == ["Backup did not finish — No backup was written"]
     assert "ERROR:" not in captured.out + captured.err
@@ -251,7 +251,7 @@ def test_cmd_restore_replaces_canonical_state_then_reports_the_index(
     assert calls == [(config, checkpoint)]
     output = capsys.readouterr().out
     index = 'search index rebuilt with 14 passages' if index_rebuilt else 'search index not rebuilt'
-    assert closing_verdicts(output) == [f"Memory restored — 2 memory records and the settings; {index}"]
+    assert closing_verdicts(output) == [f"Memory restored — 2 memory records and Daecore's health records; {index}"]
     for label, value in PLAN_REVIEW[0]:
         assert any(label in line and value in line for line in output.splitlines())
 
@@ -316,7 +316,7 @@ def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, 
     # The question names what it replaces, and with which checkpoint.
     from daecore import term
 
-    assert prompts == ["Replace this installation's memory and settings with the checkpoint from "
+    assert prompts == ["Replace this installation's memory and health records with the checkpoint from "
                        f"{term.format_when('2026-10-14T14:00:00+00:00')}?"]
 
 
@@ -671,4 +671,4 @@ def test_a_meta_only_checkpoint_reports_canonical_state_captured(
 
     assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
 
-    assert "0 memory records and the settings" in capsys.readouterr().out
+    assert "0 memory records and Daecore's health records" in capsys.readouterr().out
