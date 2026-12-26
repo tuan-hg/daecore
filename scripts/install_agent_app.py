@@ -25,7 +25,7 @@ NPM = {
 }
 #: An installer, its options, and where it puts the app below its home folder.
 INSTALLERS = {
-    'cursor': ('https://cursor.com/install', (), '.local/share/cursor-agent/versions/*/index.js'),
+    'grok': ('https://cursor.com/install', (), '.local/share/cursor-agent/versions/*/index.js'),
     'devin': ('https://cli.devin.ai/install.sh', (), '.local/bin/devin'),
     'antigravity': ('https://antigravity.google/cli/install.sh', (), '.local/bin/agy'),
     # Its makers refuse a build as a Python package, and the one on PyPI is old.
@@ -76,7 +76,7 @@ def _from_installer(app: str, directory: Path) -> list[Path]:
     # An installer can end by asking for a sign-in and fail there. The program it left decides.
     _run(['bash', str(script), *options], home, check=False)
     found = _only(sorted(home.glob(place)), f'{app} at {place}')
-    return [found.with_name('node'), found] if app == 'cursor' else [found]
+    return [found.with_name('node'), found] if app == 'grok' else [found]
 
 
 def install(app: str, directory: Path) -> list[Path]:

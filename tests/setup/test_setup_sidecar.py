@@ -70,7 +70,7 @@ def _orphan_item(target: Path) -> PlanItem:
 
 
 def _host_plan(items: list[PlanItem]) -> list[HostPlan]:
-    return [HostPlan('cursor', True, items)]
+    return [HostPlan('grok', True, items)]
 
 
 class SidecarBehaviorTests:

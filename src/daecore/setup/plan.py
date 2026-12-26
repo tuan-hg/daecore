@@ -132,7 +132,7 @@ def build_plan(
 
     `enabled_hosts` is the post-detection user choice (or `--host` flag);
     a host that is `enabled=False` still appears in the return list so
-    the CLI can render "skipping host=cursor (not enabled)" lines. A host
+    the CLI can render "skipping host=grok (not enabled)" lines. A host
     only the record still names is planned when every current host is
     selected, as refresh, update and Doctor select them.
     """

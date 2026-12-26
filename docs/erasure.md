@@ -39,7 +39,7 @@ daecore forget --all --dry-run
 ```
 
 A filter goes in a JSON file, here `filters.json`, saved as UTF-8 from a text
-editor, for example `{"created_by": {"client": "cursor"}}`. JSON typed inline
+editor, for example `{"created_by": {"client": "codex"}}`. JSON typed inline
 after `--filter` also works, except in Windows PowerShell 5.1, which removes its
 double quotes before Daecore receives it.
 

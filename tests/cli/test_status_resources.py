@@ -408,7 +408,7 @@ def test_agent_apps_explains_devin_and_rmcp_only_when_both_appear(names, shown, 
         'all_time': {'calls': 2, 'duration_ms': 10.0, 'by_tool': rows, 'by_agent': rows, 'by_outcome': []},
     })
     render_status(snapshot, verbose=True)
-    assert ('Both devin and rmcp are Devin CLI' in capsys.readouterr().out) is shown
+    assert ('Both devin and rmcp are Devin' in capsys.readouterr().out) is shown
 
 
 @pytest.mark.parametrize(('roots', 'expected'), [

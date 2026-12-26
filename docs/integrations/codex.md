@@ -1,4 +1,4 @@
-# Codex CLI
+# Codex
 
 This guide covers what `daecore setup` changes in Codex, how it sets tool
 approvals, how to check the connection and how to remove it.
@@ -26,6 +26,10 @@ daecore setup --host codex
 
 With `CODEX_HOME` set, both files are in that folder instead. Project-local
 `.codex/` directories are separate, and setup does not change them.
+
+The Codex CLI, its IDE extension and the ChatGPT desktop app share this connection
+file. Daecore's automatic tests cover the CLI. Codex cloud tasks run on a remote
+machine, so they cannot reach this local connection.
 
 > [!NOTE]
 > Codex reads a nonempty `AGENTS.override.md` in the same folder instead of

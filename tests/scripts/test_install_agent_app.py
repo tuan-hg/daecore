@@ -56,7 +56,7 @@ def test_each_app_is_handed_over_in_the_form_the_check_reads(monkeypatch, tmp_pa
             target = home / install_agent_app.INSTALLERS[app][2].replace('*', '2026.1.2-abc')
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(ELF)
-        if app == 'cursor':
+        if app == 'grok':
             target.with_name('node').write_bytes(ELF)
 
     class Answer:
@@ -74,6 +74,6 @@ def test_each_app_is_handed_over_in_the_form_the_check_reads(monkeypatch, tmp_pa
     readers = tmp_path / 'readers.json'
     assert install_agent_app.main([app, str(tmp_path / 'app'), str(readers)]) == 0
     (name, paths), = json.loads(readers.read_text(encoding='utf-8')).items()
-    assert name == app and len(paths) == (2 if app == 'cursor' else 1)
-    if app == 'cursor':
+    assert name == app and len(paths) == (2 if app == 'grok' else 1)
+    if app == 'grok':
         assert paths[0].endswith('node') and paths[1].endswith('index.js')

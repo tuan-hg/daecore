@@ -1,4 +1,4 @@
-"""Hermes Agent's own files survive setup, a Hermes rewrite and removal."""
+"""Hermes's own files survive setup, a Hermes rewrite and removal."""
 import io
 import os
 
@@ -113,7 +113,7 @@ def test_setup_waits_for_the_files_hermes_creates_and_creates_nothing(home, para
     assert {item.target_path.name: item.merge_plan.action for item in host.items} == {
         'SOUL.md': MergeAction.AWAITS_HOST_FILE, 'config.yaml': MergeAction.AWAITS_HOST_FILE,
     }
-    assert all('start Hermes Agent once' in item.merge_plan.rationale for item in host.items)
+    assert all('start Hermes once' in item.merge_plan.rationale for item in host.items)
     assert not any(item.merge_plan.is_writable for item in host.items)
     assert not home.exists()
     assert 'hermes' not in owned_hosts([host])

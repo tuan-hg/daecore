@@ -133,7 +133,7 @@ Use --guide to connect any other app that supports MCP.
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `cursor`, `codex`, `copilot`, `opencode`, `antigravity`, `devin`, `hermes`, `detected`. |
+| `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `grok`, `codex`, `copilot`, `opencode`, `antigravity`, `devin`, `hermes`, `detected`. |
 | `--plan FILE` | Path to a YAML plan file (`-` for stdin) |
 | `--accelerator MODE` | Advanced. Choose how models run, or `auto` to let Daecore pick; for troubleshooting. Choices: `auto`, `cpu`, `cuda`, `vulkan`, `metal`. |
 | `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
@@ -437,7 +437,7 @@ Agent memories and workspace files belong to their sources and cannot be erased 
 | `REQUEST` | Request ID: optional for `status`, required for `undo` |
 | `-w, --workspace WORKSPACE` | Erase every memory saved from this workspace (name, NAME@SUFFIX, or its origin ID after removal) |
 | `--all` | Erase all memory Daecore owns |
-| `--filter JSON\|@FILE` | Select memories with a JSON filter, such as {"created_by":{"client":"cursor"}}; current versions only unless the filter sets "state" |
+| `--filter JSON\|@FILE` | Select memories with a JSON filter, such as {"created_by":{"client":"codex"}}; current versions only unless the filter sets "state" |
 | `--dry-run` | Preview the exact impact without scheduling erasure |
 | `--yes` | Go ahead without asking; the 24-hour wait still applies |
 | `--json` | Emit a JSON result; scheduling also requires --yes |

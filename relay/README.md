@@ -261,13 +261,13 @@ network requests.
 
 Set `READERS` to the absolute path of a local JSON file. Each key names
 one client to run. Give its executable as an array with one absolute
-path. For a Cursor installation that uses Node, supply the Node
-executable and its CLI script. This example selects Codex and Cursor.
+path. For a Grok Build installation that uses Node, supply the Node
+executable and its CLI script. This example selects Codex and Grok Build.
 
 ```json
 {
   "codex": ["/opt/clients/codex"],
-  "cursor": ["/opt/clients/node", "/opt/clients/cursor/index.js"]
+  "grok": ["/opt/clients/node", "/opt/clients/cursor-agent/index.js"]
 }
 ```
 
@@ -287,7 +287,7 @@ connection must keep answering throughout.
 
 Read the result for each client. Codex must return a healthy tool
 response. Devin must confirm discovery and open a session.
-Cursor and Hermes must show all tool names. Claude Code and OpenCode
+Grok Build and Hermes must show all tool names. Claude Code and OpenCode
 must report a connection. Copilot must open a session and request
 the tool list. The test reports when Antigravity requests the tool
 list but requires sign-in to open the conversation.

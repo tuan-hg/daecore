@@ -315,7 +315,7 @@ def prompts():
                        expected='PURGE', input_fn=lambda: 'cancel')
     term.block('cancel')
     term.header('Agent checklist (static preview)')
-    for selected, name, detail in [(True, 'Codex', 'Detected'), (False, 'Grok Build (Cursor)', 'Available')]:
+    for selected, name, detail in [(True, 'Codex', 'Detected'), (False, 'Grok Build', 'Available')]:
         title = checklist_title(name, detail, name_width=19)
         mark = term.glyph('●' if selected else '○')
         term.paragraph(mark + ' ' + ''.join(text for _role, text in title), indent=2)

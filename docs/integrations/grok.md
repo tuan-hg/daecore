@@ -1,9 +1,9 @@
-# Grok Build (Cursor)
+# Grok Build
 
 This guide covers what `daecore setup` changes in Grok Build, how the
 instructions reach it, how to check the connection and how to remove it.
 [Connecting agents](README.md) covers what every agent shares: the instructions,
-tool discovery and managed files.
+tool discovery and managed files. Grok Build is the new name of Cursor.
 
 ## Connect
 
@@ -12,7 +12,7 @@ tool discovery and managed files.
 > available to the process that launches Grok Build.
 
 ```bash
-daecore setup --host cursor
+daecore setup --host grok
 ```
 
 1. Start a new Grok Build session, so it loads the hook and the connection.
@@ -71,7 +71,7 @@ directly.
   connection are separate, so one can work without the other.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Grok Build, then review
-  `daecore setup --host cursor --refresh-templates`. For a connection that still
+  `daecore setup --host grok --refresh-templates`. For a connection that still
   fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
 ## Remove Daecore from Grok Build

@@ -1,6 +1,6 @@
-# Devin CLI
+# Devin
 
-This guide covers what `daecore setup` changes in Devin CLI, how it interacts
+This guide covers what `daecore setup` changes in Devin, how it interacts
 with connections Devin imports from other hosts, how to check the connection and
 how to remove it. [Connecting agents](README.md) covers what every agent shares:
 the instructions, tool discovery and managed files.

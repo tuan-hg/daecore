@@ -301,7 +301,7 @@ def test_the_agents_page_gives_each_agent_one_line_and_breaks_no_note(tmp_path, 
         InstallWizard(stream=raw, input=pipe, output=Vt100_Output(raw, lambda: size)).hosts(detect_all())
     rows, = screens
     assert sum(row.endswith('No settings found') for row in rows) == len(HOST_INTEGRATIONS) - 1
-    codex, = (row for row in rows if 'Codex CLI' in row)
+    codex, = (row for row in rows if 'Codex' in row)
     assert codex.endswith(' Settings found')
     # A row too narrow for a name and its note keeps the note whole beneath the name.
     if columns > 44:

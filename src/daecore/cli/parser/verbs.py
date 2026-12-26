@@ -361,7 +361,7 @@ def _wire_memory_root_verbs(sub):
     )
     forget_p.add_argument(
         '--filter', metavar='JSON|@FILE',
-        help=('Select memories with a JSON filter, such as {"created_by":{"client":"cursor"}}; '
+        help=('Select memories with a JSON filter, such as {"created_by":{"client":"codex"}}; '
               'current versions only unless the filter sets "state"'),
     )
     forget_p.add_argument('--dry-run', action='store_true', help='Preview the exact impact without scheduling erasure')

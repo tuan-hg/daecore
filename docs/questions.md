@@ -9,9 +9,9 @@ links to the pages that say more.
 
 ### Which agents can use it?
 
-Setup connects Claude Code, Codex CLI, Grok Build (Cursor), GitHub Copilot,
-OpenCode, Antigravity CLI, Devin CLI and Hermes Agent for you. Any other app that
-can start a local MCP server gets the same tools, but
+Setup connects Claude Code, Codex, Grok Build, GitHub Copilot, OpenCode,
+Antigravity, Devin and Hermes for you. Any other app that can start a local MCP
+server gets the same tools, but
 [you connect it by hand](integrations/README.md#setup-skill-and-other-mcp-hosts).
 
 ### Can an agent on a website or in the cloud use it?

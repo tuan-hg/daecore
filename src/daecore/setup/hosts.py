@@ -260,7 +260,8 @@ def _detect_claude() -> bool:
     return has_host_files or file_probe.path_is_file(claude_user_mcp_config_path())
 
 
-def _detect_cursor() -> bool:
+def _detect_grok() -> bool:
+    # Grok Build was named Cursor and still reads this folder.
     return file_probe.path_is_dir(_home() / '.cursor')
 
 
@@ -337,11 +338,11 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
         ),
     ),
     HostIntegration(
-        key='cursor',
-        title='Grok Build (Cursor)',
+        key='grok',
+        title='Grok Build',
         summary='continuity hook and rule + user MCP config in ~/.cursor/',
         root=lambda: _home() / '.cursor',
-        detect=_detect_cursor,
+        detect=_detect_grok,
         artifacts=(
             # Grok Build's desktop app documents no user-scoped instruction
             # file; its one contract-backed user-scoped model-visible surface
@@ -351,7 +352,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
             ArtifactSpec(
                 relpath='hooks/daecore-continuity.js',
                 kind='whole-file-js',
-                template='cursor/daecore-continuity.js',
+                template='grok/daecore-continuity.js',
                 removal=RemovalSpec(
                     kind='delete-file',
                     sentinels=('cursor.hooks.continuity@1',),
@@ -361,7 +362,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
             ArtifactSpec(
                 relpath='hooks.json',
                 kind='json-patch',
-                template='cursor/hooks.json.patch',
+                template='grok/hooks.json.patch',
                 removal=RemovalSpec(
                     kind='json-remove-by-sentinel',
                     sentinels=('cursor.hooks.continuity@1',),
@@ -377,14 +378,14 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
             # desktop app reads only `.mdc` rules and ignores this file.
             ArtifactSpec(
                 relpath='rules/daecore-continuity.md', kind='skill-file',
-                template='cursor/continuity.md',
+                template='grok/continuity.md',
                 removal=RemovalSpec(kind='delete-file', sentinels=('cursor.rules.continuity@1',)),
                 rationale='Daecore continuity rule for the Grok Build terminal app',
             ),
             ArtifactSpec(
                 relpath='mcp.json',
                 kind='json-patch',
-                template='cursor/mcp.json.patch',
+                template='grok/mcp.json.patch',
                 removal=RemovalSpec(
                     kind='json-remove-by-key',
                     sentinels=('cursor.mcp.daecore@1',),
@@ -396,7 +397,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
     ),
     HostIntegration(
         key='codex',
-        title='Codex CLI',
+        title='Codex',
         summary='continuity section in AGENTS.md + MCP server in config.toml',
         root=codex_config_home,
         detect=_detect_codex,
@@ -503,7 +504,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
         ),
     ),
     HostIntegration(
-        key='antigravity', title='Antigravity CLI',
+        key='antigravity', title='Antigravity',
         summary='Shared user continuity rule + MCP configuration',
         root=_antigravity_home, detect=_detect_antigravity,
         artifacts=(
@@ -511,7 +512,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 relpath='rules/daecore-continuity.md', kind='skill-file',
                 template='antigravity/continuity.md',
                 removal=RemovalSpec(kind='delete-file', sentinels=('antigravity.rules.continuity@1',)),
-                rationale='Daecore always-on rule for Antigravity CLI',
+                rationale='Daecore always-on rule for Antigravity',
             ),
             ArtifactSpec(
                 relpath='mcp_config.json', kind='jsonc-patch', template='antigravity/mcp.json.patch',
@@ -524,12 +525,12 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 relpath=f'skills/daecore-management/{relative}', kind='skill-file',
                 template=f'skill/{relative}',
                 removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
-                rationale='Daecore setup guidance for Antigravity CLI',
+                rationale='Daecore setup guidance for Antigravity',
             ) for relative in SKILL_DOCUMENTS),
         ),
     ),
     HostIntegration(
-        key='devin', title='Devin CLI',
+        key='devin', title='Devin',
         summary='always-on continuity rule + user MCP configuration',
         root=devin_config_home, detect=_detect_devin,
         artifacts=(
@@ -541,7 +542,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 relpath='.devin/rules/daecore-continuity.md', kind='skill-file',
                 template='devin/continuity.md',
                 removal=RemovalSpec(kind='delete-file', sentinels=('devin.rules.continuity@1',)),
-                rationale='Daecore always-on rule for Devin CLI',
+                rationale='Daecore always-on rule for Devin',
                 target=_devin_rule_path,
             ),
             ArtifactSpec(
@@ -549,12 +550,12 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 removal=RemovalSpec(kind='jsonc-remove-by-key',
                                     sentinels=('devin.mcp.daecore@1',),
                                     json_paths=('/mcpServers/daecore',)),
-                rationale='Daecore MCP entry for Devin CLI',
+                rationale='Daecore MCP entry for Devin',
             ),
         ),
     ),
     HostIntegration(
-        key='hermes', title='Hermes Agent',
+        key='hermes', title='Hermes',
         summary='continuity section in SOUL.md + MCP server in config.yaml',
         root=hermes_home, detect=_hermes_initialized,
         artifacts=(
@@ -583,7 +584,7 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 relpath=f'skills/daecore-management/{relative}', kind='skill-file',
                 template=f'skill/{relative}',
                 removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
-                rationale='Daecore setup guidance for Hermes Agent',
+                rationale='Daecore setup guidance for Hermes',
                 applies=_hermes_initialized,
             ) for relative in SKILL_DOCUMENTS),
         ),

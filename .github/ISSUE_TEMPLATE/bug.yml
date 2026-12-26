@@ -43,13 +43,13 @@ body:
       multiple: true
       options:
         - Claude Code
-        - Codex CLI
-        - Grok Build (Cursor)
+        - Codex
+        - Grok Build
         - GitHub Copilot
         - OpenCode
-        - Antigravity CLI
-        - Devin CLI
-        - Hermes Agent
+        - Antigravity
+        - Devin
+        - Hermes
         - Another MCP app
         - None (the daecore command only)
     validations:

@@ -264,8 +264,8 @@ def test_devin_rule_is_daecores_own_always_on_file_and_user_instructions_stay_un
 def test_grok_build_terminal_app_gets_the_instructions_as_a_plain_markdown_rule(tmp_path, params):
     """Grok Build's terminal app discards what a session-start hook prints, and loads only plain `.md`
     rules from `~/.cursor/rules/`. Without this file it would get Daecore's tools but not the instructions."""
-    host = next(plan for plan in build_plan(enabled_hosts={'cursor': True}, render_params=params)
-                if plan.host == 'cursor')
+    host = next(plan for plan in build_plan(enabled_hosts={'grok': True}, render_params=params)
+                if plan.host == 'grok')
     assert host.planning_error is None
     rule = next(item for item in host.items
                 if item.target_path == tmp_path / '.cursor' / 'rules' / 'daecore-continuity.md')

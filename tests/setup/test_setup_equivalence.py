@@ -77,7 +77,7 @@ def test_yes_and_interactive_yes_produce_equivalent_mutations(tmp_path, monkeypa
             cli.sys, 'stdin', type('S', (), {'isatty': lambda self: True})(),
         )
         monkeypatch.setattr('builtins.input', lambda *_args, **_kwargs: 'y')
-        argv = ['--host', 'codex', '--host', 'cursor']
+        argv = ['--host', 'codex', '--host', 'grok']
         if assume_yes:
             argv.append('--yes')
         return run_host_setup(argv), {

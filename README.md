@@ -247,12 +247,12 @@ app or select its name to read the connection guide.
 |---|---|
 | [Claude Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/claude-code.md) | `daecore setup --host claude` |
 | [Codex](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/codex.md) | `daecore setup --host codex` |
-| [Grok Build (Cursor)](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/cursor.md) | `daecore setup --host cursor` |
+| [Grok Build](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/grok.md) | `daecore setup --host grok` |
 | [GitHub Copilot](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/copilot.md) | `daecore setup --host copilot` |
 | [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) | `daecore setup --host opencode` |
-| [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) | `daecore setup --host antigravity` |
-| [Devin CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) | `daecore setup --host devin` |
-| [Hermes Agent](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/hermes.md) | `daecore setup --host hermes` |
+| [Antigravity](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) | `daecore setup --host antigravity` |
+| [Devin](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) | `daecore setup --host devin` |
+| [Hermes](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/hermes.md) | `daecore setup --host hermes` |
 
 Setup [manages the MCP connection](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#managed-files)
 and adds shared instructions where supported. Agent memory sync is available

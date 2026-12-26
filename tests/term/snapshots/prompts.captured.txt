@@ -6,5 +6,5 @@ Delete Daecore and all memory in C:\Users\person\.daecore? This cannot be undone
 
 Agent checklist (static preview)
   ● Codex                Detected
-  ○ Grok Build (Cursor)  Available
+  ○ Grok Build           Available
   ↑↓ move  ·  space toggle  ·  enter confirm

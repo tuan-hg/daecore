@@ -345,7 +345,7 @@ def test_an_edit_saved_while_the_payload_is_staged_is_refused_and_kept(
 
     monkeypatch.setattr(publication, 'staged_file', saved_while_staging)
 
-    report = apply_plans([HostPlan(host='cursor', enabled=True, items=[item])])
+    report = apply_plans([HostPlan(host='grok', enabled=True, items=[item])])
 
     [outcome] = report.outcomes
     changed = 'edited' if predecessor else 'created or deleted'

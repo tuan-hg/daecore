@@ -839,18 +839,18 @@ def test_valid_plan_maps_every_named_host(tmp_path):
         tmp_path,
         'version: 1\nhosts:\n'
         '  claude:\n    enabled: true\n'
-        '  cursor:\n    enabled: false\n'
+        '  grok:\n    enabled: false\n'
         '  codex: {}\n',
     )
 
     assert parsed.version == 1
-    assert parsed.enabled_hosts == {'claude': True, 'cursor': False, 'codex': True}
+    assert parsed.enabled_hosts == {'claude': True, 'grok': False, 'codex': True}
 
 
 @pytest.mark.parametrize('value', ['"false"', '1', 'null', '[]'])
 def test_invalid_host_selection_refuses_plan_before_writing(wired, tmp_path, capsys, value):
     plan = tmp_path / 'plan.yaml'
-    plan.write_text(f'hosts:\n  cursor: {{}}\n  codex:\n    enabled: {value}\n', encoding='utf-8')
+    plan.write_text(f'hosts:\n  grok: {{}}\n  codex:\n    enabled: {value}\n', encoding='utf-8')
 
     assert run_host_setup(['--plan', str(plan), '--yes']) == 2
     assert 'hosts.codex.enabled' in capsys.readouterr().err
@@ -876,7 +876,7 @@ def test_plan_file_selection_drives_the_apply(wired, tmp_path):
     plan = tmp_path / 'plan.yaml'
     plan.write_text(
         'version: 1\nhosts:\n'
-        '  cursor:\n    enabled: true\n'
+        '  grok:\n    enabled: true\n'
         '  codex:\n    enabled: false\n',
         encoding='utf-8',
     )
@@ -920,7 +920,7 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     assert isinstance(plan, cli.ResolvedSetupPlan)
     selected = {host.host: host.enabled for host in plan.host_plans}
 
-    assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False,
+    assert selected == {'claude': False, 'grok': False, 'codex': True, 'copilot': False,
                         'opencode': False, 'antigravity': False, 'devin': False, 'hermes': False,
                         'shared': True}
     assert captured['message'] == 'Which agents should use Daecore?'
@@ -1037,10 +1037,10 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
 
 
 @pytest.mark.parametrize('selected,node,warning', [
-    (['claude'], None, False), (['claude', 'cursor'], None, True),
-    (['claude', 'cursor'], 'C:/tools/node.exe', False),
+    (['claude'], None, False), (['claude', 'grok'], None, True),
+    (['claude', 'grok'], 'C:/tools/node.exe', False),
 ])
-def test_cursor_node_advisory_fires_only_for_cursor_without_node(wired, monkeypatch, capsys, selected, node, warning):
+def test_the_node_advisory_fires_only_for_grok_without_node(wired, monkeypatch, capsys, selected, node, warning):
     from daecore.relay_support import spawn_broker
     original = spawn_broker.find_executable
     monkeypatch.setattr(spawn_broker, 'find_executable', lambda name: node if name == 'node' else original(name))
@@ -1091,13 +1091,13 @@ def test_focused_setup_reviews_its_changes_then_gives_one_verdict(wired, monkeyp
     monkeypatch.setenv('NO_COLOR', '1')
     assert run_host_setup(['--host', 'codex', '--yes']) == 0
     first = _rows(capsys.readouterr().out)
-    assert any(row.startswith('Agents Codex CLI · ') and row.endswith(' to change') for row in first), first
+    assert any(row.startswith('Agents Codex · ') and row.endswith(' to change') for row in first), first
     assert [row for row in first if row.startswith(('✓', '✗', '▲'))] == [
-        next(row for row in first if row.startswith('✓ Codex CLI connected'))], first
-    assert any(row.endswith('written · start a new Codex CLI session') for row in first), first
+        next(row for row in first if row.startswith('✓ Codex connected'))], first
+    assert any(row.endswith('written · start a new Codex session') for row in first), first
     assert run_host_setup(['--host', 'codex', '--yes']) == 0
     again = _rows(capsys.readouterr().out)
-    assert any(row.startswith('✓ Codex CLI already connected') for row in again) and 'Nothing changed' in again
+    assert any(row.startswith('✓ Codex already connected') for row in again) and 'Nothing changed' in again
 
 
 @pytest.mark.parametrize('answered', [False, True], ids=['--yes', 'terminal'])
@@ -1133,9 +1133,9 @@ def test_focused_setup_says_connected_in_part_when_it_keeps_a_hand_edited_file(w
     assert run_host_setup(['--host', 'codex', '--yes']) == 0
     rows = _rows(capsys.readouterr().out)
     # The kept file is no change, and the verdict says what the person can do about it.
-    assert 'Agents Codex CLI' in rows, rows
-    assert any(row.startswith('▲ Codex CLI connected in part') for row in rows), rows
-    assert 'Codex CLI keeps your edits; run `daecore setup --host codex --refresh-templates` to replace them' in rows
+    assert 'Agents Codex' in rows, rows
+    assert any(row.startswith('▲ Codex connected in part') for row in rows), rows
+    assert 'Codex keeps your edits; run `daecore setup --host codex --refresh-templates` to replace them' in rows
     assert wired.codex_config.read_text() == edited
 
 
@@ -1155,7 +1155,7 @@ def test_a_run_that_only_keeps_a_hand_edited_file_asks_nothing(wired, monkeypatc
     monkeypatch.setattr('builtins.input', asked)
     assert run_host_setup(['--host', 'codex']) == 0
     rows = _rows(capsys.readouterr().out)
-    assert any(row.startswith('▲ Codex CLI connected in part') for row in rows), rows
+    assert any(row.startswith('▲ Codex connected in part') for row in rows), rows
     assert wired.codex_config.read_text() == edited
 
 
@@ -1164,8 +1164,8 @@ def test_focused_setup_says_what_an_agent_that_has_not_made_its_files_needs(wire
     monkeypatch.setenv('NO_COLOR', '1')
     assert run_host_setup(['--host', 'codex', '--host', 'hermes', '--yes']) == 0
     rows = _rows(capsys.readouterr().out)
-    assert any(row.startswith('▲ Codex CLI and Hermes Agent connected in part') for row in rows), rows
-    assert 'Start Hermes Agent once, then rerun `daecore setup --host hermes`' in rows
+    assert any(row.startswith('▲ Codex and Hermes connected in part') for row in rows), rows
+    assert 'Start Hermes once, then rerun `daecore setup --host hermes`' in rows
 
 
 def test_focused_setup_without_a_terminal_or_yes_changes_nothing_and_says_why_once(wired, monkeypatch, capsys):
@@ -1207,7 +1207,7 @@ def test_check_names_each_file_state_in_plain_words_with_the_fix_that_clears_it(
     assert [row for row in rows if row.startswith('fix:')] == [
         'fix: daecore setup --refresh-templates',
         "fix: move aside what Daecore cannot prove it owns, then run `daecore setup --refresh-templates`",
-        'fix: start Hermes Agent once, then rerun `daecore setup --host hermes`',
+        'fix: start Hermes once, then rerun `daecore setup --host hermes`',
     ], rows
 
 

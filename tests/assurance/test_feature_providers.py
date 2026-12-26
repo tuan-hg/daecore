@@ -597,7 +597,7 @@ def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatc
 
     plans = [
         plan("claude", MergeAction.NOOP, MergeAction.CREATE),
-        plan("cursor", MergeAction.CREATE, MergeAction.MERGE_KEYS),
+        plan("grok", MergeAction.CREATE, MergeAction.MERGE_KEYS),
         plan("codex", MergeAction.STALE_REFRESH),
         plan("copilot", error="template missing"),
     ]

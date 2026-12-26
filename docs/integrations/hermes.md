@@ -1,6 +1,6 @@
-# Hermes Agent
+# Hermes
 
-This guide covers what `daecore setup` changes in Hermes Agent, how to check the
+This guide covers what `daecore setup` changes in Hermes, how to check the
 connection, how to connect other profiles and how to remove it.
 [Connecting agents](README.md) covers what every agent shares: the instructions,
 tool discovery and managed files.

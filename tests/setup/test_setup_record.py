@@ -7,6 +7,7 @@ setup, check, Doctor and uninstall act on exactly what the record names.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -119,6 +120,51 @@ def test_cleanup_alone_never_wires_a_host(wired):
     assert not wired.claude_rule.exists() and not wired.claude_mcp.exists()
     assert len(record.read_record()) == 8
     assert {target.host for target in record.read_record()} == {'shared'}
+
+
+def _record_grok_as_cursor():
+    """What 0.3.14 recorded: the same files under the name Grok Build had then."""
+    record.write_record(replace(target, host='cursor') if target.host == 'grok' else target
+                        for target in record.read_record())
+
+
+def _grok_files(env):
+    folder = env.home / '.cursor'
+    return {folder / 'hooks' / 'daecore-continuity.js', folder / 'hooks.json', folder / 'mcp.json',
+            folder / 'rules' / 'daecore-continuity.md'}
+
+
+@pytest.mark.parametrize('arguments', [['--refresh-templates'], ['--host', 'grok']])
+def test_an_installation_recorded_under_cursor_moves_to_grok(wired, capsys, arguments):
+    """An update refreshes what it owns; naming the agent again is what a reader of the release note does."""
+    (wired.home / '.cursor').mkdir(parents=True)
+    (wired.home / '.cursor' / 'mcp.json').write_text('{"mcpServers": {"mine": {"command": "x"}}}', encoding='utf-8')
+    assert run_host_setup(['--host', 'grok', '--host', 'codex', '--yes']) == 0
+    _record_grok_as_cursor()
+    before = {path: path.read_bytes() for path in _grok_files(wired)}
+    capsys.readouterr()
+    assert run_host_setup(['--check']) == 0
+
+    assert run_host_setup([*arguments, '--yes']) == 0
+
+    assert {path: path.read_bytes() for path in _grok_files(wired)} == before
+    named = {target.host: target.target_path for target in record.read_record()}
+    assert 'cursor' not in named and {'grok', 'codex'} <= set(named)
+    assert {t.target_path for t in record.read_record() if t.host == 'grok'} == _grok_files(wired)
+
+
+def test_uninstall_removes_files_recorded_under_cursor(wired):
+    (wired.home / '.cursor').mkdir(parents=True)
+    (wired.home / '.cursor' / 'mcp.json').write_text('{"mcpServers": {"mine": {"command": "x"}}}', encoding='utf-8')
+    assert run_host_setup(['--host', 'grok', '--yes']) == 0
+    _record_grok_as_cursor()
+
+    apply_uninstall(build_uninstall_plan())
+
+    folder = wired.home / '.cursor'
+    assert json.loads((folder / 'mcp.json').read_text(encoding='utf-8')) == {'mcpServers': {'mine': {'command': 'x'}}}
+    assert not (folder / 'hooks' / 'daecore-continuity.js').exists()
+    assert not (folder / 'rules' / 'daecore-continuity.md').exists()
 
 
 def test_an_explicit_host_subset_reconciles_only_its_own_records(wired):

@@ -18,7 +18,7 @@ from tests.relay.contract._process import Host
 _COMMANDS = {
     'codex': ['app-server', '--stdio'],
     'claude': ['mcp', 'list'],
-    'cursor': ['mcp', 'list-tools', 'daecore'],
+    'grok': ['mcp', 'list-tools', 'daecore'],
     'opencode': ['mcp', 'list', '--pure'],
     'devin': ['--process-model', 'in-process', 'acp'],
     'antigravity': ['acp'],
@@ -35,7 +35,7 @@ def programs(filename):
     assert isinstance(readers, dict) and readers and readers.keys() <= _COMMANDS.keys()
     for host, paths in readers.items():
         assert isinstance(paths, list)
-        assert len(paths) == 1 or (host == 'cursor' and len(paths) == 2 and paths[1].endswith('.js'))
+        assert len(paths) == 1 or (host == 'grok' and len(paths) == 2 and paths[1].endswith('.js'))
         assert all(Path(p).is_absolute() and Path(p).is_file() for p in paths)
         if os.name == 'nt':
             assert Path(paths[0]).suffix.lower() == '.exe'

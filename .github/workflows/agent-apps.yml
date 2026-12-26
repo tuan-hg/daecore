@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [antigravity, claude, codex, copilot, cursor, devin, hermes, opencode]
+        app: [antigravity, claude, codex, copilot, devin, grok, hermes, opencode]
     runs-on: ubuntu-latest
     # Hermes builds its programs while it installs.
     timeout-minutes: 40

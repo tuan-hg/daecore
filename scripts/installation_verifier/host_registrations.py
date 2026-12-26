@@ -9,7 +9,7 @@ from pathlib import Path
 from installation_verifier import sandbox
 from installation_verifier.managed_relay import ManagedRelay
 
-HOSTS = ('claude', 'codex', 'cursor', 'copilot', 'opencode', 'antigravity', 'devin', 'hermes')
+HOSTS = ('claude', 'codex', 'grok', 'copilot', 'opencode', 'antigravity', 'devin', 'hermes')
 _APPROVALS = ('recall', 'recent_context', 'inspect', 'browse', 'explore_link', 'fetch_stats', 'health', 'remember')
 
 
@@ -18,7 +18,7 @@ def paths(box: sandbox.Sandbox) -> dict[str, tuple[Path, ...]]:
     return {
         'codex': (home / 'codex/config.toml',),
         'claude': (home / '.claude.json',),
-        'cursor': (home / '.cursor/mcp.json',),
+        'grok': (home / '.cursor/mcp.json',),
         'copilot': (home / 'copilot/mcp-config.json', home / '.copilot/mcp-config.json'),
         'antigravity': (home / '.gemini/config/mcp_config.json',),
         'opencode': (home / '.config/opencode/opencode.json',),

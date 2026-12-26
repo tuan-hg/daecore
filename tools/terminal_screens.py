@@ -322,7 +322,7 @@ STILLS = (
           'will run: searches on the NVIDIA GPU or the CPU, whichever proves faster, its folder, and a download of about '
           '1.6 GiB.', _setup_device),
     Still('setup-agents', 'docs/quickstart.md', None,
-          'The second page of setup lists the supported agents. Claude Code and Codex CLI come first and are selected, each '
+          'The second page of setup lists the supported agents. Claude Code and Codex come first and are selected, each '
           'with the note Settings found. The others follow, not selected, each with the note No settings found.',
           _setup_agents),
     Still('setup-ready', 'docs/quickstart.md', 'daecore setup',

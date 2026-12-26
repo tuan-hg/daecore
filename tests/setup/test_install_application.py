@@ -561,7 +561,7 @@ def test_text_setup_shows_one_review_then_a_no_or_a_missing_terminal_changes_not
     out, err = capsys.readouterr()
     rows = [" ".join(line.split()) for line in out.splitlines()]
     # The wizard's summary, with the language its Device page names.
-    assert any(row.startswith("Agents Codex CLI") for row in rows), out
+    assert any(row.startswith("Agents Codex") for row in rows), out
     assert "Language English-focused search" in rows
     assert sum(row.startswith("Folder ") for row in rows) == 1
     # Access the person never granted is named before they approve.
@@ -1063,7 +1063,7 @@ def test_a_host_that_has_not_created_its_files_leaves_install_incomplete(corpus,
     assert not hermes.exists()
     waiting = next(receipt for receipt in result.host_activations if receipt.host == "hermes")
     assert waiting.evidence_class == "host_files_awaited"
-    assert waiting.next_action == "start Hermes Agent once, then rerun `daecore setup --host hermes`"
+    assert waiting.next_action == "start Hermes once, then rerun `daecore setup --host hermes`"
 
 
 def test_cli_completion_gives_one_agent_agnostic_next_action(
@@ -1076,7 +1076,7 @@ def test_cli_completion_gives_one_agent_agnostic_next_action(
     # Connecting another agent is optional, so it is not a next step.
     assert 'daecore setup --guide' not in completion
     assert "restart_required" not in rendered
-    assert 'Codex CLI' not in completion
+    assert 'Codex' not in completion
     assert 'Claude Code' not in completion
     assert rendered.count('Ready on this device') == 1
     assert 'Memory for your AI agents.' not in completion

@@ -71,7 +71,7 @@ class _PlanResolution:
         with term.task('Preparing agent connections', stream=sys.stdout):
             plans = build_plan(enabled_hosts=enabled, render_params=parameters)
         self._check(_owned_selection(plans) if owned_only else enabled, plans)
-        advisory = _cursor_node_advisory(plans)
+        advisory = _grok_node_advisory(plans)
         return ResolvedSetupPlan(
             options=self.opts,
             host_plans=tuple(plans),
@@ -221,14 +221,14 @@ def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool
     return {host: host in hosts or ('detected' in hosts and bool(signals[host].detected)) for host in HOST_KEYS}
 
 
-def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
+def _grok_node_advisory(plans: list[HostPlan]) -> str | None:
     """Say when Grok Build is selected but `node` is not on PATH: its hook would be in place and never run.
 
     Grok Build may start hooks with another PATH, so this warns and never blocks.
     """
     from daecore.relay_support.spawn_broker import find_executable
 
-    if not any(plan.enabled and plan.host == 'cursor' for plan in plans):
+    if not any(plan.enabled and plan.host == 'grok' for plan in plans):
         return None
     if find_executable('node') is not None:
         return None

@@ -1,8 +1,12 @@
-# Antigravity CLI
+# Antigravity
 
-This guide covers what `daecore setup` changes in the Antigravity CLI, how to
-check the connection and how to remove it. [Connecting agents](README.md) covers
+This guide covers what `daecore setup` changes in Antigravity, how to check
+the connection and how to remove it. [Connecting agents](README.md) covers
 what every agent shares: the instructions, tool discovery and managed files.
+
+> [!NOTE]
+> Daecore does not connect to Gemini CLI, which reads its tools from another file,
+> `~/.gemini/settings.json`. Antigravity is Google's successor to it.
 
 ## Connect
 
@@ -32,9 +36,8 @@ the CLI's automatic migration of its older customization directory. Existing
 servers, comments and unrelated settings are kept.
 
 > [!NOTE]
-> Setup targets the CLI; loading in the editor or desktop app has not been
-> tested. Removing these shared files also affects any other Antigravity surface
-> that reads them.
+> Daecore is tested with the Antigravity CLI only. The app and the IDE use the same
+> connection file, so removing Daecore's entry affects them too.
 
 ## Antigravity's own memory
 

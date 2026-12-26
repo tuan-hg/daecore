@@ -453,8 +453,8 @@ Options
                              NAME@SUFFIX, or its origin ID after removal)
   --all                      Erase all memory Daecore owns
   --filter JSON|@FILE        Select memories with a JSON filter, such as
-                             {"created_by":{"client":"cursor"}}; current
-                             versions only unless the filter sets "state"
+                             {"created_by":{"client":"codex"}}; current versions
+                             only unless the filter sets "state"
   --dry-run                  Preview the exact impact without scheduling erasure
   --yes                      Go ahead without asking; the 24-hour wait still
                              applies

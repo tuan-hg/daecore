@@ -61,7 +61,7 @@ def _parsed(raw: str) -> SentinelKey:
 
 
 def test_host_keys_are_the_supported_integrations_in_order():
-    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot', 'opencode', 'antigravity', 'devin', 'hermes')
+    assert HOST_KEYS == ('claude', 'grok', 'codex', 'copilot', 'opencode', 'antigravity', 'devin', 'hermes')
     assert tuple(entry.key for entry in HOST_INTEGRATIONS) == HOST_KEYS
     for key in HOST_KEYS:
         assert host_integration(key).key == key
@@ -392,7 +392,7 @@ def test_settings_that_cannot_be_read_are_not_reported_as_missing(monkeypatch):
         raise PermissionError('access is denied')
 
     monkeypatch.setattr(file_probe, 'path_is_dir', refused)
-    signal = detect_all()['cursor']
+    signal = detect_all()['grok']
     assert (signal.detected, signal.note) == (False, 'Settings could not be read: access is denied')
 
 
@@ -413,7 +413,7 @@ def test_host_sandboxes_are_local_principals_recognised_only_for_managed_hosts()
 
     assert host_sandboxes(['codex'], platform='nt') == declared['codex']
     assert host_sandboxes(['codex', 'claude'], platform='nt') == declared['codex']
-    assert host_sandboxes(['claude', 'cursor', 'copilot'], platform='nt') == ()
+    assert host_sandboxes(['claude', 'grok', 'copilot'], platform='nt') == ()
     assert host_sandboxes(['codex'], platform='posix') == ()
     assert host_sandboxes([], platform='nt') == ()
 

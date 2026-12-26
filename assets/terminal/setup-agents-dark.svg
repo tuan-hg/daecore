@@ -5,86 +5,86 @@
     
     
 
-    .terminal-3968955231-matrix {
+    .terminal-2323016153-matrix {
         font-family: Consolas, "Liberation Mono", monospace;
         font-size: 20px;
         line-height: 24.4px;
         font-variant-east-asian: full-width;
     }
 
-    .terminal-3968955231-title {
+    .terminal-2323016153-title {
         font-size: 18px;
         font-weight: bold;
         font-family: arial;
     }
 
-    .terminal-3968955231-r1 { fill: #eeeae2;font-weight: bold }
-.terminal-3968955231-r2 { fill: #eeeae2 }
-.terminal-3968955231-r3 { fill: #95958f }
+    .terminal-2323016153-r1 { fill: #eeeae2;font-weight: bold }
+.terminal-2323016153-r2 { fill: #eeeae2 }
+.terminal-2323016153-r3 { fill: #95958f }
     </style>
 
     <defs>
-    <clipPath id="terminal-3968955231-clip-terminal">
+    <clipPath id="terminal-2323016153-clip-terminal">
       <rect x="0" y="0" width="846.0" height="511.4" />
     </clipPath>
-    <clipPath id="terminal-3968955231-line-0">
+    <clipPath id="terminal-2323016153-line-0">
     <rect x="0" y="1.5" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-1">
+<clipPath id="terminal-2323016153-line-1">
     <rect x="0" y="25.9" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-2">
+<clipPath id="terminal-2323016153-line-2">
     <rect x="0" y="50.3" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-3">
+<clipPath id="terminal-2323016153-line-3">
     <rect x="0" y="74.7" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-4">
+<clipPath id="terminal-2323016153-line-4">
     <rect x="0" y="99.1" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-5">
+<clipPath id="terminal-2323016153-line-5">
     <rect x="0" y="123.5" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-6">
+<clipPath id="terminal-2323016153-line-6">
     <rect x="0" y="147.9" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-7">
+<clipPath id="terminal-2323016153-line-7">
     <rect x="0" y="172.3" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-8">
+<clipPath id="terminal-2323016153-line-8">
     <rect x="0" y="196.7" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-9">
+<clipPath id="terminal-2323016153-line-9">
     <rect x="0" y="221.1" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-10">
+<clipPath id="terminal-2323016153-line-10">
     <rect x="0" y="245.5" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-11">
+<clipPath id="terminal-2323016153-line-11">
     <rect x="0" y="269.9" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-12">
+<clipPath id="terminal-2323016153-line-12">
     <rect x="0" y="294.3" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-13">
+<clipPath id="terminal-2323016153-line-13">
     <rect x="0" y="318.7" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-14">
+<clipPath id="terminal-2323016153-line-14">
     <rect x="0" y="343.1" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-15">
+<clipPath id="terminal-2323016153-line-15">
     <rect x="0" y="367.5" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-16">
+<clipPath id="terminal-2323016153-line-16">
     <rect x="0" y="391.9" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-17">
+<clipPath id="terminal-2323016153-line-17">
     <rect x="0" y="416.3" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-18">
+<clipPath id="terminal-2323016153-line-18">
     <rect x="0" y="440.7" width="847" height="24.65" />
             </clipPath>
-<clipPath id="terminal-3968955231-line-19">
+<clipPath id="terminal-2323016153-line-19">
     <rect x="0" y="465.1" width="847" height="24.65" />
             </clipPath>
     </defs>
@@ -96,29 +96,29 @@
             
             </g>
         
-    <g transform="translate(9, 41)" clip-path="url(#terminal-3968955231-clip-terminal)">
+    <g transform="translate(9, 41)" clip-path="url(#terminal-2323016153-clip-terminal)">
     
-    <g class="terminal-3968955231-matrix">
-    <text class="terminal-3968955231-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="20" clip-path="url(#terminal-3968955231-line-0)">  Daecore setup</text><text class="terminal-3968955231-r2" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0" y="20" clip-path="url(#terminal-3968955231-line-0)">                           Device</text><text class="terminal-3968955231-r3" x="528.0 539.0 550.0" y="20" clip-path="url(#terminal-3968955231-line-0)"> · </text><text class="terminal-3968955231-r1" x="561.0 572.0 583.0 594.0 605.0 616.0" y="20" clip-path="url(#terminal-3968955231-line-0)">Agents</text><text class="terminal-3968955231-r3" x="627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0 781.0 792.0 803.0 814.0" y="20" clip-path="url(#terminal-3968955231-line-0)"> · Memory · Review</text><text class="terminal-3968955231-r2" x="847.0" y="20" clip-path="url(#terminal-3968955231-line-0)">
-</text><text class="terminal-3968955231-r2" x="847.0" y="44.4" clip-path="url(#terminal-3968955231-line-1)">
-</text><text class="terminal-3968955231-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0" y="68.8" clip-path="url(#terminal-3968955231-line-2)">Connect your agents</text><text class="terminal-3968955231-r2" x="847.0" y="68.8" clip-path="url(#terminal-3968955231-line-2)">
-</text><text class="terminal-3968955231-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0" y="93.2" clip-path="url(#terminal-3968955231-line-3)">Daecore prepares the connection and instructions for each agent you</text><text class="terminal-3968955231-r2" x="847.0" y="93.2" clip-path="url(#terminal-3968955231-line-3)">
-</text><text class="terminal-3968955231-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0" y="117.6" clip-path="url(#terminal-3968955231-line-4)">select.</text><text class="terminal-3968955231-r2" x="847.0" y="117.6" clip-path="url(#terminal-3968955231-line-4)">
-</text><text class="terminal-3968955231-r2" x="847.0" y="142" clip-path="url(#terminal-3968955231-line-5)">
-</text><text class="terminal-3968955231-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="166.4" clip-path="url(#terminal-3968955231-line-6)">› ● Claude Code           </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0" y="166.4" clip-path="url(#terminal-3968955231-line-6)">Settings found</text><text class="terminal-3968955231-r2" x="847.0" y="166.4" clip-path="url(#terminal-3968955231-line-6)">
-</text><text class="terminal-3968955231-r1" x="22.0 33.0 44.0 55.0" y="190.8" clip-path="url(#terminal-3968955231-line-7)">  ● </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="190.8" clip-path="url(#terminal-3968955231-line-7)">Codex CLI             </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0" y="190.8" clip-path="url(#terminal-3968955231-line-7)">Settings found</text><text class="terminal-3968955231-r2" x="847.0" y="190.8" clip-path="url(#terminal-3968955231-line-7)">
-</text><text class="terminal-3968955231-r3" x="44.0 55.0" y="215.2" clip-path="url(#terminal-3968955231-line-8)">○ </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="215.2" clip-path="url(#terminal-3968955231-line-8)">Grok Build (Cursor)   </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="215.2" clip-path="url(#terminal-3968955231-line-8)">No settings found</text><text class="terminal-3968955231-r2" x="847.0" y="215.2" clip-path="url(#terminal-3968955231-line-8)">
-</text><text class="terminal-3968955231-r3" x="44.0 55.0" y="239.6" clip-path="url(#terminal-3968955231-line-9)">○ </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="239.6" clip-path="url(#terminal-3968955231-line-9)">GitHub Copilot        </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="239.6" clip-path="url(#terminal-3968955231-line-9)">No settings found</text><text class="terminal-3968955231-r2" x="847.0" y="239.6" clip-path="url(#terminal-3968955231-line-9)">
-</text><text class="terminal-3968955231-r3" x="44.0 55.0" y="264" clip-path="url(#terminal-3968955231-line-10)">○ </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="264" clip-path="url(#terminal-3968955231-line-10)">OpenCode              </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="264" clip-path="url(#terminal-3968955231-line-10)">No settings found</text><text class="terminal-3968955231-r2" x="847.0" y="264" clip-path="url(#terminal-3968955231-line-10)">
-</text><text class="terminal-3968955231-r3" x="44.0 55.0" y="288.4" clip-path="url(#terminal-3968955231-line-11)">○ </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="288.4" clip-path="url(#terminal-3968955231-line-11)">Antigravity CLI       </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="288.4" clip-path="url(#terminal-3968955231-line-11)">No settings found</text><text class="terminal-3968955231-r2" x="847.0" y="288.4" clip-path="url(#terminal-3968955231-line-11)">
-</text><text class="terminal-3968955231-r3" x="44.0 55.0" y="312.8" clip-path="url(#terminal-3968955231-line-12)">○ </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="312.8" clip-path="url(#terminal-3968955231-line-12)">Devin CLI             </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="312.8" clip-path="url(#terminal-3968955231-line-12)">No settings found</text><text class="terminal-3968955231-r2" x="847.0" y="312.8" clip-path="url(#terminal-3968955231-line-12)">
-</text><text class="terminal-3968955231-r3" x="44.0 55.0" y="337.2" clip-path="url(#terminal-3968955231-line-13)">○ </text><text class="terminal-3968955231-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0" y="337.2" clip-path="url(#terminal-3968955231-line-13)">Hermes Agent          </text><text class="terminal-3968955231-r3" x="308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0" y="337.2" clip-path="url(#terminal-3968955231-line-13)">No settings found</text><text class="terminal-3968955231-r2" x="847.0" y="337.2" clip-path="url(#terminal-3968955231-line-13)">
-</text><text class="terminal-3968955231-r2" x="847.0" y="361.6" clip-path="url(#terminal-3968955231-line-14)">
-</text><text class="terminal-3968955231-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0" y="386" clip-path="url(#terminal-3968955231-line-15)">For an agent without settings, Daecore prepares them. It does not</text><text class="terminal-3968955231-r2" x="847.0" y="386" clip-path="url(#terminal-3968955231-line-15)">
-</text><text class="terminal-3968955231-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0" y="410.4" clip-path="url(#terminal-3968955231-line-16)">install the agent.</text><text class="terminal-3968955231-r2" x="847.0" y="410.4" clip-path="url(#terminal-3968955231-line-16)">
-</text><text class="terminal-3968955231-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0" y="434.8" clip-path="url(#terminal-3968955231-line-17)">Any other MCP agent can connect later: daecore setup --guide</text><text class="terminal-3968955231-r2" x="847.0" y="434.8" clip-path="url(#terminal-3968955231-line-17)">
-</text><text class="terminal-3968955231-r2" x="847.0" y="459.2" clip-path="url(#terminal-3968955231-line-18)">
-</text><text class="terminal-3968955231-r1" x="22.0 33.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)">↑↓</text><text class="terminal-3968955231-r3" x="44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)"> move · </text><text class="terminal-3968955231-r1" x="132.0 143.0 154.0 165.0 176.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)">space</text><text class="terminal-3968955231-r3" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)"> select · </text><text class="terminal-3968955231-r1" x="297.0 308.0 319.0 330.0 341.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)">enter</text><text class="terminal-3968955231-r3" x="352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)"> continue · </text><text class="terminal-3968955231-r1" x="484.0 495.0 506.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)">esc</text><text class="terminal-3968955231-r3" x="517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)"> back · </text><text class="terminal-3968955231-r1" x="605.0 616.0 627.0 638.0 649.0 660.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)">ctrl-c</text><text class="terminal-3968955231-r3" x="671.0 682.0 693.0 704.0 715.0 726.0 737.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)"> cancel</text><text class="terminal-3968955231-r2" x="847.0" y="483.6" clip-path="url(#terminal-3968955231-line-19)">
+    <g class="terminal-2323016153-matrix">
+    <text class="terminal-2323016153-r1" x="0.0 11.0 22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0" y="20" clip-path="url(#terminal-2323016153-line-0)">  Daecore setup</text><text class="terminal-2323016153-r2" x="165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0" y="20" clip-path="url(#terminal-2323016153-line-0)">                           Device</text><text class="terminal-2323016153-r3" x="528.0 539.0 550.0" y="20" clip-path="url(#terminal-2323016153-line-0)"> · </text><text class="terminal-2323016153-r1" x="561.0 572.0 583.0 594.0 605.0 616.0" y="20" clip-path="url(#terminal-2323016153-line-0)">Agents</text><text class="terminal-2323016153-r3" x="627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0 759.0 770.0 781.0 792.0 803.0 814.0" y="20" clip-path="url(#terminal-2323016153-line-0)"> · Memory · Review</text><text class="terminal-2323016153-r2" x="847.0" y="20" clip-path="url(#terminal-2323016153-line-0)">
+</text><text class="terminal-2323016153-r2" x="847.0" y="44.4" clip-path="url(#terminal-2323016153-line-1)">
+</text><text class="terminal-2323016153-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0" y="68.8" clip-path="url(#terminal-2323016153-line-2)">Connect your agents</text><text class="terminal-2323016153-r2" x="847.0" y="68.8" clip-path="url(#terminal-2323016153-line-2)">
+</text><text class="terminal-2323016153-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0 737.0 748.0" y="93.2" clip-path="url(#terminal-2323016153-line-3)">Daecore prepares the connection and instructions for each agent you</text><text class="terminal-2323016153-r2" x="847.0" y="93.2" clip-path="url(#terminal-2323016153-line-3)">
+</text><text class="terminal-2323016153-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0" y="117.6" clip-path="url(#terminal-2323016153-line-4)">select.</text><text class="terminal-2323016153-r2" x="847.0" y="117.6" clip-path="url(#terminal-2323016153-line-4)">
+</text><text class="terminal-2323016153-r2" x="847.0" y="142" clip-path="url(#terminal-2323016153-line-5)">
+</text><text class="terminal-2323016153-r1" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="166.4" clip-path="url(#terminal-2323016153-line-6)">› ● Claude Code      </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0" y="166.4" clip-path="url(#terminal-2323016153-line-6)">Settings found</text><text class="terminal-2323016153-r2" x="847.0" y="166.4" clip-path="url(#terminal-2323016153-line-6)">
+</text><text class="terminal-2323016153-r1" x="22.0 33.0 44.0 55.0" y="190.8" clip-path="url(#terminal-2323016153-line-7)">  ● </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="190.8" clip-path="url(#terminal-2323016153-line-7)">Codex            </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0" y="190.8" clip-path="url(#terminal-2323016153-line-7)">Settings found</text><text class="terminal-2323016153-r2" x="847.0" y="190.8" clip-path="url(#terminal-2323016153-line-7)">
+</text><text class="terminal-2323016153-r3" x="44.0 55.0" y="215.2" clip-path="url(#terminal-2323016153-line-8)">○ </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="215.2" clip-path="url(#terminal-2323016153-line-8)">Grok Build       </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="215.2" clip-path="url(#terminal-2323016153-line-8)">No settings found</text><text class="terminal-2323016153-r2" x="847.0" y="215.2" clip-path="url(#terminal-2323016153-line-8)">
+</text><text class="terminal-2323016153-r3" x="44.0 55.0" y="239.6" clip-path="url(#terminal-2323016153-line-9)">○ </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="239.6" clip-path="url(#terminal-2323016153-line-9)">GitHub Copilot   </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="239.6" clip-path="url(#terminal-2323016153-line-9)">No settings found</text><text class="terminal-2323016153-r2" x="847.0" y="239.6" clip-path="url(#terminal-2323016153-line-9)">
+</text><text class="terminal-2323016153-r3" x="44.0 55.0" y="264" clip-path="url(#terminal-2323016153-line-10)">○ </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="264" clip-path="url(#terminal-2323016153-line-10)">OpenCode         </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="264" clip-path="url(#terminal-2323016153-line-10)">No settings found</text><text class="terminal-2323016153-r2" x="847.0" y="264" clip-path="url(#terminal-2323016153-line-10)">
+</text><text class="terminal-2323016153-r3" x="44.0 55.0" y="288.4" clip-path="url(#terminal-2323016153-line-11)">○ </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="288.4" clip-path="url(#terminal-2323016153-line-11)">Antigravity      </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="288.4" clip-path="url(#terminal-2323016153-line-11)">No settings found</text><text class="terminal-2323016153-r2" x="847.0" y="288.4" clip-path="url(#terminal-2323016153-line-11)">
+</text><text class="terminal-2323016153-r3" x="44.0 55.0" y="312.8" clip-path="url(#terminal-2323016153-line-12)">○ </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="312.8" clip-path="url(#terminal-2323016153-line-12)">Devin            </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="312.8" clip-path="url(#terminal-2323016153-line-12)">No settings found</text><text class="terminal-2323016153-r2" x="847.0" y="312.8" clip-path="url(#terminal-2323016153-line-12)">
+</text><text class="terminal-2323016153-r3" x="44.0 55.0" y="337.2" clip-path="url(#terminal-2323016153-line-13)">○ </text><text class="terminal-2323016153-r2" x="66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0" y="337.2" clip-path="url(#terminal-2323016153-line-13)">Hermes           </text><text class="terminal-2323016153-r3" x="253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0" y="337.2" clip-path="url(#terminal-2323016153-line-13)">No settings found</text><text class="terminal-2323016153-r2" x="847.0" y="337.2" clip-path="url(#terminal-2323016153-line-13)">
+</text><text class="terminal-2323016153-r2" x="847.0" y="361.6" clip-path="url(#terminal-2323016153-line-14)">
+</text><text class="terminal-2323016153-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0 682.0 693.0 704.0 715.0 726.0" y="386" clip-path="url(#terminal-2323016153-line-15)">For an agent without settings, Daecore prepares them. It does not</text><text class="terminal-2323016153-r2" x="847.0" y="386" clip-path="url(#terminal-2323016153-line-15)">
+</text><text class="terminal-2323016153-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0" y="410.4" clip-path="url(#terminal-2323016153-line-16)">install the agent.</text><text class="terminal-2323016153-r2" x="847.0" y="410.4" clip-path="url(#terminal-2323016153-line-16)">
+</text><text class="terminal-2323016153-r3" x="22.0 33.0 44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0 132.0 143.0 154.0 165.0 176.0 187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0 297.0 308.0 319.0 330.0 341.0 352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0 484.0 495.0 506.0 517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0 605.0 616.0 627.0 638.0 649.0 660.0 671.0" y="434.8" clip-path="url(#terminal-2323016153-line-17)">Any other MCP agent can connect later: daecore setup --guide</text><text class="terminal-2323016153-r2" x="847.0" y="434.8" clip-path="url(#terminal-2323016153-line-17)">
+</text><text class="terminal-2323016153-r2" x="847.0" y="459.2" clip-path="url(#terminal-2323016153-line-18)">
+</text><text class="terminal-2323016153-r1" x="22.0 33.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)">↑↓</text><text class="terminal-2323016153-r3" x="44.0 55.0 66.0 77.0 88.0 99.0 110.0 121.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)"> move · </text><text class="terminal-2323016153-r1" x="132.0 143.0 154.0 165.0 176.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)">space</text><text class="terminal-2323016153-r3" x="187.0 198.0 209.0 220.0 231.0 242.0 253.0 264.0 275.0 286.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)"> select · </text><text class="terminal-2323016153-r1" x="297.0 308.0 319.0 330.0 341.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)">enter</text><text class="terminal-2323016153-r3" x="352.0 363.0 374.0 385.0 396.0 407.0 418.0 429.0 440.0 451.0 462.0 473.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)"> continue · </text><text class="terminal-2323016153-r1" x="484.0 495.0 506.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)">esc</text><text class="terminal-2323016153-r3" x="517.0 528.0 539.0 550.0 561.0 572.0 583.0 594.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)"> back · </text><text class="terminal-2323016153-r1" x="605.0 616.0 627.0 638.0 649.0 660.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)">ctrl-c</text><text class="terminal-2323016153-r3" x="671.0 682.0 693.0 704.0 715.0 726.0 737.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)"> cancel</text><text class="terminal-2323016153-r2" x="847.0" y="483.6" clip-path="url(#terminal-2323016153-line-19)">
 </text>
     </g>
     </g>

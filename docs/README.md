@@ -30,12 +30,12 @@ list the published versions.
   app, capability discovery and the setup skill.
   - [Claude Code](integrations/claude-code.md)
   - [Codex](integrations/codex.md)
-  - [Grok Build (Cursor)](integrations/cursor.md)
+  - [Grok Build](integrations/grok.md)
   - [GitHub Copilot](integrations/copilot.md)
   - [OpenCode](integrations/opencode.md)
-  - [Antigravity CLI](integrations/antigravity.md)
-  - [Devin CLI](integrations/devin.md)
-  - [Hermes Agent](integrations/hermes.md)
+  - [Antigravity](integrations/antigravity.md)
+  - [Devin](integrations/devin.md)
+  - [Hermes](integrations/hermes.md)
 
 ## Guides
 

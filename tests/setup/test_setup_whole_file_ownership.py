@@ -44,7 +44,7 @@ def test_an_ordinary_apply_restores_an_edited_owned_script(tmp_path):
         expected_content_hash=hashlib.sha256(target.read_bytes()).hexdigest(),
     )
 
-    report = apply_plans([HostPlan('cursor', True, [item])])
+    report = apply_plans([HostPlan('grok', True, [item])])
 
     landed = target.read_text(encoding='utf-8')
     assert report.failed == 0
@@ -66,7 +66,7 @@ def test_a_file_owned_by_another_sentinel_is_never_replaced(tmp_path):
     assert plan.action is MergeAction.ORPHAN_FILE_NO_MARKER
     assert plan.payload is None
     report = apply_plans(
-        [HostPlan('cursor', True, [PlanItem(
+        [HostPlan('grok', True, [PlanItem(
             target_path=target, merge_plan=plan, engine=engine,
             template_text=_TEMPLATE, template_hash='aa11bb22',
         )])],

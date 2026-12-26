@@ -24,13 +24,13 @@ listed, see [manual MCP setup](#setup-skill-and-other-mcp-hosts).
 | Host | Setup selector | Agent memory sync |
 |---|---|---|
 | [Claude Code](claude-code.md) | `--host claude` | Yes |
-| [Codex CLI](codex.md) | `--host codex` | Yes, once Codex's memories are turned on |
-| [Grok Build (Cursor)](cursor.md) | `--host cursor` | No |
+| [Codex](codex.md) | `--host codex` | Yes, once Codex's memories are turned on |
+| [Grok Build](grok.md) | `--host grok` | No |
 | [GitHub Copilot](copilot.md) | `--host copilot` | No |
 | [OpenCode](opencode.md) | `--host opencode` | No |
-| [Antigravity CLI](antigravity.md) | `--host antigravity` | No |
-| [Devin CLI](devin.md) | `--host devin` | No |
-| [Hermes Agent](hermes.md) | `--host hermes` | No |
+| [Antigravity](antigravity.md) | `--host antigravity` | No |
+| [Devin](devin.md) | `--host devin` | No |
+| [Hermes](hermes.md) | `--host hermes` | No |
 
 You can select an undetected host to prepare its files. For scripted host
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
@@ -91,7 +91,7 @@ it, and it grants no access. The same name appears everywhere:
 
 One app can appear under two names, because a client can change its name between
 versions and a record keeps the name it was saved under. Where a client sends only
-its library's name, setup supplies a better one. Devin CLI is the only such host
+its library's name, setup supplies a better one. Devin is the only such host
 today, and `rmcp` and `devin` are [the same app](devin.md#how-devin-appears-in-attribution).
 
 The model comes from the agent's own declaration. Codex also sends it with each
@@ -118,7 +118,7 @@ agent decide when to act.
   that it is wrong or out of date.
 
 Daecore uses no hooks to force memory reads or writes. The
-[Grok Build startup hook](cursor.md#how-the-instructions-reach-grok-build) delivers
+[Grok Build startup hook](grok.md#how-the-instructions-reach-grok-build) delivers
 static instructions only. It performs no search and passes no memories or
 conversation history to the model.
 
