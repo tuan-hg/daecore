@@ -1,1 +1,0 @@
-Fixed the advice of `daecore setup` when it does not finish after an uninstall. It could name `daecore doctor` or a GPU command, which do not let Daecore start again. It now names the full setup and says why.

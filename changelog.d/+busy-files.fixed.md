@@ -1,1 +1,0 @@
-Fixed backups, restores, imports, updates and moves of Daecore's folder failing on Windows when another program, such as a virus scanner, read a file they had just written. Daecore now waits up to 5 seconds for that program. If a backup still cannot finish, its message names this cause.

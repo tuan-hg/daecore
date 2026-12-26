@@ -1,1 +1,0 @@
-Fixed `daecore uninstall` on Windows showing a green "Removed from this device" while it was still deleting its program files, even when a program kept them from being deleted. It now waits until they are gone, or says what stayed and what to do.

@@ -1,1 +1,0 @@
-Fixed a settings file with an `[update]` table being accepted without checking for the misspelling, so its settings had no effect. It now names `[updates]` as the likely table, and Daecore keeps the last accepted settings until you correct it.

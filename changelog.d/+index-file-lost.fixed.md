@@ -1,1 +1,0 @@
-Fixed `daecore add` serving an unfinished search index when the current index file had been deleted, after which every `daecore refresh` failed. A new index is now served only once it is complete, and a refresh repairs one left in that state.

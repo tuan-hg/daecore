@@ -1,1 +1,0 @@
-Fixed `daecore setup` and `daecore update` sometimes failing on a new device while Daecore was still saving its first index. Setup stopped at "The search index is not ready", and an update could not check the stored data. Both now wait for that to finish.

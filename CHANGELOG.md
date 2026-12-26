@@ -6,6 +6,33 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.15 · December 25, 2026
+
+### Improved
+
+- (breaking) Changed `daecore setup --host cursor` to `--host grok`, because Cursor is now named Grok Build. Use `grok` in your scripts and setup plan files. Agents that are already connected stay connected.
+- Changed search to rerank up to 50 passages instead of 45, so a few more good ones can reach the results. Reranking takes about 10% longer.
+- Changed the agent list in `daecore setup` to one line for each agent, which says whether its settings were found. `daecore uninstall` and `daecore relocate` name each slow step while it runs.
+- Changed the backup that `daecore memory import` makes first to stay for seven days, so you can still undo your latest import then. The next automatic backup could replace it after six hours.
+- Improved how fast Daecore indexes documents with an NVIDIA GPU: on the card tested, a full build of 200 files ran 56% faster. Daecore also holds 0.3 GiB less GPU memory. Your index stays valid, and search finds about as many useful passages. GTX 10 and older cards see no change.
+
+### Fixed
+
+- Fixed Daecore being unable to start again after an uninstall when the next `daecore setup` switched it to the GPU but failed at the last step of that change, even though every check passed.
+- Fixed Daecore refusing an export, an import, a backup or the recovery of a stopped operation after an earlier one had died at a bad moment. Exports to the same folder stayed refused for good. Cleanup also no longer reports a failure for files that another Daecore process removed first.
+- Fixed ONNX Runtime, which runs Daecore's models, recording usage events on Windows, such as model names and run times. Windows may send these to Microsoft. Only its version and the name and driver of your GPU or NPU are still recorded, each time it starts.
+- Fixed PDF files that contain web links not being read on Linux, so their text was missing from search.
+- Fixed `daecore add` serving an unfinished search index when the current index file had been deleted, after which every `daecore refresh` failed. A new index is now served only once it is complete, and a refresh repairs one left in that state.
+- Fixed `daecore memory backup` and `daecore memory restore` saying that they cover your settings. A backup holds saved memory and Daecore's health records, not `daecore.toml`.
+- Fixed `daecore setup` and `daecore update` sometimes failing on a new device while Daecore was still saving its first index. Setup stopped at "The search index is not ready", and an update could not check the stored data. Both now wait for that to finish.
+- Fixed `daecore setup` ending with exit code 1 when other programs briefly left too little memory for its final test of the models. It now waits up to three minutes and checks again.
+- Fixed `daecore uninstall` on Windows showing a green "Removed from this device" while it was still deleting its program files, even when a program kept them from being deleted. It now waits until they are gone, or says what stayed and what to do.
+- Fixed a settings file with an `[update]` table being accepted without checking for the misspelling, so its settings had no effect. It now names `[updates]` as the likely table, and Daecore keeps the last accepted settings until you correct it.
+- Fixed automatic indexing staying off without a message, and new refreshes being refused, after a `daecore refresh` was killed and the system gave its process number to another program.
+- Fixed backups, restores, imports, updates and moves of Daecore's folder failing on Windows when another program, such as a virus scanner, read a file they had just written. Daecore now waits up to 5 seconds for that program. If a backup still cannot finish, its message names this cause.
+- Fixed searches failing, and a refresh deleting a healthy search index, when another program had `index.db.pointer.json` open at that moment. Daecore now waits for the file. If it still cannot read it, it stops and leaves the index alone.
+- Fixed the advice of `daecore setup` when it does not finish after an uninstall. It could name `daecore doctor` or a GPU command, which do not let Daecore start again. It now names the full setup and says why.
+
 ## 0.3.14 · December 24, 2026
 
 ### Improved

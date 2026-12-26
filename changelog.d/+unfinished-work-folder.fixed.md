@@ -1,1 +1,0 @@
-Fixed Daecore refusing an export, an import, a backup or the recovery of a stopped operation after an earlier one had died at a bad moment. Exports to the same folder stayed refused for good. Cleanup also no longer reports a failure for files that another Daecore process removed first.
